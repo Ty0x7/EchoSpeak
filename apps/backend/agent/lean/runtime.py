@@ -416,7 +416,8 @@ class LeanSession:
         objective = objective or (self._goal(self._user_message) if self._continued()[0] else "")
         row = store.coordination.create(objective=objective or self._user_message or "Native tool task", agent_id=persona.id,
             principal=self.principal_id, session_id=self.session_id, project_id=str(state.active_project_id or ""),
-            key=f"request:{self.request_id}", tools=tools, taint=self._taint, budget=persona.budget)
+            key=f"request:{self.request_id}", tools=tools, taint=self._taint, budget=persona.budget,
+            renewable_budget=self.caller_role == "owner" and self.source in INTERACTIVE_SOURCES and not self.model_first)
         self.work_context = store.coordination.claim(row["id"], principal=self.principal_id, session_id=self.session_id, agent_id=persona.id)
         return self.work_context
 

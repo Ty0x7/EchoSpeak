@@ -155,6 +155,34 @@ def test_a_second_compaction_replaces_the_first_summary_and_builds_on_it(monkeyp
     assert "Next: fix loop()" in client.calls[1][0]["content"]  # the new summary was written from the old one
 
 
+def test_compaction_preserves_verbatim_steering_and_verification(monkeypatch):
+    from agent.lean import steering
+    from agent.lean.loop import SUMMARY_MARK
+    from agent.lean.verification import VerificationLedger
+
+    client = Client([ModelTurn(content="Try modifying the build."),
+                     ModelTurn(content="Check the output.")])
+    turn = _pressured_turn(monkeypatch, client)
+    turn.verifier = VerificationLedger()
+    turn.verifier.declare({"objective": "Keep the controls usable", "criteria": ["Keyboard input moves the camera"],
+                           "check": "python3 project_check.py"})
+    turn._checkpoint_outputs["out-0123456789abcdef01234567"] = "terminal"
+    request = "Review the game. Include this literal marker in your report:" + SUMMARY_MARK + "end of quote"
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": request}] + _reading_steps(3)
+    monkeypatch.setattr(steering, "take", lambda _session: [{"id": "s1", "text": "Leave the HTML controls untouched."}])
+    turn._absorb_steering(messages, 3)
+    for _ in range(2):
+        messages += _reading_steps(6)
+        assert turn._compact_turn(messages, keep_steps=2)
+        checkpoint = messages[1]["content"]
+        assert checkpoint.startswith(request)
+        assert checkpoint.count("Leave the HTML controls untouched.") == 1
+        assert "Keyboard input moves the camera" in checkpoint
+        assert "python3 project_check.py" in checkpoint
+        assert "out-0123456789abcdef01234567" in checkpoint
+    assert "Try modifying the build." not in checkpoint
+
+
 def test_compaction_keeps_the_files_read_so_far_with_their_outlines(monkeypatch):
     turn = _pressured_turn(monkeypatch, Client([ModelTurn(content="Goal: review the game.")]))
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "review the game"}] + _reading_steps(5)

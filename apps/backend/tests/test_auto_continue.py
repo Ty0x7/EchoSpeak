@@ -64,18 +64,36 @@ def test_a_turn_that_keeps_making_progress_continues_on_its_own():
     assert "ran out of steps" not in result.text
 
 
-def test_continuing_also_extends_the_work_budget(tmp_path):
-    """Live LT1: the steps went on but the work budget didn't, so the task stopped at "budget" mid-way."""
+def test_deadline_during_model_step_can_continue_without_replaying_effects(tmp_path, monkeypatch):
+    """The Bonsai trace hit the work clock below the token and step limits, before its next tool ran."""
+    from types import SimpleNamespace
+
     from agent.state import StateStore
 
+    clock = SimpleNamespace(time=lambda: 1000)
+    monkeypatch.setattr("agent.coordination.time", clock)
     ledger = StateStore(tmp_path).coordination
-    row = ledger.create(objective="Do the ten pieces of work", agent_id="echo", tools=["work"])
-    model = Model([_work(i) for i in range(6)] + [ModelTurn(content="Done.")])
-    turn, _events = _turn(model, max_steps=4, auto=True)
+    row = ledger.create(objective="Do three pieces of work", agent_id="echo", tools=["work"],
+                        renewable_budget=True)
+    performed = []
+    model = Model([_work(0), _work(1), _work(2), ModelTurn(content="Done.")])
+    invoke = model.stream_turn
+
+    def stream(messages, **kwargs):
+        answer = invoke(messages, **kwargs)
+        if len(model.calls) == 3:
+            clock.time = lambda: 1901
+        return answer
+
+    model.stream_turn = stream
+    turn, events = _turn(model, max_steps=60, auto=True, ok=lambda args: performed.append(args["n"]) or True)
+    turn.interactive = True
     turn.work_context = ledger.claim(row["id"])
-    result = turn.run("Do the ten pieces of work")
-    assert result.text == "Done."
-    assert ledger.get(row["id"])["budget"]["tokens"] == 128000, "the work budget was not extended with the step limit"
+    result = turn.run("Do three pieces of work")
+    assert result.success and result.text == "Done."
+    assert performed == [0, 1, 2] and len(model.calls) == 4
+    assert [e["resource"] for e in events if e["type"] == "work_budget_extended"] == ["seconds"]
+    assert ledger.get(row["id"])["budget"] == {"tokens": 64000, "seconds": 1800, "children": 6}
 
 
 def test_a_turn_going_in_circles_still_stops_and_says_its_real_limit():
@@ -83,6 +101,7 @@ def test_a_turn_going_in_circles_still_stops_and_says_its_real_limit():
     turn, events = _turn(model, max_steps=4, auto=True, ok=lambda args: False)   # every call fails
     result = turn.run("Do the ten pieces of work")
     assert result.stop_reason == "max_steps" and not any(e["type"] == "auto_continue" for e in events)
+    assert not result.success
     assert result.text.startswith("I haven't finished this yet.") and "step" not in result.text.lower()
     assert any(item["kind"] == "note" and "step limit (4)" in item["text"] for item in result.timeline)
 
@@ -102,6 +121,17 @@ def test_without_auto_continue_the_limit_is_where_it_was():
     turn, events = _turn(model, max_steps=4, auto=False)
     result = turn.run("Do the ten pieces of work")
     assert result.stop_reason == "max_steps" and len(model.calls) == 4
+
+
+def test_truncated_reply_can_recover_in_an_extended_stretch():
+    model = Model([_work(i) for i in range(4)] + [
+        ModelTurn(content="The first check passed.", finish_reason="length"),
+        ModelTurn(content=" The second did too."),
+    ])
+    turn, events = _turn(model, max_steps=4, auto=True)
+    result = turn.run("Run both checks")
+    assert result.success and "second" in result.text
+    assert any(e["type"] == "answer_continue" for e in events)
 
 
 def test_the_look_up_budget_ends_in_the_answer_even_when_the_model_writes_it_as_reasoning():

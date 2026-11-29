@@ -788,10 +788,11 @@ def restore(evidence: list[Any]) -> Optional[VerificationLedger]:
     return None
 
 
-def resume_brief(ledger: VerificationLedger) -> str:
-    """What the earlier attempt measured, for the system prompt of a resumed one."""
+def resume_brief(ledger: VerificationLedger, *, in_turn: bool = False) -> str:
+    """Carry measured verification into a resumed attempt or a compacted turn."""
     done = ledger.completion()
-    lines = ["Verification from the earlier attempt (measured by EchoSpeak from what ran, not from its reply):"]
+    scope = "this request" if in_turn else "the earlier attempt"
+    lines = [f"Verification from {scope} (measured by EchoSpeak from what ran, not from its reply):"]
     if done["objective"]:
         lines.append(f"- Objective: {done['objective']}")
     lines += [f"- Criterion: {c}" for c in done["criteria"][:6]]
@@ -802,7 +803,8 @@ def resume_brief(ledger: VerificationLedger) -> str:
     lines += [f"- Best so far: {line}" for line in list(done["best"].values())[:3]]
     if done["bottleneck"]:
         lines.append(f"- Bottleneck: {done['bottleneck']} ({ledger.blockers[-1]['evidence']})")
-    lines.append("Start by re-running the check to see where things stand now; don't redo work that already passed.")
+    if not in_turn:
+        lines.append("Start by re-running the check to see where things stand now; don't redo work that already passed.")
     return "\n".join(lines)
 
 
