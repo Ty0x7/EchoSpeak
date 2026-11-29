@@ -378,6 +378,8 @@ class LeanTurn:
         # outline for compaction. The third whole read says why re-reading can't fit (owner's GTA session,
         # 19 November 2026: 37 of 49 steps were re-reads).
         self._path_reads: dict[str, tuple[int, tuple[int, int]]] = {}
+        self._repair_read_signatures: set[str] = set()
+        self._repair_rereads = 0
         self._read_shapes: dict[str, str] = {}
         self._rereads = 0
         # Tools that brought outside content into this request (shared by every
@@ -730,6 +732,8 @@ class LeanTurn:
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs = call_counts, set(), set()
         self._path_reads, self._read_shapes, self._rereads = {}, {}, 0
+        self._repair_read_signatures.clear()
+        self._repair_rereads = 0
         stop_reason = ""
         empty_retries = 0
         empty_retries_total = 0
@@ -1164,7 +1168,9 @@ class LeanTurn:
             if note:
                 self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
                 self.emit({"type": "answer_note", "step": step, "note": note, "verification": verification["status"]})
-        visible = self._answer_text()
+        # A provider stop can leave many interim diagnoses but no answer. Keep those
+        # in the timeline and give the caller the actual failure instead.
+        visible = "" if stop_reason == "no_answer" else self._answer_text()
         if not visible:
             visible = final_text
         if not visible and self.completed_summary:
@@ -1745,6 +1751,9 @@ class LeanTurn:
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
+                if checkpoint := self._repair_checkpoint(output):
+                    text += "\n\n" + app_note(checkpoint)
+                    self.emit({"type": "repair_checkpoint", "step": step, "repeat_reads": self._repair_rereads})
                 reread = self._note_reread(output)
                 if reread:
                     text += "\n\n" + app_note(reread)
@@ -1833,6 +1842,29 @@ class LeanTurn:
         shape = f"{path} ({parsed[1]} lines)" + (": " + " · ".join(entries) if entries else "")
         old = self._read_shapes.pop(path, "")
         self._read_shapes[path] = shape if fresh or len(shape) >= len(old) else old
+
+    def _repair_checkpoint(self, output: str) -> str:
+        """One evidence-based transition in a turn with a failing check and repeated reads."""
+        if self._repair_rereads >= 3 or self.verifier is None or not self.verifier.checks:
+            return ""
+        observation = read_outline.parse(output)
+        if observation is None:
+            return ""
+        # Hash what was returned, so different arguments for the same slice cannot
+        # manufacture progress, and a changed slice is still a new observation.
+        signature = self._sig("file_read", {"observation": observation})
+        if signature not in self._repair_read_signatures:
+            self._repair_read_signatures.add(signature)
+            return ""
+        current = self.verifier.completion()
+        if current["status"] != "failing":
+            return ""
+        self._repair_rereads += 1
+        if self._repair_rereads < 3:
+            return ""
+        return (f"Repair checkpoint. Latest check: {current['last']}. Repeated reads returned unchanged lines. "
+                "Use the evidence to make a small, authorized repair and rerun the check. If a cause is still "
+                "uncertain, choose a targeted check that can distinguish it, or report the remaining blocker.")
 
     def _note_reread(self, output: str) -> str:
         """Count whole reads of a file while it stays unchanged; the third gets a note, once, on why re-reading
