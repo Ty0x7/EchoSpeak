@@ -11,6 +11,8 @@ import json
 import threading
 from typing import Any
 
+import pytest
+
 from agent.lean.loop import LeanTurn
 from agent.lean.personas import AgentPersona
 from agent.lean.provider import ModelTurn, ToolCall
@@ -64,7 +66,8 @@ def test_a_turn_that_keeps_making_progress_continues_on_its_own():
     assert "ran out of steps" not in result.text
 
 
-def test_deadline_during_model_step_can_continue_without_replaying_effects(tmp_path, monkeypatch):
+@pytest.mark.parametrize("already_renewed", [False, True])
+def test_deadline_during_model_step_can_continue_without_replaying_effects(tmp_path, monkeypatch, already_renewed):
     """The Bonsai trace hit the work clock below the token and step limits, before its next tool ran."""
     from types import SimpleNamespace
 
@@ -89,10 +92,19 @@ def test_deadline_during_model_step_can_continue_without_replaying_effects(tmp_p
     turn, events = _turn(model, max_steps=60, auto=True, ok=lambda args: performed.append(args["n"]) or True)
     turn.interactive = True
     turn.work_context = ledger.claim(row["id"])
+    if already_renewed:
+        extend = ledger.extend_budget
+
+        def concurrent_extension(context, exhausted):
+            # Another action passed the same checkpoint after this action saw the old limit.
+            assert extend(context, exhausted) == 1800
+            return None
+
+        monkeypatch.setattr(ledger, "extend_budget", concurrent_extension)
     result = turn.run("Do three pieces of work")
     assert result.success and result.text == "Done."
     assert performed == [0, 1, 2] and len(model.calls) == 4
-    assert [e["resource"] for e in events if e["type"] == "work_budget_extended"] == ["seconds"]
+    assert [e["resource"] for e in events if e["type"] == "work_budget_extended"] == ([] if already_renewed else ["seconds"])
     assert ledger.get(row["id"])["budget"] == {"tokens": 64000, "seconds": 1800, "children": 6}
 
 

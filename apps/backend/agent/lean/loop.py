@@ -474,6 +474,7 @@ class LeanTurn:
         self._steering_rows: list[dict[str, Any]] = []
         self._compact_summary = ""
         self._checkpoint_outputs: dict[str, str] = {}
+        self._checkpoint_observations: dict[str, None] = {}
         # A smaller step limit that applies while the turn is only looking things up (agent/lean/chat_run.py
         # ChatRun.step_limit): returns 0 for "no limit of its own". Echo with a project attached keeps the
         # engineering budget for engineering and the research budget for a question about tonight's game.
@@ -730,7 +731,8 @@ class LeanTurn:
         self._call_counts, self._read_sigs, self._test_sigs = call_counts, set(), set()
         self._path_reads, self._read_shapes, self._rereads = {}, {}, 0
         stop_reason = ""
-        nudges = 0
+        empty_retries = 0
+        empty_retries_total = 0
         approval_nudged = False
         promise_nudges = 0
         claim_nudges = 0
@@ -1058,8 +1060,11 @@ class LeanTurn:
                     break
                 cause = empty_cause(turn, settings.context_tokens(getattr(self.client, "endpoint", None)))
                 self._empty_cause = cause
-                if nudges < 2:
-                    nudges += 1
+                # An isolated failure after a successful tool step can recover. Cap both the
+                # consecutive retries and their total so a flaky provider can't keep the turn alive.
+                if empty_retries < 2 and empty_retries_total < 6:
+                    empty_retries += 1
+                    empty_retries_total += 1
                     messages.pop()
                     tail = self._reasoning_tail(step)
                     if cause == "incomplete_stream":
@@ -1091,7 +1096,10 @@ class LeanTurn:
                 break
 
             self._mark_interim(step)
+            outcomes_before = len(self._outcomes)
             self._run_tools(calls, messages, step, call_counts)
+            if empty_retries and any(self._outcomes[outcomes_before:]):
+                empty_retries = 0
             file_claim = (unbacked_file_claim(content, self._written,
                                              checked_removals=self.toolbox.file_removal_state(content, self.timeline))
                           if self.promise_guard and content and messages[-1].get("role") == "tool" else "")
@@ -1301,8 +1309,7 @@ class LeanTurn:
             try:
                 self.work_context.coordinator.check(self.work_context)
             except WorkBudgetExhausted as exc:
-                if not self._renew_work_budget(exc, step):
-                    raise
+                self._renew_work_budget(exc, step)
                 self.work_context.coordinator.check(self.work_context)
         from agent.coordination import work_scope
         from agent.admission import inference, loop_accounted
@@ -2133,21 +2140,20 @@ class LeanTurn:
                            "what is done; finish and answer as soon as the work is complete.")
         return True
 
-    def _renew_work_budget(self, exhausted: WorkBudgetExhausted, step: int) -> bool:
+    def _renew_work_budget(self, exhausted: WorkBudgetExhausted, step: int) -> None:
         """Use only distinct successful actions since the last renewal to judge forward progress."""
         if not (self.interactive and self.auto_continue and self.auto_continue_limit > 1 and not self.cancel.is_set()):
-            return False
+            return
         recent = self._outcomes[self._budget_segment:]
         if len(self._budget_successes) - self._budget_seen < 2 or sum(recent) * 3 < len(recent):
-            return False
+            return
         context = self.work_context
         limit = context.coordinator.extend_budget(context, exhausted)
         if limit is None:
-            return False
+            return
         self._budget_segment = len(self._outcomes)
         self._budget_seen = len(self._budget_successes)
         self.emit({"type": "work_budget_extended", "step": step, "resource": exhausted.resource, "limit": limit})
-        return True
 
     def _absorb_steering(self, messages: list[dict[str, Any]], step: int) -> bool:
         """Add instructions the user sent during this run (agent/lean/steering.py). True when any arrived."""
@@ -2527,9 +2533,9 @@ class LeanTurn:
                     try:
                         action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
                     except WorkBudgetExhausted as exc:
-                        # The budget check refused before recording intent or running the tool.
-                        if not self._renew_work_budget(exc, step):
-                            raise
+                        # Recheck once: a sibling call can renew the same budget in parallel.
+                        # The first admission stopped before recording intent or executing.
+                        self._renew_work_budget(exc, step)
                         action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
             except PermissionError as exc:
                 # The work ledger refused this action (a held resource, the work's grant or budget). That is
@@ -2772,6 +2778,9 @@ class LeanTurn:
         earlier = self._compact_summary
         lines: list[str] = []
         for message in span:
+            for ref in message.get("observations", []):
+                if ref.get("session_id") == self.session_id and ref.get("id"):
+                    self._checkpoint_observations[ref["id"]] = None
             if message.get("role") == "assistant":
                 calls = ", ".join(
                     f"{c.get('function', {}).get('name')}({str(c.get('function', {}).get('arguments') or '')[:160]})"
@@ -2832,6 +2841,9 @@ class LeanTurn:
         if self._checkpoint_outputs:
             outputs = list(self._checkpoint_outputs.items())[-6:]
             evidence_lines.append("Session outputs (read_output): " + ", ".join(f"{ref} ({name})" for ref, name in outputs))
+        if self._checkpoint_observations:
+            refs = list(self._checkpoint_observations)[-4:]
+            evidence_lines.append("Earlier visual observations (read_image): " + ", ".join(refs))
         evidence_text = "\n\n" + app_note("\n".join(evidence_lines)) if evidence_lines else ""
         messages[user_index] = {**messages[user_index],
                                 "content": request + SUMMARY_MARK + "Advisory summary. Follow the user's request above.\n"

@@ -183,6 +183,21 @@ def test_compaction_preserves_verbatim_steering_and_verification(monkeypatch):
     assert "Try modifying the build." not in checkpoint
 
 
+def test_compaction_keeps_a_session_scoped_visual_reference(monkeypatch):
+    turn = _pressured_turn(monkeypatch, Client([ModelTurn(content="Observed the app window.")]))
+    steps = _reading_steps(6)
+    steps[1]["observations"] = [
+        {"id": "obs-0123456789abcdef01234567", "session_id": turn.session_id},
+        {"id": "obs-abcdefabcdefabcdefabcdef", "session_id": "other-chat"},
+    ]
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "Inspect the UI."}] + steps
+    assert turn._compact_turn(messages, keep_steps=2)
+    checkpoint = messages[1]["content"]
+    assert "read_image" in checkpoint and "obs-0123456789abcdef01234567" in checkpoint
+    assert "obs-abcdefabcdefabcdefabcdef" not in checkpoint
+    assert all(not message.get("observations") for message in messages)
+
+
 def test_compaction_keeps_the_files_read_so_far_with_their_outlines(monkeypatch):
     turn = _pressured_turn(monkeypatch, Client([ModelTurn(content="Goal: review the game.")]))
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "review the game"}] + _reading_steps(5)

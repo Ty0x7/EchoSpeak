@@ -524,6 +524,21 @@ def test_no_answer_after_the_bounded_retries_is_an_explicit_outcome(tmp_path):
     assert len(client.calls) == 3  # bounded: the first try and two retries, no more
 
 
+def test_successful_tool_step_rearms_bounded_incomplete_stream_recovery(tmp_path):
+    """Live PJ1 recovered from two broken streams, then gave up on a later isolated failure."""
+    (tmp_path / "notes.md").write_text("check this")
+    box, _ran = _project(tmp_path)
+    broken = ModelTurn(reasoning="I'll read a file", incomplete=True)
+    client = Client([broken, broken,
+                     ModelTurn(tool_calls=[ToolCall("read", "file_read", '{"path":"notes.md"}')]),
+                     broken, ModelTurn(content="The file says check this.")])
+    events: list[dict[str, Any]] = []
+    result = _turn(box, client, [], events).run("Read notes.md")
+    assert result.success and "check this" in result.text
+    assert len([event for event in events if event["type"] == "tool_end"]) == 1
+    assert len(client.calls) == 5
+
+
 def test_an_error_inside_the_stream_is_kept(monkeypatch):
     """Ollama can end an HTTP 200 stream with an error object instead of a finish; it used to be skipped."""
     import http.server
