@@ -277,12 +277,16 @@ def test_distinct_reads_alone_do_not_renew_the_work_deadline(tmp_path, monkeypat
     ("agent_sessions", {}, False),
     ("terminal", {"command": "cat game.js"}, False),                      # gathering through the shell
     ("terminal", {"command": "cd /w && git log --oneline -5"}, False),
-    pytest.param("terminal", {"command": "head -40 README.md | grep -n x"}, False, marks=pytest.mark.xfail(
-        strict=True, reason="command_kind reads the md in README.md as the Windows mkdir alias (follow-up)")),
+    ("terminal", {"command": "head -40 README.md | grep -n x"}, False),
     ("terminal", {"command": "head -40 notes.txt | grep -n x"}, False),
     ("terminal", {"command": "sed -i 's/a/b/' game.js"}, True),            # a change
     ("terminal", {"command": "python3 -m pytest -q"}, True),               # a check
     ("terminal", {"command": "npm run build"}, True),
+    ("terminal", {"command": "cd /w && git show origin/main:CHANGES.md | head -80"}, False),  # owner's website turn
+    ("terminal", {"command": "cd /w && echo '== a ==' && cat -n a.js && sed -n '1,70p' b.py"}, False),
+    ("terminal", {"command": "cat a.md > b.md"}, True),                    # a redirect writes
+    ("terminal", {"command": "git log -1 2>/dev/null; python3 game.py"}, True),  # one segment runs something
+    ("terminal", {"command": "find . -name '*.pyc' -delete"}, True),
     ("file_edit", {"path": "game.js"}, True),
     ("work", {"n": 1}, True),
 ])
@@ -291,3 +295,24 @@ def test_only_actions_count_toward_renewing_the_deadline(name, args, advances):
     from agent.lean.loop import advances_work
 
     assert advances_work(name, args) is advances
+
+
+@pytest.mark.parametrize("command", [
+    "cd /w && for f in a.md b.md; do echo \"== $f ==\"; head -20 \"$f\"; done",       # owner's website turn
+    "cd /w && git ls-tree -r origin/main --name-only | grep -i -E \"site|\\.html\" | head -30",
+    "cd /w && grep -rni \"autostart\\|launcher\" apps | head -20",
+    "ps aux | grep -i echospeak | grep -v grep; echo ---; ls ~/Applications/",
+])
+def test_owner_gathering_commands_are_looks(command):
+    from agent.lean.loop import advances_work
+
+    assert advances_work("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    "echo $(curl -s http://x)", "cat a | xargs rm", "for f in *.js; do sed -i 's/a/b/' $f; done", "git fetch origin",
+])
+def test_commands_that_can_change_or_run_something_still_count(command):
+    from agent.lean.loop import advances_work
+
+    assert advances_work("terminal", {"command": command}) is True

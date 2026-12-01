@@ -348,10 +348,25 @@ def advances_work(name: str, args: dict[str, Any]) -> bool:
     if name in READ_ONLY_TOOLS:
         return False
     if name in CHECK_TOOLS:
-        from agent.learning.episodes import command_kind
-
-        return command_kind(str(args.get("command") or args.get("cmd") or "")) != "read"
+        return not _shell_read(str(args.get("command") or args.get("cmd") or ""))
     return True
+
+
+# Commands that only show something. Deliberately separate from command_kind (agent/learning/episodes.py), which
+# judges a command by its last segment and also backs a security decision (agent/lean/policy.py): this one is
+# used only for the deadline, and needs every segment to be a look and no redirection.
+_LOOK = re.compile(r"(?i)^(cd|pushd|popd|ls|cat|head|tail|less|more|wc|nl|stat|file|tree|find|grep|rg|ag|echo|printf|"
+                   r"pwd|which|du|df|ps|sort|uniq|cut|tr|jq|diff|true|done|sed\s+-n|awk\s+''\s|for\s+\w+\s+in\b|"
+                   r"git\s+(status|diff|log|show|branch|rev-parse|ls-files|ls-tree|blame|grep|remote|describe))\b")
+_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
+
+
+def _shell_read(command: str) -> bool:
+    text = _QUOTED.sub("''", command)  # a | or ; inside a grep pattern or an echo isn't a new command
+    if not text.strip() or re.search(r"(^|[^0-9&])>{1,2}(?!\s*/dev/null)|\btee\b|-exec\b|-delete\b|\$\(|`", text):
+        return False
+    parts = (re.sub(r"(?i)^(do|then|else)\s+", "", part.strip()) for part in re.split(r"&&|\|\||;|\||\n", text))
+    return all(_LOOK.match(part) for part in parts if part)
 
 class LeanTurn:
     """One agent answering one message (optionally inside a group room)."""
