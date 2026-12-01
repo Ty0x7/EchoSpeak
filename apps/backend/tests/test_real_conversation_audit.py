@@ -457,3 +457,45 @@ def test_the_terminal_tool_puts_the_opener_note_on_a_successful_run(tmp_path, mo
     monkeypatch.setattr(term, "_start", lambda command, args, wait: (Done(), "", tmp_path, "host"))
     assert "Don't launch it again" in term.process_start({"command": "chromium index.html"})
     assert "nothing running to check on" in term.process_start({"command": "true"})
+
+
+# ── 6. Reads the model never saw (owner GTA_CLONE sessions, 27-29 November 2026) ────────────────────────
+# At 32K the system prompt and tools take about a third of the window, so the proactive clearing at half the budget
+# fired right after one parallel batch of reads. It kept the newest six results by position and outlined the rest,
+# including results from that same batch: the model received outlines of files it had never read in full, said "the
+# earlier reads got truncated", and paged through them again (4 files read 17 times, 7 files read 26 times).
+def _parallel_reads(n: int, prefix: str = "f", text: str = GAME_JS * 5) -> list[dict[str, Any]]:
+    calls = [{"id": f"{prefix}{i}", "type": "function",
+              "function": {"name": "file_read", "arguments": f'{{"path": "{prefix}{i}.js"}}'}} for i in range(n)]
+    return [{"role": "assistant", "content": "", "tool_calls": calls}] + [
+        {"role": "tool", "tool_call_id": f"{prefix}{i}", "name": "file_read",
+         "content": _read_result(f"/w/{prefix}{i}.js", text)} for i in range(n)]
+
+
+def _turn_at_32k(monkeypatch) -> LeanTurn:
+    turn = _pressured_turn(monkeypatch)
+    monkeypatch.setattr(loop_module.settings, "context_tokens", lambda endpoint=None: 32768)
+    monkeypatch.setattr(loop_module.settings, "max_output_tokens", lambda endpoint=None: 8192)
+    turn._compact_failures = COMPACT_FAILURES  # trimming only, no summary call
+    return turn
+
+
+def test_proactive_clearing_keeps_every_result_of_the_batch_the_model_has_not_seen(monkeypatch):
+    turn = _turn_at_32k(monkeypatch)
+    system = {"role": "system", "content": "s" * 20000}  # prompt and instructions, about a third of 32K
+    messages = [system, {"role": "user", "content": "get GTA_CLONE running"}] + _parallel_reads(12)
+    before = [m["content"] for m in messages if m["role"] == "tool"]
+    turn._fit_context(messages, [])
+    after = [m["content"] for m in messages if m["role"] == "tool"]
+    assert after == before  # the context still fits: nothing the model hasn't read yet is cut to an outline
+
+
+def test_proactive_clearing_still_clears_results_the_model_already_acted_on(monkeypatch):
+    turn = _turn_at_32k(monkeypatch)
+    system = {"role": "system", "content": "s" * 20000}
+    messages = ([system, {"role": "user", "content": "get GTA_CLONE running"}] + _parallel_reads(8, "old")
+                + _parallel_reads(4, "new"))
+    turn._fit_context(messages, [])
+    tools = [m for m in messages if m["role"] == "tool"]
+    assert all("Outline: L1 class Game" in m["content"] for m in tools[:2])  # seen last step and older than six
+    assert all("this.canvas = document" in m["content"] for m in tools[-4:])  # this step's results stay whole

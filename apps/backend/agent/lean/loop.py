@@ -2772,8 +2772,14 @@ class LeanTurn:
         # 0. Tool-result clearing: once the context is half full, raw output from
         #    tools used many steps ago is cut to its head. The agent already acted
         #    on it, and long sessions stay coherent instead of hitting the wall.
+        #    Results the model hasn't seen yet (the newest batch) are never cleared
+        #    here: at 32K one parallel batch of reads used to be outlined before it
+        #    was read, and the model paged through the same files again
+        #    (owner GTA_CLONE sessions, 27-29 November 2026). Steps 1-4 still apply
+        #    when the context really doesn't fit.
         if size(messages, tools) > budget // 2:
-            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+            last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool" and i < last_call]
             for index in tool_indexes[:-6]:
                 content = str(messages[index].get("content") or "")
                 if len(content) > 2000:
