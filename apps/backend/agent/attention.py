@@ -49,7 +49,11 @@ def _approvals() -> list[Item]:
         text = row.get("question") if question else None
         items[str(row.get("id"))] = Item(f"approval:{row.get('id')}", "approval", "now", label,
                                          str(text or row.get("summary") or row.get("tool") or "")[:200], "the chat that asked")
+    now = time.time()
     for row in get_state_store().coordination.view("approvals"):
+        # An expired card can't be approved any more (Coordinator.decide refuses it), so it isn't announced (#250).
+        if float(row.get("expires_at") or now + 1) <= now:
+            continue
         if row.get("status") == "pending" and str(row.get("id")) not in items:
             label = "A question is waiting for your answer" if row.get("kind") == "question" else "An action is waiting for your approval"
             items[str(row.get("id"))] = Item(f"approval:{row.get('id')}", "approval", "now", label,
@@ -63,7 +67,9 @@ def _pending_questions() -> set[str]:
     from agent.lean.approvals import get_approval_broker
 
     ids = {str(row.get("id")) for row in get_approval_broker().pending_for("")}
-    ids |= {str(row.get("id")) for row in get_state_store().coordination.view("approvals") if row.get("status") == "pending"}
+    now = time.time()
+    ids |= {str(row.get("id")) for row in get_state_store().coordination.view("approvals")
+            if row.get("status") == "pending" and float(row.get("expires_at") or now + 1) > now}
     return ids
 
 

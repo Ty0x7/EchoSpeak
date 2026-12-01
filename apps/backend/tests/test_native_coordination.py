@@ -228,3 +228,44 @@ def test_loop_accounted_calls_are_charged_once_by_the_loop_not_the_admission_wra
         assert ledger.get(row["id"])["tokens"] == 0          # the loop charges this call itself
         call(None)                                            # e.g. a reviewer or summary call
     assert ledger.get(row["id"])["tokens"] == 12_200
+
+
+def test_an_owner_cancel_ends_waiting_work_and_its_open_approvals(tmp_path, monkeypatch):
+    """#250: the owner stopped a turn while an action waited for approval. The work stayed waiting_approval and
+    reminders announced the action on later days."""
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, row = setup_work(tmp_path)
+    ctx = ledger.claim(row["id"])
+    ledger.approval(ctx, approval_id="list", tool="file_list", args={"path": str(tmp_path)}, summary="List", reason="read")
+    work = ledger.finish(ctx, status="cancelled", result="Stopped.")
+    assert work["status"] == "cancelled"
+    assert ledger.view("approvals")[0]["status"] == "cancelled"
+    with pytest.raises(KeyError, match="unavailable"):  # nobody can approve it afterwards
+        ledger.decide("list", "allow")
+
+
+def test_a_turn_that_ends_normally_still_waits_for_its_approval(tmp_path, monkeypatch):
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, row = setup_work(tmp_path)
+    ctx = ledger.claim(row["id"])
+    ledger.approval(ctx, approval_id="w", tool="file_write", args={"path": str(tmp_path / "a"), "content": "x"},
+                    summary="Write", reason="mutation")
+    assert ledger.finish(ctx, status="completed", result="Waiting for approval.")["status"] == "waiting_approval"
+    assert ledger.view("approvals")[0]["status"] == "pending"
+
+
+def test_an_expired_approval_is_not_announced(tmp_path, monkeypatch):
+    from agent import attention
+
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    store = StateStore(tmp_path)
+    ledger = store.coordination
+    row = ledger.create(objective="List the folder", agent_id="echo", tools=["file_list"])
+    ctx = ledger.claim(row["id"])
+    ledger.approval(ctx, approval_id="old", tool="file_list", args={"path": str(tmp_path)}, summary="List", reason="read")
+    monkeypatch.setattr("agent.state.get_state_store", lambda: store)
+    monkeypatch.setattr("agent.lean.approvals.get_approval_broker", lambda: type("B", (), {"pending_for": lambda self, s: []})())
+    assert [i.key for i in attention._approvals()] == ["approval:old"]
+    real = time.time
+    monkeypatch.setattr("agent.attention.time.time", lambda: real() + 86401)
+    assert attention._approvals() == []
