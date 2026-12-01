@@ -36,6 +36,7 @@ generation of an answer.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
@@ -175,9 +176,30 @@ def exit_masked(command: str) -> bool:
     return _check_segment(command)[2]
 
 
-def scope_of(command: str) -> str:
-    """The command without its flags: `pytest -q -x tests` and `pytest tests -q` are the same check."""
-    words = [w for w in str(command or "").split() if not w.startswith("-")]
+_LEADING_CD = re.compile(r"""^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)\s*""")
+_HEADER_CWD = re.compile(r"^\[[^\]\n]*·\s*(/[^\]\n]*?)\s*\]")
+
+
+def header_cwd(output: str) -> str:
+    """The directory a terminal command started in, from its result header ('' when it isn't there)."""
+    match = _HEADER_CWD.match(str(output or "").lstrip())
+    return match.group(1) if match else ""
+
+
+def scope_of(command: str, cwd: str = "") -> str:
+    """The command without its flags: `pytest -q -x tests` and `pytest tests -q` are the same check.
+
+    With the directory the command started in, a leading `cd` is resolved: into that same directory it is dropped
+    (`cd /p && pytest` run from /p is `pytest`), and anywhere else it is kept as an absolute path, so relative and
+    absolute spellings agree and checks in different directories stay apart (#247, PJH1).
+    """
+    text = str(command or "")
+    match = _LEADING_CD.match(text) if cwd.startswith("/") else None
+    if match:
+        target = os.path.normpath(os.path.join(cwd, os.path.expanduser(match.group(1).strip("\"'"))))
+        rest = text[match.end():]
+        text = rest if target == os.path.normpath(cwd) else f"cd {target} && {rest}"
+    words = [w for w in text.split() if not w.startswith("-")]
     return " ".join(words)[:200]
 
 
@@ -433,7 +455,7 @@ class VerificationLedger:
             command = match.group(3)
             code = 0 if "(ok)" in match.group(1).lower() else int(match.group(2)) if match.group(2) else None
         kind, segment, masked = _check_segment(command)
-        if not kind and self.check_command and scope_of(command) == scope_of(self.check_command):
+        if not kind and self.check_command and scope_of(command, header_cwd(text)) == scope_of(self.check_command):
             kind = check_kind(self.check_command)
         if not kind:
             from agent.learning.episodes import command_kind
@@ -539,7 +561,7 @@ class VerificationLedger:
     def _parse(self, step: int, kind: str, command: str, code: int, text: str) -> Check:
         passed, failed, errors = counts(text)
         metric = measure(text, self.metric_name) if (kind == "bench" or self.metric_name) else None
-        return Check(step=step, kind=kind, command=command[:300], exit_code=code, scope=scope_of(command), passed=passed,
+        return Check(step=step, kind=kind, command=command[:300], exit_code=code, scope=scope_of(command, header_cwd(text)), passed=passed,
                      failed=failed, errors=errors, failing=failing_names(text), assertion=first_assertion(text),
                      metric=metric[0] if metric else None, unit=metric[1] if metric else "",
                      no_tests=kind == "test" and bool(_NO_TESTS.search(text)), attempt=self.attempts)
