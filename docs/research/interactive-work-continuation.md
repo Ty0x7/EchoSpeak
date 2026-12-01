@@ -59,4 +59,14 @@ The follow-up repairs were verified with deterministic replay and targeted regre
 
 Loop 12 decision. Keep product version 11.16.0 while the source candidate is in evaluation. Review a minor version after a repeatable product-level improvement is accepted.
 
+## Owner-session audit and renewal follow-up (1 December 2026)
+
+The owner's eight interactive turns that stopped at the default deadline (27–29 November, Bonsai 27B, 32K, installed `ba18313`) all hit the time limit, at 908–1,108 s per attempt. None hit tokens. Replaying the `0cf79f6` renewal rule against their recorded tool runs shows it would renew all eight, three without any edit: a read at a new offset counted as a distinct success. That lengthens the investigation phase the owner reports as too long ([#248](https://github.com/Ty0x7/EchoSpeak/issues/248)).
+
+`04923b5`, `31c6637` and `56b3db5` count only actions toward renewal. Read-only tools never count. A terminal command counts unless every segment is a look (with quoted text ignored, and no redirection, substitution, `tee`, `-exec` or `-delete`). Unknown commands still count. `command_kind` is unchanged because the secret-file approval also depends on it ([#249](https://github.com/Ty0x7/EchoSpeak/issues/249)). In the same replay, renewals fall from eight to six, and the 27-read investigation without an edit no longer renews.
+
+`7945ba2` resolves the PJH1 scope discrepancy. A leading `cd` is resolved against the directory in the terminal result header: the same directory is dropped, another is kept as an absolute path.
+
+Failing-first tests cover each change. The targeted backend set passed 1,094 tests with 3 skipped. One pre-existing Companion test also fails on `ba18313` with the same environment. A live paired run of head `56b3db5` has not been done.
+
 [GitHub issue #247](https://github.com/Ty0x7/EchoSpeak/issues/247) records the synthetic reproduction and acceptance criteria.
