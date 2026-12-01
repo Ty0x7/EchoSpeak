@@ -338,6 +338,21 @@ def _estimate_tokens(messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     return int(size / 3.4) + min(visual, 3) * 1800
 
 
+
+def advances_work(name: str, args: dict[str, Any]) -> bool:
+    """Whether a successful call moves the work toward its result: a change, a check or a run, not a look.
+
+    Read-only tools and shell reads (`cat`, `head`, `git log`; agent/learning/episodes.command_kind) don't count
+    toward renewing the work deadline: the owner's turns of 27-29 November gathered that way for the whole budget.
+    """
+    if name in READ_ONLY_TOOLS:
+        return False
+    if name in CHECK_TOOLS:
+        from agent.learning.episodes import command_kind
+
+        return command_kind(str(args.get("command") or args.get("cmd") or "")) != "read"
+    return True
+
 class LeanTurn:
     """One agent answering one message (optionally inside a group room)."""
 
@@ -2678,7 +2693,7 @@ class LeanTurn:
         self._outcomes.append(bool(ok))
         # Only actions count toward renewing the work deadline. A read with a new offset counted as progress, and
         # 8 of 8 owner budget stops (27-29 November) would have renewed, 3 of them with no edit at all.
-        if self.auto_continue and self.interactive and outcome == "ok" and name not in READ_ONLY_TOOLS:
+        if self.auto_continue and self.interactive and outcome == "ok" and advances_work(name, args):
             self._budget_successes.add(self._sig(name, args))
         for effect in effects:
             if effect.get("kind") == "screen":

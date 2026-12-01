@@ -269,3 +269,25 @@ def test_distinct_reads_alone_do_not_renew_the_work_deadline(tmp_path, monkeypat
     assert not any(e["type"] == "work_budget_extended" for e in events)
     assert result.stop_reason == "budget" and "time limit" in (result.error or "")
     assert ledger.get(row["id"])["budget"]["seconds"] == 900
+
+
+
+@pytest.mark.parametrize(("name", "args", "advances"), [
+    ("file_read", {"path": "game.js", "offset": 40}, False),
+    ("agent_sessions", {}, False),
+    ("terminal", {"command": "cat game.js"}, False),                      # gathering through the shell
+    ("terminal", {"command": "cd /w && git log --oneline -5"}, False),
+    pytest.param("terminal", {"command": "head -40 README.md | grep -n x"}, False, marks=pytest.mark.xfail(
+        strict=True, reason="command_kind reads the md in README.md as the Windows mkdir alias (follow-up)")),
+    ("terminal", {"command": "head -40 notes.txt | grep -n x"}, False),
+    ("terminal", {"command": "sed -i 's/a/b/' game.js"}, True),            # a change
+    ("terminal", {"command": "python3 -m pytest -q"}, True),               # a check
+    ("terminal", {"command": "npm run build"}, True),
+    ("file_edit", {"path": "game.js"}, True),
+    ("work", {"n": 1}, True),
+])
+def test_only_actions_count_toward_renewing_the_deadline(name, args, advances):
+    """The owner's website turn (29 November) gathered with 28 terminal calls (cat, head, git) and would renew."""
+    from agent.lean.loop import advances_work
+
+    assert advances_work(name, args) is advances
