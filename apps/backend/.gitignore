@@ -1,0 +1,5 @@
+
+# ImageMagick `import` writes a screen capture named after its argument when a shell runs a Python import line (#251).
+/asyncio
+/re
+*.ps
