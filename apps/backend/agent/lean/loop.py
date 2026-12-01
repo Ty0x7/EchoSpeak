@@ -2676,7 +2676,9 @@ class LeanTurn:
             preview = preview[:1600] + "…"
         cards = list(widgets or []) if ok else []
         self._outcomes.append(bool(ok))
-        if self.auto_continue and self.interactive and outcome == "ok":
+        # Only actions count toward renewing the work deadline. A read with a new offset counted as progress, and
+        # 8 of 8 owner budget stops (27-29 November) would have renewed, 3 of them with no edit at all.
+        if self.auto_continue and self.interactive and outcome == "ok" and name not in READ_ONLY_TOOLS:
             self._budget_successes.add(self._sig(name, args))
         for effect in effects:
             if effect.get("kind") == "screen":

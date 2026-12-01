@@ -228,3 +228,44 @@ def test_the_plain_note_names_files_not_paths():
     turn.timeline.append({"kind": "tool", "label": "Reading /home/me/.cache/run/heval-PC1/notesapp/storage.py"})
     note = turn._out_of_steps_note(4)
     assert "Reading storage.py" in note and "/home/me" not in note
+
+
+def test_distinct_reads_alone_do_not_renew_the_work_deadline(tmp_path, monkeypatch):
+    """Owner sessions (27-29 November 2026): 8 of 8 budget stops would have renewed under the first candidate, 3 with
+    no edit at all, because a read with a new offset counted as progress. Looking is not progress toward an effect."""
+    from types import SimpleNamespace
+
+    from agent.state import StateStore
+
+    clock = SimpleNamespace(time=lambda: 1000)
+    monkeypatch.setattr("agent.coordination.time", clock)
+    ledger = StateStore(tmp_path).coordination
+    row = ledger.create(objective="Find out why the game is slow", agent_id="echo", tools=["file_read"],
+                        renewable_budget=True)
+    read = lambda n: ModelTurn(tool_calls=[ToolCall(f"r{n}", "file_read", json.dumps({"n": n}))])
+    model = Model([read(0), read(1), read(2), ModelTurn(content="Done.")])
+    invoke = model.stream_turn
+
+    def stream(messages, **kwargs):
+        answer = invoke(messages, **kwargs)
+        if len(model.calls) == 3:
+            clock.time = lambda: 1901
+        return answer
+
+    model.stream_turn = stream
+    events: list[dict[str, Any]] = []
+    box = Toolbox(toolsets=["none"], session_id="t")
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    box.native = {"file_read": NativeTool(name="file_read", description="read", parameters=schema,
+                                          func=lambda args: f"slice {args.get('n')}")}
+    turn = LeanTurn(client=model, persona=AgentPersona(id="echo", name="Echo"), system_prompt="s", history=[],
+                    toolbox=box, session_id="t", request_id="r", execution_id="e", emit=events.append,
+                    cancel=threading.Event(), persist_tool_runs=False, goal="Find out why the game is slow")
+    turn.max_steps_override = 60
+    turn.auto_continue = True
+    turn.interactive = True
+    turn.work_context = ledger.claim(row["id"])
+    result = turn.run("Find out why the game is slow")
+    assert not any(e["type"] == "work_budget_extended" for e in events)
+    assert result.stop_reason == "budget" and "time limit" in (result.error or "")
+    assert ledger.get(row["id"])["budget"]["seconds"] == 900
