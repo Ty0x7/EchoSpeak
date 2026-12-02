@@ -519,6 +519,11 @@ def test_session_persists_a_b_a_as_three_ordered_messages(monkeypatch):
     assert [m["agent_id"] for m in out["messages"]] == ["echo", "scout", "echo"]
     assert len({m["message_id"] for m in out["messages"]}) == 3
     assert out["response"] == "Scout found it, so we're done."
+    delegation = next(event for event in events if event["type"] == "delegation")
+    coordinator = get_state_store().coordination
+    child = coordinator.get(delegation["work_id"])
+    assert child["agent_id"] == "scout" and child["status"] == "completed"
+    assert child["attempt_id"] == delegation["attempt_id"]
 
     turns = get_state_store().session_timeline(session_id)["turns"]
     saved = [m for t in turns for m in t["messages"] if m["role"] == "assistant"]
