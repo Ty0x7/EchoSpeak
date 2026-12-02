@@ -18,6 +18,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "Sidecar preparation failed with exit code $LASTEXITCODE."
 }
 
+& $PythonExecutable (Join-Path $PSScriptRoot "check-backend-package.py") (Join-Path $DesktopRoot "src-tauri\backend-dist")
+if ($LASTEXITCODE -ne 0) { throw "Unexpected backend packaging input." }
+
 if (-not (Test-Path -LiteralPath (Join-Path $WebRoot "node_modules"))) {
     npm --prefix $WebRoot ci
     if ($LASTEXITCODE -ne 0) { throw "Web dependency install failed." }
