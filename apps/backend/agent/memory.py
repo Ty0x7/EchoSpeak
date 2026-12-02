@@ -1107,6 +1107,8 @@ class AgentMemory:
             return
         timestamp = datetime.now().isoformat()
         combined_text = f"User: {user_message}\nAI: {ai_response}\nTimestamp: {timestamp}"
+        if self._is_sensitive_text(combined_text):
+            return
         mode_value = self._normalize_mode_value(mode)
         thread_value = self._normalize_thread_id(thread_id)
         # Canonical records own every durable memory, including the opt-in raw
@@ -1123,11 +1125,7 @@ class AgentMemory:
         if not memory_id:
             logger.warning("Conversation auto-store was enabled but canonical persistence failed.")
         if self.file_memory_enabled and self.file_memory_log_conversations:
-            self.append_daily_memory(
-                f"User: {user_message}\nAI: {ai_response}\nTimestamp: {timestamp}",
-                mode=mode_value,
-                thread_id=thread_value,
-            )
+            self.append_daily_memory(combined_text, mode=mode_value, thread_id=thread_value)
         logger.debug(f"Added conversation to memory: {user_message[:50]}...")
 
     def _sanitize_memory_type(self, memory_type: Optional[str]) -> str:
@@ -1243,12 +1241,17 @@ class AgentMemory:
             if matches:
                 replacements = matches
                 semantic_key = str(matches[0].get("semantic_key") or semantic_key)
+        if contains_credential(semantic_key) or contains_credential(project_id_value):
+            return None
         if (len(replacements) == 1 and str(replacements[0].get("semantic_key") or "") == semantic_key
-                and replacements[0].get("normalized_content") == normalized):
+                and replacements[0].get("normalized_content") == normalized
+                and not contains_credential(replacements[0].get("text"))):
             return str(replacements[0].get("id") or "") or None
         if not semantic_key and not replacements:
             for record in active_records:
                 if str(record.get("memory_type") or "") != mt:
+                    continue
+                if contains_credential(record.get("text")):
                     continue
                 if normalized == record.get("normalized_content") or (
                     not exact_duplicate and self._dedupe_should_skip(cleaned, str(record.get("text") or ""))
@@ -1410,7 +1413,7 @@ class AgentMemory:
         kept_texts: List[str] = []
         kept_metas: List[Dict[str, Any]] = []
         for doc_id, text, meta in self._iter_store_records(store):
-            if str(doc_id) in exclude_ids:
+            if str(doc_id) in exclude_ids or contains_credential(text):
                 continue
             kept_ids.append(str(doc_id))
             kept_texts.append(text or "")
@@ -1559,10 +1562,12 @@ class AgentMemory:
                 if pinned is not None:
                     meta2["pinned"] = bool(pinned)
                 meta2["timestamp"] = meta2.get("timestamp") or datetime.now().isoformat()
-                new_store = self._rebuild_store_with_optional_upsert(store, exclude_ids={iid}, upsert=(iid, new_text, meta2))
+                upsert = None if contains_credential(new_text) else (iid, new_text, meta2)
+                new_store = self._rebuild_store_with_optional_upsert(store, exclude_ids={iid}, upsert=upsert)
                 saved = self._save_vector_store(new_store, path)
                 self._vector_stores[str(path)] = new_store
-                record["index_state"] = "indexed" if saved else "failed"
+                index_state = "indexed" if upsert else "unavailable"
+                record["index_state"] = index_state if saved else "failed"
                 self._save_records()
                 return True
             return canonical_changed
@@ -1589,9 +1594,11 @@ class AgentMemory:
         if pinned is not None:
             meta2["pinned"] = bool(pinned)
         meta2["timestamp"] = meta2.get("timestamp") or datetime.now().isoformat()
-        self.vector_store = self._rebuild_store_with_optional_upsert(vs, exclude_ids={iid}, upsert=(iid, new_text, meta2))
+        upsert = None if contains_credential(new_text) else (iid, new_text, meta2)
+        self.vector_store = self._rebuild_store_with_optional_upsert(vs, exclude_ids={iid}, upsert=upsert)
         saved = self._save_vector_store(self.vector_store, self.memory_root)
-        record["index_state"] = "indexed" if saved else "failed"
+        index_state = "indexed" if upsert else "unavailable"
+        record["index_state"] = index_state if saved else "failed"
         self._save_records()
         return True
 
@@ -1608,7 +1615,7 @@ class AgentMemory:
 
     def _sanitize_memory_text(self, text: str) -> str:
         raw = str(text or "").strip()
-        if not raw:
+        if not raw or contains_credential(raw):
             return ""
         max_chars = max(200, int(self.file_memory_max_chars or 0))
         if len(raw) > max_chars:
@@ -1907,6 +1914,8 @@ class AgentMemory:
                     if str(doc_id) in id_set:
                         deleted += 1
                         continue
+                    if contains_credential(text):
+                        continue
                     kept_ids.append(str(doc_id))
                     kept_texts.append(text or "")
                     kept_metas.append(meta if isinstance(meta, dict) else {})
@@ -1942,8 +1951,11 @@ class AgentMemory:
                 if str(doc_id) in id_set:
                     deleted += 1
                     continue
+                text = getattr(doc, "page_content", "") or ""
+                if contains_credential(text):
+                    continue
                 kept_ids.append(str(doc_id))
-                kept_texts.append(getattr(doc, "page_content", "") or "")
+                kept_texts.append(text)
                 kept_metas.append(meta if isinstance(meta, dict) else {})
         else:
             payload = vs.get() or {}
@@ -1958,8 +1970,11 @@ class AgentMemory:
                 if str(ids_all[i]) in id_set:
                     deleted += 1
                     continue
+                text = docs_all[i] or ""
+                if contains_credential(text):
+                    continue
                 kept_ids.append(str(ids_all[i]))
-                kept_texts.append(docs_all[i] or "")
+                kept_texts.append(text)
                 kept_metas.append(meta if isinstance(meta, dict) else {})
 
         if deleted <= 0:
@@ -2138,6 +2153,9 @@ class AgentMemory:
         ids: List[str] = []
         for r in active:
             text = str(r.get("text") or "").strip()
+            if contains_credential(text):
+                r["index_state"] = "unavailable"
+                continue
             if not text:
                 continue
             rid = str(r.get("id") or "").strip()

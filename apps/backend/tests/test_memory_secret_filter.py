@@ -41,6 +41,9 @@ def test_engineering_words_are_kept(text):
     "fixture sk_test_abcdefghijklmnop",
     "my password: correct horse battery staple",
     "the password is horse",
+    "My test password = 0427",
+    "Passphrase: !abc",
+    "api_key=syntheticalphabeticvalue",
     "seed phrase: one two three four five six seven eight nine ten eleven twelve",
 ])
 def test_credential_disclosures_are_refused(text):
@@ -55,6 +58,9 @@ def test_credential_disclosures_are_refused(text):
     "Use the password reset form",
     "Use CACHE_KEY to look up the result",
     "The token issuer is versioned at v42",
+    "The password is hashed before storage.",
+    "The password is validated on submit.",
+    "API key: rotate monthly.",
 ])
 def test_related_engineering_notes_are_allowed(text):
     assert not filter_(None, text)
@@ -64,8 +70,10 @@ def test_related_engineering_notes_are_allowed(text):
     ("the password is required", False),
     ("Login failed. The password is required.", False),
     ("The password is required. PIN is 0482.", True),
+    ("The password is hashed before storage. PIN is 0482.", True),
     ("The password is required123", True),
     ("The password is required horse battery staple", True),
+    ("The password is required\nhorse battery staple", True),
     ("The password is 'required'", True),
     ("password=required", True),
     ("my password is required", True),

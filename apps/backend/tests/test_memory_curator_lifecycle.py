@@ -60,6 +60,62 @@ def _llm_nuanced_coding(_prompt: str) -> str:
     )
 
 
+@pytest.mark.parametrize("text", [
+    "The password is required.",
+    "The token budget was raised to 32k.",
+    "The password is hashed before storage.",
+])
+def test_curator_persists_ordinary_engineering_notes(curator_factory, mem, monkeypatch, text):
+    curator = curator_factory()
+    candidate = MemoryCandidate(text=text, source_text=f"Remember: {text}", explicit=True,
+                                confidence=1, importance=1)
+    monkeypatch.setattr(curator, "propose_candidates", lambda **_: [candidate])
+    result = curator.curate_and_persist(user_text=text, explicit=True, session_id="engineering")
+    assert [row["text"] for row in mem.list_items()] == [text.removesuffix(".")]
+    assert result.persisted_ids and not result.needs_confirmation
+
+
+@pytest.mark.parametrize("field", ["text", "source_text", "structured_attributes", "semantic_key"])
+def test_curator_blocks_credentials_before_any_memory_write(curator_factory, mem, field):
+    curator = curator_factory()
+    secret = "sk-fakesyntheticfixture012345"
+    value = {"login": {"access_token": "syntheticalphabeticvalue"}} if field == "structured_attributes" else secret
+    candidate = MemoryCandidate(text="Login diagnostics use synthetic accounts.", explicit=True,
+                                confidence=1, importance=1).model_copy(update={field: value})
+
+    assert curator.validate_candidate(candidate).action == "ignore"
+    assert not curator.persist_candidate(candidate)
+    assert not curator.add_session_only("session", candidate.model_copy(update={"scope": "session"}))
+    assert not curator.store_pending_confirmation("pending", [candidate])
+    assert not mem.list_items()
+    assert not curator.list_session_only("session")
+    assert not curator.get_pending_confirmation("pending")
+
+
+def test_confirming_an_existing_session_candidate_cannot_override_credential_refusal(curator_factory):
+    curator = curator_factory()
+    candidate = MemoryCandidate(text="PIN is 0482", scope="session", explicit=True,
+                                sensitivity="sensitive", action="ask_confirmation")
+    path = curator._pending_path("legacy")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"status": "awaiting_user_confirmation",
+                               "candidates": [candidate.model_dump()]}))
+
+    result = curator.confirm_pending("legacy")
+    assert result.rejected and not result.session_only_ids
+    assert not curator.list_session_only("legacy")
+
+
+def test_confirmation_preview_omits_existing_credential_memories(curator_factory):
+    curator = curator_factory()
+    candidate = MemoryCandidate(text="Update the login documentation.")
+    prompt = curator.format_confirmation_prompt(
+        [candidate], existing_related=[{"text": "PIN is 0482"}, {"text": "Login page uses a dark theme."}],
+    )
+    assert "0482" not in prompt
+    assert "Login page uses a dark theme." in prompt
+
+
 def test_llm_primary_for_nuanced_explicit(curator_factory, mem):
     cur = curator_factory(_llm_nuanced_coding)
     result = cur.curate_and_persist(
