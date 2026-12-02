@@ -97,3 +97,51 @@ def test_a_guessed_id_in_a_chat_with_no_saved_outputs_says_so():
     with pytest.raises(ValueError) as err:
         tool_outputs.read("empty-chat", {"id": "out-84652f9e09137b6a"})
     assert "no saved outputs" in str(err.value) and "out-" not in str(err.value).replace("out-…", "").replace("out-84652f9e09137b6a", "")
+
+
+def test_continuation_refs_require_session_execution_and_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool_outputs, "root", lambda: tmp_path)
+    scoped = tool_outputs.save("chat", "terminal", "sample", untrusted=True,
+                               execution_id="turn", project_root="/example")
+    tool_outputs.save("chat", "terminal", "older", untrusted=False)
+    assert tool_outputs.continuation_refs("chat", "turn", "/example") == [scoped]
+    assert tool_outputs.continuation_refs("chat", "other", "/example") == []
+    assert tool_outputs.continuation_refs("chat", "turn", "/other") == []
+    assert tool_outputs.continuation_refs("other", "turn", "/example") == []
+    assert tool_outputs.is_untrusted(scoped, "chat")
+
+
+def test_known_handle_requires_the_current_authority_and_tool():
+    big = NativeTool("file_read", "Read", {"type": "object"}, lambda args: "")
+    terminal = NativeTool("terminal", "Run", {"type": "object"}, lambda args: "")
+    box = Toolbox(toolsets=["none"], extra_tools=[big, terminal, tool_outputs.tool("chat")], session_id="chat")
+    box.native.update(file_read=big, terminal=terminal)
+    turn = LeanTurn(client=None, persona=AgentPersona(id="echo", name="Echo"), system_prompt="t", history=[], toolbox=box,
+                    session_id="chat", request_id="r", execution_id="current", emit=lambda e: None, cancel=threading.Event(),
+                    persist_tool_runs=False)
+    authority = "owner-and-project-a"
+    turn.bind_output_access(lambda: authority)
+    read = box.native["read_output"].func
+    scoped = tool_outputs.save("chat", "file_read", "synthetic", untrusted=False, execution_id="prior",
+                               authority=authority, reusable=True)
+    other_project = tool_outputs.save("chat", "file_read", "other", untrusted=False, execution_id="prior",
+                                     authority="owner-and-project-b", reusable=True)
+    prior_shell = tool_outputs.save("chat", "terminal", "prior", untrusted=False, execution_id="prior", authority=authority)
+    shell = tool_outputs.save("chat", "terminal", "current", untrusted=False, execution_id="current", authority=authority)
+    legacy = tool_outputs.save("chat", "file_read", "legacy", untrusted=False)
+
+    assert "synthetic" in read({"id": scoped})
+    assert "current" in read({"id": shell})
+    for unavailable in (other_project, prior_shell, legacy):
+        with pytest.raises(PermissionError):
+            read({"id": unavailable})
+    box.native.pop("file_read")
+    with pytest.raises(PermissionError):
+        read({"id": scoped})
+    box.native["file_read"] = big
+    with pytest.raises(ValueError) as error:
+        read({"id": "out-abc"})
+    assert scoped in str(error.value) and all(ref not in str(error.value) for ref in (other_project, prior_shell, legacy))
+    authority = "changed-policy"
+    with pytest.raises(PermissionError):
+        read({"id": scoped, "authority": "owner-and-project-a"})

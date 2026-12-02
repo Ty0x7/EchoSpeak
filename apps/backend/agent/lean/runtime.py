@@ -1457,9 +1457,11 @@ class LeanSession:
                 "\nThe owner declined saving memory for this request. That preference is settled. "
                 "Complete any separate read-only request using the supplied text without asking whether to save it."
             )
+        if not guest:
+            turn.bind_output_access(self._saved_output_authority)
         if depth == 0 and not guest:
-            can_carry_reads = bool(self.project_root and "file_read" in toolbox.names)
-            continuing = self._continuation_note(allow_reads=can_carry_reads)
+            can_carry_reads = bool(turn.output_authority and "file_read" in toolbox.names)
+            continuing = self._continuation_note(allow_reads=can_carry_reads, access=turn.output_access)
             if continuing:
                 turn.request_note = continuing + "\n" + turn.request_note
         # Only the agent the user is talking to reads steering; a teammate doing delegated work doesn't.
@@ -2541,7 +2543,23 @@ class LeanSession:
         self._continued_cache = (key, found)
         return found
 
-    def _continuation_note(self, *, allow_reads: bool = True) -> str:
+    def _saved_output_authority(self) -> str:
+        """A capability snapshot for reopening old results under the same project and settings."""
+        from agent.coordination import digest, policy_snapshot
+        from agent.state import get_state_store
+
+        if self.caller_role != "owner":
+            return ""
+        try:
+            project = str(get_state_store().get_thread_state(self.session_id).active_project_id or "")
+            root = project_root_for_session(self.session_id)
+            if project != self._active_project() or root != self.project_root:
+                return ""
+            return digest([self.principal_id, project, root, policy_snapshot()])
+        except (OSError, KeyError, RuntimeError, ValueError):
+            return ""
+
+    def _continuation_note(self, *, allow_reads: bool = True, access: tool_outputs.Access = None) -> str:
         """For the end of a "continue" request: what is being continued and why the last turn stopped."""
         objective, last = self._continued()
         if not objective:
@@ -2565,6 +2583,10 @@ class LeanSession:
             }
             if prior_checks:
                 note += "\nPrevious verification (current state unverified): " + ", ".join(sorted(prior_checks)[:4])
+        refs = tool_outputs.continuation_refs(self.session_id, str(last.get("execution_id") or ""),
+                                              str(self.project_root or ""), access=access) if access else []
+        if refs:
+            note += "\nSaved outputs from that execution: " + ", ".join(refs)
         return note
 
     def _past_chats(self) -> list[str]:

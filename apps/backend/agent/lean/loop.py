@@ -414,6 +414,8 @@ class LeanTurn:
         self._repair_rereads = 0
         self._read_shapes: dict[str, str] = {}
         self._rereads = 0
+        self.output_authority = ""
+        self.output_access: tool_outputs.Access = None
         # Tools that brought outside content into this request (shared by every
         # agent working on it). Drives the Rule-of-Two policy in agent/lean/policy.py.
         self.taint: list[str] = taint if taint is not None else []
@@ -1750,7 +1752,9 @@ class LeanTurn:
                         self.emit({"type": "security_note", "step": step, "tool": name, "note": note})
                         policy.audit(policy.Decision("allow", note, "quarantine_flag"), name=name, args=_args,
                                      session_id=self.session_id, agent=self.persona.id, outcome="instructions withheld")
-            text = self._shorten(name, output, limit, untrusted)
+            reusable = (ok and name == "file_read" and call.id not in self._policy_reasons
+                        and not untrusted and len(output) > limit and self._project_read_output(output))
+            text = self._shorten(name, output, limit, untrusted, reusable=reusable)
             if untrusted:
                 text = policy.wrap_untrusted(name, text)  # data, not instructions
             outcome = self._outcomes_by_call.get(call.id) or ("ok" if ok else "failed")
@@ -1791,7 +1795,7 @@ class LeanTurn:
                 if reread:
                     text += "\n\n" + app_note(reread)
                     self.emit({"type": "reread", "step": step, "path": read_outline.read_path(output)[-200:],
-                               "count": self._path_reads.get(read_outline.read_path(output), (0,))[0]})
+                               "count": 3})
             if self.result_note is not None and not refused:
                 try:
                     advice = self.result_note(name, _args, ok)
@@ -1853,13 +1857,52 @@ class LeanTurn:
             self._look_streak = 0
         return ""
 
-    def _shorten(self, name: str, output: str, limit: int, untrusted: bool) -> str:
+    def bind_output_access(self, authority: Callable[[], str]) -> None:
+        """Bind saved outputs to the authority of this turn and its own tool set."""
+        if "read_output" not in self.toolbox.names:
+            return
+        self.output_authority = authority()
+
+        def access(item: dict[str, Any]) -> bool:
+            origin = item.get("tool")
+            grant = getattr(self.work_context, "tools", None)
+            if not self.output_authority or item.get("authority") != self.output_authority:
+                return False
+            if origin not in self.toolbox.names or (grant is not None and origin not in grant):
+                return False
+            if item.get("execution_id") != self.execution_id and not (origin == "file_read" and item.get("reusable")):
+                return False
+            return authority() == self.output_authority
+
+        self.output_access = access
+        self.toolbox.native["read_output"] = tool_outputs.tool(self.session_id, access=access)
+
+    def _project_read_output(self, output: str) -> bool:
+        """Only a direct read inside the attached project is reusable after this execution."""
+        from agent.lean.secret_files import is_secret_path
+
+        path = read_outline.read_path(output)
+        root = str(getattr(self.toolbox, "project_root", "") or "")
+        if not path or not root:
+            return False
+        target = Path(path)
+        try:
+            resolved = target.resolve()
+            return (target.is_absolute() and resolved.is_relative_to(Path(root).resolve())
+                    and not is_secret_path(path) and not is_secret_path(str(resolved)))
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def _shorten(self, name: str, output: str, limit: int, untrusted: bool, *, reusable: bool = False) -> str:
         """Fit one result into the context. A longer one is saved whole behind an out-… handle."""
         if len(output) <= limit:
             return output
         if "read_output" in self.toolbox.names:
             try:
-                ref = tool_outputs.save(self.session_id, name, output, untrusted=untrusted)
+                ref = tool_outputs.save(self.session_id, name, output, untrusted=untrusted,
+                                        execution_id=self.execution_id,
+                                        project_root=str(getattr(self.toolbox, "project_root", "") or ""),
+                                        authority=self.output_authority, reusable=reusable)
                 self._checkpoint_outputs[ref] = name
                 return tool_outputs.preview(output, ref, limit)
             except OSError:
@@ -1975,7 +2018,9 @@ class LeanTurn:
         if "read_output" in self.toolbox.names and "is saved as out-" not in content:
             try:
                 name = str(message.get("name") or "tool")
-                ref = tool_outputs.save(self.session_id, name, content, untrusted="<untrusted-content" in content)
+                ref = tool_outputs.save(self.session_id, name, content,
+                                        untrusted="<untrusted-content" in content, execution_id=self.execution_id,
+                                        authority=self.output_authority)
                 self._checkpoint_outputs[ref] = name
                 return content[:keep] + f"\n…[{note}; the full result is saved as {ref}, read it with read_output]"
             except OSError:

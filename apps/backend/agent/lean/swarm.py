@@ -296,6 +296,9 @@ class Swarm:
                     cancel=worker.cancel, persist_tool_runs=False, interactive=False,
                     taint=self.session._taint, goal=worker.goal, promise_guard=True,
                 )
+                authority = getattr(self.session, "_saved_output_authority", None)
+                if authority:
+                    turn.bind_output_access(authority)
                 turn.meta = {"swarm_worker": worker.index}
                 turn.max_steps_override = settings.swarm_worker_steps()
                 turn.steerable = False  # the user's steer is for the lead, not one worker's subtask
