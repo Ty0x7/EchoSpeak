@@ -61,15 +61,14 @@ def _approvals() -> list[Item]:
     return list(items.values())
 
 
-def _pending_questions() -> set[str]:
-    """Ids of question cards that are already listed as waiting (so their work isn't listed again)."""
+def _known_questions() -> set[str]:
+    """Question cards own their reminders, including suppression after expiry."""
     from agent.state import get_state_store
     from agent.lean.approvals import get_approval_broker
 
-    ids = {str(row.get("id")) for row in get_approval_broker().pending_for("")}
-    now = time.time()
+    ids = {str(row.get("id")) for row in get_approval_broker().pending_for("") if row.get("kind") == "question"}
     ids |= {str(row.get("id")) for row in get_state_store().coordination.view("approvals")
-            if row.get("status") == "pending" and float(row.get("expires_at") or now + 1) > now}
+            if row.get("kind") == "question" or row.get("tool") == "ask_user"}
     return ids
 
 
@@ -79,14 +78,14 @@ def _work() -> list[Item]:
     now = time.time()
     items = []
     try:
-        asked = _pending_questions()
+        asked = _known_questions()
     except Exception:
         asked = set()
     for row in get_state_store().coordination.view("works"):
         status = row.get("status")
         objective = " ".join(str(row.get("objective") or "").split())[:160]
         if status == "waiting_input" and str((row.get("wake") or {}).get("id") or "") in asked:
-            continue  # its question card is already on the list
+            continue  # the question card handles its own reminder
         if status in {"unknown", "blocked", "waiting_input", "interrupted"}:
             title = {"unknown": "A task stopped and its last action needs checking",
                      "blocked": "A task is blocked", "waiting_input": "A task is waiting for your answer",

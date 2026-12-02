@@ -453,6 +453,10 @@ class Coordinator:
             background = ok and any(e.get("kind") == "process" and e.get("running") for e in effects)
             row.update(status="background" if background else "completed" if ok else "unknown" if uncertain and not row["read_only"] else "failed",
                        outcome=outcome, effects=list(effects)[:30], ended_at=time.time())
+            work = data["works"][row["work_id"]]
+            if row["status"] == "unknown" and work["status"] in {"paused", "cancelled"}:
+                # The tool lost its receipt after the stop was recorded.
+                work.update(status="unknown", updated_at=time.time(), revision=work["revision"] + 1)
         self._tx(change)
 
     def process_observed(self, context, process_id, *, success):

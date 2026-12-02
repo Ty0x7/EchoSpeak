@@ -296,3 +296,36 @@ def test_parent_stop_preserves_child_reconciliation(tmp_path, monkeypatch, stop)
         ledger.transition(child["id"], "ready", revision=child["revision"])
     ledger.transition(child["id"], "ready", revision=child["revision"], reconciliation="Inspected destination")
     assert ledger.view("actions")[0]["status"] == "reconciled"
+
+
+def test_late_uncertain_receipt_after_stop_can_be_reconciled(tmp_path):
+    ledger, row = setup_work(tmp_path)
+    ctx = ledger.claim(row["id"])
+    action = ledger.action_intent(ctx, "write", "file_write", {"path": str(tmp_path / "result")}, read_only=False)
+    active = ledger.get(row["id"])
+    ledger.transition(row["id"], "cancelled", revision=active["revision"])
+    ledger.action_result(action, ok=False, outcome="receipt lost during stop", uncertain=True)
+
+    stopped = ledger.get(row["id"])
+    assert stopped["status"] == "unknown"
+    with pytest.raises(PermissionError, match="explicit reconciliation"):
+        ledger.transition(row["id"], "ready", revision=stopped["revision"])
+    ledger.transition(row["id"], "ready", revision=stopped["revision"], reconciliation="Inspected the destination")
+    assert ledger.view("actions")[0]["status"] == "reconciled"
+
+
+def test_expired_question_does_not_reappear_as_waiting_work(tmp_path, monkeypatch):
+    from agent import attention, state
+
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, row = setup_work(tmp_path)
+    monkeypatch.setattr(state, "get_state_store", lambda: ledger.store)
+    ctx = ledger.claim(row["id"])
+    card = ledger.question(ctx, "q", {"question": "Which approach?", "options": ["a", "b"]})
+    ledger.finish(ctx, status="completed")
+    assert any(item.key == "approval:q" for item in attention._approvals())
+    assert not attention._work()
+
+    monkeypatch.setattr(attention.time, "time", lambda: card["expires_at"] + 1)
+    assert not attention._approvals()
+    assert not attention._work()
