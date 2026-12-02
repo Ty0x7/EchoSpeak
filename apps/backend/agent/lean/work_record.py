@@ -52,7 +52,12 @@ def is_continuation(text: str) -> bool:
     request = " ".join(str(text or "").split())
     if not request or len(request) > 80 or _NOT_ABOUT_WORK.search(request):
         return False
-    return bool(_CONTINUE.match(request))
+    remaining = request
+    while match := _CONTINUE.match(remaining):
+        remaining = remaining[match.end():].strip(" .,!?")
+        if not remaining:
+            return True
+    return False
 
 
 def _show(path: str, root: str) -> str:
@@ -169,3 +174,41 @@ def objective_of(turns: list[dict[str, Any]]) -> str:
         if query and not is_continuation(query):
             return query.strip()
     return ""
+
+
+def carried_reads(turn: dict[str, Any], root: str, project_id: str) -> str:
+    """Describe historical line coverage without opening files or importing their contents."""
+    from agent.lean import read_outline
+    from agent.lean.secret_files import is_secret_path
+
+    base = Path(root)
+    if not base.is_absolute():
+        return ""
+    entries = []
+    for run in reversed(turn.get("tool_runs") or []):
+        if run.get("tool_name") != "file_read" or not _ok(run):
+            continue
+        recorded_project = run.get("project_id") or (turn.get("execution") or {}).get("project_id")
+        if recorded_project and recorded_project != project_id:
+            continue
+        args = run.get("canonical_arguments") or {}
+        requested = Path(str(args.get("path") or args.get("file") or ""))
+        parsed = read_outline.parse(str((run.get("outcome") or {}).get("output") or "")[:4000])
+        if not parsed:
+            continue
+        path, total, numbered = parsed
+        observed = Path(path)
+        if observed != base / requested or not observed.is_relative_to(base):
+            continue
+        relative = observed.relative_to(base)
+        if ".." in relative.parts or is_secret_path(path) or not re.fullmatch(r"[\w ./+-]{1,160}", str(relative)):
+            continue
+        first, last = numbered[0][0], numbered[-1][0]
+        if not 1 <= first <= last <= total or last - first + 1 != len(numbered):
+            continue
+        entry = f"- {relative} (lines {first}-{last} of {total})"
+        if entry not in entries:
+            entries.append(entry)
+        if len(entries) == 8:
+            break
+    return "\n".join(entries)

@@ -499,3 +499,75 @@ def test_proactive_clearing_still_clears_results_the_model_already_acted_on(monk
     tools = [m for m in messages if m["role"] == "tool"]
     assert all("Outline: L1 class Game" in m["content"] for m in tools[:2])  # seen last step and older than six
     assert all("this.canvas = document" in m["content"] for m in tools[-4:])  # this step's results stay whole
+
+
+def test_continuation_reuses_only_recorded_project_read_ranges(monkeypatch, tmp_path):
+    from agent.state import get_state_store
+
+    session = _session(monkeypatch)
+    session._project_cache = "fixture"
+    session.project_root = str(tmp_path)
+    session._user_message = "continue"
+    turns = _gta_turns()
+    turns[1]["execution"]["active_project_id"] = "fixture"
+    turns[1]["execution"]["verification"] = {"code": {"status": "checks_pass", "checks": 2, "detail": "PRIVATE_DETAIL"}}
+    runs = turns[1]["tool_runs"]
+    def record(path, project="fixture", success=True):
+        runs.append({"tool_name": "file_read", "project_id": project, "status": "complete",
+                     "canonical_arguments": {"path": path.name},
+                     "outcome": {"success": success, "output": f"{path} (10 lines)\n4| PRIVATE_FIXTURE"}})
+    record(tmp_path / "allowed.py")
+    record(tmp_path / ".env")
+    record(tmp_path.parent / "outside.py")
+    record(tmp_path / "other.py", project="other")
+    record(tmp_path / "failed.py", success=False)
+    monkeypatch.setattr(get_state_store(), "session_timeline", lambda session_id, limit=80: {"turns": turns})
+    note = session._continuation_note()
+    assert "allowed.py (lines 4-4" in note
+    assert "Checks pass (2 recorded)" in note and "PRIVATE_DETAIL" not in note
+    without_read_grant = session._continuation_note(allow_reads=False)
+    assert "allowed.py" not in without_read_grant and "Checks pass" not in without_read_grant
+    session.caller_role = "guest"
+    assert session._continuation_note() == ""
+    session.caller_role = "owner"
+    session.execution_id = "next"
+    turns[1]["execution"]["active_project_id"] = "other"
+    assert session._continuation_note() == ""
+    for excluded in (".env", "outside.py", "other.py", "failed.py", "PRIVATE_FIXTURE", "unchanged"):
+        assert excluded not in note
+
+
+def test_repeated_partial_range_warns_once_and_new_lines_stay_available(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text(GAME_JS)
+    box, _ = _project(tmp_path)
+    turn = _turn(box, Client([]), [], [])
+    part = f"{target} (24 lines)\n  2| sample"
+    assert turn._note_reread(part) == turn._note_reread(part) == ""
+    assert turn._note_reread(part.replace("2|", "3|")) == ""
+    assert "same lines" in turn._note_reread(part)
+    assert turn._note_reread(part) == ""
+    target.write_text(GAME_JS + "// edit")
+    assert turn._note_reread(part) == ""
+
+
+def test_shifted_windows_and_context_eviction(tmp_path):
+    target = tmp_path / "fixture.py"
+    target.write_text("row\n" * 100)
+    turn = _turn(_project(tmp_path)[0], Client([]), [], [])
+
+    def window(first, last):
+        return f"{target} (100 lines)\n" + "\n".join(f"{n}| row" for n in range(first, last + 1))
+
+    assert turn._note_reread(window(1, 30)) == ""
+    assert turn._note_reread(window(2, 31)) == ""
+    assert "already observed" in turn._note_reread(window(3, 32))
+    assert turn._note_reread(window(4, 33)) == ""
+    assert turn._note_reread(window(28, 55)) == ""
+    turn._shrink({"name": "file_read", "content": window(1, 30)}, 10, "trimmed")
+    assert turn._note_reread(window(3, 32)) == ""
+    assert turn._note_reread(window(4, 33)) == ""
+    target.write_text("different\n" * 100)
+    assert turn._note_reread(window(5, 34)) == ""
+    turn._forget_reads()
+    assert turn._note_reread(window(5, 34)) == ""
