@@ -281,6 +281,23 @@ def test_memory_lookup_still_does_not_back_a_new_save(text):
     assert unbacked_claim(text, {"memory_search"})
 
 
+def test_memory_search_reports_ranked_coverage(monkeypatch, tmp_path, soul_file):
+    agent = type("Agent", (_Agent,), {"memory": _FakeMemory(tmp_path)})()
+    scripts = {"echo": ScriptedClient([
+        ModelTurn(tool_calls=[ToolCall("m1", "memory_search", '{"query":"preferences"}')]),
+        ModelTurn(content="Here are the matching notes."),
+    ])}
+    session, _ = _session(monkeypatch, scripts, agent=agent)
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda *_args, **_kwargs: [
+        {"scope": "account", "content": "The user prefers compact build logs."},
+    ])
+    session.run("Find my saved preferences")
+    result = _tool_results(scripts["echo"], 1)[0]
+    assert "Scope-filtered ranked matches" in result
+    assert "does not enumerate" in result
+    assert "prefers compact build logs" in result
+
+
 def test_memory_work_is_verified_only_after_readback(monkeypatch, tmp_path, soul_file):
     agent = type("Agent", (_Agent,), {"memory": _FakeMemory(tmp_path)})()
     scripts = {"echo": ScriptedClient([
