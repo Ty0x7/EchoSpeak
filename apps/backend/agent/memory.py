@@ -56,11 +56,17 @@ _SECRET_VALUE = re.compile(
     r"|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"  # GitHub tokens
     r"|\bAKIA[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}"      # AWS, Slack
     r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."               # JWTs
+    r"|\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"                # Stripe secret/restricted keys
+    r"|\b[a-z][a-z0-9+.-]*://[^/\s?#@:'\"<>]*:[^/\s?#@'\"<>]+@"
+    r"|\b(?-i:(?:[A-Z][A-Z0-9]*_)+(?:KEY|TOKEN|SECRET|PASSWORD))=[\"']?[^\s\"']+"
+    r"|\bpin\b\s*(?:is\b|was\b|=|:)\s*[\"']?[0-9]{4,8}\b"
+    r"|\b(?:password|passwd|passphrase)\b\s*(?:is\b|was\b|=|:)\s*[\"']?[a-z]+"
+    r"|\b(?:seed|recovery) phrase\s*(?:is\b|was\b|=|:)\s*[\"']?(?:[a-z]+[ \t]+){11}[a-z]+\b"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|\bbearer\s+[A-Za-z0-9._~+/-]{12,}"
     r"|\bauthorization\s*:\s*\S{8,}"
     r"|\b(?:api[_ -]?key|apikey|access[_ -]?key|secret(?:[_ -]?key)?|client[_ -]?secret|token|access[_ -]?token|"
-    r"auth[_ -]?token|password|passwd|passphrase|pin)\b\s*(?:is|was|=|:)\s*[\"']?(?=[^\s\"']*[0-9!@#$%^&*_+=-])"
+    r"auth[_ -]?token|password|passwd|passphrase|pin)\b\s*(?:is\b|was\b|=|:)\s*[\"']?(?=[^\s\"']*[0-9!@#$%^&*_+=-])"
     r"[^\s\"']{6,}",
     re.I,
 )

@@ -30,3 +30,31 @@ def test_secrets_are_refused(text):
 ])
 def test_engineering_words_are_kept(text):
     assert filter_(None, text) is False
+
+
+@pytest.mark.parametrize("text", [
+    "PIN is 0482",
+    "postgres://tester:letters@db.invalid/example",
+    "export DEMO_TOKEN='letters'",
+    "SERVICE_KEY=letters",
+    "fixture rk_live_abcdefghijklmnop",
+    "fixture sk_test_abcdefghijklmnop",
+    "my password: correct horse battery staple",
+    "the password is horse",
+    "seed phrase: one two three four five six seven eight nine ten eleven twelve",
+])
+def test_credential_disclosures_are_refused(text):
+    assert filter_(None, text)
+
+
+@pytest.mark.parametrize("text", [
+    "Pin the version to 4821",
+    "See https://docs.invalid/examples/a:b@c",
+    "postgres://reader@db.invalid/example",
+    "The recovery phrase field displays twelve empty boxes",
+    "Use the password reset form",
+    "Use CACHE_KEY to look up the result",
+    "The token issuer is versioned at v42",
+])
+def test_related_engineering_notes_are_allowed(text):
+    assert not filter_(None, text)
