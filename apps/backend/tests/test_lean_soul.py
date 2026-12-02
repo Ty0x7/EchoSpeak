@@ -452,6 +452,50 @@ def lexical_memory(monkeypatch, tmp_path):
     return AgentMemory(memory_path=str(tmp_path / "memory"))
 
 
+def test_memory_search_uses_content_words_in_natural_questions(monkeypatch, lexical_memory):
+    import json
+
+    memory = lexical_memory
+    query = "What was my choice for the nightly build?"
+    distractors = [f"My notes for the {topic} are archived." for topic in (
+        "design review", "office move", "sprint demo", "garden plan", "travel itinerary", "team lunch",
+    )]
+    target = "Run nightly build jobs on Cedar."
+    for text in (*distractors, target):
+        assert memory.add_memory_item(text, exact_duplicate=True)
+    assert memory.add_memory_item("Go is the CLI language.", exact_duplicate=True)
+    assert memory.add_memory_item("Nightly build uses the other project runner.", scope="project",
+                                  project_id="other", project_path="/other")
+    assert memory.add_memory_item("Nightly build uses the other session runner.", scope="session", thread_id="other")
+    assert memory.add_memory_item("Nightly build uses another owner's runner.", owner_id="other")
+    retired = memory.add_memory_item("Nightly build used the retired runner.")
+    assert retired and memory.delete_items([retired]) == 1
+
+    # A previously saved credential remains in canonical storage but must stay out of recall.
+    memory._records["legacy-credential"] = {
+        "id": "legacy-credential", "text": "Nightly build. PIN is 0482.",
+        "owner_id": memory._owner_id(), "active": True, "scope": "account",
+    }
+    memory._save_records()
+    assert memory._records_path.is_file()
+
+    original_recall = lean_runtime.LeanSession._recall
+    model = ScriptedClient([
+        ModelTurn(tool_calls=[ToolCall("m1", "memory_search", json.dumps({"query": query}))]),
+        ModelTurn(content="Here are the matching notes."),
+    ])
+    session, _ = _session(monkeypatch, {"echo": model}, agent=type("Agent", (_Agent,), {"memory": memory})())
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", original_recall)
+    hits = memory.retrieve_relevant(query, k=5, thread_id=session.session_id)
+    session.run("Find my saved preference for the nightly build.")
+    result = _tool_results(model, 1)[0]
+    tool_matches = [line.removeprefix("- ") for line in result.splitlines() if line.startswith("- ")]
+
+    assert "does not enumerate" in result
+    assert ([hit.page_content for hit in hits], tool_matches) == ([target], [target])
+    assert memory.retrieve_relevant("Go", k=1)[0].page_content == "Go is the CLI language."
+
+
 @pytest.mark.parametrize("prompt", [
     "- Home city: Test Valley\n- Editor: Foundry",
     "- Home city: Test Valley\n- Editor: Foundry\n\nDon’t save these.",

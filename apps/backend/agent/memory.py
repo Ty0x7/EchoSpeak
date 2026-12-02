@@ -20,6 +20,7 @@ from datetime import datetime
 from loguru import logger
 
 from agent.memory_credentials import contains_credential, contains_credential_attribute
+from agent.stopwords import STOPWORDS
 from agent.vector_store import Document, OpenAICompatibleEmbeddings, VectorStore, has_index
 
 import sys
@@ -1756,8 +1757,6 @@ class AgentMemory:
     ) -> List[Dict[str, Any]]:
         """Compile one authorized deterministic projection for both model stages."""
         owner = self._owner_id(owner_id)
-        from agent.stopwords import STOPWORDS
-
         all_tokens = set(re.findall(r"[a-z0-9]{2,}", str(query or "").casefold()))
         # "is", "my", "the" would make every memory look related and crowd out the real matches.
         query_tokens = (all_tokens - STOPWORDS) or all_tokens
@@ -2019,7 +2018,9 @@ class AgentMemory:
         project_path: Optional[str],
         project_id: str,
     ) -> List[Document]:
-        query_tokens = set(re.findall(r"[a-z0-9]{2,}", str(query or "").casefold()))
+        all_tokens = set(re.findall(r"[a-z0-9]{2,}", str(query or "").casefold()))
+        # Match runtime recall's content words, while keeping literal searches such as "Go".
+        query_tokens = (all_tokens - STOPWORDS) or all_tokens
         if not query_tokens:
             return []
         owner = self._owner_id()
