@@ -2096,7 +2096,7 @@ class LeanSession:
                         if self._handoffs >= MAX_HANDOFFS_PER_MESSAGE:
                             return (f"Error: this request has already used {MAX_HANDOFFS_PER_MESSAGE} handoffs. "
                                     "Finish the work yourself with what you have.")
-                    return f"Handed to {target.name}. Their reply is below."
+                    return f"Requesting help from {target.name}."
 
                 def delegate(args: dict[str, Any]) -> str | ToolResult:
                     problem = check(args)
@@ -2104,10 +2104,6 @@ class LeanSession:
                         return problem
                     target = self.personas.find_by_name(str(args.get("agent") or ""))
                     task = policy.redact_secrets(str(args.get("task") or "").strip())
-                    with self._state_lock:
-                        self._handoffs += 1
-                    self.emit({"type": "delegation", "from": persona.id, "to": target.id, "task": task[:400]})
-                    subtask = self.job.open_subtask(owner=target.name, task=task, assigned_by=persona.name) if self.job else None
                     brief = (
                         f"{persona.name} handed you this task:\n{task}\n\n"
                         "Do it yourself with your tools now. When it's finished, call complete_task with a short "
@@ -2115,7 +2111,6 @@ class LeanSession:
                     )
                     if self._user_message:
                         brief += f"\n\nFor context, the user's message was:\n{policy.redact_secrets(self._user_message)[:800]}"
-                    previous_active, self._active_subtask = self._active_subtask, subtask
                     parent_work = current_work() or self._ensure_work(persona)
                     owner = parent_work.coordinator.get(parent_work.work_id, principal=parent_work.principal)
                     child_tools = set(parent_work.tools if parent_work.tools is not None else owner["tools"])
@@ -2130,6 +2125,12 @@ class LeanSession:
                     if child["status"] != "ready":
                         return f"Bounded help {child['id']} is {child['status']}; review and resume that work instead of assigning it twice."
                     child_context = parent_work.coordinator.claim(child["id"], principal=parent_work.principal, session_id=self.session_id)
+                    with self._state_lock:
+                        self._handoffs += 1
+                    self.emit({"type": "delegation", "from": persona.id, "to": target.id, "task": task[:400],
+                               "work_id": child_context.work_id, "attempt_id": child_context.attempt_id})
+                    subtask = self.job.open_subtask(owner=target.name, task=task, assigned_by=persona.name) if self.job else None
+                    previous_active, self._active_subtask = self._active_subtask, subtask
                     try:
                         with work_scope(child_context):
                             result = self._run_agent(target, brief, history=[], depth=depth + 1, delegated_by=persona, task=task)
