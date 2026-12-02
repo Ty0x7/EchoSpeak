@@ -29,6 +29,79 @@ def test_slices_and_search_reach_the_middle_a_cut_would_lose():
     assert "characters 100–150" in part and "Next: offset 150" in part
 
 
+def github_directory_output(count=100, directory="docs"):
+    from agent.safe_web_retrieval import SafePageResult
+
+    repo = "https://api.github.com/repos/example/project"
+    url = f"{repo}/contents/{directory}?ref=release"
+    rows = []
+    for i in range(count):
+        name = {5: "005-échantillon.md", 81: "081-café-workflow.md"}.get(i, f"{i:03}-notes.md")
+        path = f"{directory}/{name}"
+        api_url = f"{repo}/contents/{path}?ref=release"
+        html_url = f"https://github.com/example/project/blob/release/{path}"
+        rows.append({"name": name, "path": path, "type": "dir" if i == 0 else "file", "size": i * 43,
+                     "sha": f"{i:040x}", "url": api_url, "html_url": html_url,
+                     "git_url": f"{repo}/git/blobs/{i:040x}", "download_url": html_url,
+                     "_links": {"self": api_url, "git": f"{repo}/git/blobs/{i:040x}", "html": html_url}})
+    output = SafePageResult(url=url, final_url=url, status_code=200, content_type="application/json",
+                            text=json.dumps(rows, indent=2, ensure_ascii=False)[:24000], json_ld=[rows],
+                            retrieved_at=1.0, metadata={"pagination": "one response"}).tool_text()
+    return output + '\nquality={"status":"ok"}\nnote=Check this branch before citing.\nsource_id=synthetic-source', rows
+
+
+def test_github_directory_projection_is_bounded_and_can_reopen_exact_entries():
+    raw, rows = github_directory_output()
+    ref = tool_outputs.save("chat", "safe_web_fetch", raw, untrusted=True, execution_id="turn",
+                            project_root="/project-a", authority="project-a")
+    shown = tool_outputs.preview(raw, ref, 14000, tool="safe_web_fetch", objective="workflow")
+    assert len(shown) < 4000 and "of 100 entries in this response" in shown
+    assert "https://api.github.com/repos/example/project/contents/docs?ref=release" in shown
+    assert '"pagination": "one response"' in shown
+    assert 'quality={"status":"ok"}' in shown and "Check this branch before citing." in shown
+    assert "source_id=synthetic-source" in shown and "download_url" not in shown
+    assert f"is saved as {ref}:" in shown[:180] and "read_output" in shown
+    entry = next(line for line in shown.splitlines() if "workflow.md" in line)
+    offset, length = map(int, entry.rsplit("@", 1)[1].split(":"))
+    box = Toolbox(toolsets=["none"], session_id="chat")
+    box.native.update(safe_web_fetch=NativeTool("safe_web_fetch", "Fetch", {}, lambda args: raw),
+                      read_output=tool_outputs.tool("chat"))
+    turn = LeanTurn(client=None, persona=AgentPersona(id="echo", name="Echo"), system_prompt="t", history=[], toolbox=box,
+                    session_id="chat", request_id="r", execution_id="turn", emit=lambda e: None, cancel=threading.Event(),
+                    persist_tool_runs=False)
+    authority = "project-a"
+    turn.bind_output_access(lambda: authority)
+    read = box.native["read_output"].func
+    wrapped = policy.wrap_untrusted("safe_web_fetch", shown)
+    cleared = turn._clear_note({"name": "safe_web_fetch", "content": wrapped}, 250, "trimmed")
+    assert ref in cleared and [row["id"] for row in tool_outputs.saved_in("chat", access=turn.output_access)] == [ref]
+    excerpt = read({"id": ref, "offset": offset, "length": length})
+    assert json.loads(excerpt.split("\n", 1)[1]) == rows[81]
+    assert tool_outputs.load(ref, "chat", access=turn.output_access)[1] == raw
+    assert policy.is_untrusted_source("read_output", None, {"id": ref})
+    with pytest.raises(PermissionError):
+        tool_outputs.read("chat", {"id": ref})
+    with pytest.raises(PermissionError):
+        tool_outputs.read("other-chat", {"id": ref}, access=turn.output_access)
+    box.native.pop("safe_web_fetch")
+    with pytest.raises(PermissionError):
+        read({"id": ref})
+    box.native["safe_web_fetch"] = NativeTool("safe_web_fetch", "Fetch", {}, lambda args: raw)
+    authority = "project-b"
+    with pytest.raises(PermissionError):
+        read({"id": ref})
+
+
+def test_directory_projection_falls_back_for_unrecognized_or_incomplete_evidence():
+    raw, _ = github_directory_output()
+    ref = tool_outputs.save("chat", "safe_web_fetch", raw, untrusted=True)
+    for result in (raw.replace("api.github.com", "example.com"), raw[:18000],
+                   raw.replace('"type": "file"', '"type": []', 1)):
+        assert tool_outputs.preview(result, ref, 14000, tool="safe_web_fetch") == tool_outputs.preview(result, ref, 14000)
+    assert tool_outputs.preview(raw, ref, 14000, tool="terminal") == tool_outputs.preview(raw, ref, 14000)
+    assert tool_outputs.preview(raw, ref, 100, tool="safe_web_fetch") == tool_outputs.preview(raw, ref, 100)
+
+
 def test_outputs_stay_in_their_chat_and_reject_bad_ids():
     ref = tool_outputs.save("chat", "terminal", LOG, untrusted=False)
     with pytest.raises(PermissionError):
