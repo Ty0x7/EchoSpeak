@@ -120,3 +120,13 @@ def test_explicit_secret_inspection_exception_covers_direct_reads_only():
     assert not _plain_read("head fixture.txt | wc -l")
     assert not _plain_read("head fixture.txt && ls")
     assert not _plain_read("find fixture")
+
+
+def test_blocked_app_decision_precedes_secret_file_approval(monkeypatch):
+    from agent import app_launcher
+    from agent.lean import policy
+
+    monkeypatch.setattr(app_launcher, "blocked_in_command", lambda _: ("example", "example"))
+    result = policy.evaluate("terminal", {"command": "example synthetic/.env"}, interactive=True)
+    assert result.action == "deny"
+    assert result.rule == "blocked_app"

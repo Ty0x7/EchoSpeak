@@ -296,24 +296,21 @@ def evaluate(
             return Decision("deny", reason + ". Nobody can approve it from here", "rule_of_two")
         return Decision("ask", reason, "rule_of_two")
     if name in COMMAND_TOOLS:
-        # A command that uses a project's secrets file and isn't a plain read can move its values somewhere else
-        # without the model ever seeing them (`cat secrets.env >> README.md`). It asks, and no grant covers it.
+        from agent.app_launcher import blocked_in_command
         from agent.lean.secret_files import secret_paths_in_command
 
         command = str(args.get("command") or args.get("cmd") or "")
+        # A terminal approval cannot lift an owner-controlled blocked app.
+        word, entry = blocked_in_command(command)
+        if entry:
+            return Decision("deny", f"it would run {word}, which is in Blocked apps ({entry}). Only the owner can "
+                            "change Settings > Permissions > Blocked apps; don't open it any other way", "blocked_app")
+        # Without direct inspection, an operation on a project secrets file requires its own approval.
         secret_paths = secret_paths_in_command(command)
         if secret_paths and not _plain_read(command):
             reason = (f"this command uses {', '.join(sorted(set(secret_paths)))[:120]}, a secrets file, and could copy or "
                       "send its values")
             return Decision("ask" if interactive else "deny", reason, "secret_file")
-    if name in COMMAND_TOOLS:
-        # Blocked apps hold on every route, not only open_application: no approval can lift them here.
-        from agent.app_launcher import blocked_in_command
-
-        word, entry = blocked_in_command(str(args.get("command") or args.get("cmd") or ""))
-        if entry:
-            return Decision("deny", f"it would run {word}, which is in Blocked apps ({entry}). Only the owner can "
-                            "change Settings > Permissions > Blocked apps; don't open it any other way", "blocked_app")
     if name == "create_media" and args.get("provider") != "comfyui-local":
         reason = "this sends your prompt to a cloud generation provider and may charge your API account"
         if args.get("input_asset_ids"):
