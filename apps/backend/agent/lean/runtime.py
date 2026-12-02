@@ -1924,9 +1924,11 @@ class LeanSession:
             def memory_search(args: dict[str, Any]) -> str:
                 query = str(args.get("query") or "").strip()
                 rows = self._recall(query, limit=10)
+                coverage = "Scope-filtered ranked matches. This search does not enumerate the memory store."
                 if not self._owner_side(persona) or delegated_by:
                     scopes = {"session"} if persona.context_scope == "session" else {"project", "session"}
-                    return "\n".join("- " + str(r.get("content", "")) for r in rows if r.get("scope") in scopes) or "No matching scoped memories."
+                    matches = "\n".join("- " + str(r.get("content", "")) for r in rows if r.get("scope") in scopes)
+                    return f"{coverage}\n{matches or 'No matching scoped memories.'}"
                 try:
                     docs = memory.retrieve_relevant(query, k=5, thread_id=self.session_id, project_path=self.project_root or None,
                                                     project_id=self._active_project())
@@ -1943,7 +1945,8 @@ class LeanSession:
                 kept = [line for line in lines if not memory_quality.stale_version_claim(line)]
                 note = ("\n(Left out: saved claims about which EchoSpeak version is current. The running version is "
                         "in your instructions.)" if len(kept) < len(lines) else "")
-                return ("\n".join(f"- {line}" for line in kept[:12]) or "No matching memories.") + note
+                matches = "\n".join(f"- {line}" for line in kept[:12])
+                return f"{coverage}\n{matches or 'No matching memories.'}{note}"
 
             if correction and not scope:
                 tools.append(NativeTool(
@@ -1981,6 +1984,7 @@ class LeanSession:
             tools.append(NativeTool(
                 name="memory_search",
                 description="Search the facts you have saved about the user (preferences, people, projects). "
+                "Results are ranked and scope-filtered, never a full inventory. "
                 "To find what was said in past conversations, use chat_search.",
                 parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
                 func=memory_search,
