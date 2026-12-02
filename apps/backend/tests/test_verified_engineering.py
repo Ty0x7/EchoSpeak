@@ -575,3 +575,19 @@ def test_empty_collection_blocks_verification_instead_of_marking_code_failing():
                    "[exit code 5 · sandbox]\nRan 0 tests in 0.001s\nNO TESTS RAN", 2)
     assert ledger.completion()["status"] == "blocked"
     assert "no tests" in ledger.completion()["last"]
+
+
+# ── #247 PJH1: the same check, with and without a cd into the directory it already runs in ─────────────
+def test_a_cd_into_the_same_directory_is_the_same_check_and_another_directory_is_not():
+    ledger = VerificationLedger()
+    run = _runner(ledger)
+    fail = "[exit code 1 · 0.4s · sandbox · /proj]\n1 failed, 3 passed in 0.10s"
+    passed = "[ok · 0.4s · sandbox · /proj]\n4 passed in 0.10s"
+    run("python -m pytest -q tests", fail)
+    ledger.observe("file_edit", {"path": "app.py"}, True, "Edited", 102)
+    run("cd /proj && python -m pytest -q tests", passed)
+    assert ledger.completion()["status"] == "checks_pass"  # was "partial: ... still fails" (a stale scope)
+    run("cd sub && python -m pytest -q tests", "[exit code 1 · 0.4s · sandbox · /proj]\n1 failed in 0.10s")
+    assert ledger.completion()["status"] == "failing"  # /proj/sub is another check, and it is the latest
+    run("cd /proj/sub && python -m pytest -q tests", "[ok · 0.4s · sandbox · /proj]\n1 passed in 0.10s")
+    assert ledger.completion()["status"] == "checks_pass"  # relative and absolute spellings of /proj/sub agree

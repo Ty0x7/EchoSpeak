@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long-running interactive work</title>
+<style>
+:root{color-scheme:light dark;font:1rem/1.6 system-ui,sans-serif}
+body{margin:0;color:CanvasText;background:Canvas}
+main{padding:3rem clamp(1rem,6vw,4rem);max-width:54rem;margin:auto}
+h1{font-size:clamp(2rem,6vw,3.2rem);line-height:1.1;margin:0 0 1rem}
+h2{font-size:1.35rem;margin:2.25rem 0 .45rem} p{max-width:67ch}
+table{width:100%;border-collapse:collapse;text-align:left}
+td,th{padding:.45rem .65rem;border-bottom:1px solid GrayText}
+th{font-weight:650}.table{overflow:auto}
+ol{padding-inline-start:1.4rem}li{padding:.25rem 0}
+a{color:LinkText}
+</style>
+<main>
+<h1>Long-running interactive work</h1>
+<p>Three real runs stopped at the initial work timer while the model was still gathering evidence and making changes.</p>
+<div class="table" tabindex="0" aria-label="Recorded stop points">
+<table>
+<thead><tr><th scope="col">Stop step</th><th scope="col">Work time</th><th scope="col">Charged tokens</th></tr></thead>
+<tbody><tr><td>17</td><td>984 s</td><td>52,846</td></tr><tr><td>19</td><td>929 s</td><td>37,490</td></tr><tr><td>30</td><td>981 s</td><td>36,700</td></tr></tbody>
+</table>
+</div>
+<h2>What happens at the boundary</h2>
+<ol>
+<li>EchoSpeak identifies which work limit the next tool or model call reached.</li>
+<li>The harness checks cancellation and successful progress. Eligible defaults renew within the same attempt.</li>
+<li>Existing receipts and approvals remain attached to the work. Compaction carries the original request, verification evidence and lookup handles.</li>
+</ol>
+<h2>What the replay established</h2>
+<p>The released code stopped in the clock replay. The candidate completed the same three actions exactly once. The related backend suites passed 333 tests.</p>
+<h2>What the live trial established</h2>
+<p>The candidate renewed the work clock and continued in the same attempt. The independent arcade check still found three failing tests in both arms. The weighted score fell from 7.83 to 5.40.</p>
+<p><a href="../../docs/research/interactive-work-continuation.md">Technical record and sources</a></p>
+</main>
+</html>

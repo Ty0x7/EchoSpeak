@@ -524,6 +524,61 @@ def test_no_answer_after_the_bounded_retries_is_an_explicit_outcome(tmp_path):
     assert len(client.calls) == 3  # bounded: the first try and two retries, no more
 
 
+def test_successful_tool_step_rearms_bounded_incomplete_stream_recovery(tmp_path):
+    """Live PJ1 recovered from two broken streams, then gave up on a later isolated failure."""
+    (tmp_path / "notes.md").write_text("check this")
+    box, _ran = _project(tmp_path)
+    broken = ModelTurn(reasoning="I'll read a file", incomplete=True)
+    client = Client([broken, broken,
+                     ModelTurn(tool_calls=[ToolCall("read", "file_read", '{"path":"notes.md"}')]),
+                     broken, ModelTurn(content="The file says check this.")])
+    events: list[dict[str, Any]] = []
+    result = _turn(box, client, [], events).run("Read notes.md")
+    assert result.success and "check this" in result.text
+    assert len([event for event in events if event["type"] == "tool_end"]) == 1
+    assert len(client.calls) == 5
+
+
+def test_incomplete_stream_keeps_progress_in_timeline_and_reports_failed_turn(tmp_path):
+    (tmp_path / "calc.py").write_text("answer = 42")
+    box, _ = _project(tmp_path)
+    broken = ModelTurn(incomplete=True)
+    client = Client([
+        ModelTurn(content="Everything works. I'll check the file.",
+                  tool_calls=[ToolCall("read", "file_read", '{"path":"calc.py"}')]),
+        broken, broken, broken,
+    ])
+    events = []
+    turn = _turn(box, client, [], events)
+    result = turn.run("Check the calculation")
+    assert result.success is False and result.stop_reason == "no_answer"
+    assert "incomplete" in result.text and "Everything works." not in result.text
+    assert any(row.get("interim") and "Everything works." in row["text"] for row in result.timeline)
+
+
+def test_failed_check_signals_repeated_evidence_without_blocking_fresh_reads(tmp_path):
+    path = tmp_path / "invoice.py"
+    path.write_text("\n".join(f"line_{i} = {i}" for i in range(12)) + "\n")
+    box, _ = _project(tmp_path)
+    reads = [
+        ToolCall(f"read{i}", "file_read", '{"path":"invoice.py","offset":1,"limit":4,"unused":' + str(i) + '}')
+        for i in range(4)
+    ]
+    reads.append(ToolCall("other", "file_read", '{"path":"invoice.py","offset":8,"limit":4}'))
+    events = []
+    client = Client([ModelTurn(tool_calls=[call]) for call in reads] + [ModelTurn(content="The check is still failing.")])
+    turn = _turn(box, client, [], events)
+    turn.verifier = VerificationLedger()
+    turn.verifier.observe("terminal", {"command":"pytest -q"}, False,
+                          "[exit code 1 · 0.1s · sandbox · /p]\n1 failed", 0, 4, {}, call_id="check")
+    result = turn.run("Fix the invoice check")
+    notes = [e for e in events if e["type"] == "repair_checkpoint"]
+    assert [e["step"] for e in notes] == [4]
+    assert "pytest" in client.calls[4][-1]["content"]
+    assert any(e["type"] == "tool_end" and e["id"] == "other" and e["ok"] for e in events)
+    assert result.text == "The check is still failing."
+
+
 def test_an_error_inside_the_stream_is_kept(monkeypatch):
     """Ollama can end an HTTP 200 stream with an error object instead of a finish; it used to be skipped."""
     import http.server

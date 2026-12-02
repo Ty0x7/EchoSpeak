@@ -7,7 +7,7 @@ import time
 import pytest
 
 from agent.state import StateStore
-from agent.coordination import Coordinator, operation_snapshot
+from agent.coordination import Coordinator, WorkBudgetExhausted, operation_snapshot
 from agent.admission import Admission
 
 
@@ -90,20 +90,27 @@ def test_read_interruption_and_budget_revocation(tmp_path):
         restarted.check(ctx)
 
 
-def test_a_continued_work_gets_its_budget_again_up_to_the_caps(tmp_path):
-    """Live LT1 (19 November): automatic continuation raised the step limit, and the 64k work budget then ended the
-    task at step 59 with 9 of 10 tests passing. Each continuation adds the original allowance, never past the caps."""
-    ledger, row = setup_work(tmp_path)
+def test_default_budget_is_renewed_only_at_the_boundary_up_to_the_cap(tmp_path):
+    ledger, row = setup_work(tmp_path, renewable_budget=True)
+    ctx = ledger.claim(row["id"])
+    assert ledger.extend_budget(ctx, WorkBudgetExhausted("tokens", 64000)) is None
+    for limit in (64000, 128000, 192000, 256000):
+        ledger.account(ctx, 64000)
+        with pytest.raises(WorkBudgetExhausted, match="tokens") as caught:
+            ledger.check(ctx)
+        assert ledger.extend_budget(ctx, caught.value) == (limit + 64000 if limit < 256000 else None)
+        assert ledger.extend_budget(ctx, caught.value) is None
+        assert ledger.get(row["id"])["budget"]["seconds"] == 900
+
+
+@pytest.mark.parametrize("opts", [{"budget": {"tokens": 64000}, "renewable_budget": True}, {}])
+def test_explicit_or_unattended_budget_is_hard(tmp_path, opts):
+    ledger, row = setup_work(tmp_path, **opts)
     ctx = ledger.claim(row["id"])
     ledger.account(ctx, 64000)
-    with pytest.raises(PermissionError, match="budget"):
+    with pytest.raises(WorkBudgetExhausted) as caught:
         ledger.check(ctx)
-    assert ledger.extend_budget(ctx) == {"tokens": 128000, "seconds": 1800, "children": 6}
-    ledger.check(ctx)                                   # room again
-    ledger.extend_budget(ctx); ledger.extend_budget(ctx); ledger.extend_budget(ctx)
-    assert ledger.get(row["id"])["budget"]["tokens"] == 256000 and ledger.get(row["id"])["budget"]["seconds"] == 3600
-    small, small_row = setup_work(tmp_path / "small", budget={"tokens": 1000, "seconds": 60})
-    assert small.extend_budget(small.claim(small_row["id"]))["tokens"] == 2000   # its own allowance, not the default
+    assert ledger.extend_budget(ctx, caught.value) is None
 
 
 def test_exact_approval_revalidates_files_policy_and_consumes_once(tmp_path, monkeypatch):

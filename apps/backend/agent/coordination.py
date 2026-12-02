@@ -25,6 +25,15 @@ TERMINAL = {"completed", "failed", "cancelled"}
 WAITING = {"waiting_input", "waiting_approval", "waiting_dependency", "retry_wait", "blocked", "unknown", "interrupted", "paused"}
 STATES = TERMINAL | WAITING | {"ready", "running", "verifying"}
 _CURRENT = contextvars.ContextVar("echo_work_context", default=None)
+WORK_BUDGET_DEFAULTS = {"tokens": 64000, "seconds": 900, "children": 6}
+WORK_BUDGET_CAPS = {"tokens": 256000, "seconds": 3600, "children": 6}
+
+
+class WorkBudgetExhausted(PermissionError):
+    def __init__(self, resource: str, limit: int):
+        super().__init__(f"Work budget exhausted ({resource})")
+        self.resource = resource
+        self.limit = limit
 
 
 def digest(value: Any) -> str:
@@ -182,7 +191,7 @@ class Coordinator:
 
     def create(self, *, objective: str, agent_id: str, principal: str = "owner", session_id: str = "", project_id: str = "",
                key: str = "", parent_id: str = "", tools: Optional[list[str]] = None, acceptance: str = "", dependencies=(),
-               budget: Optional[dict] = None, taint=(), provenance: Optional[dict] = None) -> dict:
+               budget: Optional[dict] = None, renewable_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
         if not objective.strip() or not agent_id or not principal:
             raise ValueError("Work requires an objective, agent and principal")
         work_id = "work_" + (digest([principal, key])[:24] if key else uuid.uuid4().hex[:24])
@@ -210,13 +219,14 @@ class Coordinator:
                 self._work(data, dependency, principal)
                 if dependency == work_id:
                     raise ValueError("Circular work dependency")
-            limits = {"tokens": 64000, "seconds": 900, "children": 6}
-            limits.update({k: max(0, min(int(v), {"tokens": 256000, "seconds": 3600, "children": 6}[k])) for k, v in (budget or {}).items() if k in limits})
+            limits = dict(WORK_BUDGET_DEFAULTS)
+            limits.update({k: max(0, min(int(v), WORK_BUDGET_CAPS[k])) for k, v in (budget or {}).items() if k in limits})
+            renewable = [k for k in ("tokens", "seconds") if k not in (budget or {})] if renewable_budget and not parent_id else []
             row = {"id": work_id, "principal": principal, "agent_id": agent_id, "objective": objective[:16000],
                    "acceptance": (acceptance or objective)[:4000], "plan": [], "wake": {}, "session_id": session_id, "sessions": [session_id] if session_id else [],
                    "project_id": project_id, "parent_id": parent_id, "dependencies": list(dependencies), "status": "ready",
                    "revision": 1, "tools": sorted(set(tools_bound)) if tools_bound is not None else None, "taint": tainted,
-                   "budget": limits, "tokens": 0, "evidence": [], "result": "", "verification": "unverified",
+                   "budget": limits, "renewable_budget": renewable, "tokens": 0, "evidence": [], "result": "", "verification": "unverified",
                    "created_at": time.time(), "updated_at": time.time(), "provenance": provenance or {}, "next_wake": None}
             data["works"][work_id] = row
             return row
@@ -280,21 +290,25 @@ class Coordinator:
                 row = data["works"].get(row.get("parent_id"))
         self._tx(change)
 
-    def extend_budget(self, context: WorkContext) -> dict:
-        """Give a work its original token and time allowance again, never past the caps (256k tokens, one hour).
-
-        For a turn that carries on past its step limit because it is still making progress (LeanTurn.auto_continue):
-        raising the steps alone left the 64k budget to end the task mid-way (live LT1, 19 November 2026).
-        """
-        caps = {"tokens": 256000, "seconds": 3600}
-
+    def extend_budget(self, context: WorkContext, exhausted: WorkBudgetExhausted) -> int | None:
+        """Renew an opted-in default at its boundary, on the same running attempt."""
+        resource = exhausted.resource
         def change(data):
             row = self._work(data, context.work_id, context.principal)
-            base = row.setdefault("budget_base", {key: row["budget"][key] for key in caps})
-            for key, cap in caps.items():
-                row["budget"][key] = min(cap, int(row["budget"][key]) + int(base[key]))
+            attempt = data["attempts"].get(context.attempt_id)
+            if (resource not in row.get("renewable_budget", []) or row["parent_id"] or row["status"] != "running"
+                    or not attempt or attempt["work_id"] != row["id"] or attempt["status"] != "running"):
+                return None
+            limit = row["budget"][resource]
+            if limit != exhausted.limit or limit >= WORK_BUDGET_CAPS[resource]:
+                return None
+            used = row["tokens"] if resource == "tokens" else time.time() - attempt["started_at"]
+            new_limit = min(WORK_BUDGET_CAPS[resource], limit + WORK_BUDGET_DEFAULTS[resource])
+            if used < limit or used >= new_limit:
+                return None
+            row["budget"][resource] = new_limit
             row["updated_at"] = time.time()
-            return dict(row["budget"])
+            return new_limit
         return self._tx(change)
 
     def check(self, context: WorkContext, tool: str = "") -> dict:
@@ -307,8 +321,9 @@ class Coordinator:
         attempt = next(r for r in self.view("attempts", principal=context.principal) if r["id"] == context.attempt_id)
         if row["status"] not in {"running", "waiting_approval"} or attempt["status"] != "running":
             raise PermissionError(f"Work is {row['status']}")
-        if row["tokens"] >= row["budget"]["tokens"] or time.time() - attempt["started_at"] > row["budget"]["seconds"]:
-            raise PermissionError("Work budget exhausted")
+        for resource, used in (("tokens", row["tokens"]), ("seconds", time.time() - attempt["started_at"])):
+            if used >= row["budget"][resource]:
+                raise WorkBudgetExhausted(resource, row["budget"][resource])
         if tool and (tool not in (row["tools"] or []) or (context.tools is not None and tool not in context.tools)):
             raise PermissionError("Tool is outside the original work grant")
         parent = row.get("parent_id")
