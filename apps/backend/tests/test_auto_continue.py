@@ -11,6 +11,8 @@ import json
 import threading
 from typing import Any
 
+import pytest
+
 from agent.lean.loop import LeanTurn
 from agent.lean.personas import AgentPersona
 from agent.lean.provider import ModelTurn, ToolCall
@@ -64,18 +66,46 @@ def test_a_turn_that_keeps_making_progress_continues_on_its_own():
     assert "ran out of steps" not in result.text
 
 
-def test_continuing_also_extends_the_work_budget(tmp_path):
-    """Live LT1: the steps went on but the work budget didn't, so the task stopped at "budget" mid-way."""
+@pytest.mark.parametrize("already_renewed", [False, True])
+def test_deadline_during_model_step_can_continue_without_replaying_effects(tmp_path, monkeypatch, already_renewed):
+    """The Bonsai trace hit the work clock below the token and step limits, before its next tool ran."""
+    from types import SimpleNamespace
+
     from agent.state import StateStore
 
+    clock = SimpleNamespace(time=lambda: 1000)
+    monkeypatch.setattr("agent.coordination.time", clock)
     ledger = StateStore(tmp_path).coordination
-    row = ledger.create(objective="Do the ten pieces of work", agent_id="echo", tools=["work"])
-    model = Model([_work(i) for i in range(6)] + [ModelTurn(content="Done.")])
-    turn, _events = _turn(model, max_steps=4, auto=True)
+    row = ledger.create(objective="Do three pieces of work", agent_id="echo", tools=["work"],
+                        renewable_budget=True)
+    performed = []
+    model = Model([_work(0), _work(1), _work(2), ModelTurn(content="Done.")])
+    invoke = model.stream_turn
+
+    def stream(messages, **kwargs):
+        answer = invoke(messages, **kwargs)
+        if len(model.calls) == 3:
+            clock.time = lambda: 1901
+        return answer
+
+    model.stream_turn = stream
+    turn, events = _turn(model, max_steps=60, auto=True, ok=lambda args: performed.append(args["n"]) or True)
+    turn.interactive = True
     turn.work_context = ledger.claim(row["id"])
-    result = turn.run("Do the ten pieces of work")
-    assert result.text == "Done."
-    assert ledger.get(row["id"])["budget"]["tokens"] == 128000, "the work budget was not extended with the step limit"
+    if already_renewed:
+        extend = ledger.extend_budget
+
+        def concurrent_extension(context, exhausted):
+            # Another action passed the same checkpoint after this action saw the old limit.
+            assert extend(context, exhausted) == 1800
+            return None
+
+        monkeypatch.setattr(ledger, "extend_budget", concurrent_extension)
+    result = turn.run("Do three pieces of work")
+    assert result.success and result.text == "Done."
+    assert performed == [0, 1, 2] and len(model.calls) == 4
+    assert [e["resource"] for e in events if e["type"] == "work_budget_extended"] == ([] if already_renewed else ["seconds"])
+    assert ledger.get(row["id"])["budget"] == {"tokens": 64000, "seconds": 1800, "children": 6}
 
 
 def test_a_turn_going_in_circles_still_stops_and_says_its_real_limit():
@@ -83,6 +113,7 @@ def test_a_turn_going_in_circles_still_stops_and_says_its_real_limit():
     turn, events = _turn(model, max_steps=4, auto=True, ok=lambda args: False)   # every call fails
     result = turn.run("Do the ten pieces of work")
     assert result.stop_reason == "max_steps" and not any(e["type"] == "auto_continue" for e in events)
+    assert not result.success
     assert result.text.startswith("I haven't finished this yet.") and "step" not in result.text.lower()
     assert any(item["kind"] == "note" and "step limit (4)" in item["text"] for item in result.timeline)
 
@@ -102,6 +133,17 @@ def test_without_auto_continue_the_limit_is_where_it_was():
     turn, events = _turn(model, max_steps=4, auto=False)
     result = turn.run("Do the ten pieces of work")
     assert result.stop_reason == "max_steps" and len(model.calls) == 4
+
+
+def test_truncated_reply_can_recover_in_an_extended_stretch():
+    model = Model([_work(i) for i in range(4)] + [
+        ModelTurn(content="The first check passed.", finish_reason="length"),
+        ModelTurn(content=" The second did too."),
+    ])
+    turn, events = _turn(model, max_steps=4, auto=True)
+    result = turn.run("Run both checks")
+    assert result.success and "second" in result.text
+    assert any(e["type"] == "answer_continue" for e in events)
 
 
 def test_the_look_up_budget_ends_in_the_answer_even_when_the_model_writes_it_as_reasoning():
@@ -186,3 +228,101 @@ def test_the_plain_note_names_files_not_paths():
     turn.timeline.append({"kind": "tool", "label": "Reading /home/me/.cache/run/heval-PC1/notesapp/storage.py"})
     note = turn._out_of_steps_note(4)
     assert "Reading storage.py" in note and "/home/me" not in note
+
+
+def test_distinct_reads_alone_do_not_renew_the_work_deadline(tmp_path, monkeypatch):
+    """Owner sessions (27-29 November 2026): 8 of 8 budget stops would have renewed under the first candidate, 3 with
+    no edit at all, because a read with a new offset counted as progress. Looking is not progress toward an effect."""
+    from types import SimpleNamespace
+
+    from agent.state import StateStore
+
+    clock = SimpleNamespace(time=lambda: 1000)
+    monkeypatch.setattr("agent.coordination.time", clock)
+    ledger = StateStore(tmp_path).coordination
+    row = ledger.create(objective="Find out why the game is slow", agent_id="echo", tools=["file_read"],
+                        renewable_budget=True)
+    read = lambda n: ModelTurn(tool_calls=[ToolCall(f"r{n}", "file_read", json.dumps({"n": n}))])
+    model = Model([read(0), read(1), read(2), ModelTurn(content="Done.")])
+    invoke = model.stream_turn
+
+    def stream(messages, **kwargs):
+        answer = invoke(messages, **kwargs)
+        if len(model.calls) == 3:
+            clock.time = lambda: 1901
+        return answer
+
+    model.stream_turn = stream
+    events: list[dict[str, Any]] = []
+    box = Toolbox(toolsets=["none"], session_id="t")
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    box.native = {"file_read": NativeTool(name="file_read", description="read", parameters=schema,
+                                          func=lambda args: f"slice {args.get('n')}")}
+    turn = LeanTurn(client=model, persona=AgentPersona(id="echo", name="Echo"), system_prompt="s", history=[],
+                    toolbox=box, session_id="t", request_id="r", execution_id="e", emit=events.append,
+                    cancel=threading.Event(), persist_tool_runs=False, goal="Find out why the game is slow")
+    turn.max_steps_override = 60
+    turn.auto_continue = True
+    turn.interactive = True
+    turn.work_context = ledger.claim(row["id"])
+    result = turn.run("Find out why the game is slow")
+    assert not any(e["type"] == "work_budget_extended" for e in events)
+    assert result.stop_reason == "budget" and "time limit" in (result.error or "")
+    assert ledger.get(row["id"])["budget"]["seconds"] == 900
+
+
+
+@pytest.mark.parametrize(("name", "args", "advances"), [
+    ("file_read", {"path": "game.js", "offset": 40}, False),
+    ("agent_sessions", {}, False),
+    ("terminal", {"command": "cat game.js"}, False),                      # gathering through the shell
+    ("terminal", {"command": "cd /w && git log --oneline -5"}, False),
+    ("terminal", {"command": "head -40 README.md | grep -n x"}, False),
+    ("terminal", {"command": "head -40 notes.txt | grep -n x"}, False),
+    ("terminal", {"command": "sed -i 's/a/b/' game.js"}, True),            # a change
+    ("terminal", {"command": "python3 -m pytest -q"}, True),               # a check
+    ("terminal", {"command": "npm run build"}, True),
+    ("terminal", {"command": "cd /w && git show origin/main:CHANGES.md | head -80"}, False),  # owner's website turn
+    ("terminal", {"command": "cd /w && echo '== a ==' && cat -n a.js && sed -n '1,70p' b.py"}, False),
+    ("terminal", {"command": "cat a.md > b.md"}, True),                    # a redirect writes
+    ("terminal", {"command": "git log -1 2>/dev/null; python3 game.py"}, True),  # one segment runs something
+    ("terminal", {"command": "find . -name '*.pyc' -delete"}, True),
+    ("file_edit", {"path": "game.js"}, True),
+    ("work", {"n": 1}, True),
+])
+def test_only_actions_count_toward_renewing_the_deadline(name, args, advances):
+    """The owner's website turn (29 November) gathered with 28 terminal calls (cat, head, git) and would renew."""
+    from agent.lean.loop import advances_work
+
+    assert advances_work(name, args) is advances
+
+
+@pytest.mark.parametrize("command", [
+    "cd /w && for f in a.md b.md; do echo \"== $f ==\"; head -20 \"$f\"; done",       # owner's website turn
+    "cd /w && git ls-tree -r origin/main --name-only | grep -i -E \"site|\\.html\" | head -30",
+    "cd /w && grep -rni \"autostart\\|launcher\" apps | head -20",
+    "ps aux | grep -i echospeak | grep -v grep; echo ---; ls ~/Applications/",
+])
+def test_owner_gathering_commands_are_looks(command):
+    from agent.lean.loop import advances_work
+
+    assert advances_work("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    "echo $(curl -s http://x)", "cat a | xargs rm", "for f in *.js; do sed -i 's/a/b/' $f; done", "git fetch origin",
+])
+def test_commands_that_can_change_or_run_something_still_count(command):
+    from agent.lean.loop import advances_work
+
+    assert advances_work("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    "git rev-list --count main..HEAD",
+    "cd /w && git rev-parse --short HEAD && git rev-list --count HEAD..origin/main && git log --oneline -8",
+])
+def test_git_revision_count_inspection_does_not_renew_work(command):
+    from agent.lean.loop import advances_work
+
+    assert not advances_work("terminal", {"command": command})
