@@ -1,35 +1,6 @@
 import React from "react";
 
 /* Editorial illustrations. Measured values are identified in the adjoining text. */
-export function EchoBlueprint() {
-  return <svg aria-hidden="true" viewBox="0 0 390 215" className="r-echo-art" fill="none">
-    <defs>
-      <pattern id="echo-blueprint-grid" width="15" height="15" patternUnits="userSpaceOnUse">
-        <path d="M15 0H0v15" stroke="currentColor" opacity=".16" />
-      </pattern>
-      <clipPath id="echo-blueprint-face"><rect x="137" y="46" width="116" height="116" rx="27" /></clipPath>
-    </defs>
-    <rect x="29" y="14" width="332" height="180" rx="3" fill="url(#echo-blueprint-grid)" />
-    <g stroke="currentColor" opacity=".42">
-      <path d="M29 31V14h17m298 0h17v17M29 177v17h17m298 0h17v-17M195 23v162m-133-81h266" strokeDasharray="4 4" />
-      <path d="M137 35h116m-116-5v10m116-10v10m14 6v116m-5-116h10m-10 116h10M169 95l-57-37H63m158 45 71 37h35" />
-      <circle cx="63" cy="58" r="3" /><circle cx="327" cy="140" r="3" />
-      <rect x="126" y="35" width="138" height="138" rx="34" strokeDasharray="5 6" />
-    </g>
-    <rect x="137" y="46" width="116" height="116" rx="27" stroke="currentColor" strokeWidth="2" className="r-board-face" />
-    <g clipPath="url(#echo-blueprint-face)">
-      <path className="r-blueprint-scan" d="M137 46h116v28H137z" fill="currentColor" opacity=".18" />
-      <g className="r-blueprint-eyes" fill="currentColor">
-        <rect x="164" y="88" width="13" height="31" rx="6.5" />
-        <rect x="213" y="88" width="13" height="31" rx="6.5" />
-      </g>
-    </g>
-    <g stroke="currentColor" strokeDasharray="3 5" opacity=".22">
-      <path d="M118 173h154M118 35v138m154-138v138" />
-    </g>
-  </svg>;
-}
-
 function StudyDrawing({ slug }: { slug: string }) {
   if (slug === "accessible-hardware") return (
     <svg aria-hidden="true" viewBox="0 0 320 130" stroke="currentColor" fill="none" strokeWidth="1.6">
