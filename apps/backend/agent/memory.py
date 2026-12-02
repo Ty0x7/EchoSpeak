@@ -52,7 +52,10 @@ def _synchronized_records(*, refresh: bool = True):
 
 
 _SECRET_VALUE = re.compile(
-    r"\bsk-[A-Za-z0-9_-]{10,}"                                   # OpenAI-style keys
+    # The status sentence consumes only its own words. Continue scanning later
+    # matches so a harmless status cannot exempt a credential elsewhere.
+    r"(?P<requirement>(?:^|(?<=[.!?])\s+)the password is required(?=\s*$|[.!?](?:\s|$)))"
+    r"|\bsk-[A-Za-z0-9_-]{10,}"                                   # OpenAI-style keys
     r"|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"  # GitHub tokens
     r"|\bAKIA[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}"      # AWS, Slack
     r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."               # JWTs
@@ -1151,7 +1154,7 @@ class AgentMemory:
             return False
         # Never store a secret, but recognise the secret itself, not the topic: "reasoning tokens",
         # "password field" and "secret masking" are ordinary engineering words.
-        return bool(_SECRET_VALUE.search(s))
+        return any(match.lastgroup != "requirement" for match in _SECRET_VALUE.finditer(s.strip()))
 
     def _dedupe_should_skip(self, text: str, existing_text: str) -> bool:
         a = str(text or "").strip().lower()

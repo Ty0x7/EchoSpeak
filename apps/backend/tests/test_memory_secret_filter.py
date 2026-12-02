@@ -58,3 +58,17 @@ def test_credential_disclosures_are_refused(text):
 ])
 def test_related_engineering_notes_are_allowed(text):
     assert not filter_(None, text)
+
+
+@pytest.mark.parametrize(("text", "sensitive"), [
+    ("the password is required", False),
+    ("Login failed. The password is required.", False),
+    ("The password is required. PIN is 0482.", True),
+    ("The password is required123", True),
+    ("The password is required horse battery staple", True),
+    ("The password is 'required'", True),
+    ("password=required", True),
+    ("my password is required", True),
+])
+def test_password_requirement_statement(text, sensitive):
+    assert filter_(None, text) is sensitive
