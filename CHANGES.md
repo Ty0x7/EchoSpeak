@@ -1,5 +1,9 @@
 # Changes
 
+## v11.16.1 — Local cancellation recovery candidate
+
+Retire stopped approvals while preserving reconciliation of uncertain effects. [Candidate scope and acceptance](docs/releases/v11.16.1.md)
+
 ## v11.16.0 — Companion and local model runtimes (prepared for local testing)
 
 Follow terminal sessions from Companion, connect supported tools from chat, and inspect the context actually served by llama-server. [Milestone notes and version checks](docs/releases/v11.16.0.md)
