@@ -120,6 +120,10 @@ def test_report_to_memory_and_speech_starts_no_agent_work(traps, tmp_path, monke
             return False
 
     def fake_urlopen(request, timeout=0):  # the one local inference call
+        if isinstance(request, str) and request.endswith("/api/ps"):
+            # The residency probe (agent/lean/gpu_handoff.resident_model, f7939fc): the model is already loaded,
+            # so the Companion may use it. The probe is a read of Ollama's status, not an inference request.
+            return Response(json.dumps({"models": [{"name": "qwen"}]}).encode())
         requests.append((request.full_url, json.loads(request.data)))
         return Response(json.dumps({"choices": [{"message": {"content": "Codex says it fixed the provider config loader; it says the tests pass."}}]}).encode())
     monkeypatch.setattr(soul.urllib.request, "urlopen", fake_urlopen)
