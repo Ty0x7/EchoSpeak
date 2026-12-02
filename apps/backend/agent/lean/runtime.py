@@ -1457,8 +1457,11 @@ class LeanSession:
                 "\nThe owner declined saving memory for this request. That preference is settled. "
                 "Complete any separate read-only request using the supplied text without asking whether to save it."
             )
-        if depth == 0 and not guest and (continuing := self._continuation_note()):
-            turn.request_note = continuing + "\n" + turn.request_note
+        if depth == 0 and not guest:
+            can_carry_reads = bool(self.project_root and "file_read" in toolbox.names)
+            continuing = self._continuation_note(allow_reads=can_carry_reads)
+            if continuing:
+                turn.request_note = continuing + "\n" + turn.request_note
         # Only the agent the user is talking to reads steering; a teammate doing delegated work doesn't.
         turn.steerable = depth == 0
         # The agent the user talks to carries on past its step limit while it is still making progress (Chat has
@@ -2507,37 +2510,62 @@ class LeanSession:
         unfinished work (agent/lean/work_record.py), otherwise ('', {}). Looked up once per request."""
         cached = getattr(self, "_continued_cache", None)
         message = request_text(getattr(self, "_user_message", "") or "")
-        if cached is not None and cached[0] == message:
+        if not work_record.is_continuation(message) or getattr(self, "caller_role", "") != "owner":
+            return "", {}
+        project = self._active_project()
+        key = (message, self.session_id, self.execution_id, project, self.project_root)
+        if cached is not None and cached[0] == key:
             return cached[1]
         found: tuple[str, dict[str, Any]] = ("", {})
-        if work_record.is_continuation(message) and getattr(self, "caller_role", "owner") == "owner":
-            from agent.state import get_state_store
+        from agent.state import get_state_store
 
-            try:
-                turns = get_state_store().session_timeline(self.session_id, limit=8).get("turns") or []
-            except Exception:
-                turns = []
-            current = str(getattr(self, "execution_id", "") or "")
-            turns = [t for t in turns if str(t.get("execution_id") or "") != current]
-            if turns:
-                last = turns[-1]
-                done, commands = work_record.changes(last)
-                objective = work_record.objective_of(turns)
-                if objective and (work_record.unfinished(last) or done or commands):
-                    found = (objective, last)
-        self._continued_cache = (message, found)
+        try:
+            turns = get_state_store().session_timeline(self.session_id, limit=8).get("turns") or []
+        except Exception:
+            turns = []
+        current = str(getattr(self, "execution_id", "") or "")
+        turns = [t for t in turns if str(t.get("execution_id") or "") != current]
+        # Only the contiguous history of this project can supply a continued objective.
+        for index in range(len(turns) - 1, -1, -1):
+            execution = turns[index].get("execution") or {}
+            prior = execution.get("active_project_id") or execution.get("project_id") or ""
+            if prior != project:
+                turns = turns[index + 1:]
+                break
+        if turns:
+            last = turns[-1]
+            done, commands = work_record.changes(last)
+            objective = work_record.objective_of(turns)
+            if objective and (work_record.unfinished(last) or done or commands):
+                found = (objective, last)
+        self._continued_cache = (key, found)
         return found
 
-    def _continuation_note(self) -> str:
+    def _continuation_note(self, *, allow_reads: bool = True) -> str:
         """For the end of a "continue" request: what is being continued and why the last turn stopped."""
         objective, last = self._continued()
         if not objective:
             return ""
         ended = work_record.unfinished(last) or "it ended after the reply above"
-        return (f"[EchoSpeak: this request continues earlier work: \"{objective[:300]}\". How the last turn on it "
+        note = (f"[EchoSpeak: this request continues earlier work: \"{objective[:300]}\". How the last turn on it "
                 f"ended: {ended}. If the user asks why it stopped, tell them that in one sentence. Then carry on from "
                 "where it stopped: check what already exists (the record on that turn lists what it changed) and build "
                 "on it, in the same language and structure, instead of starting over.]")
+        # What the last turn already learned (#248): its results aren't in the history, so without this "check what
+        # already exists" meant reading every file again.
+        if allow_reads:
+            reads = work_record.carried_reads(last, str(self.project_root or ""), self._active_project())
+            if reads:
+                note += "\nPreviously observed file ranges (current contents unverified):\n" + reads
+            prior_checks = {
+                f"{verification.STATUS_LABELS[entry['status']]} ({entry['checks']} recorded)"
+                for entry in ((last.get("execution") or {}).get("verification") or {}).values()
+                if isinstance(entry, dict) and entry.get("status") in verification.STATUS_LABELS
+                and type(entry.get("checks")) is int and entry["checks"] > 0
+            }
+            if prior_checks:
+                note += "\nPrevious verification (current state unverified): " + ", ".join(sorted(prior_checks)[:4])
+        return note
 
     def _past_chats(self) -> list[str]:
         """When the user points back ("last time", "what we discussed"), the matching past messages.

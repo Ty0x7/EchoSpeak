@@ -407,7 +407,9 @@ class LeanTurn:
         # Files read in this request, by path: how often in full while unchanged (file size and time), and their
         # outline for compaction. The third whole read says why re-reading can't fit (owner's GTA session,
         # 19 November 2026: 37 of 49 steps were re-reads).
-        self._path_reads: dict[str, tuple[int, tuple[int, int]]] = {}
+        self._path_reads: dict[str, tuple[int, tuple[int, int, int, int, int]]] = {}
+        self._range_reads: dict[str, dict[int, tuple[int, int]]] = {}
+        self._warned_ranges: set[str] = set()
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
         self._read_shapes: dict[str, str] = {}
@@ -761,7 +763,8 @@ class LeanTurn:
         self._budget_seen = 0
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs = call_counts, set(), set()
-        self._path_reads, self._read_shapes, self._rereads = {}, {}, 0
+        self._forget_read_coverage()
+        self._read_shapes, self._rereads = {}, 0
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -1781,10 +1784,10 @@ class LeanTurn:
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
-                if checkpoint := self._repair_checkpoint(output):
+                if checkpoint := self._repair_checkpoint(text):
                     text += "\n\n" + app_note(checkpoint)
                     self.emit({"type": "repair_checkpoint", "step": step, "repeat_reads": self._repair_rereads})
-                reread = self._note_reread(output)
+                reread = self._note_reread(text)
                 if reread:
                     text += "\n\n" + app_note(reread)
                     self.emit({"type": "reread", "step": step, "path": read_outline.read_path(output)[-200:],
@@ -1896,40 +1899,73 @@ class LeanTurn:
                 "Use the evidence to make a small, authorized repair and rerun the check. If a cause is still "
                 "uncertain, choose a targeted check that can distinguish it, or report the remaining blocker.")
 
+    def _forget_read_coverage(self, path: str = "") -> None:
+        if not path:
+            self._path_reads.clear()
+            self._range_reads.clear()
+            self._warned_ranges.clear()
+        else:
+            self._path_reads.pop(path, None)
+            self._range_reads.pop(path, None)
+            self._warned_ranges.discard(path)
+
     def _note_reread(self, output: str) -> str:
-        """Count whole reads of a file while it stays unchanged; the third gets a note, once, on why re-reading
-        can't help. Ranged reads (offset/limit, what the note asks for) never count: counting them made the note
-        fire on nearly every read of a live run (PJ1: world.py 15 times) and contradict its own advice."""
+        """Recognize unchanged evidence in the displayed lines, including shifted partial ranges."""
         parsed = read_outline.parse(output)
         if parsed is None:
             return ""
         path, total, numbered = parsed
         try:
             stat = Path(path).stat()
-            stamp = (int(stat.st_size), int(stat.st_mtime_ns))
+            stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         except OSError:
-            stamp = (0, 0)
+            self._forget_read_coverage(path)
+            self._remember_shape(path, output, fresh=True)
+            return ""
         count, seen = self._path_reads.get(path, (0, stamp))
         changed = seen != stamp
-        whole = numbered[0][0] == 1 and numbered[-1][0] >= total
-        count = (0 if changed else count) + (1 if whole else 0)
-        self._path_reads[path] = (count, stamp)
+        if changed:
+            self._forget_read_coverage(path)
+            count = 0
         self._remember_shape(path, output, fresh=changed)
-        if count != 3 or not whole:
+        whole = len(numbered) == total and numbered[0][0] == 1 and numbered[-1][0] == total
+        if whole:
+            count += 1
+            self._path_reads[path] = (count, stamp)
+            if count == 3:
+                self._rereads += 1
+                return (f"You've read {Path(path).name} 3 times and it hasn't changed. Use the evidence "
+                        "already shown. If you need another part, read just that range with offset and limit.")
             return ""
+
+        self._path_reads[path] = (count, stamp)
+        lines = self._range_reads.setdefault(path, {})
+        if len(lines) > 4096:
+            lines.clear()
+        repeated = 0
+        for number, line in numbered:
+            digest = hash(line)
+            previous_digest, count = lines.get(number, (digest, 0))
+            count = count if previous_digest == digest else 0
+            repeated += count >= 2
+            lines[number] = (digest, min(2, count + 1))
+        if repeated * 10 < len(numbered) * 9 or path in self._warned_ranges:
+            return ""
+        self._warned_ranges.add(path)
         self._rereads += 1
-        window = settings.context_tokens(getattr(self.client, "endpoint", None))
-        size = f"{window // 1024}K tokens" if window else "small"
-        return (f"You've read {Path(path).name} {count} times in this request and it hasn't changed since. The "
-                f"context window ({size}) holds about one file in full, so earlier reads are trimmed to an outline, "
-                "and reading every file again won't fit them all at once. Work from the outlines: read only the lines "
-                "you need (offset and limit), make the change, then run something to check it.")
+        if repeated == len(numbered):
+            return ("These are the same lines already observed in two previous reads. "
+                    "Use what is shown or identify the missing evidence.")
+        return (f"{repeated} of these {len(numbered)} lines were already observed at least twice. "
+                "Focus on the newly shown lines and any evidence still missing.")
 
     def _shrink(self, message: dict[str, Any], keep: int, note: str) -> str:
         """An older tool result made smaller: a file read keeps its path, size and outline; anything else its head."""
         if message.get("name") == "file_read":
-            short = read_outline.summary(str(message.get("content") or ""), note)
+            content = str(message.get("content") or "")
+            short = read_outline.summary(content, note)
             if short is not None:
+                self._forget_read_coverage(read_outline.read_path(content))
                 return short
         return self._clear_note(message, keep, note)
 
@@ -2119,6 +2155,7 @@ class LeanTurn:
         """Let reads repeat again: after a change, or after compaction summarised their results away, "the result is
         above" was no longer true (live LT1, 19 November: 21 refused reads and a 9-call failure streak). The
         signatures stay, so a stretch's count of new actions (_continue_past) is unchanged."""
+        self._forget_read_coverage()
         for signature in self._read_sigs:
             if signature in self._call_counts:
                 self._call_counts[signature] = 0
@@ -2814,6 +2851,7 @@ class LeanTurn:
                         # Path, size and a short outline (≤ 400 characters), never the file's first lines.
                         short = read_outline.summary(content, "trimmed", max_chars=400)
                         if short is not None:
+                            self._forget_read_coverage(read_outline.read_path(content))
                             messages[index]["content"] = short
                             continue
                         if read_outline.is_summary(content):
