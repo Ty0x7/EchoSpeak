@@ -299,7 +299,6 @@ def evaluate(
         # A command that uses a project's secrets file and isn't a plain read can move its values somewhere else
         # without the model ever seeing them (`cat secrets.env >> README.md`). It asks, and no grant covers it.
         from agent.lean.secret_files import secret_paths_in_command
-        from agent.learning.episodes import command_kind
 
         command = str(args.get("command") or args.get("cmd") or "")
         secret_paths = secret_paths_in_command(command)
