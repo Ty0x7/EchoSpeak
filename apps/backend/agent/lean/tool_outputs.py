@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 RETENTION = 7 * 86400
 MAX_OUTPUT_CHARS = 4_000_000
@@ -22,6 +22,7 @@ MAX_STORE_BYTES = 256_000_000
 READ_DEFAULT, READ_MAX = 6000, 12000
 _lock = threading.RLock()
 _ID = re.compile(r"out-[a-f0-9]{24}\Z")
+Access = Optional[Callable[[dict[str, Any]], bool]]
 
 
 def root() -> Path:
@@ -50,10 +51,15 @@ def cleanup() -> None:
             total -= size
 
 
-def save(session: str, tool: str, text: str, *, untrusted: bool) -> str:
+def save(session: str, tool: str, text: str, *, untrusted: bool,
+         execution_id: str = "", project_root: str = "", authority: str = "", reusable: bool = False) -> str:
     """Keep the full text; returns its ID. Very long text keeps its first 4M characters."""
     item = {"id": "out-" + uuid.uuid4().hex[:24], "session_id": session, "tool": str(tool)[:80],
             "untrusted": bool(untrusted), "at": time.time(), "chars": len(text)}
+    if execution_id:
+        item.update(execution_id=execution_id, project_root=project_root)
+    if authority:
+        item.update(authority=authority, reusable=reusable)
     with _lock:
         root().mkdir(parents=True, exist_ok=True)
         cleanup()
@@ -62,7 +68,11 @@ def save(session: str, tool: str, text: str, *, untrusted: bool) -> str:
     return item["id"]
 
 
-def load(id_: str, session: str) -> tuple[dict[str, Any], str]:
+def _permitted(item: dict[str, Any], access: Access) -> bool:
+    return access(item) if access is not None else not item.get("authority")
+
+
+def load(id_: str, session: str, *, access: Access = None) -> tuple[dict[str, Any], str]:
     with _lock:
         meta, body = _path(id_, ".json"), _path(id_, ".txt")
         if meta.is_symlink() or body.is_symlink() or not meta.is_file():
@@ -70,6 +80,8 @@ def load(id_: str, session: str) -> tuple[dict[str, Any], str]:
         item = json.loads(meta.read_text(encoding="utf-8"))
         if item.get("session_id") != session:
             raise PermissionError("That output belongs to another chat")
+        if not _permitted(item, access):
+            raise PermissionError("That output is unavailable in the current project or permission context")
         if time.time() - float(item["at"]) > RETENTION:
             body.unlink(missing_ok=True)
             meta.unlink(missing_ok=True)
@@ -94,7 +106,7 @@ def preview(text: str, id_: str, limit: int) -> str:
             f"or a query to find lines]…\n{tail}")
 
 
-def saved_in(session: str, limit: int = 6) -> list[dict[str, Any]]:
+def saved_in(session: str, limit: int = 6, *, access: Access = None) -> list[dict[str, Any]]:
     """This chat's saved outputs, newest first (metadata only)."""
     rows: list[dict[str, Any]] = []
     with _lock:
@@ -105,19 +117,34 @@ def saved_in(session: str, limit: int = 6) -> list[dict[str, Any]]:
                 item = json.loads(meta.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if item.get("session_id") == session and time.time() - float(item.get("at") or 0) <= RETENTION:
+            if (item.get("session_id") == session and time.time() - float(item.get("at") or 0) <= RETENTION
+                    and _permitted(item, access)):
                 rows.append(item)
     rows.sort(key=lambda item: -float(item.get("at") or 0))
     return rows[:limit]
 
 
-def _unknown(session: str, reason: str) -> ValueError:
+def continuation_refs(session: str, execution: str, project_root: str, *, access: Access = None) -> list[str]:
+    """Legacy outputs and compaction snapshots lack evidence of the originating execution."""
+    if not session or not execution or not project_root:
+        return []
+    try:
+        rows = saved_in(session, limit=4, access=lambda row: (
+            row.get("execution_id") == execution and row.get("project_root") == project_root
+            and _ID.fullmatch(str(row.get("id") or "")) is not None and _permitted(row, access)
+        ))
+    except (OSError, TypeError, ValueError, AttributeError):
+        return []
+    return [row["id"] for row in rows]
+
+
+def _unknown(session: str, reason: str, access: Access) -> ValueError:
     """A wrong ID answered with the facts: this chat's real outputs, or that there are none.
 
     Models guess IDs (the owner's session f75dae98 called read_output with invented 16- and 64-character
     IDs at the start of a turn, then spent 70 more calls looking around). The real list ends the guessing.
     """
-    rows = saved_in(session)
+    rows = saved_in(session, access=access)
     if not rows:
         return ValueError(f"{reason}. This chat has no saved outputs: read_output only reopens an ID that a tool "
                           "result gave you (\"saved as out-…\"). Run the tool that produces what you need instead.")
@@ -127,16 +154,16 @@ def _unknown(session: str, reason: str) -> ValueError:
                       "or run the tool again.")
 
 
-def read(session: str, args: dict[str, Any]) -> str:
+def read(session: str, args: dict[str, Any], *, access: Access = None) -> str:
     raw = str(args.get("id") or "").strip()
     if re.fullmatch(r"out-[A-Za-z0-9]{1,128}", raw) and not _ID.fullmatch(raw):
-        raise _unknown(session, f"{raw} is not an output ID from this chat")
+        raise _unknown(session, f"{raw} is not an output ID from this chat", access)
     try:
-        item, text = load(raw, session)
+        item, text = load(raw, session, access=access)
     except FileNotFoundError as exc:
         if "expired" in str(exc):
             raise
-        raise _unknown(session, f"{raw} is not an output ID from this chat") from None
+        raise _unknown(session, f"{raw} is not an output ID from this chat", access) from None
     query = str(args.get("query") or "").strip()
     if query:
         needle = query.casefold()
@@ -156,7 +183,7 @@ def read(session: str, args: dict[str, Any]) -> str:
     return f"{item['id']} ({item['tool']}), characters {offset:,}–{end:,} of {len(text):,}.{rest}\n{part}"
 
 
-def tool(session: str):
+def tool(session: str, *, access: Access = None):
     from agent.lean.toolbox import NativeTool
     return NativeTool(
         "read_output",
@@ -167,4 +194,4 @@ def tool(session: str):
             "length": {"type": "integer", "description": f"Characters to show, up to {READ_MAX} (default {READ_DEFAULT})."},
             "query": {"type": "string", "description": "Show only lines containing this text, with line numbers."}},
          "required": ["id"]},
-        lambda args: read(session, args), parallel_safe=True, always=True)
+        lambda args: read(session, args, access=access), parallel_safe=True, always=True)
