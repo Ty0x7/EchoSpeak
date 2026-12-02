@@ -450,3 +450,21 @@ def test_denying_a_live_step_lets_the_run_continue_but_a_recovered_denial_blocks
     assert coord.get(other["id"])["status"] == "waiting_approval"
     coord.decide("recovered", "deny")
     assert coord.get(other["id"])["status"] == "blocked"
+
+
+def test_stopped_turn_with_execution_error_closes_its_approval(env, monkeypatch):
+    store, _, _ = env
+    coordinator = store.coordination
+    work = coordinator.create(objective="Review the result", agent_id="echo", tools=["file_read"])
+
+    def interrupted(session, *args, **kwargs):
+        coordinator.approval(session.work_context, approval_id="during-stop", tool="file_read",
+                             args={"path": "fixture.txt"}, summary="Read fixture", reason="Review")
+        session.cancel.set()
+        raise InterruptedError("request stopped")
+
+    monkeypatch.setattr(runtime.LeanSession, "_run_execution", interrupted)
+    with pytest.raises(InterruptedError, match="request stopped"):
+        run(work_id=work["id"])
+    assert coordinator.get(work["id"])["status"] == "cancelled"
+    assert coordinator.view("approvals")[0]["status"] == "cancelled"

@@ -228,3 +228,107 @@ def test_loop_accounted_calls_are_charged_once_by_the_loop_not_the_admission_wra
         assert ledger.get(row["id"])["tokens"] == 0          # the loop charges this call itself
         call(None)                                            # e.g. a reviewer or summary call
     assert ledger.get(row["id"])["tokens"] == 12_200
+
+
+def test_an_owner_cancel_ends_waiting_work_and_its_open_approvals(tmp_path, monkeypatch):
+    """#250: the owner stopped a turn while an action waited for approval. The work stayed waiting_approval and
+    reminders announced the action on later days."""
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, row = setup_work(tmp_path)
+    ctx = ledger.claim(row["id"])
+    ledger.approval(ctx, approval_id="list", tool="file_list", args={"path": str(tmp_path)}, summary="List", reason="read")
+    work = ledger.finish(ctx, status="cancelled", result="Stopped.")
+    assert work["status"] == "cancelled"
+    assert ledger.view("approvals")[0]["status"] == "cancelled"
+    with pytest.raises(KeyError, match="unavailable"):  # nobody can approve it afterwards
+        ledger.decide("list", "allow")
+
+
+def test_a_turn_that_ends_normally_still_waits_for_its_approval(tmp_path, monkeypatch):
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, row = setup_work(tmp_path)
+    ctx = ledger.claim(row["id"])
+    ledger.approval(ctx, approval_id="w", tool="file_write", args={"path": str(tmp_path / "a"), "content": "x"},
+                    summary="Write", reason="mutation")
+    assert ledger.finish(ctx, status="completed", result="Waiting for approval.")["status"] == "waiting_approval"
+    assert ledger.view("approvals")[0]["status"] == "pending"
+
+
+def test_an_expired_approval_is_not_announced(tmp_path, monkeypatch):
+    from agent import attention
+
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    store = StateStore(tmp_path)
+    ledger = store.coordination
+    row = ledger.create(objective="List the folder", agent_id="echo", tools=["file_list"])
+    ctx = ledger.claim(row["id"])
+    ledger.approval(ctx, approval_id="old", tool="file_list", args={"path": str(tmp_path)}, summary="List", reason="read")
+    monkeypatch.setattr("agent.state.get_state_store", lambda: store)
+    monkeypatch.setattr("agent.lean.approvals.get_approval_broker", lambda: type("B", (), {"pending_for": lambda self, s: []})())
+    assert [i.key for i in attention._approvals()] == ["approval:old"]
+    real = time.time
+    monkeypatch.setattr("agent.attention.time.time", lambda: real() + 86401)
+    assert attention._approvals() == []
+
+
+@pytest.mark.parametrize("stop", ["turn", "activity"])
+def test_parent_stop_preserves_child_reconciliation(tmp_path, monkeypatch, stop):
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, parent = setup_work(tmp_path)
+    parent_ctx = ledger.claim(parent["id"])
+    child = ledger.create(objective="Inspect", agent_id="forge", parent_id=parent["id"], tools=["file_write"])
+    ctx = ledger.claim(child["id"])
+    args = {"path": str(tmp_path / "destination")}
+    action = ledger.action_intent(ctx, "write", "file_write", args, read_only=False)
+    ledger.action_result(action, ok=False, outcome="lost receipt")
+    ledger.approval(ctx, approval_id="pending", tool="file_write", args=args, summary="Write", reason="mutation")
+    if stop == "turn":
+        stopped = ledger.finish(parent_ctx, status="cancelled")
+    else:
+        stopped = ledger.transition(parent["id"], "cancelled", revision=ledger.get(parent["id"])["revision"])
+    assert stopped["status"] == "cancelled"
+    ledger = StateStore(tmp_path).coordination
+    child = ledger.get(child["id"])
+    assert child["status"] == "unknown"
+    with pytest.raises(KeyError, match="unavailable"):
+        ledger.decide("pending", "allow")
+    with pytest.raises(PermissionError, match="explicit reconciliation"):
+        ledger.transition(child["id"], "ready", revision=child["revision"])
+    ledger.transition(child["id"], "ready", revision=child["revision"], reconciliation="Inspected destination")
+    assert ledger.view("actions")[0]["status"] == "reconciled"
+
+
+def test_late_uncertain_receipt_after_stop_can_be_reconciled(tmp_path):
+    ledger, row = setup_work(tmp_path)
+    ctx = ledger.claim(row["id"])
+    action = ledger.action_intent(ctx, "write", "file_write", {"path": str(tmp_path / "result")}, read_only=False)
+    active = ledger.get(row["id"])
+    ledger.transition(row["id"], "cancelled", revision=active["revision"])
+    ledger.action_result(action, ok=False, outcome="receipt lost during stop", uncertain=True)
+
+    stopped = ledger.get(row["id"])
+    assert stopped["status"] == "unknown"
+    with pytest.raises(PermissionError, match="explicit reconciliation"):
+        ledger.transition(row["id"], "ready", revision=stopped["revision"])
+    ledger.transition(row["id"], "ready", revision=stopped["revision"], reconciliation="Inspected the destination")
+    assert ledger.view("actions")[0]["status"] == "reconciled"
+
+
+def test_expired_question_does_not_reappear_as_waiting_work(tmp_path, monkeypatch):
+    from agent import attention, state
+    from agent.lean.approvals import ApprovalBroker
+
+    broker = ApprovalBroker()
+    monkeypatch.setattr("agent.lean.approvals.get_approval_broker", lambda: broker)
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, row = setup_work(tmp_path)
+    monkeypatch.setattr(state, "get_state_store", lambda: ledger.store)
+    ctx = ledger.claim(row["id"])
+    card = ledger.question(ctx, "q", {"question": "Which approach?", "options": ["a", "b"]})
+    ledger.finish(ctx, status="completed")
+    assert any(item.key == "approval:q" for item in attention._approvals())
+    assert not attention._work()
+
+    monkeypatch.setattr(attention.time, "time", lambda: card["expires_at"] + 1)
+    assert not attention._approvals()
+    assert not attention._work()

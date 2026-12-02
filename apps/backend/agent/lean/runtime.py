@@ -360,7 +360,7 @@ class LeanSession:
                 result = self._run_execution(message, persona_id=persona.id)
         except BaseException as exc:
             if self.work_context:
-                coordinator.finish(self.work_context, status="interrupted" if self.cancel.is_set() else "failed", result=str(exc))
+                coordinator.finish(self.work_context, status="cancelled" if self.cancel.is_set() else "failed", result=str(exc))
             raise
         if self.work_context:
             evidence = [{"agent_id": r.agent_id, "execution_id": self.execution_id,
