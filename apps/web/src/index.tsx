@@ -235,11 +235,7 @@ export const Dashboard: React.FC<{
   );
   const decideLeanApproval = useCallback(
     async (approvalId: string, decision: string) => {
-      try {
-        await leanClient.decide(approvalId, decision);
-      } catch (error) {
-        console.warn("Approval decision failed", error);
-      }
+      await leanClient.decide(approvalId, decision);
     },
     [leanClient]
   );

@@ -203,8 +203,6 @@
 .echo-root .voice-stage-avatar { flex:0 0 auto; min-height:0; margin:0; }
 .echo-root .voice-stage-controls { flex:0 0 auto; margin:0; }
 .echo-root .voice-error { max-width:420px; margin:0; color:var(--es-warn); text-align:center; }
-.voice-required-actions:empty { display:none; }
-.voice-required-actions:not(:empty) { position:absolute; inset:auto 20px 20px; z-index:5; max-height:45%; overflow:auto; background:var(--es-surface-1); border:1px solid var(--es-border); border-radius:10px; padding:12px; }
 .echo-root .ec-start { margin-top:clamp(55px,11vh,110px); }
 .echo-root .ec-draft-card textarea { min-height:42px; height:auto; max-height:156px; padding:10px 16px; resize:none; }
 @media(max-width:650px) {

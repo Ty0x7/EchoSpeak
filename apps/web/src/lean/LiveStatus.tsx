@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { AgentAvatar } from "./LeanMessage";
-import { phaseOf } from "./steps";
+import { pendingInteractions, phaseOf } from "./steps";
 import type { LeanAgentRef, LeanLiveState, LeanMessageData, LeanSegment } from "./types";
 
 /** The same words the message shows: the running step and its live line, or the phase between steps. */
@@ -26,17 +26,20 @@ export function describeLive(live: LeanLiveState): { agents: LeanAgentRef[]; act
   const all = live.order.map((id) => live.messages[id]).filter(Boolean);
   if (!all.length) return { agents: [], activity: "Connecting to the model", needsOk: false };
   const working = all.filter((m) => m.status === "streaming");
-  const needsOk = working.some((m) => {
-    const last = m.segments[m.segments.length - 1];
-    return last?.kind === "approval" && !last.decision;
-  });
-  // Several agents answering at once (a fan-out).
-  if (working.length > 1) {
-    const waiting = working.find((m) => /needs your OK|asking you something/.test(activityOf(m)));
+  const waiting = pendingInteractions(live)[0];
+  if (waiting) {
+    const name = waiting.message.agent.name || "Echo";
     return {
-      agents: working.map((m) => m.agent),
-      activity: waiting ? activityOf(waiting) : `${joinNames(working.map((m) => m.agent.name || "Echo"))} are working`,
-      needsOk,
+      agents: working.length ? working.map(message => message.agent) : [waiting.message.agent],
+      activity: waiting.segment.question ? `${name} is asking you something` : `${name} needs your OK`,
+      needsOk: true,
+    };
+  }
+  if (working.length > 1) {
+    return {
+      agents: working.map(message => message.agent),
+      activity: `${joinNames(working.map(message => message.agent.name || "Echo"))} are working`,
+      needsOk: false,
     };
   }
   const current = working[0] || all[all.length - 1];
@@ -45,7 +48,7 @@ export function describeLive(live: LeanLiveState): { agents: LeanAgentRef[]; act
     agents: [current.agent],
     // Make a handoff visible: "Echo → Scout · Searching …".
     activity: current.delegatedBy ? `${current.delegatedBy} → ${current.agent.name} · ${activity}` : activity,
-    needsOk,
+    needsOk: false,
   };
 }
 

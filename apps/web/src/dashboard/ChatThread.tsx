@@ -1,6 +1,7 @@
 import React from "react";
 import { AnimatePresence } from "framer-motion";
-import { LeanMessage } from "../lean/LeanMessage";
+import { InteractionCard, LeanMessage } from "../lean/LeanMessage";
+import { pendingInteractions } from "../lean/steps";
 import { RoomHeader } from "../lean/Dialogs";
 import type { LeanLiveState, LeanPersona, LeanRoom } from "../lean/types";
 import { ActivityCard, ChatBubble } from "../app/chatComponents";
@@ -24,7 +25,7 @@ type ChatThreadProps = {
   live: LeanLiveState | null;
   providerInfo: ProviderInfo | null;
   onQuickReply(text: string): void;
-  onLeanApproval(id: string, decision: string): void;
+  onLeanApproval(id: string, decision: string): Promise<void> | void;
   actions?: MessageActionProps;
   voiceStage?: React.ReactNode;
   contextBar?: React.ReactNode;
@@ -40,15 +41,11 @@ export function ChatThread({
   onLeanApproval,
   actions, voiceStage, contextBar, showJumpToLatest, onJumpToLatest,
 }: ChatThreadProps) {
+  const pending = pendingInteractions(live);
   return (
     <div className={`conversation-view${voiceStage ? " is-voice" : ""}`}>
     {!voiceStage ? contextBar : null}
     {voiceStage}
-    {voiceStage && live ? <div className="voice-required-actions">{live.order.map(id => {
-      const item=live.messages[id];
-      return item?.segments.some(segment => segment.kind === "approval" && !segment.decision)
-        ? <LeanMessage key={id} data={item} live onDecide={onLeanApproval} at={item.startedAt} /> : null;
-    })}</div> : null}
     <div key={activeThreadId || "quick-chat"} className="chat-scroll" hidden={Boolean(voiceStage)} data-live={streaming ? "true" : undefined}
       role={voiceStage ? "log" : undefined} aria-label={voiceStage ? "Voice transcript and tool activity" : undefined} style={{ flex: 1 }} ref={scrollRef} onScroll={onScroll} onWheel={onWheel} onKeyDown={onKeyDown}
       onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}>
@@ -78,13 +75,20 @@ export function ChatThread({
           {live.routing && !live.order.length ? <div className="lm-routing" aria-hidden><span className="lm-dots"><i /><i /><i /></span></div> : null}
           {live.order.map((id) => {
             const item = live.messages[id];
-            return item ? <LeanMessage key={id} data={item} live onDecide={onLeanApproval} at={item.startedAt} /> : null;
+            return item ? <LeanMessage key={id} data={item} live showPendingInteractions={false} at={item.startedAt} /> : null;
           })}
           {!live.order.length && !live.routing ? <div className="lm-routing" aria-hidden><span className="lm-dots"><i /><i /><i /></span></div> : null}
         </div>
       ) : null}
       </div>
     </div>
+    {pending.length ? (
+      <aside className="lm-pending-interactions" aria-label="Pending interactions">
+        {pending.map(({ message, segment }) => (
+          <InteractionCard key={segment.id} seg={segment} agent={message.agent} onDecide={onLeanApproval} />
+        ))}
+      </aside>
+    ) : null}
     {showJumpToLatest && onJumpToLatest ? (
       <button type="button" className="chat-jump-latest" onClick={onJumpToLatest} aria-label="Jump to the latest message">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 5v14M6 13l6 6 6-6" /></svg>

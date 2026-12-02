@@ -165,3 +165,18 @@
 .echo-root .message-actions .message-meta [data-testid="chat-bubble-meta"] { color: inherit !important; font: inherit !important; letter-spacing: inherit !important; }
 .echo-root .message-actions .message-meta span { margin-left: 0; font: inherit; }
 .echo-root .message-actions-wrap[data-role="user"] .message-actions { justify-content: flex-end; }
+
+.echo-root .lm-pending-interactions {
+  flex: 0 0 auto;
+  align-self: center;
+  width: min(100% - 24px, 720px);
+  max-height: 45%;
+  overflow: auto;
+  padding: 4px 0 10px;
+}
+.echo-root .conversation-view.is-voice > .lm-pending-interactions {
+  position: absolute;
+  inset: auto 0 12px;
+  margin-inline: auto;
+  z-index: 5;
+}

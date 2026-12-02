@@ -53,6 +53,17 @@ describe("multi-agent live state", () => {
     const live = describeLive(state);
     expect([live.needsOk, live.activity]).toEqual([true, "Forge needs your OK"]);
   });
+  it("keeps a question pending through later events and ignores a replay after cancellation", () => {
+    const question = ev("m1", "echo", { type: "approval_request", id: "q1", tool: "ask_user",
+      kind: "question", question: "Which scope?" });
+    const events = [ev("m1", "echo", { type: "agent_start", agent: { id: "echo", name: "Echo" } }),
+      question, ev("m1", "echo", { type: "reasoning_delta", step: 2, text: "Later work." })];
+    expect(describeLive(run(events)).activity).toBe("Echo is asking you something");
+    const resolved = run([...events, ev("m1", "echo", { type: "approval_resolved", id: "q1", decision: "cancelled" }), question]);
+    expect(describeLive(resolved).needsOk).toBe(false);
+    expect(resolved.messages.m1.segments.filter(seg => seg.kind === "approval")).toHaveLength(1);
+  });
+
   it("keeps the step-limit stop so the message can offer Continue", () => {
     const state = run([
       ev("m1", "echo", { type: "agent_start", agent: { id: "echo", name: "Echo" } }),
