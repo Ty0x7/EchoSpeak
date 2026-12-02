@@ -311,7 +311,7 @@ async def cancel_query(request: QueryCancelRequest):
 
 
 @router.post("/query", response_model=QueryResponse)
-async def query(request: QueryRequest):
+def query(request: QueryRequest):
     """
     Process a user query through the agent.
 
