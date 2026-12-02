@@ -316,7 +316,10 @@ def test_late_uncertain_receipt_after_stop_can_be_reconciled(tmp_path):
 
 def test_expired_question_does_not_reappear_as_waiting_work(tmp_path, monkeypatch):
     from agent import attention, state
+    from agent.lean.approvals import ApprovalBroker
 
+    broker = ApprovalBroker()
+    monkeypatch.setattr("agent.lean.approvals.get_approval_broker", lambda: broker)
     monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
     ledger, row = setup_work(tmp_path)
     monkeypatch.setattr(state, "get_state_store", lambda: ledger.store)
