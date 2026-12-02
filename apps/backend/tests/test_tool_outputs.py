@@ -129,6 +129,10 @@ def test_known_handle_requires_the_current_authority_and_tool():
     prior_shell = tool_outputs.save("chat", "terminal", "prior", untrusted=False, execution_id="prior", authority=authority)
     shell = tool_outputs.save("chat", "terminal", "current", untrusted=False, execution_id="current", authority=authority)
     legacy = tool_outputs.save("chat", "file_read", "legacy", untrusted=False)
+    legacy_meta = tool_outputs.root() / f"{legacy}.json"
+    legacy_body = tool_outputs.root() / f"{legacy}.txt"
+    original = legacy_meta.read_bytes(), legacy_body.read_bytes()
+    assert set(json.loads(original[0])) == {"id", "session_id", "tool", "untrusted", "at", "chars"}
 
     assert "synthetic" in read({"id": scoped})
     assert "current" in read({"id": shell})
@@ -145,3 +149,121 @@ def test_known_handle_requires_the_current_authority_and_tool():
     authority = "changed-policy"
     with pytest.raises(PermissionError):
         read({"id": scoped, "authority": "owner-and-project-a"})
+    assert tool_outputs.load(legacy, "chat")[1] == "legacy"
+    assert (legacy_meta.read_bytes(), legacy_body.read_bytes()) == original
+
+
+def test_trimming_a_reopened_result_keeps_its_original_handle():
+    source = NativeTool("file_read", "Read", {"type": "object"}, lambda args: "")
+    box = Toolbox(toolsets=["none"], session_id="chat")
+    box.native.update(file_read=source, read_output=tool_outputs.tool("chat"))
+    turn = LeanTurn(client=None, persona=AgentPersona(id="echo", name="Echo"), system_prompt="t", history=[], toolbox=box,
+                    session_id="chat", request_id="r", execution_id="current", emit=lambda e: None, cancel=threading.Event(),
+                    persist_tool_runs=False)
+    turn.bind_output_access(lambda: "synthetic-authority")
+    ref = tool_outputs.save("chat", "file_read", LOG, untrusted=False, execution_id="current",
+                            authority="synthetic-authority")
+    result = box.run("read_output", {"id": ref, "query": "line"})
+    assert result.ok
+
+    shortened = turn._shorten("read_output", result.output, 500, False)
+    cleared = turn._clear_note({"name": "read_output", "content": result.output}, 250, "trimmed")
+    assert ref in shortened and ref in cleared
+    assert [row["id"] for row in tool_outputs.saved_in("chat", access=turn.output_access)] == [ref]
+
+    earlier_copy = tool_outputs.save("chat", "read_output", "old excerpt", untrusted=False,
+                                     execution_id="current", authority="synthetic-authority")
+    with pytest.raises(PermissionError):
+        tool_outputs.load(earlier_copy, "chat", access=turn.output_access)
+
+
+@pytest.fixture
+def project_session(tmp_path, monkeypatch):
+    from agent import projects, state
+    from agent.lean import runtime
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    session_id = "output-scope"
+    manager = projects.ProjectManager(tmp_path / "projects")
+    store = state.StateStore(tmp_path / "state")
+    monkeypatch.setattr(projects, "_project_manager", manager)
+    monkeypatch.setattr(state, "get_state_store", lambda: store)
+    project = manager.create_project("Synthetic workspace", workspace_root=str(root))
+    store.update_thread_state(session_id, active_project_id=project.id)
+    session = runtime.LeanSession(agent=object(), session_id=session_id, request_id="r", emit=lambda e: None,
+                                  cancel=threading.Event())
+    session.execution_id = "current"
+    return session, store, project.id, root
+
+
+def test_read_only_work_keeps_older_continuation_ranges_without_read_output(project_session, monkeypatch):
+    session, store, project_id, root = project_session
+    work = store.coordination.create(objective="Inspect the sample", agent_id="echo", session_id=session.session_id,
+                                     project_id=project_id, tools=["file_read"])
+    session.work_context = store.coordination.claim(work["id"], session_id=session.session_id)
+    session.model_first = session.code_first = False
+    session._user_message = "continue"
+    monkeypatch.setattr(session, "_client_for", lambda *_: None)
+    previous = {
+        "execution_id": "prior",
+        "execution": {"active_project_id": project_id},
+        "tool_runs": [{
+            "tool_name": "file_read", "project_id": project_id, "status": "complete",
+            "canonical_arguments": {"path": "sample.txt"},
+            "outcome": {"success": True, "output": f"{root / 'sample.txt'} (5 lines)\n1| recorded sample"},
+        }],
+    }
+    monkeypatch.setattr(session, "_continued", lambda: ("Inspect the sample", previous))
+
+    turn = session._build_turn(AgentPersona(id="echo", name="Echo", toolsets=["core"]), "continue", history=[], depth=0)
+    assert set(turn.toolbox.names) == {"file_read"}
+    assert "sample.txt (lines 1-1" in turn.request_note
+    assert "recorded sample" not in turn.request_note
+
+
+def test_output_authority_tracks_the_resolved_project_root(project_session):
+    session, store, _, root = project_session
+    authority = session._saved_output_authority()
+    assert authority and authority == session._saved_output_authority()
+
+    replacement = root.with_name("replacement")
+    replacement.mkdir()
+    root.rename(root.with_name("original"))
+    try:
+        root.symlink_to(replacement, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("Directory symlinks require Windows Developer Mode or symlink privileges")
+    new_authority = session._saved_output_authority()
+    assert new_authority and new_authority != authority
+    store.update_thread_state(session.session_id, active_project_id="other-project")
+    assert session._saved_output_authority() == ""
+
+
+def test_project_file_output_remains_readable_with_matching_grants(project_session, monkeypatch):
+    session, store, project_id, root = project_session
+    session.model_first = session.code_first = False
+    monkeypatch.setattr(session, "_client_for", lambda *_: None)
+    persona = AgentPersona(id="echo", name="Echo", toolsets=["core"])
+    (root / "sample.txt").write_text("ordinary fixture line " * 1000, encoding="utf-8")
+    first = session._build_turn(persona, "Inspect sample.txt", history=[], depth=0)
+    messages = []
+    first._run_tools([ToolCall("sample-read", "file_read", '{"path": "sample.txt"}')], messages, 1, {})
+    rows = tool_outputs.saved_in(session.session_id, access=first.output_access)
+    assert len(rows) == 1 and rows[0]["reusable"] is True
+    ref = rows[0]["id"]
+
+    session.execution_id = "next"
+    next_turn = session._build_turn(persona, "Check that result", history=[], depth=0)
+    example = next_turn.toolbox.run("read_output", {"id": ref, "offset": 5000, "length": 60})
+    assert example.ok and "ordinary fixture line" in example.output
+
+    coordinator = store.coordination
+    work = coordinator.create(objective="Review summaries", agent_id="echo", session_id=session.session_id,
+                              project_id=project_id, tools=["read_output"])
+    session.work_context = coordinator.claim(work["id"], session_id=session.session_id)
+    narrow_turn = session._build_turn(persona, "Review summaries", history=[], depth=0)
+    assert set(narrow_turn.toolbox.names) == {"read_output"}
+    assert tool_outputs.saved_in(session.session_id, access=narrow_turn.output_access) == []

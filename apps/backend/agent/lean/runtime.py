@@ -1460,7 +1460,7 @@ class LeanSession:
         if not guest:
             turn.bind_output_access(self._saved_output_authority)
         if depth == 0 and not guest:
-            can_carry_reads = bool(turn.output_authority and "file_read" in toolbox.names)
+            can_carry_reads = bool(self.project_root and turn.output_authority and "file_read" in toolbox.names)
             continuing = self._continuation_note(allow_reads=can_carry_reads, access=turn.output_access)
             if continuing:
                 turn.request_note = continuing + "\n" + turn.request_note
@@ -2555,7 +2555,8 @@ class LeanSession:
             root = project_root_for_session(self.session_id)
             if project != self._active_project() or root != self.project_root:
                 return ""
-            return digest([self.principal_id, project, root, policy_snapshot()])
+            resolved_root = str(Path(root).resolve(strict=True)) if root else ""
+            return digest([self.principal_id, project, resolved_root, policy_snapshot()])
         except (OSError, KeyError, RuntimeError, ValueError):
             return ""
 

@@ -1795,7 +1795,7 @@ class LeanTurn:
                 if reread:
                     text += "\n\n" + app_note(reread)
                     self.emit({"type": "reread", "step": step, "path": read_outline.read_path(output)[-200:],
-                               "count": 3})
+                               "count": self._path_reads.get(read_outline.read_path(output), (0,))[0]})
             if self.result_note is not None and not refused:
                 try:
                     advice = self.result_note(name, _args, ok)
@@ -1859,16 +1859,16 @@ class LeanTurn:
 
     def bind_output_access(self, authority: Callable[[], str]) -> None:
         """Bind saved outputs to the authority of this turn and its own tool set."""
+        self.output_authority = authority()
         if "read_output" not in self.toolbox.names:
             return
-        self.output_authority = authority()
 
         def access(item: dict[str, Any]) -> bool:
             origin = item.get("tool")
             grant = getattr(self.work_context, "tools", None)
             if not self.output_authority or item.get("authority") != self.output_authority:
                 return False
-            if origin not in self.toolbox.names or (grant is not None and origin not in grant):
+            if origin == "read_output" or origin not in self.toolbox.names or (grant is not None and origin not in grant):
                 return False
             if item.get("execution_id") != self.execution_id and not (origin == "file_read" and item.get("reusable")):
                 return False
@@ -1897,7 +1897,8 @@ class LeanTurn:
         """Fit one result into the context. A longer one is saved whole behind an out-… handle."""
         if len(output) <= limit:
             return output
-        if "read_output" in self.toolbox.names:
+        # A reopened result already has a handle that enforces its source tool's scope.
+        if name != "read_output" and "read_output" in self.toolbox.names:
             try:
                 ref = tool_outputs.save(self.session_id, name, output, untrusted=untrusted,
                                         execution_id=self.execution_id,
@@ -2015,9 +2016,9 @@ class LeanTurn:
     def _clear_note(self, message: dict[str, Any], keep: int, note: str) -> str:
         """Cut an old result to its head; when it can be saved, say how to reopen it."""
         content = str(message.get("content") or "")
-        if "read_output" in self.toolbox.names and "is saved as out-" not in content:
+        name = str(message.get("name") or "tool")
+        if name != "read_output" and "read_output" in self.toolbox.names and "is saved as out-" not in content:
             try:
-                name = str(message.get("name") or "tool")
                 ref = tool_outputs.save(self.session_id, name, content,
                                         untrusted="<untrusted-content" in content, execution_id=self.execution_id,
                                         authority=self.output_authority)
