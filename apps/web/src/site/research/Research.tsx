@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Link, useParams } from "react-router-dom";
 import { SiteFooter, SiteHeader } from "../Chrome";
-import { EchoBlueprint, StudyArt } from "./StudyArt";
+import { StudyArt } from "./StudyArt";
 import { Figure } from "./Figures";
 import { POSTS, REPO_BLOB, STATUS_LABEL, findPost, type Post } from "./posts";
 import "./research.css";
@@ -41,20 +41,8 @@ export function ResearchIndex() {
     <div className="site">
       <SiteHeader />
       <main id="main-content" className="shell r-main" tabIndex={-1}>
-        <header className="r-hero">
-          <div className="r-hero-copy">
-            <span className="kicker">EchoSpeak Research</span>
-            <h1>What makes a local agent reliable?</h1>
-            <p className="r-lede">We give an agent real tasks on a desktop graphics card, change one thing, and check what it actually finishes.</p>
-          </div>
-          <figure className="r-echo-blueprint">
-            <EchoBlueprint />
-            <figcaption>Echo · Research illustration</figcaption>
-          </figure>
-        </header>
-
-        <section className="r-section" aria-labelledby="articles-title">
-          <h2 id="articles-title">Inside the studies</h2>
+        <section className="r-articles" aria-labelledby="articles-title">
+          <h1 id="articles-title" className="r-index-label">Research articles</h1>
           <ol className="r-list">
             {POSTS.map((p) => (
               <li key={p.slug}>
@@ -62,7 +50,7 @@ export function ResearchIndex() {
                   <StudyArt slug={p.slug} />
                   <div className="r-study-copy">
                     <Badge status={p.status} />
-                    <h3>{p.title}</h3>
+                    <h2>{p.title}</h2>
                     <p>{p.summary}</p>
                   </div>
                 </Link>
