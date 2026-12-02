@@ -896,3 +896,142 @@ def test_an_interrupted_correction_keeps_both_facts_never_neither(monkeypatch, l
     monkeypatch.setattr(lexical_memory, "delete_items", broken)
     session.run(CHANGE)
     assert "My locker code at the Northside gym is 2786." in _active(lexical_memory)
+
+
+def test_existing_credential_hidden_on_recall_but_available_for_owner_management(lexical_memory):
+    from agent.memory_curator import build_memory_context_for_turn, skill_memory_context
+
+    mem = lexical_memory
+    safe = "Login note. The password is required."
+    secret = "Login PIN is 0482"
+    for key, text in (("safe", safe), ("sensitive", secret)):
+        mem._records[key] = {
+            "id": key, "text": text, "owner_id": mem._owner_id(), "active": True,
+            "scope": "account", "memory_type": "note", "metadata": {"pinned": True},
+        }
+    mem._save_records()
+    assert {row["text"] for row in mem.list_items()} == {secret, safe}
+    assert [row["content"] for row in mem.runtime_memory_projection("login", session_id="s")] == [safe]
+    assert [doc.page_content for doc in mem.retrieve_relevant("login")] == [safe]
+    assert [row["text"] for row in skill_memory_context(mem)] == [safe]
+    for block in (mem.pinned_context(), build_memory_context_for_turn(mem, objective="login")):
+        assert safe in block and secret not in block
+    mem.simple_memory = [{"text": safe}, {"text": secret}]
+    assert mem.get_conversation_context("login") == safe
+
+
+def test_legacy_vectors_and_curator_session_context(lexical_memory):
+    from agent.memory_curator import build_memory_context_for_turn
+    from agent.vector_store import Document
+
+    mem = lexical_memory
+    secret = "sk-testcredential012345"
+    safe = "The password is required."
+    visibility = dict(owner=mem._owner_id(), project_id="", project_path=None, thread_id="s")
+    assert mem._vector_doc_visible(Document(page_content=safe, metadata={}), **visibility)
+    assert not mem._vector_doc_visible(Document(page_content=secret, metadata={}), **visibility)
+    assert not mem._vector_doc_visible(Document(page_content=safe, metadata={"owner_id": "other"}), **visibility)
+
+    class Curator:
+        def list_session_only(self, session_id):
+            assert session_id == "s"
+            return [{"text": secret}, {"text": safe}]
+
+    block = build_memory_context_for_turn(mem, session_id="s", curator=Curator())
+    assert safe in block and secret not in block
+
+
+def test_credential_in_displayed_memory_metadata(lexical_memory):
+    from agent.memory_curator import skill_memory_context
+
+    mem = lexical_memory
+    mem._records["profile"] = {
+        "id": "profile", "text": "User name: Synthetic", "owner_id": mem._owner_id(),
+        "scope": "account", "active": True, "memory_type": "profile",
+        "semantic_key": "profile:sk-testcredential012345",
+        "metadata": {"pinned": True, "structured_attributes": {"user_name": "sk-testcredential012345"}},
+    }
+    mem._save_records()
+    assert not mem.runtime_memory_projection("name", session_id="s")
+    assert not skill_memory_context(mem)
+    assert not mem.answer_profile_question("what is my name?")
+
+
+def test_conversation_credential_is_not_written_to_daily_memory(lexical_memory, tmp_path):
+    mem = lexical_memory
+    mem.file_memory_enabled = mem.file_memory_log_conversations = True
+    mem.file_memory_dir = tmp_path / "notes"
+    mem.add_conversation("Login PIN is 0482", "Understood.")
+    assert not mem._daily_memory_path().exists()
+    assert not mem.list_items()
+    mem.add_conversation("The token budget was raised to 32k.", "Understood.")
+    assert "32k" in mem._daily_memory_path().read_text()
+    assert mem.list_items()
+
+
+def test_canonical_writes_refuse_credentials_in_text_or_semantic_key(lexical_memory):
+    mem = lexical_memory
+    safe = "The password is validated on submit."
+    assert not mem.add_memory_item("Login test uses a synthetic account.",
+                                   semantic_key="sk-fakesyntheticfixture012345")
+    assert not mem.add_memory_item("Test password = 0427")
+    rid = mem.add_memory_item(safe)
+    assert rid and not mem.update_item(rid, text="Test password = 0427")
+    assert [row["text"] for row in mem.list_items()] == [safe]
+
+
+@pytest.mark.parametrize("semantic_key", ["", "note:login_requirement"])
+def test_safe_save_never_returns_legacy_credential_as_duplicate(lexical_memory, semantic_key):
+    mem = lexical_memory
+    legacy = "The test cache uses CACHE_KEY=customers."
+    safe = "The test cache uses cache_key=customers."
+    assert mem._is_sensitive_text(legacy) and not mem._is_sensitive_text(safe)
+    mem._records["legacy"] = {
+        "id": "legacy", "text": legacy, "owner_id": mem._owner_id(), "scope": "account",
+        "active": True, "memory_type": "note", "semantic_key": semantic_key,
+        "normalized_content": mem._normalize_memory_content(legacy),
+    }
+    mem._save_records()
+    assert mem._normalize_memory_content(safe) == mem._records["legacy"]["normalized_content"]
+
+    rid = mem.add_memory_item(safe, semantic_key=semantic_key)
+    assert rid and rid != "legacy"
+    assert mem._records[rid]["text"] == safe
+
+
+def test_canonical_rebuild_keeps_legacy_credentials_out_of_embeddings(lexical_memory):
+    class RecordingEmbedder:
+        def __init__(self):
+            self.inputs = []
+
+        def embed_documents(self, texts):
+            self.inputs.extend(texts)
+            return [[1.0] for _ in texts]
+
+    mem = lexical_memory
+    secret = "Login PIN is 0482"
+    safe = "Login test uses a synthetic account."
+    for rid, text in (("legacy", secret), ("safe", safe)):
+        mem._records[rid] = {"id": rid, "text": text, "owner_id": mem._owner_id(),
+                             "scope": "account", "active": True}
+    mem._save_records()
+    mem.embeddings = RecordingEmbedder()
+    mem.use_faiss = True
+
+    result = mem.rebuild_faiss_from_canonical()
+    assert result["ok"] and result["indexed"] == 1
+    assert mem.embeddings.inputs == ["bootstrap", safe]
+    assert {row["text"] for row in mem.list_items()} == {secret, safe}
+
+    # Recreate a legacy index to exercise the owner edit and delete paths.
+    mem.vector_store.add_texts([secret], ids=["legacy"])
+    mem.embeddings.inputs.clear()
+    assert mem.update_item("legacy", pinned=True)
+    assert mem.embeddings.inputs == ["bootstrap", safe]
+    assert mem._records["legacy"]["index_state"] == "unavailable"
+
+    mem.vector_store.add_texts([secret], ids=["legacy"])
+    mem.embeddings.inputs.clear()
+    assert mem.delete_items(["safe"]) == 1
+    assert mem.embeddings.inputs == ["bootstrap"]
+    assert [row["text"] for row in mem.list_items()] == [secret]

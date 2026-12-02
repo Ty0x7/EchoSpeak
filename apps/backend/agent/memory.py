@@ -19,6 +19,7 @@ from typing import List, Optional, Dict, Any, Iterable, Tuple, Callable
 from datetime import datetime
 from loguru import logger
 
+from agent.memory_credentials import contains_credential, contains_credential_attribute
 from agent.vector_store import Document, OpenAICompatibleEmbeddings, VectorStore, has_index
 
 import sys
@@ -602,6 +603,8 @@ class AgentMemory:
             text = str(record.get("text") or "").strip()
             metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
             attributes = metadata.get("structured_attributes") if isinstance(metadata.get("structured_attributes"), dict) else {}
+            if contains_credential(text) or contains_credential_attribute(attributes):
+                continue
             if category == "name" and (
                 semantic in {"profile:user_name", "profile:user_name:user_name"}
                 or re.match(r"(?i)^user(?:_name| name)\s*:", text)
@@ -763,6 +766,8 @@ class AgentMemory:
             if str(record.get("scope") or "account") != "account":
                 continue
             if str(record.get("memory_type") or "") not in {"profile", "preference", "contacts", "note"}:
+                continue
+            if contains_credential(record.get("text")):
                 continue
             out.append({
                 "id": str(record.get("id") or ""), "text": str(record.get("text") or ""),
@@ -1102,6 +1107,8 @@ class AgentMemory:
             return
         timestamp = datetime.now().isoformat()
         combined_text = f"User: {user_message}\nAI: {ai_response}\nTimestamp: {timestamp}"
+        if self._is_sensitive_text(combined_text):
+            return
         mode_value = self._normalize_mode_value(mode)
         thread_value = self._normalize_thread_id(thread_id)
         # Canonical records own every durable memory, including the opt-in raw
@@ -1118,11 +1125,7 @@ class AgentMemory:
         if not memory_id:
             logger.warning("Conversation auto-store was enabled but canonical persistence failed.")
         if self.file_memory_enabled and self.file_memory_log_conversations:
-            self.append_daily_memory(
-                f"User: {user_message}\nAI: {ai_response}\nTimestamp: {timestamp}",
-                mode=mode_value,
-                thread_id=thread_value,
-            )
+            self.append_daily_memory(combined_text, mode=mode_value, thread_id=thread_value)
         logger.debug(f"Added conversation to memory: {user_message[:50]}...")
 
     def _sanitize_memory_type(self, memory_type: Optional[str]) -> str:
@@ -1130,16 +1133,7 @@ class AgentMemory:
         return mt if mt in self.MEMORY_TYPES else "note"
 
     def _is_sensitive_text(self, text: str) -> bool:
-        s = str(text or "")
-        if not s.strip():
-            return False
-        low = s.lower()
-        # Conservative denylist. We never want to store secrets.
-        if any(k in low for k in ["api_key", "apikey", "password", "passwd", "secret", "token", "bearer ", "authorization:"]):
-            return True
-        if re.search(r"\bsk-[a-z0-9]{10,}\b", low):
-            return True
-        return False
+        return contains_credential(text)
 
     def _dedupe_should_skip(self, text: str, existing_text: str) -> bool:
         a = str(text or "").strip().lower()
@@ -1247,12 +1241,17 @@ class AgentMemory:
             if matches:
                 replacements = matches
                 semantic_key = str(matches[0].get("semantic_key") or semantic_key)
+        if contains_credential(semantic_key) or contains_credential(project_id_value):
+            return None
         if (len(replacements) == 1 and str(replacements[0].get("semantic_key") or "") == semantic_key
-                and replacements[0].get("normalized_content") == normalized):
+                and replacements[0].get("normalized_content") == normalized
+                and not contains_credential(replacements[0].get("text"))):
             return str(replacements[0].get("id") or "") or None
         if not semantic_key and not replacements:
             for record in active_records:
                 if str(record.get("memory_type") or "") != mt:
+                    continue
+                if contains_credential(record.get("text")):
                     continue
                 if normalized == record.get("normalized_content") or (
                     not exact_duplicate and self._dedupe_should_skip(cleaned, str(record.get("text") or ""))
@@ -1393,7 +1392,7 @@ class AgentMemory:
             if not isinstance(meta, dict):
                 meta = {}
             t = str((it or {}).get("text") or "").strip()
-            if not t:
+            if not t or contains_credential(t):
                 continue
             mt = str(meta.get("type") or "note").strip().lower() or "note"
             prefix = f"[{mt}] " if mt and mt != "note" else ""
@@ -1414,7 +1413,7 @@ class AgentMemory:
         kept_texts: List[str] = []
         kept_metas: List[Dict[str, Any]] = []
         for doc_id, text, meta in self._iter_store_records(store):
-            if str(doc_id) in exclude_ids:
+            if str(doc_id) in exclude_ids or contains_credential(text):
                 continue
             kept_ids.append(str(doc_id))
             kept_texts.append(text or "")
@@ -1563,10 +1562,12 @@ class AgentMemory:
                 if pinned is not None:
                     meta2["pinned"] = bool(pinned)
                 meta2["timestamp"] = meta2.get("timestamp") or datetime.now().isoformat()
-                new_store = self._rebuild_store_with_optional_upsert(store, exclude_ids={iid}, upsert=(iid, new_text, meta2))
+                upsert = None if contains_credential(new_text) else (iid, new_text, meta2)
+                new_store = self._rebuild_store_with_optional_upsert(store, exclude_ids={iid}, upsert=upsert)
                 saved = self._save_vector_store(new_store, path)
                 self._vector_stores[str(path)] = new_store
-                record["index_state"] = "indexed" if saved else "failed"
+                index_state = "indexed" if upsert else "unavailable"
+                record["index_state"] = index_state if saved else "failed"
                 self._save_records()
                 return True
             return canonical_changed
@@ -1593,9 +1594,11 @@ class AgentMemory:
         if pinned is not None:
             meta2["pinned"] = bool(pinned)
         meta2["timestamp"] = meta2.get("timestamp") or datetime.now().isoformat()
-        self.vector_store = self._rebuild_store_with_optional_upsert(vs, exclude_ids={iid}, upsert=(iid, new_text, meta2))
+        upsert = None if contains_credential(new_text) else (iid, new_text, meta2)
+        self.vector_store = self._rebuild_store_with_optional_upsert(vs, exclude_ids={iid}, upsert=upsert)
         saved = self._save_vector_store(self.vector_store, self.memory_root)
-        record["index_state"] = "indexed" if saved else "failed"
+        index_state = "indexed" if upsert else "unavailable"
+        record["index_state"] = index_state if saved else "failed"
         self._save_records()
         return True
 
@@ -1612,7 +1615,7 @@ class AgentMemory:
 
     def _sanitize_memory_text(self, text: str) -> str:
         raw = str(text or "").strip()
-        if not raw:
+        if not raw or contains_credential(raw):
             return ""
         max_chars = max(200, int(self.file_memory_max_chars or 0))
         if len(raw) > max_chars:
@@ -1767,7 +1770,11 @@ class AgentMemory:
             metadata = dict(record.get("metadata") or {})
             record_project_id = str(record.get("project_id") or metadata.get("project_id") or "").strip()
             content = str(record.get("text") or "").strip()
-            if not content or (content_filter is not None and not content_filter(content)):
+            if not content or contains_credential(content):
+                continue
+            if contains_credential(record.get("semantic_key")) or contains_credential(record_project_id):
+                continue
+            if content_filter is not None and not content_filter(content):
                 continue
             memory_type = str(record.get("memory_type") or metadata.get("type") or "note").strip().lower()
             if memory_type == "conversation":
@@ -1907,6 +1914,8 @@ class AgentMemory:
                     if str(doc_id) in id_set:
                         deleted += 1
                         continue
+                    if contains_credential(text):
+                        continue
                     kept_ids.append(str(doc_id))
                     kept_texts.append(text or "")
                     kept_metas.append(meta if isinstance(meta, dict) else {})
@@ -1942,8 +1951,11 @@ class AgentMemory:
                 if str(doc_id) in id_set:
                     deleted += 1
                     continue
+                text = getattr(doc, "page_content", "") or ""
+                if contains_credential(text):
+                    continue
                 kept_ids.append(str(doc_id))
-                kept_texts.append(getattr(doc, "page_content", "") or "")
+                kept_texts.append(text)
                 kept_metas.append(meta if isinstance(meta, dict) else {})
         else:
             payload = vs.get() or {}
@@ -1958,8 +1970,11 @@ class AgentMemory:
                 if str(ids_all[i]) in id_set:
                     deleted += 1
                     continue
+                text = docs_all[i] or ""
+                if contains_credential(text):
+                    continue
                 kept_ids.append(str(ids_all[i]))
-                kept_texts.append(docs_all[i] or "")
+                kept_texts.append(text)
                 kept_metas.append(meta if isinstance(meta, dict) else {})
 
         if deleted <= 0:
@@ -2016,6 +2031,8 @@ class AgentMemory:
             scope = str(record.get("scope") or "account")
             metadata = dict(record.get("metadata") or {})
             text = str(record.get("text") or "").strip()
+            if contains_credential(text):
+                continue
             tokens = set(re.findall(r"[a-z0-9]{2,}", text.casefold()))
             overlap = query_tokens & tokens
             if not overlap:
@@ -2106,7 +2123,7 @@ class AgentMemory:
             return False
         memory_id = str(meta.get("id") or meta.get("memory_id") or meta.get("doc_id") or "").strip()
         content = self._normalize_memory_content(getattr(doc, "page_content", "") or "")
-        if not content:
+        if not content or contains_credential(doc.page_content):
             return False
         if memory_id:
             record = self._records.get(memory_id)
@@ -2136,6 +2153,9 @@ class AgentMemory:
         ids: List[str] = []
         for r in active:
             text = str(r.get("text") or "").strip()
+            if contains_credential(text):
+                r["index_state"] = "unavailable"
+                continue
             if not text:
                 continue
             rid = str(r.get("id") or "").strip()
@@ -2192,7 +2212,8 @@ class AgentMemory:
             matched = [
                 m
                 for m in self.simple_memory
-                if self._mode_matches(m.get("mode"), mode)
+                if not contains_credential(m.get("text"))
+                and self._mode_matches(m.get("mode"), mode)
                 and self._thread_matches(m.get("thread_id"), thread_id)
                 and (
                     not str((m.get("metadata") or {}).get("project_path") or "").strip()

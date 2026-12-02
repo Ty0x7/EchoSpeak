@@ -18,6 +18,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from agent.memory_credentials import contains_credential, contains_credential_attribute
+
 # ── Explicit memory signal phrases ──────────────────────────────────
 
 _EXPLICIT_PREFIXES = (
@@ -111,10 +113,7 @@ _TEMPORARY_PATTERNS = re.compile(
 )
 
 _SENSITIVE_PATTERNS = re.compile(
-    r"(?i)\b("
-    r"password|passwd|api[_-]?key|secret|token|bearer|"
-    r"ssn|social\s+security|credit\s+card|cvv|private\s+key"
-    r")\b"
+    r"(?i)\b(ssn|social\s+security|credit\s+card|cvv)\b"
 )
 
 _ASSUMPTION_PATTERNS = re.compile(
@@ -163,6 +162,13 @@ class MemoryCandidate(BaseModel):
     related_memory_ids: List[str] = Field(default_factory=list)
     reason: str = ""
     semantic_key: str = ""
+
+    def contains_credential(self) -> bool:
+        text_fields = (self.text, self.source_text, self.semantic_key, self.subject, self.reason)
+        return (
+            any(contains_credential(value) for value in text_fields)
+            or contains_credential_attribute(self.structured_attributes)
+        )
 
 
 class CuratorResult(BaseModel):
@@ -1064,6 +1070,11 @@ class MemoryCurator:
             c.reason = "empty text"
             return c
 
+        if c.contains_credential():
+            c.action = "ignore"
+            c.reason = "secret-like content blocked"
+            return c
+
         # Never persist residual tool/command clauses as personal memory.
         scrubbed = MemoryCurator.strip_action_tail(c.text)
         if scrubbed and scrubbed.casefold() != c.text.strip().casefold():
@@ -1133,15 +1144,6 @@ class MemoryCurator:
             c.action = "ignore"
             c.reason = "unsupported inference about the user"
             return c
-
-        # Secrets via memory module
-        try:
-            if self.memory._is_sensitive_text(c.text):
-                c.action = "ignore"
-                c.reason = "secret-like content blocked"
-                return c
-        except Exception:
-            pass
 
         # Confidence gates for implicit
         if not c.explicit:
@@ -1288,7 +1290,9 @@ class MemoryCurator:
         except Exception:
             return []
 
-    def add_session_only(self, session_id: str, candidate: MemoryCandidate) -> str:
+    def add_session_only(self, session_id: str, candidate: MemoryCandidate) -> Optional[str]:
+        if candidate.contains_credential():
+            return None
         path = self._session_only_path(session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         items = self.list_session_only(session_id)
@@ -1334,6 +1338,9 @@ class MemoryCurator:
         project_path: str = "",
         execution_id: str = "",
     ) -> str:
+        safe_candidates = [c for c in candidates if not c.contains_credential()]
+        if not safe_candidates:
+            return ""
         path = self._pending_path(session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         pid = str(uuid.uuid4())
@@ -1344,7 +1351,7 @@ class MemoryCurator:
             "execution_id": execution_id,
             "created_at": time.time(),
             "status": "awaiting_user_confirmation",
-            "candidates": [c.model_dump(mode="json") for c in candidates],
+            "candidates": [c.model_dump(mode="json") for c in safe_candidates],
         }
         path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         return pid
@@ -1370,10 +1377,13 @@ class MemoryCurator:
             pass
 
     def format_confirmation_prompt(self, candidates: List[MemoryCandidate], existing_related: Optional[List[Dict[str, Any]]] = None) -> str:
+        safe_candidates = [c for c in candidates if not c.contains_credential()]
+        if not safe_candidates:
+            return ""
         lines = [
             "I can save the following as durable memory after you confirm:",
         ]
-        for i, c in enumerate(candidates, 1):
+        for i, c in enumerate(safe_candidates, 1):
             lines.append(f"\n{i}. **{c.text}**")
             lines.append(f"   - type: {c.type} · scope: {c.scope}")
             if c.reason:
@@ -1382,9 +1392,10 @@ class MemoryCurator:
                 lines.append(f"   - related existing memory ids: {', '.join(c.related_memory_ids[:3])}")
             if c.sensitivity == "sensitive":
                 lines.append("   - sensitivity: sensitive (explicit confirmation required)")
-        if existing_related:
+        safe_related = [r for r in (existing_related or []) if not contains_credential(r.get("text"))]
+        if safe_related:
             lines.append("\nRelated existing memories:")
-            for r in existing_related[:4]:
+            for r in safe_related[:4]:
                 lines.append(f"- {str(r.get('text') or '')[:200]}")
         lines.append("\nReply **yes** / **confirm** to save, or **no** / **cancel** to discard. Nothing is saved until you confirm.")
         return "\n".join(lines)
@@ -1436,6 +1447,9 @@ class MemoryCurator:
             except Exception as exc:
                 result.errors.append(str(exc))
                 continue
+            if cand.contains_credential():
+                result.rejected.append(cand)
+                continue
             # Confirmed candidates convert ask_confirmation → create/supersede
             if cand.action == "ask_confirmation":
                 cand.action = "supersede" if cand.related_memory_ids else "create"
@@ -1447,6 +1461,9 @@ class MemoryCurator:
                 validated.action = "create"
             if validated.scope == "session":
                 sid = self.add_session_only(session_id, validated)
+                if not sid:
+                    result.rejected.append(validated)
+                    continue
                 result.session_only_ids.append(sid)
                 result.accepted.append(validated)
                 result.acknowledgements.append(validated.text + " (session-only, not durable)")
@@ -1475,7 +1492,7 @@ class MemoryCurator:
         mode: Optional[str] = None,
         thread_id: Optional[str] = None,
     ) -> Optional[str]:
-        if candidate.action in {"ignore", "ask_confirmation"}:
+        if candidate.action in {"ignore", "ask_confirmation"} or candidate.contains_credential():
             return None
         # Session-only never enters records.json
         if candidate.scope == "session":
@@ -1620,6 +1637,9 @@ class MemoryCurator:
             if validated.scope == "session":
                 try:
                     sid = self.add_session_only(session_id or "default", validated)
+                    if not sid:
+                        result.rejected.append(validated)
+                        continue
                     result.session_only_ids.append(sid)
                     result.accepted.append(validated)
                     result.acknowledgements.append(validated.text + " (session-only)")
@@ -1761,7 +1781,7 @@ def build_memory_context_for_turn(
             if not project_path:
                 continue  # don't inject other projects' conventions into non-project turns
         text = str(it.get("text") or "")
-        if not text:
+        if not text or contains_credential(text):
             continue
         score = 0.0
         if meta.get("pinned"):
@@ -1795,7 +1815,11 @@ def build_memory_context_for_turn(
     if session_id:
         try:
             cur = curator or MemoryCurator(memory)
-            for it in cur.list_session_only(session_id)[:4]:
+            for it in cur.list_session_only(session_id):
+                if contains_credential(it.get("text")):
+                    continue
+                if len(session_lines) >= 4:
+                    break
                 session_lines.append(
                     f"- [session-only context id={str(it.get('id') or '')[:8]} — not durable memory] "
                     f"{str(it.get('text') or '').strip()}"
@@ -1843,6 +1867,8 @@ def skill_memory_context(
             if not project_path or str(meta.get("project_path") or "") != project_path:
                 continue
         text = str(it.get("text") or "")
+        if contains_credential(text) or contains_credential_attribute(meta.get("structured_attributes") or {}):
+            continue
         if subjects_l:
             low = text.casefold()
             if not any(s in low or s in str(meta.get("subject") or "").casefold() for s in subjects_l):
