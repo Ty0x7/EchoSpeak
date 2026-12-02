@@ -112,13 +112,11 @@ def test_a_command_that_moves_secret_values_asks_and_a_read_does_not():
     assert secret_paths_in_command("python widget.py --city Oslo") == []
 
 
-def test_a_compound_read_exemption_requires_each_segment_to_classify_as_read():
+def test_explicit_secret_inspection_exception_covers_direct_reads_only():
     from agent.lean.policy import _plain_read
 
-    def classify(segment):
-        return "read" if segment.split()[0] == "inspect" else "unknown"
-
-    assert _plain_read("cd folder && inspect first | inspect second", classify)
-    assert not _plain_read("transform fixture && inspect result", classify)
-    assert not _plain_read("inspect fixture || transform result", classify)
-    assert not _plain_read("cd folder", classify)
+    assert _plain_read("head -5 fixture.txt")
+    assert _plain_read("Get-Content fixture.txt")
+    assert not _plain_read("head fixture.txt | wc -l")
+    assert not _plain_read("head fixture.txt && ls")
+    assert not _plain_read("find fixture")

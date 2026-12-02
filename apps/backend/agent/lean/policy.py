@@ -263,13 +263,16 @@ def download_and_run(command: str) -> str:
 # Tools whose argument is a shell command.
 COMMAND_TOOLS = {"terminal", "terminal_run", "process_start"}
 
-def _plain_read(command: str, command_kind) -> bool:
-    """Require each command segment to qualify for the explicit-read exemption."""
-    if "$(" in command or "`" in command:
+_DIRECT_INSPECTORS = frozenset({"cat", "head", "tail", "wc", "stat", "ls", "grep", "get-content", "type"})
+_SHELL_SYNTAX = frozenset("|;&<>$`(){}^%\r\n")
+
+
+def _plain_read(command: str) -> bool:
+    """Keep the exemption narrowly scoped to direct inspection."""
+    if any(char in _SHELL_SYNTAX for char in command):
         return False
-    parts = [part for part in re.split(r"&&|\|\||;|\||\n", command)
-             if part.strip() and not re.match(r"\s*(cd|pushd|popd)(\s|$)", part)]  # changing directory moves nothing
-    return bool(parts) and all(command_kind(part) == "read" for part in parts)
+    words = command.split()
+    return bool(words) and words[0].casefold() in _DIRECT_INSPECTORS
 
 
 def evaluate(
@@ -300,7 +303,7 @@ def evaluate(
 
         command = str(args.get("command") or args.get("cmd") or "")
         secret_paths = secret_paths_in_command(command)
-        if secret_paths and not _plain_read(command, command_kind):
+        if secret_paths and not _plain_read(command):
             reason = (f"this command uses {', '.join(sorted(set(secret_paths)))[:120]}, a secrets file, and could copy or "
                       "send its values")
             return Decision("ask" if interactive else "deny", reason, "secret_file")
