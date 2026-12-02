@@ -30,12 +30,12 @@ REPORT = "## Summary\nFixed the config loader in the harness.\n\n## Verification
     (dict(kind="waiting_input", body="Claude is waiting for your input"), ""),            # idle prompts: never
     (dict(body="Done, renamed it.", interacting=True), ""),                              # the owner is reading it
     (dict(body=REPORT, interacting=True, minutes=1), ""),                                 # short job in their session
-    (dict(body=REPORT, interacting=True, minutes=12, task="fix the loader"), "long_job_done"),  # they stepped away
+    (dict(body=REPORT, interacting=True, minutes=12, task="fix the loader"), "report"),  # they stepped away
     (dict(body=REPORT, interacting=False), "report"),                                     # background report
     (dict(body="Which do you prefer, A or B?", interacting=False), "needs_you"),
     (dict(kind="needs_permission", body="Bash: rm -rf build/", interacting=True), ""),    # they can see the prompt
     (dict(kind="needs_permission", body="Bash: rm -rf build/", interacting=False), "needs_you"),
-    (dict(body="Done.", agent="glados", meta={"measured": "checks_pass", "agent_name": "Glados"}), "report"),
+    (dict(body="Done.", agent="glados", meta={"measured": "checks_pass", "agent_name": "Glados", "via": "native"}), "report"),
 ])
 def test_speaks_only_when_it_is_worth_it(case, expected):
     assert narrate.worth_saying(_f(**case)) == expected
@@ -65,6 +65,8 @@ def test_system_notifications_are_not_the_owners_request(tmp_path):
     ("Excellent progress. I approve proceeding with the companion install.", "the companion install"),
     ("Please fix the flaky eval test", "fix the flaky eval test"),
     ("continue", ""), ("thanks!", ""), ("<task-notification>x</task-notification>", ""),
+    ("you're good no need for that", ""), ("ok that works, ship it", ""), ("It's fine, leave it as is", ""),
+    ("Make the desktop background an animated black hole", "Make the desktop background an animated black hole"),
 ])
 def test_task_titles(prompt, task):
     assert text.task_title(prompt) == task
@@ -73,7 +75,7 @@ def test_task_titles(prompt, task):
 def test_natural_grammar_and_attribution():
     line = narrate.compose(_f(body=REPORT, task="restore the backend and install the build"), "report")
     assert line.startswith("Claude just wrapped up restoring the backend and installing the build.")
-    assert "It says the tests pass." in line and "Something worth knowing" in line
+    assert "It says the tests pass." in line and "Claude reports: Fixed the config loader" in line
     assert narrate.gerund("the install") == "the install" and narrate.gerund("run the evals") == "running the evals"
     perm = narrate.compose(_f(kind="needs_permission", body="Bash: rm -rf build/"), "needs_you")
     assert perm.startswith("Claude needs your permission to run a shell command")

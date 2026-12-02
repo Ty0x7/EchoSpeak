@@ -116,7 +116,7 @@ def test_codex_notify_argument_and_stop_hook_are_one_turn(home, tmp_path):
     store = CompanionStore(tmp_path / "o.sqlite3", home_dir / "spool")
     assert store.ingest_spool() == 1
     [session] = store.sessions()
-    assert session["agent"] == "codex" and session["turns"] == 1 and session["state"] == "your_turn"
+    assert session["agent"] == "codex" and session["turns"] == 1 and session["state"] == "completed"
     assert "missing comma" in session["last_message"]
     assert list((home_dir / "spool").glob("*.json")) == []
 
@@ -136,7 +136,7 @@ def test_session_lifecycle_states(home, tmp_path):
     assert row["state"] == "needs_permission" and "permission" in row["attention"]
     store.add(normalise({"agent": "claude-code", "received_at": t + 5, "event": _payload("Stop", root)}))
     row = store.sessions(now=t + 6)[0]
-    assert row["state"] == "your_turn" and row["turns"] == 1 and row["last_prompt"] == "Fix the parser"
+    assert row["state"] == "completed" and row["turns"] == 1 and row["last_prompt"] == "Fix the parser"
     assert row["project"] == "proj"
     store.add(normalise({"agent": "claude-code", "received_at": t + 7, "event": _payload("SessionEnd", root)}))
     assert store.sessions(now=t + 8)[0]["state"] == "ended"
@@ -245,13 +245,46 @@ def test_scope_refuses_home_and_missing_folders(home, tmp_path, monkeypatch):
     assert "evil" not in scope["agents"]
 
 
-def test_autostart_entry_points_at_the_launcher(tmp_path, monkeypatch):
+def test_autostart_entry_points_at_the_launcher(tmp_path, monkeypatch, home):
+    companion_home, _ = home
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     launcher = tmp_path / "echo-companion"
     launcher.write_text("#!/bin/sh\n")
     monkeypatch.setattr(install, "companion_launcher", lambda: launcher)
-    assert install.set_autostart(True)["enabled"]
+    result = install.set_autostart(True)
     entry = (tmp_path / "cfg" / "autostart" / "echo-companion.desktop").read_text()
-    assert f"Exec={launcher}" in entry and "Type=Application" in entry
+    stable = companion_home / "echo-companion"
+    assert f"Exec={stable}" in entry and "Type=Application" in entry
+    assert result["launcher"] == str(stable)
+    assert stable.is_file()
     install.set_autostart(False)
     assert not (tmp_path / "cfg" / "autostart" / "echo-companion.desktop").exists()
+
+
+def test_stable_launcher_follows_the_installed_echospeak(tmp_path, home):
+    """An update switches the `echospeak` command; the autostart launcher follows it with no re-toggle."""
+    import os
+    import subprocess
+
+    def fake_install(name):
+        root = tmp_path / "installs" / name
+        (root / "apps" / "terminal").mkdir(parents=True)
+        (root / "apps" / "terminal" / "echospeak").write_text("#!/bin/sh\n")
+        (root / "apps" / "terminal" / "echospeak").chmod(0o755)
+        companion = root / "apps" / "companion" / "echo-companion"
+        companion.parent.mkdir(parents=True)
+        companion.write_text(f"#!/bin/sh\necho {name}\n")
+        companion.chmod(0o755)
+        return root
+    old, new = fake_install("old"), fake_install("new")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "echospeak").symlink_to(old / "apps" / "terminal" / "echospeak")
+    launcher = install.write_stable_launcher(old / "apps" / "companion" / "echo-companion")
+    # Only the fake install is reachable: never the owner's real echospeak or companion.
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    run = lambda: subprocess.run([str(launcher)], capture_output=True, text=True, env=env, timeout=10).stdout.strip()
+    assert run() == "old"
+    (bin_dir / "echospeak").unlink()
+    (bin_dir / "echospeak").symlink_to(new / "apps" / "terminal" / "echospeak")  # what an install does
+    assert run() == "new"

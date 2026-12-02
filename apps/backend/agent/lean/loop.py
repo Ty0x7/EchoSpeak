@@ -35,7 +35,7 @@ from agent.lean import approvals, steering
 from agent.lean import file_access
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, removal_scope
-from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, changed_code_file, check_nudge, claim_nudge, file_claim_note,
+from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
                             is_promise_without_action, missing_file_link, named_files, promise_nudge, unbacked_claim,
                             unbacked_file_claim,
                             unbacked_screen_claim, written_names)
@@ -172,8 +172,7 @@ AUTO_CONTINUE_LIMIT = 5
 # A claim about remembering: "I've saved that", "noted, I'll remember it", "I've updated my records".
 _MEMORY_CLAIM = re.compile(r"(?i)\b(sav(?:e|ed|ing)|remember(?:ed)?|noted|notes|records?|memor(?:y|ized|ised))\b")
 # The user telling us something changed: "moved to", "switched to", "they reset it, it's 9699 now", "instead".
-_CHANGE_CUE = re.compile(r"(?i)\b(moved|switched|changed|reset|rescheduled|replaced|no\s+longer|anymore|instead|left)\b"
-                         r"|\b(?:is|are|it'?s|it\s+is|they'?re)\b[^.?!]{0,40}\bnow\b")
+from agent.lean.memory_quality import CHANGE_CUE as _CHANGE_CUE  # noqa: E402
 def _asks_to_remember(text: str) -> bool:
     """The user asked for something to be remembered ("Please remember that instead"), so any unbacked "I've
     updated it" is about memory (evaluation LS3 r2, 19 November)."""
@@ -192,16 +191,14 @@ def _recalled_lines(request_note: str) -> list[str]:
     return [line for line in note[start:].split("\n## ")[0].splitlines() if line.startswith("- ")]
 
 
-def _changes_recalled(user_message: str, request_note: str) -> str | bool:
-    """The user states a change to a fact recalled for this request: a change cue, not a question, and two shared
-    content words with one of its lines, or one shared name ("Ines moved to Gdansk" and "Friend Ines lives in
-    Valencia"). Returns the line's key when it shows one, True without one, or False."""
-    from agent.lean import memory_quality
+def _recalled_change_line(user_message: str, request_note: str) -> str:
+    """The recalled memory line the user's message states a change to, or "" (see _changes_recalled)."""
     from agent.stopwords import keywords
+    from agent.lean import memory_quality
 
     text = str(user_message or "").strip()
     if not text or memory_quality.is_structured_list(text):
-        return False
+        return ""
     for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
         if sentence.endswith("?") or not _CHANGE_CUE.search(sentence):
             continue
@@ -210,9 +207,19 @@ def _changes_recalled(user_message: str, request_note: str) -> str | bool:
         for line in _recalled_lines(request_note):
             shared = said & set(keywords(line))
             if len(shared) >= 2 or shared & names:
-                key = re.search(r"\bkey ([\w.-]+)\)", line)
-                return key.group(1) if key else True
-    return False
+                return line
+    return ""
+
+
+def _changes_recalled(user_message: str, request_note: str) -> str | bool:
+    """The user states a change to a fact recalled for this request: a change cue, not a question, and two shared
+    content words with one of its lines, or one shared name ("Ines moved to Gdansk" and "Friend Ines lives in
+    Valencia"). Returns the line's key when it shows one, True without one, or False."""
+    line = _recalled_change_line(user_message, request_note)
+    if not line:
+        return False
+    key = re.search(r"\bkey ([\w.-]+)\)", line)
+    return key.group(1) if key else True
 
 
 def memory_follow_note(key: str) -> str:
@@ -410,6 +417,8 @@ class LeanTurn:
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
         self._outcomes_by_call: dict[str, str] = {}
         self._screen_changed: Optional[float] = None
+        # Something opened for the user this turn, and how far the evidence goes (agent/lean/job.py Presented).
+        self._presented = Presented()
         # Screen progress: looks since the last action, and actions in a row that moved nothing.
         self._look_streak = 0
         self._no_effect_streak = 0
@@ -715,6 +724,7 @@ class LeanTurn:
         claim_nudges = 0
         memory_repairs = 0
         check_nudges = 0
+        present_nudges = 0
         verify_nudges = 0
         location_nudges = 0
         menus = 0
@@ -970,6 +980,19 @@ class LeanTurn:
                                    "location": self._unwritable_requested[0][:200]})
                         self._retract_text(step)
                         continue
+                    works = (self._presented.unbacked(content) if self.promise_guard and not stop_reason
+                             and self.toolbox.names else "")
+                    if works and present_nudges < 1 and step < max_steps:
+                        # "Ready to play" from a launch and a screenshot: back once with what was actually shown.
+                        present_nudges += 1
+                        add_note(messages, self._presented.note(works))
+                        self.emit({"type": "presentation_nudge", "step": step, "claim": works[:200]})
+                        self._retract_text(step)
+                        continue
+                    if works:
+                        note = f"Not verified: nothing in this turn used it, so “{works[:160]}” isn't shown."
+                        self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+                        self.emit({"type": "claim_unverified", "step": step, "claim": works[:200], "note": note})
                     problem = (self.verifier.unfinished(content) if self.verifier is not None and not stop_reason
                                and verify_nudges < 1 and step < max_steps else "")
                     if problem:
@@ -1437,6 +1460,18 @@ class LeanTurn:
                 elif decision.action == "ask":
                     self._policy_reasons[call.id] = decision.reason
                     self._policy_rules[call.id] = decision.rule
+            if not problem and self._unwritable_requested and (moved := self._relocated_write(name, args)):
+                # The user's own location was refused in this request; a copy somewhere else isn't their project
+                # (GTA_CLONE evaluation, 26 November 2026: refused in ~/Work, qwen rebuilt it in ~/Documents with
+                # approvals off). Enforced, not only noted, and approval mode never doesn't lift it.
+                reason = (f"the user asked for {self._unwritable_requested[0]}, which is outside the folders EchoSpeak may "
+                          f"change; writing {moved} instead would put their work somewhere they didn't ask for. Tell "
+                          "the user the folder isn't one EchoSpeak may change (they can attach it as a project) "
+                          "instead of making a copy elsewhere")
+                policy.audit(policy.Decision("deny", reason, "relocated_write"), name=name, args=args,
+                             session_id=self.session_id, agent=self.persona.id, outcome="blocked")
+                self._policy_reasons[call.id] = reason
+                problem = "policy"
             if not problem and self._declined_folders and (closed := self._in_declined_folder(name, args)):
                 # The owner said no to this folder in this request: final, whatever tool comes next. The sandboxed
                 # terminal mounts / read-only, so `cat` would otherwise read what the card refused (live baseline).
@@ -1890,6 +1925,31 @@ class LeanTurn:
                 continue
         return found
 
+    def _relocated_write(self, name: str, args: dict[str, Any]) -> str:
+        """After the user's own location was refused: a write elsewhere that the request didn't name, or ""."""
+        if name not in _PLACING_TOOLS:
+            return ""
+        request = f"{getattr(self, '_goal', '')}\n{self.goal or ''}"
+        refused = [Path(item).expanduser() for item in self._unwritable_requested]
+        for key in ("dst", "destination", "path", "file_path"):
+            raw = str(args.get(key) or "").strip().rstrip("/")
+            if not raw:
+                continue
+            path = Path(raw).expanduser()
+            # Still the user's own location (the refused path, beside it, or under it): the boundary refuses it again.
+            places = {item for item in refused} | {item.parent for item in refused if item.suffix}
+            if any(path == place or place in path.parents for place in places):
+                continue
+            if raw in request or str(path) in request or (str(path.parent) in request and "/" in str(path.parent)):
+                continue    # the user named this place too
+            project = str(getattr(self.toolbox, "project_root", "") or "").strip()
+            if project and not path.is_absolute():
+                continue    # relative: inside the attached project
+            if project and (path == Path(project) or Path(project) in path.parents):
+                continue    # inside the attached project: allowed, and the reply must say where (W1)
+            return raw
+        return ""
+
     def _requested_location(self, name: str, args: dict[str, Any], output: str) -> str:
         """The destination the folder boundary just refused, when the user's request named it (or its folder), or ""."""
         if name not in _PLACING_TOOLS:
@@ -2188,6 +2248,10 @@ class LeanTurn:
         """(allowed, the result text when not, and its outcome: refused, denied, held or skipped)."""
         entry = self.toolbox.entry(name)
         needs, reason = tool_needs_approval(entry, name, args)
+        consent = str(getattr((getattr(self.toolbox, "native", None) or {}).get(name), "consent", "") or "")
+        if consent:
+            # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
+            needs, reason = True, consent
         if not needs and settings.approval_mode() != "never" and hasattr(self.toolbox, "file_change_preview"):
             # Emptying a file, or removing most of it, is deleting work: it asks like a delete does.
             from agent.lean.file_changes import lost_work
@@ -2205,7 +2269,8 @@ class LeanTurn:
         grant = file_access.grant_key(folder) if folder is not None else policy.grant_name(name)
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
         # content asks every time.
-        grantable = (not policy_reason or rule in {"screen_control", "read_outside"}) and name not in approvals.ALWAYS_ASK_TOOLS
+        grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and name not in approvals.ALWAYS_ASK_TOOLS
+                     and not consent)
         if policy_reason and grantable and broker.granted(self.session_id, grant):
             policy.audit(policy.Decision("allow", policy_reason, "screen_control"), name=name, args=args,
                          session_id=self.session_id, agent=self.persona.id, outcome="allowed for this chat")
@@ -2220,7 +2285,7 @@ class LeanTurn:
         # Grants were made on an approval card in the app and cover chats there. Channels
         # (Discord, Telegram) and unattended routines keep refusing below: a grant must not
         # widen what a channel message, or a routine nobody watches, can do on this PC.
-        if self.interactive and scope is not None and approvals.get_grant_store().has(scope.key):
+        if self.interactive and scope is not None and not consent and approvals.get_grant_store().has(scope.key):
             # The owner chose "Always allow" for this class of action.
             policy.audit(policy.Decision("allow", reason, "always_allowed"), name=name, args=args,
                          session_id=self.session_id, agent=self.persona.id, outcome=f"always allowed: {scope.key}")
@@ -2228,7 +2293,7 @@ class LeanTurn:
             return True, "", ""
         if settings.approval_mode() == "autonomous" and self.interactive:
             # Only chats in the app: Discord, routines and other sources keep refusing below.
-            if scope is not None and scope.autonomous:
+            if scope is not None and scope.autonomous and not consent:
                 policy.audit(policy.Decision("allow", reason, "autonomous"), name=name, args=args,
                              session_id=self.session_id, agent=self.persona.id, outcome=f"autonomous: {scope.key}")
                 self._auto_note(step, f"Allowed automatically (autonomous mode): {scope.label}")
@@ -2533,6 +2598,8 @@ class LeanTurn:
         for effect in effects:
             if effect.get("kind") == "screen":
                 self._screen_changed = float(effect.get("changed", 1.0))
+        self._presented.observe(name, bool(ok) and outcome == "ok", output or "",
+                                self._screen_changed if name == "computer_action" else None)
         if outcome == "ok":
             # A call that ran but changed nothing visible (no_effect) backs no "it worked".
             self.succeeded.add(name)

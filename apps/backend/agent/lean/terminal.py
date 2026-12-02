@@ -283,14 +283,25 @@ def launcher_note(command: str, code: int, out: str, err: str, where: str) -> st
     """
     if not _LAUNCHER.search(command or ""):
         return ""
-    if where != "host" and _NO_DESKTOP.search(f"{out}\n{err}"):
-        return ("Hint: nothing opened. The sandbox has no desktop session (no display or session bus), so apps and "
-                "browsers can't open from it. To open this for the user, run the opener once on this PC "
-                "(where=\"host\"), for example xdg-open with the file's full path.")
+    use = ("To show it to the user, call open_application with target set to the file's full path or the URL (and "
+           "no app, for the default app): it opens on this PC's screen and checks that the window appeared.")
+    text = f"{out}\n{err}"
+    if where != "host":
+        # GTA_CLONE session (26 November 2026): `xdg-open … &` and `firefox … &` in the sandbox returned 0 with
+        # nothing (or "command not found") on stderr, and this note said they had opened. The sandbox never has a
+        # screen, whatever the opener prints.
+        return "Hint: nothing opened. The sandbox has no desktop session (no display or session bus). " + use
+    if code == 127 or re.search(r"(?i)command not found|no such file or directory", text):
+        return ("Hint: nothing opened: that program isn't installed on this PC. Don't guess other program names. "
+                + use)
+    if re.search(r"&\s*$", str(command or "").strip()) and not re.search(r"&&\s*$", str(command or "").strip()):
+        return ("Hint: the trailing & means exit code 0 only says the shell started it; whether anything opened "
+                "isn't known. Don't launch it again with the terminal. " + use)
     if code == 0 and not str(out or "").strip():
         return ("This opener hands the file to the desktop app (or to a browser window that is already open) and "
-                "returns at once, so exit code 0 means it was opened. Don't launch it again: tell the user it should "
-                "be open now, and ask them to say if it isn't.")
+                "returns, so exit code 0 means it was handed over, not that a window is showing. Don't launch it "
+                "again: tell the user it should be open now, and ask them to say if it isn't. Next time, "
+                "open_application checks the window for you.")
     return ""
 
 
@@ -1009,6 +1020,11 @@ def stop_servers(session_id: str = "") -> list[str]:
 _PROC_DIR = Path(DATA_DIR) / "lean" / "processes"
 
 
+def _process_dir(session_id: str) -> Path:
+    digest = hashlib.sha256(session_id.encode()).hexdigest()
+    return _PROC_DIR / digest
+
+
 def _process_alive(proc: BackgroundProcess) -> bool:
     if proc.mode == "host":
         return proc.popen is not None and proc.popen.poll() is None
@@ -1041,6 +1057,25 @@ def _tail(proc: BackgroundProcess, chars: int = 6000) -> str:
         _, err = proc.sandbox.exec(f"tail -c {chars // 3} /tmp/es-proc-{proc.id}.err 2>/dev/null", "/work", 15)
     out, err = out.strip(), err.strip()
     return out + (f"\n[stderr]\n{err}" if err else "")
+
+
+def session_processes(session_id: str) -> list[BackgroundProcess]:
+    return [proc for proc in list(_PROCESSES.values()) if proc.session_id == session_id]
+
+
+def clear_session_processes(session_id: str) -> None:
+    for proc in session_processes(session_id):
+        for path in (proc.log_path, proc.err_path):
+            if path.parent == _PROC_DIR:
+                path.unlink(missing_ok=True)
+        _PROCESSES.pop(proc.id, None)
+    folder = _process_dir(session_id)
+    if folder.is_dir() and not folder.is_symlink():
+        for path in folder.iterdir():
+            if re.fullmatch(r"[a-f0-9]{8}\.(?:log|err)", path.name):
+                path.unlink(missing_ok=True)
+        if not any(folder.iterdir()):
+            folder.rmdir()
 
 
 def _running() -> list[BackgroundProcess]:
@@ -1195,8 +1230,10 @@ class Terminal:
     def _launch(self, command: str, cwd: Path, wait: int, where: str, *, network: bool = False, shell: str = "") -> Launch:
         proc_id = uuid.uuid4().hex[:8]
         if where in {"host", "bwrap"}:
-            _PROC_DIR.mkdir(parents=True, exist_ok=True)
-            log, err = _PROC_DIR / f"{proc_id}.log", _PROC_DIR / f"{proc_id}.err"
+            owner, session = _owner()
+            folder = _process_dir(session) if session else _PROC_DIR
+            folder.mkdir(parents=True, exist_ok=True)
+            log, err = folder / f"{proc_id}.log", folder / f"{proc_id}.err"
             confine = workspace_roots(self.project_root) if where == "bwrap" else None
             # A bwrap command is a local process like a host one (same logs, same stop); its network is per command.
             popen = _host_launch(command, cwd, log, err, shell, confine=confine, network=network)
@@ -1217,7 +1254,6 @@ class Terminal:
                         code, stopped = popen.returncode if popen.returncode is not None else -15, True
                         break
                     if time.monotonic() >= deadline:
-                        owner, session = _owner()
                         proc = BackgroundProcess(id=proc_id, command=command, cwd=str(cwd), mode="host", log_path=log,
                                                  err_path=err, popen=popen, owner=owner, session_id=session)
                         return Launch(False, proc=proc)

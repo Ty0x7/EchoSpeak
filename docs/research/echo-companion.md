@@ -43,6 +43,19 @@ Campaign issue #210. Status as of 2026-11-26, round 2.
 | 15 | Low idle cost | Hidden companion: **0.0 % CPU**. Visible resting: 2.4 % CPU, 109 MB (Cairo). Backend idle 0 %. Hook ~21 ms. | Measured | Done (V2) |
 | 17 | Integrated acceptance | Echo native task (`checks_pass`) → Claude Code real task → report spoken and stored in the project → Echo recall and continuation | Live lab run, 2026-11-25 | Done in the lab (V3); **install and owner acceptance pending merge approval** |
 
+## Keeping Echo on screen
+
+In **Settings → Echo Companion → On screen**, turn off **Auto-hide when idle** to keep the face
+visible while idle or waiting. Captions still expire on their own. **Hide** in Echo's corner menu
+persists on this workstation until **Show Echo** in Settings or an explicit summon. The window's
+existing `SIGUSR1` (menu) and `SIGUSR2` (activity) shortcuts also restore it. The visibility preference
+is saved with EchoSpeak settings and the manual Hide marker is stored under XDG state. Both controls
+apply to presentation only. Companion observation, commentary audio and knowledge retention continue.
+
+## Overall check-ins
+
+In **Settings → Echo Companion → What it says**, choose **Overall check-ins** and set Off, Every 30 minutes, or Every 60 minutes. A review only announces meaningful new evidence. The existing long-task update interval controls individual progress notes. When a model is busy or unavailable, the check-in can use the evidence directly. [Companion architecture](echo-companion-architecture.md)
+
 ## Known limits
 
 - Codex has not been tested live; its subscription is at its usage limit until 2026-11-28 17:53. No paid fallback was used.
@@ -50,3 +63,13 @@ Campaign issue #210. Status as of 2026-11-26, round 2.
 - Hyprland focus is not used. Interacting is inferred from prompts.
 - Local-model wording can imply causality that the fact guard does not catch. Templates stay the default.
 - The digest is heuristic. Counts are per bullet and wording is hedged, but it can still misfile a line.
+
+## Session awareness and recovery · 26 November 2026
+
+The handover report was present in Codex's persisted turn history while the Companion observation database had zero Codex events. The configured hooks were visible to Codex and untrusted. Review is through Codex's `/hooks`. History recovery reads existing local records and never changes that trust state.
+
+`agent/companion/history.py` reads bounded Claude and Codex transcript tails, per-file change stamps and recent candidate directories. It requires an enabled integration, an authorized observation root, and the same registered project for the session and the observed event. This path retains user prompts only if prompt capture is enabled, plus confirmed completion, interruption and operation categories. It does not preserve raw command arguments or output. It does not read archived Codex sessions. Old or unverifiable work is described as such. The existing Companion archive and canonical memory rules still decide what to keep.
+
+`observe.py` orders live state by event timestamps. Codex completion identities are shared across hook and history sources. Claude coalesces the same near-time reply across the two sources. The recap distinguishes live status, uncertainty and recent reports, and can filter by EchoSpeak project. A positive result for a command establishes only the observed operation. Proactive updates require a fresh completed operation and the configured elapsed time and cooldown. A substantial report can be announced even if it came from the most recently prompted session, subject to freshness and quiet hours.
+
+EchoSpeak's own read-only session overview supplies named-agent, execution and approval state. Worker lifecycles produce one-way observations. Companion can use its independent local wording path after selecting facts from the session and report. It never runs the agent loop. Echo's ordinary Chat activity question remains a separate issue (#225).

@@ -1126,6 +1126,10 @@ class Config:
         self.companion_enabled = os.getenv("COMPANION_ENABLED", "false").lower() == "true"
         self.companion_speak = os.getenv("COMPANION_SPEAK", "true").lower() == "true"
         self.companion_frequency = os.getenv("COMPANION_FREQUENCY", "milestones").strip() or "milestones"  # quiet|milestones|chatty
+        self.companion_progress_minutes = max(0, int(os.getenv("COMPANION_PROGRESS_MINUTES", "30")))
+        checkin_minutes = os.getenv("COMPANION_CHECKIN_MINUTES", "0")
+        self.companion_checkin_minutes = int(checkin_minutes) if checkin_minutes in {"30", "60"} else 0
+        self.companion_recover_history = os.getenv("COMPANION_RECOVER_HISTORY", "true").lower() == "true"
         self.companion_humor = int(os.getenv("COMPANION_HUMOR", "1") or 1)  # 0 none, 1 light, 2 playful
         self.companion_quiet_hours = os.getenv("COMPANION_QUIET_HOURS", "").strip()  # e.g. 22:00-08:00
         self.companion_captions = os.getenv("COMPANION_CAPTIONS", "true").lower() == "true"
@@ -1135,6 +1139,7 @@ class Config:
         # that broader scope is the owner's explicit choice. off stores nothing.
         self.companion_memory_scope = os.getenv("COMPANION_MEMORY_SCOPE", "project_only").strip() or "project_only"
         self.companion_voice = os.getenv("COMPANION_VOICE", "").strip()  # blank: Echo's voice
+        self.companion_auto_hide = os.getenv("COMPANION_AUTO_HIDE", "true").lower() == "true"
         self.companion_position = os.getenv("COMPANION_POSITION", "top-right").strip() or "top-right"
         self.companion_animation = os.getenv("COMPANION_ANIMATION", "full").strip() or "full"  # full|reduced
         self.companion_observe_echo = os.getenv("COMPANION_OBSERVE_ECHO", "true").lower() == "true"  # Echo and its agents
@@ -1700,12 +1705,16 @@ class Config:
             "companion_enabled",
             "companion_speak",
             "companion_frequency",
+            "companion_progress_minutes",
+            "companion_checkin_minutes",
+            "companion_recover_history",
             "companion_humor",
             "companion_quiet_hours",
             "companion_captions",
             "companion_knowledge",
             "companion_memory_scope",
             "companion_voice",
+            "companion_auto_hide",
             "companion_position",
             "companion_animation",
             "companion_observe_echo",
