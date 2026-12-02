@@ -1905,7 +1905,7 @@ class LeanTurn:
                                         project_root=str(getattr(self.toolbox, "project_root", "") or ""),
                                         authority=self.output_authority, reusable=reusable)
                 self._checkpoint_outputs[ref] = name
-                return tool_outputs.preview(output, ref, limit)
+                return tool_outputs.preview(output, ref, limit, tool=name, objective=getattr(self, "_goal", ""))
             except OSError:
                 logger.warning("Could not save a long tool output; trimming it instead")
         return output[:limit] + f"\n…[{len(output) - limit} more characters trimmed]"
