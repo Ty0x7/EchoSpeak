@@ -110,3 +110,23 @@ def test_a_command_that_moves_secret_values_asks_and_a_read_does_not():
     assert policy.evaluate("terminal", {"command": "cp .env /tmp/x"}, interactive=False, secrets=[]).action == "deny"
     assert policy.evaluate("terminal", {"command": "cat secrets.env"}, interactive=True, secrets=[]).action == "allow"
     assert secret_paths_in_command("python widget.py --city Oslo") == []
+
+
+def test_explicit_secret_inspection_exception_covers_direct_reads_only():
+    from agent.lean.policy import _plain_read
+
+    assert _plain_read("head -5 fixture.txt")
+    assert _plain_read("Get-Content fixture.txt")
+    assert not _plain_read("head fixture.txt | wc -l")
+    assert not _plain_read("head fixture.txt && ls")
+    assert not _plain_read("find fixture")
+
+
+def test_blocked_app_decision_precedes_secret_file_approval(monkeypatch):
+    from agent import app_launcher
+    from agent.lean import policy
+
+    monkeypatch.setattr(app_launcher, "blocked_in_command", lambda _: ("example", "example"))
+    result = policy.evaluate("terminal", {"command": "example synthetic/.env"}, interactive=True)
+    assert result.action == "deny"
+    assert result.rule == "blocked_app"
