@@ -571,3 +571,24 @@ def test_shifted_windows_and_context_eviction(tmp_path):
     assert turn._note_reread(window(5, 34)) == ""
     turn._forget_reads()
     assert turn._note_reread(window(5, 34)) == ""
+
+
+def test_model_projection_keeps_latest_exact_read_and_preserves_originals(tmp_path):
+    turn = _turn(_project(tmp_path)[0], Client([]), [], [])
+    selected = tmp_path / "decoder.py"
+    selected.write_text("def decode():\n    return 42\n")
+    original = f"{selected} (2 lines)\n1| def decode():\n2|     return 42"
+    changed = original.replace("42", "43")
+    suffix = "\n\n[Separate check evidence remains.]"
+    messages = []
+    for call, output in (("first", original), ("changed", changed), ("last", original)):
+        turn._record_project_read(call, output)
+        messages.append({"role": "tool", "name": "file_read", "tool_call_id": call, "content": output + suffix})
+    projected = turn._project_evidence(messages)
+    assert "Earlier identical project read" in projected[0]["content"]
+    assert suffix in projected[0]["content"]
+    assert projected[1:] == messages[1:]
+    assert messages[0]["content"] == original + suffix
+
+    evicted = [messages[0], {**messages[2], "content": "only an outline remains"}]
+    assert turn._project_evidence(evicted) == evicted

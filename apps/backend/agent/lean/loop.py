@@ -413,6 +413,7 @@ class LeanTurn:
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
         self._read_shapes: dict[str, str] = {}
+        self._project_read_results: dict[str, tuple[int, bytes]] = {}
         self._rereads = 0
         self.output_authority = ""
         self.output_access: tool_outputs.Access = None
@@ -1357,7 +1358,11 @@ class LeanTurn:
         with work_scope(self.work_context), loop_accounted(), inference(endpoint, cancel=self.cancel), self._span("model.call", step=step, model=str(getattr(endpoint, "model", "") or ""),
                         provider=str(getattr(endpoint, "provider", "") or ""), tools=len(tools or [])) as span:
             # A template that drops tool definitions gets them as text (agent/lean/tool_prompting.py).
-            sent_messages = tool_prompting.with_catalog(messages, tools) if tools and tool_prompting.needed(endpoint) else messages
+            projected = self._project_evidence(messages, advise=True)
+            if projected is not messages:
+                span.set(evidence_chars_saved=sum(len(str(m.get("content") or "")) for m in messages)
+                         - sum(len(str(m.get("content") or "")) for m in projected))
+            sent_messages = tool_prompting.with_catalog(projected, tools) if tools and tool_prompting.needed(endpoint) else projected
             options = {}
             if getattr(self, "_repetition_requested", False) and _accepts(self.client.stream_turn, "detect_repetition"):
                 options["detect_repetition"] = False
@@ -1382,11 +1387,11 @@ class LeanTurn:
                 self.work_context.coordinator.account(self.work_context, fresh)
         if turn.usage:
             self.emit({"type": "token_usage", **turn.usage, "context_limit": settings.context_tokens(getattr(self.client, "endpoint", None))})
-        sent = _estimate_tokens(messages, tools) if turn.usage else 0
+        sent = _estimate_tokens(projected, tools) if turn.usage else 0
         kept = int((turn.usage or {}).get("prompt") or 0)
         cut = window.truncated(endpoint, sent, kept)
         if not cut and tools and kept and not tool_prompting.known(endpoint):
-            if tool_prompting.observe(endpoint, sent, _estimate_tokens(messages, []), kept):
+            if tool_prompting.observe(endpoint, sent, _estimate_tokens(projected, []), kept):
                 # The server counted the messages but not the tool definitions: this reply was made without
                 # knowing the tools (deepseek-r1:8b invented a script's output). Discarded; asked again with them.
                 self._discard_step(step)
@@ -1755,6 +1760,8 @@ class LeanTurn:
             reusable = (ok and name == "file_read" and call.id not in self._policy_reasons
                         and not untrusted and len(output) > limit and self._project_read_output(output))
             text = self._shorten(name, output, limit, untrusted, reusable=reusable)
+            if ok and name == "file_read" and not untrusted and text == output and call.id not in self._policy_reasons:
+                self._record_project_read(call.id, text)
             if untrusted:
                 text = policy.wrap_untrusted(name, text)  # data, not instructions
             outcome = self._outcomes_by_call.get(call.id) or ("ok" if ok else "failed")
@@ -1892,6 +1899,47 @@ class LeanTurn:
                     and not is_secret_path(path) and not is_secret_path(str(resolved)))
         except (OSError, RuntimeError, ValueError):
             return False
+
+    def _record_project_read(self, call_id: str, output: str) -> None:
+        if self._project_read_output(output):
+            self._project_read_results[call_id] = (len(output), hashlib.sha256(output.encode()).digest())
+
+    def _project_evidence(self, messages: list[dict[str, Any]], *, advise: bool = False) -> list[dict[str, Any]]:
+        """Send the newest complete copy of identical scoped reads, keeping the actual receipts intact."""
+        if not self._project_read_results:
+            return messages
+        visible: set[tuple[int, bytes]] = set()
+        shortened: dict[int, str] = {}
+        last = len(messages) - 1
+        newest_repeated = False
+        current_read = self._project_read_results.get(str(messages[last].get("tool_call_id") or "")) if messages else None
+        for index in range(last, -1, -1):
+            message = messages[index]
+            if message.get("name") != "file_read" or message.get("role") != "tool":
+                continue
+            key = self._project_read_results.get(str(message.get("tool_call_id") or ""))
+            if key is None:
+                continue
+            size, digest = key
+            content = str(message.get("content") or "")
+            original = content[:size]
+            if len(original) != size or hashlib.sha256(original.encode()).digest() != digest:
+                continue
+            if key in visible:
+                path = Path(read_outline.read_path(original)).name
+                note = f"Earlier identical project read of {path}. See the newer complete result in this turn."
+                if len(note) < size:
+                    shortened[index] = note + content[size:]
+                    newest_repeated |= key == current_read
+            visible.add(key)
+        if not shortened:
+            return messages
+        if advise and newest_repeated and self.verifier is not None and self.verifier.active() and not self.verifier.checks:
+            shortened[last] = str(messages[last]["content"]) + "\n\n" + app_note(
+                "The repeated read added no source evidence. Use the existing evidence for one bounded milestone "
+                "with a verification check. If an uncertainty blocks action, identify it and run a check that resolves it."
+            )
+        return [{**row, "content": shortened[index]} if index in shortened else row for index, row in enumerate(messages)]
 
     def _shorten(self, name: str, output: str, limit: int, untrusted: bool, *, reusable: bool = False) -> str:
         """Fit one result into the context. A longer one is saved whole behind an out-… handle."""
@@ -2851,7 +2899,7 @@ class LeanTurn:
         scale = getattr(self, "_token_scale", 1.0)
 
         def size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
-            return int(_estimate_tokens(messages, tools) * scale)
+            return int(_estimate_tokens(self._project_evidence(messages, advise=True), tools) * scale)
         # 0. Tool-result clearing: once the context is half full, raw output from
         #    tools used many steps ago is cut to its head. The agent already acted
         #    on it, and long sessions stay coherent instead of hitting the wall.
