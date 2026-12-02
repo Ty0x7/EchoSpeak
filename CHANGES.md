@@ -1,5 +1,9 @@
 # Changes
 
+## v11.17.0 — Interactive engineering continuity
+
+Continue productive work across the deadline, reuse previously observed ranges and keep API requests responsive during a query. [Local milestone notes](docs/releases/v11.17.0.md)
+
 ## v11.16.1 — Local cancellation recovery candidate
 
 Retire stopped approvals while preserving reconciliation of uncertain effects. [Candidate scope and acceptance](docs/releases/v11.16.1.md)
