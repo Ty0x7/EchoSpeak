@@ -316,3 +316,13 @@ def test_commands_that_can_change_or_run_something_still_count(command):
     from agent.lean.loop import advances_work
 
     assert advances_work("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    "git rev-list --count main..HEAD",
+    "cd /w && git rev-parse --short HEAD && git rev-list --count HEAD..origin/main && git log --oneline -8",
+])
+def test_git_revision_count_inspection_does_not_renew_work(command):
+    from agent.lean.loop import advances_work
+
+    assert not advances_work("terminal", {"command": command})

@@ -357,7 +357,7 @@ def advances_work(name: str, args: dict[str, Any]) -> bool:
 # used only for the deadline, and needs every segment to be a look and no redirection.
 _LOOK = re.compile(r"(?i)^(cd|pushd|popd|ls|cat|head|tail|less|more|wc|nl|stat|file|tree|find|grep|rg|ag|echo|printf|"
                    r"pwd|which|du|df|ps|sort|uniq|cut|tr|jq|diff|true|done|sed\s+-n|awk\s+''\s|for\s+\w+\s+in\b|"
-                   r"git\s+(status|diff|log|show|branch|rev-parse|ls-files|ls-tree|blame|grep|remote|describe))\b")
+                   r"git\s+(status|diff|log|show|branch|rev-parse|ls-files|ls-tree|blame|grep|remote|describe|rev-list))\b")
 _QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
 
 
