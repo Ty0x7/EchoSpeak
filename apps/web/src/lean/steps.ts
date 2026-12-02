@@ -1,10 +1,22 @@
-import type { LeanMessageData, LeanSegment } from "./types";
+import type { LeanLiveState, LeanMessageData, LeanSegment } from "./types";
 
 /**
  * How an agent's work reads in the chat: consecutive tool steps fold into one
  * line ("Searched the web ×3 · Read 5 pages · Checked prices"), and between
  * steps the agent says what it is doing ("Looking over the results…").
  */
+
+export type ApprovalSeg = Extract<LeanSegment, { kind: "approval" }>;
+
+export function pendingInteractions(live: LeanLiveState | null) {
+  return live?.order.flatMap(messageId => {
+    const message = live.messages[messageId];
+    if (!message) return [];
+    return message.segments
+      .filter((seg): seg is ApprovalSeg => seg.kind === "approval" && Boolean(seg.id) && !seg.decision)
+      .map(segment => ({ message, segment }));
+  }) ?? [];
+}
 
 export type ToolSeg = Extract<LeanSegment, { kind: "tool" }>;
 export type StepItem = { kind: "steps"; tools: ToolSeg[]; key: string } | { kind: "seg"; seg: LeanSegment; index: number };

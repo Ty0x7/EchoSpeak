@@ -242,13 +242,17 @@ function QuestionCard({
   onDecide?: (id: string, decision: string) => Promise<void> | void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const [other, setOther] = useState("");
   const answer = async (text: string) => {
     const value = text.trim();
     if (!onDecide || busy || !value) return;
     setBusy(true);
+    setError("");
     try {
       await onDecide(seg.id, value);
+    } catch {
+      setError("Could not send your response. Try again if the card is still open.");
     } finally {
       setBusy(false);
     }
@@ -268,6 +272,7 @@ function QuestionCard({
         <span className="lm-approval-kicker">{agentName} is asking</span>
         <strong>{seg.question || seg.summary}</strong>
       </div>
+      {error ? <div role="alert">{error}</div> : null}
       <div className="lm-question-options">
         {(seg.options || []).map((option) => (
           <button key={option} type="button" className="es-btn" disabled={busy} onClick={() => void answer(option)}>{option}</button>
@@ -291,12 +296,16 @@ function ApprovalCard({
   onDecide?: (id: string, decision: string) => Promise<void> | void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const decided = Boolean(seg.decision);
   const decide = async (decision: "allow" | "deny" | "always" | "persist") => {
     if (!onDecide || busy) return;
     setBusy(true);
+    setError("");
     try {
       await onDecide(seg.id, decision);
+    } catch {
+      setError("Could not send your response. Try again if the card is still open.");
     } finally {
       setBusy(false);
     }
@@ -330,6 +339,7 @@ function ApprovalCard({
           <pre className="lm-approval-args" aria-label="Exactly what will run">{JSON.stringify(seg.args, null, 2)}</pre>
         ) : null}
       </div>
+      {error ? <div role="alert">{error}</div> : null}
       {!decided ? (
         <div className="lm-approval-actions">
           <button type="button" className="es-btn es-btn-primary" disabled={busy} onClick={() => void decide("allow")}>{busy ? "Applying…" : "Allow once"}</button>
@@ -343,6 +353,16 @@ function ApprovalCard({
       ) : null}
     </div>
   );
+}
+
+export function InteractionCard({ seg, agent, onDecide }: {
+  seg: Extract<LeanSegment, { kind: "approval" }>;
+  agent: LeanMessageData["agent"];
+  onDecide?: (id: string, decision: string) => Promise<void> | void;
+}) {
+  return seg.question
+    ? <QuestionCard seg={seg} agentName={speakerName(agent)} onDecide={onDecide} />
+    : <ApprovalCard seg={seg} onDecide={onDecide} />;
 }
 
 /** Sources from every search/fetch in the message, merged and de-duplicated, shown once at the end. */
@@ -369,6 +389,7 @@ export function LeanMessage({
   data,
   live = false,
   showHeader = true,
+  showPendingInteractions = true,
   onDecide,
   onContinue,
   at,
@@ -376,6 +397,7 @@ export function LeanMessage({
   data: LeanMessageData;
   live?: boolean;
   showHeader?: boolean;
+  showPendingInteractions?: boolean;
   onDecide?: (id: string, decision: string) => Promise<void> | void;
   /** Offered when the agent stopped at the step limit. */
   onContinue?: () => void;
@@ -421,9 +443,8 @@ export function LeanMessage({
           const { seg, index } = item;
           if (seg.kind === "thinking") return <ThinkingBlock key={`t${index}`} seg={seg} live={streaming} />;
           if (seg.kind === "approval")
-            return seg.question
-              ? <QuestionCard key={`q${seg.id}`} seg={seg} agentName={speakerName(data.agent)} onDecide={onDecide} />
-              : <ApprovalCard key={`a${seg.id}`} seg={seg} onDecide={onDecide} />;
+            return seg.decision || (showPendingInteractions && onDecide)
+              ? <InteractionCard key={seg.id} seg={seg} agent={data.agent} onDecide={onDecide} /> : null;
           if (seg.kind === "note") return <NoteLine key={`n${index}`} text={seg.text} />;
           if (seg.kind !== "text" || !seg.text.trim()) return null;
           const isTail = seg === lastText && streaming;

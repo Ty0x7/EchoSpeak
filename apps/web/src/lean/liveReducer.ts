@@ -212,7 +212,9 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
             : s
         ),
       }));
-    case "approval_request":
+    case "approval_request": {
+      const approvalId = String(evt.id || "");
+      if (!approvalId || state.messages[id]?.segments.some(s => s.kind === "approval" && s.id === approvalId)) return state;
       return patchMessage(state, id, (m) => ({
         ...m,
         segments: [
@@ -220,7 +222,7 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
           {
             kind: "approval",
             step: Number(evt.step || 0),
-            id: String(evt.id || ""),
+            id: approvalId,
             toolCallId: String(evt.tool_call_id || ""),
             tool: String(evt.tool || ""),
             summary: String(evt.summary || ""),
@@ -233,6 +235,7 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
           },
         ],
       }));
+    }
     case "approval_held":
       // Autonomous mode held this for the owner instead of waiting; the run carried on.
       return patchMessage(state, id, (m) => ({
