@@ -263,6 +263,15 @@ def download_and_run(command: str) -> str:
 # Tools whose argument is a shell command.
 COMMAND_TOOLS = {"terminal", "terminal_run", "process_start"}
 
+def _plain_read(command: str, command_kind) -> bool:
+    """Require each command segment to qualify for the explicit-read exemption."""
+    if "$(" in command or "`" in command:
+        return False
+    parts = [part for part in re.split(r"&&|\|\||;|\||\n", command)
+             if part.strip() and not re.match(r"\s*(cd|pushd|popd)(\s|$)", part)]  # changing directory moves nothing
+    return bool(parts) and all(command_kind(part) == "read" for part in parts)
+
+
 def evaluate(
     name: str,
     args: dict[str, Any],
@@ -291,7 +300,7 @@ def evaluate(
 
         command = str(args.get("command") or args.get("cmd") or "")
         secret_paths = secret_paths_in_command(command)
-        if secret_paths and command_kind(command) != "read":
+        if secret_paths and not _plain_read(command, command_kind):
             reason = (f"this command uses {', '.join(sorted(set(secret_paths)))[:120]}, a secrets file, and could copy or "
                       "send its values")
             return Decision("ask" if interactive else "deny", reason, "secret_file")

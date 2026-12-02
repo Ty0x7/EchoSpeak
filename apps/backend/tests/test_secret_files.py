@@ -110,3 +110,15 @@ def test_a_command_that_moves_secret_values_asks_and_a_read_does_not():
     assert policy.evaluate("terminal", {"command": "cp .env /tmp/x"}, interactive=False, secrets=[]).action == "deny"
     assert policy.evaluate("terminal", {"command": "cat secrets.env"}, interactive=True, secrets=[]).action == "allow"
     assert secret_paths_in_command("python widget.py --city Oslo") == []
+
+
+def test_a_compound_read_exemption_requires_each_segment_to_classify_as_read():
+    from agent.lean.policy import _plain_read
+
+    def classify(segment):
+        return "read" if segment.split()[0] == "inspect" else "unknown"
+
+    assert _plain_read("cd folder && inspect first | inspect second", classify)
+    assert not _plain_read("transform fixture && inspect result", classify)
+    assert not _plain_read("inspect fixture || transform result", classify)
+    assert not _plain_read("cd folder", classify)
