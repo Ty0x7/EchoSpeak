@@ -269,3 +269,30 @@ def test_an_expired_approval_is_not_announced(tmp_path, monkeypatch):
     real = time.time
     monkeypatch.setattr("agent.attention.time.time", lambda: real() + 86401)
     assert attention._approvals() == []
+
+
+@pytest.mark.parametrize("stop", ["turn", "activity"])
+def test_parent_stop_preserves_child_reconciliation(tmp_path, monkeypatch, stop):
+    monkeypatch.setattr("agent.coordination.policy_snapshot", lambda: {"privacy": "standard"})
+    ledger, parent = setup_work(tmp_path)
+    parent_ctx = ledger.claim(parent["id"])
+    child = ledger.create(objective="Inspect", agent_id="forge", parent_id=parent["id"], tools=["file_write"])
+    ctx = ledger.claim(child["id"])
+    args = {"path": str(tmp_path / "destination")}
+    action = ledger.action_intent(ctx, "write", "file_write", args, read_only=False)
+    ledger.action_result(action, ok=False, outcome="lost receipt")
+    ledger.approval(ctx, approval_id="pending", tool="file_write", args=args, summary="Write", reason="mutation")
+    if stop == "turn":
+        stopped = ledger.finish(parent_ctx, status="cancelled")
+    else:
+        stopped = ledger.transition(parent["id"], "cancelled", revision=ledger.get(parent["id"])["revision"])
+    assert stopped["status"] == "cancelled"
+    ledger = StateStore(tmp_path).coordination
+    child = ledger.get(child["id"])
+    assert child["status"] == "unknown"
+    with pytest.raises(KeyError, match="unavailable"):
+        ledger.decide("pending", "allow")
+    with pytest.raises(PermissionError, match="explicit reconciliation"):
+        ledger.transition(child["id"], "ready", revision=child["revision"])
+    ledger.transition(child["id"], "ready", revision=child["revision"], reconciliation="Inspected destination")
+    assert ledger.view("actions")[0]["status"] == "reconciled"

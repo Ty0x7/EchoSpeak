@@ -328,9 +328,8 @@ class Coordinator:
             # Cancellation/pause, pending approval and uncertain writes win over a text reply. The owner's own
             # cancel wins over a pending approval or question (#250): nobody is left to answer it, and the
             # card kept being announced on later days. Uncertain effects still need reconciliation.
-            if status == "cancelled" and row["status"] in {"waiting_approval", "waiting_input"}:
-                self._cancel_open(data, row["id"])
-                effective = "cancelled"
+            if status == "cancelled" and row["status"] not in TERMINAL:
+                effective = self._cancel_open(data, row["id"])
             elif row["status"] in {"paused", "cancelled", "waiting_approval", "waiting_input", "blocked", "unknown"}:
                 effective = row["status"]
             elif any(a["work_id"] == row["id"] and a["status"] == "unknown" for a in data["actions"].values()):
@@ -363,25 +362,27 @@ class Coordinator:
                     raise PermissionError("Uncertain effects require an explicit reconciliation record")
                 for action in uncertain:
                     action.update(status="reconciled", reconciliation=reconciliation[:4000])
-            row.update(status=status, revision=revision + 1, updated_at=time.time())
-            if status in {"paused", "cancelled"}:
-                self._cancel_open(data, work_id, status)
+            effective = self._cancel_open(data, work_id, status) if status in {"paused", "cancelled"} else status
+            row.update(status=effective, revision=revision + 1, updated_at=time.time())
             return row
         return self._tx(change)
 
     @staticmethod
-    def _cancel_open(data, work_id, status="cancelled") -> None:
-        """Give a stopped work's descendants the same status and cancel their open approvals."""
+    def _cancel_open(data, work_id, status="cancelled") -> str:
+        """Close approvals throughout the subtree and keep uncertain effects reconcilable."""
+        uncertain = {a["work_id"] for a in data["actions"].values() if a["status"] == "unknown"}
         descendants = {work_id}
         for _ in range(8):
             descendants |= {r["id"] for r in data["works"].values() if r.get("parent_id") in descendants}
         for child_id in descendants - {work_id}:
             child = data["works"][child_id]
             if child["status"] not in TERMINAL:
-                child.update(status=status, revision=child["revision"] + 1)
+                child.update(status="unknown" if child_id in uncertain else status, revision=child["revision"] + 1)
         for approval in data["approvals"].values():
             if approval["work_id"] in descendants and approval["status"] in {"pending", "approved", "answered"}:
                 approval["status"] = "cancelled"
+
+        return "unknown" if work_id in uncertain else status
 
     def transfer(self, work_id, agent_id, *, principal="owner", revision: int):
         from agent.lean.personas import get_persona_store
