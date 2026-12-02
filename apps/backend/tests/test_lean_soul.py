@@ -773,3 +773,62 @@ def test_saved_schedule_query_returns_literal_visible_memory(
         assert result["response"].splitlines()[-1] == f"> {statement}"
     else:
         assert result["response"] == "I couldn’t find a matching saved schedule."
+
+
+def test_existing_credential_hidden_on_recall_but_available_for_owner_management(lexical_memory):
+    from agent.memory_curator import build_memory_context_for_turn, skill_memory_context
+
+    mem = lexical_memory
+    safe = "Login note. The password is required."
+    secret = "Login PIN is 0482"
+    for key, text in (("safe", safe), ("sensitive", secret)):
+        mem._records[key] = {
+            "id": key, "text": text, "owner_id": mem._owner_id(), "active": True,
+            "scope": "account", "memory_type": "note", "metadata": {"pinned": True},
+        }
+    mem._save_records()
+    assert {row["text"] for row in mem.list_items()} == {secret, safe}
+    assert [row["content"] for row in mem.runtime_memory_projection("login", session_id="s")] == [safe]
+    assert [doc.page_content for doc in mem.retrieve_relevant("login")] == [safe]
+    assert [row["text"] for row in skill_memory_context(mem)] == [safe]
+    for block in (mem.pinned_context(), build_memory_context_for_turn(mem, objective="login")):
+        assert safe in block and secret not in block
+    mem.simple_memory = [{"text": safe}, {"text": secret}]
+    assert mem.get_conversation_context("login") == safe
+
+
+def test_legacy_vectors_and_curator_session_context(lexical_memory):
+    from agent.memory_curator import build_memory_context_for_turn
+    from agent.vector_store import Document
+
+    mem = lexical_memory
+    secret = "sk-testcredential012345"
+    safe = "The password is required."
+    visibility = dict(owner=mem._owner_id(), project_id="", project_path=None, thread_id="s")
+    assert mem._vector_doc_visible(Document(page_content=safe, metadata={}), **visibility)
+    assert not mem._vector_doc_visible(Document(page_content=secret, metadata={}), **visibility)
+    assert not mem._vector_doc_visible(Document(page_content=safe, metadata={"owner_id": "other"}), **visibility)
+
+    class Curator:
+        def list_session_only(self, session_id):
+            assert session_id == "s"
+            return [{"text": secret}, {"text": safe}]
+
+    block = build_memory_context_for_turn(mem, session_id="s", curator=Curator())
+    assert safe in block and secret not in block
+
+
+def test_credential_in_displayed_memory_metadata(lexical_memory):
+    from agent.memory_curator import skill_memory_context
+
+    mem = lexical_memory
+    mem._records["profile"] = {
+        "id": "profile", "text": "User name: Synthetic", "owner_id": mem._owner_id(),
+        "scope": "account", "active": True, "memory_type": "profile",
+        "semantic_key": "profile:sk-testcredential012345",
+        "metadata": {"pinned": True, "structured_attributes": {"user_name": "sk-testcredential012345"}},
+    }
+    mem._save_records()
+    assert not mem.runtime_memory_projection("name", session_id="s")
+    assert not skill_memory_context(mem)
+    assert not mem.answer_profile_question("what is my name?")

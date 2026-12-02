@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from agent.memory_credentials import contains_credential, contains_credential_attribute
 from loguru import logger
 from pydantic import BaseModel, Field
 
@@ -1761,7 +1762,7 @@ def build_memory_context_for_turn(
             if not project_path:
                 continue  # don't inject other projects' conventions into non-project turns
         text = str(it.get("text") or "")
-        if not text:
+        if not text or contains_credential(text):
             continue
         score = 0.0
         if meta.get("pinned"):
@@ -1795,7 +1796,11 @@ def build_memory_context_for_turn(
     if session_id:
         try:
             cur = curator or MemoryCurator(memory)
-            for it in cur.list_session_only(session_id)[:4]:
+            for it in cur.list_session_only(session_id):
+                if contains_credential(it.get("text")):
+                    continue
+                if len(session_lines) >= 4:
+                    break
                 session_lines.append(
                     f"- [session-only context id={str(it.get('id') or '')[:8]} — not durable memory] "
                     f"{str(it.get('text') or '').strip()}"
@@ -1843,6 +1848,8 @@ def skill_memory_context(
             if not project_path or str(meta.get("project_path") or "") != project_path:
                 continue
         text = str(it.get("text") or "")
+        if contains_credential(text) or contains_credential_attribute(meta.get("structured_attributes") or {}):
+            continue
         if subjects_l:
             low = text.casefold()
             if not any(s in low or s in str(meta.get("subject") or "").casefold() for s in subjects_l):

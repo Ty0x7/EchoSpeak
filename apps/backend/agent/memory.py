@@ -19,6 +19,7 @@ from typing import List, Optional, Dict, Any, Iterable, Tuple, Callable
 from datetime import datetime
 from loguru import logger
 
+from agent.memory_credentials import contains_credential, contains_credential_attribute
 from agent.vector_store import Document, OpenAICompatibleEmbeddings, VectorStore, has_index
 
 import sys
@@ -49,30 +50,6 @@ def _synchronized_records(*, refresh: bool = True):
                 return func(self, *args, **kwargs)
         return wrapped
     return decorate
-
-
-_SECRET_VALUE = re.compile(
-    # The status sentence consumes only its own words. Continue scanning later
-    # matches so a harmless status cannot exempt a credential elsewhere.
-    r"(?P<requirement>(?:^|(?<=[.!?])\s+)the password is required(?=\s*$|[.!?](?:\s|$)))"
-    r"|\bsk-[A-Za-z0-9_-]{10,}"                                   # OpenAI-style keys
-    r"|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"  # GitHub tokens
-    r"|\bAKIA[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}"      # AWS, Slack
-    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."               # JWTs
-    r"|\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"                # Stripe secret/restricted keys
-    r"|\b[a-z][a-z0-9+.-]*://[^/\s?#@:'\"<>]*:[^/\s?#@'\"<>]+@"
-    r"|\b(?-i:(?:[A-Z][A-Z0-9]*_)+(?:KEY|TOKEN|SECRET|PASSWORD))=[\"']?[^\s\"']+"
-    r"|\bpin\b\s*(?:is\b|was\b|=|:)\s*[\"']?[0-9]{4,8}\b"
-    r"|\b(?:password|passwd|passphrase)\b\s*(?:is\b|was\b|=|:)\s*[\"']?[a-z]+"
-    r"|\b(?:seed|recovery) phrase\s*(?:is\b|was\b|=|:)\s*[\"']?(?:[a-z]+[ \t]+){11}[a-z]+\b"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|\bbearer\s+[A-Za-z0-9._~+/-]{12,}"
-    r"|\bauthorization\s*:\s*\S{8,}"
-    r"|\b(?:api[_ -]?key|apikey|access[_ -]?key|secret(?:[_ -]?key)?|client[_ -]?secret|token|access[_ -]?token|"
-    r"auth[_ -]?token|password|passwd|passphrase|pin)\b\s*(?:is\b|was\b|=|:)\s*[\"']?(?=[^\s\"']*[0-9!@#$%^&*_+=-])"
-    r"[^\s\"']{6,}",
-    re.I,
-)
 
 
 class AgentMemory:
@@ -626,6 +603,8 @@ class AgentMemory:
             text = str(record.get("text") or "").strip()
             metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
             attributes = metadata.get("structured_attributes") if isinstance(metadata.get("structured_attributes"), dict) else {}
+            if contains_credential(text) or contains_credential_attribute(attributes):
+                continue
             if category == "name" and (
                 semantic in {"profile:user_name", "profile:user_name:user_name"}
                 or re.match(r"(?i)^user(?:_name| name)\s*:", text)
@@ -787,6 +766,8 @@ class AgentMemory:
             if str(record.get("scope") or "account") != "account":
                 continue
             if str(record.get("memory_type") or "") not in {"profile", "preference", "contacts", "note"}:
+                continue
+            if contains_credential(record.get("text")):
                 continue
             out.append({
                 "id": str(record.get("id") or ""), "text": str(record.get("text") or ""),
@@ -1149,12 +1130,7 @@ class AgentMemory:
         return mt if mt in self.MEMORY_TYPES else "note"
 
     def _is_sensitive_text(self, text: str) -> bool:
-        s = str(text or "")
-        if not s.strip():
-            return False
-        # Never store a secret, but recognise the secret itself, not the topic: "reasoning tokens",
-        # "password field" and "secret masking" are ordinary engineering words.
-        return any(match.lastgroup != "requirement" for match in _SECRET_VALUE.finditer(s.strip()))
+        return contains_credential(text)
 
     def _dedupe_should_skip(self, text: str, existing_text: str) -> bool:
         a = str(text or "").strip().lower()
@@ -1408,7 +1384,7 @@ class AgentMemory:
             if not isinstance(meta, dict):
                 meta = {}
             t = str((it or {}).get("text") or "").strip()
-            if not t:
+            if not t or contains_credential(t):
                 continue
             mt = str(meta.get("type") or "note").strip().lower() or "note"
             prefix = f"[{mt}] " if mt and mt != "note" else ""
@@ -1781,7 +1757,11 @@ class AgentMemory:
             metadata = dict(record.get("metadata") or {})
             record_project_id = str(record.get("project_id") or metadata.get("project_id") or "").strip()
             content = str(record.get("text") or "").strip()
-            if not content or (content_filter is not None and not content_filter(content)):
+            if not content or contains_credential(content):
+                continue
+            if contains_credential(record.get("semantic_key")) or contains_credential(record_project_id):
+                continue
+            if content_filter is not None and not content_filter(content):
                 continue
             memory_type = str(record.get("memory_type") or metadata.get("type") or "note").strip().lower()
             if memory_type == "conversation":
@@ -2030,6 +2010,8 @@ class AgentMemory:
             scope = str(record.get("scope") or "account")
             metadata = dict(record.get("metadata") or {})
             text = str(record.get("text") or "").strip()
+            if contains_credential(text):
+                continue
             tokens = set(re.findall(r"[a-z0-9]{2,}", text.casefold()))
             overlap = query_tokens & tokens
             if not overlap:
@@ -2120,7 +2102,7 @@ class AgentMemory:
             return False
         memory_id = str(meta.get("id") or meta.get("memory_id") or meta.get("doc_id") or "").strip()
         content = self._normalize_memory_content(getattr(doc, "page_content", "") or "")
-        if not content:
+        if not content or contains_credential(doc.page_content):
             return False
         if memory_id:
             record = self._records.get(memory_id)
@@ -2206,7 +2188,8 @@ class AgentMemory:
             matched = [
                 m
                 for m in self.simple_memory
-                if self._mode_matches(m.get("mode"), mode)
+                if not contains_credential(m.get("text"))
+                and self._mode_matches(m.get("mode"), mode)
                 and self._thread_matches(m.get("thread_id"), thread_id)
                 and (
                     not str((m.get("metadata") or {}).get("project_path") or "").strip()
