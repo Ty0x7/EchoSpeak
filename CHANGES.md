@@ -1,5 +1,9 @@
 # Changes
 
+## v11.17.2 — Reliable interaction cards
+
+Keep unresolved approvals and questions reachable beside the composer. Label ranked memory recall as partial coverage. [Local milestone notes](docs/releases/v11.17.2.md)
+
 ## v11.17.1 — Project security and evidence continuity
 
 Keep terminal inspection within existing approvals, protect credentials in memory writes and recall, and scope saved outputs to the current project and tool authority. [Local milestone notes](docs/releases/v11.17.1.md)
