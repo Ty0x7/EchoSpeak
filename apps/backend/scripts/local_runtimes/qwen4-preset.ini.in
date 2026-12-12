@@ -1,17 +1,31 @@
-# Qwen4-35B-A3B (Uncensored-AD IQ3_S, architecture qwen4exp) for llama-server router mode (see echospeak-qwen4.service).
+# Qwen4-35B-A3B for llama-server router mode (see echospeak-qwen4.service), measured 12 Dec 2026 on the reference
+# workstation (RTX 3060 Ti 8 GB, 16 GB RAM, NVMe): docs/local-models/qwen4.md.
 # Rendered with `envsubst < qwen4-preset.ini.in > ~/.config/echospeak/qwen4-preset.ini`.
-# Needs upstream llama.cpp (build 13004 tested): the Prism fork that serves Bonsai rejects the "qwen4" pre-tokenizer.
-# Measured settings and limits: docs/local-models/qwen4.md. Not the default model.
+# Needs upstream llama.cpp b13171 or newer (b13146 moved the MoE expert cache into the graph; b13171 was 20-40% faster
+# than build 13004 on the same file). The Prism fork that serves Bonsai rejects the "qwen4" pre-tokenizer.
+#
+# Weights: unsloth/Qwen4-35B-A3B-GGUF UD-IQ2_XXS (part 1, 11.9 GB) + the shared n-gram table (part 2, 11.5 GB, the
+# same file for every unsloth quant). Both parts must sit on an SSD: with the table on a hard disk prompt reading
+# fell from ~570 to ~54 tok/s.
+# Not the default model.
 [Qwen4-35B-A3B]
-model = ${HOME}/models/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf
+model = ${HOME}/models/unsloth/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf
 ctx-size = 32768
 n-gpu-layers = 99
-cpu-moe = true
+# Experts of the first 30 of 41 layers in host memory, the rest on the GPU: 7.1 GB peak VRAM with a desktop running.
+# 27 ran out of VRAM. The GPU expert cache (--moe-cache-mib) was slower than this fixed split at the same VRAM.
+n-cpu-moe = 30
 flash-attn = on
 parallel = 1
 batch-size = 2048
 ubatch-size = 2048
 threads = 8
-lazy-mode = on
 jinja = 1
+# Thinking-mode sampling from the Qwen4 model card.
+temp = 1.0
+top-k = 20
+top-p = 0.95
+min-p = 0
 sleep-idle-seconds = 120
+# load-mode stays at its default (mmap). `load-mode = none` was 15-25% faster but pins ~6.9 GB of host memory and left
+# under 1 GB available beside a desktop on 16 GB; use it only with 32 GB of RAM.
