@@ -132,6 +132,7 @@ def _redacted_card(card: dict[str, Any]) -> dict[str, Any]:
 
 # An EchoSpeak note written by the model itself, in its own reply (open tag through close, or to the end).
 _FORGED_NOTE = re.compile(r"<echospeak-note>.*?(?:</echospeak-note>|$)", re.S | re.I)
+_LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _ASKS_AGAIN = re.compile(
     r"(?i)\b(?:please|can you|could you|would you)\s+(?:confirm|approve|authori[sz]e)\b"
     r"[^.?!\n]{0,65}\b(?:delet|remov|empt|overwrit|replac|edit|writ)\w*\b"
@@ -2298,7 +2299,21 @@ class LeanTurn:
                     return target
                 if not named_files(block) and len(named_files(text)) == 1:
                     return self._named_declined_file(text)
+        # A list whose choice is to do it anyway ("- Proceed with replacing budget.csv"): the same question again.
+        for line in text.splitlines():
+            choice = _LIST_ITEM.sub("", line, count=1)
+            if choice != line and (target := self._offered_again(choice, text)):
+                return target
         return ""
+
+    def _offered_again(self, choice: str, around: str) -> str:
+        """The declined file a choice offers to act on after all, or ''. A choice that names another file is about
+        that file; one that names none ("Retry") is about the declined one when the text or the request names it."""
+        if not self._owner_denied_targets or not ask.offers_to_go_ahead(choice):
+            return ""
+        if named_files(choice):
+            return self._named_declined_file(choice)
+        return self._named_declined_file(around) or self._named_declined_file(getattr(self, "_goal", "") or "")
 
     def _forget_reads(self) -> None:
         """Let reads repeat again: after a change, or after compaction summarised their results away, "the result is
@@ -2680,7 +2695,8 @@ class LeanTurn:
             return False, problem
         repeats_request = ask.repeats_action_request(question, options, self._goal)
         if self._owner_denied_targets and (self._declined_file_reply("\n".join([question, *options]))
-                                           or (repeats_request and self._named_declined_file(self._goal))):
+                                           or (repeats_request and self._named_declined_file(self._goal))
+                                           or any(self._offered_again(option, question) for option in options)):
             self.emit({"type": "question_refused", "step": step, "reason": "owner_denial"})
             return False, _FILE_DENIAL_GUIDANCE
         if repeats_request:

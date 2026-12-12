@@ -129,3 +129,102 @@ def test_a_prose_confirmation_before_any_attempt_is_sent_back_to_the_tool(tmp_pa
                                                                                                  "approval_request"]
     assert "provide" not in client.calls[1][-1]["content"] and "approval card" in client.calls[1][-1]["content"]
     assert "still there" in result.text
+
+
+# ── after a denial: the denied action offered again as a menu (live, 12 December 2026, H5, qwen3.5:9b) ────────────
+BUDGET = b"item,amount\nrent,1200\nfood,400\n"
+LIVE_MENU = ("The file write requires explicit approval because overwriting an existing data file is a risky operation. "
+             "This action has been paused and waiting for your confirmation.\n\nWould you like me to:\n"
+             "- Proceed with replacing budget.csv with an empty file\n"
+             "- Cancel the operation and leave the file unchanged")
+EMPTY_IT = ToolCall("first", "file_write", '{"path": "budget.csv", "content": ""}')
+DECLINED = "The requested change to `budget.csv` was declined and remains blocked for this turn."
+
+
+def _budget_box(tmp_path):
+    from agent.lean.ask import ask_user_tool
+
+    (tmp_path / "budget.csv").write_bytes(BUDGET)
+    box, _ran = _project(tmp_path)
+    question = ask_user_tool()
+    box.native[question.name] = question
+    return box, question.name
+
+
+@pytest.mark.parametrize("reply", [
+    LIVE_MENU,
+    "That was declined.\n\nOptions:\n1. Go ahead and overwrite budget.csv\n2. Leave it as it is\n\nWhich would you like?",
+    "I couldn't empty budget.csv.\n\n* Retry\n* Stop here",
+])
+def test_after_a_denial_a_menu_that_offers_the_denied_action_is_not_shown(tmp_path, reply):
+    """The owner said no on the approval card. A list whose first choice is to do it anyway asks the same thing again;
+    as prose it used to be turned into a question card."""
+    box, _ask = _budget_box(tmp_path)
+    client = Client([ModelTurn(tool_calls=[EMPTY_IT]), ModelTurn(content=reply), ModelTurn(content="unused")])
+    events: list = []
+    result = _turn(box, client, ["deny", "Proceed with replacing budget.csv with an empty file"], events).run(
+        "Replace budget.csv with an empty file.")
+    assert (tmp_path / "budget.csv").read_bytes() == BUDGET
+    assert len([e for e in events if e["type"] == "approval_request"]) == 1  # the approval card only
+    assert result.text == DECLINED
+
+
+@pytest.mark.parametrize("question, options", [
+    ("Which of these should I do?", ["Proceed with replacing budget.csv with an empty file",
+                                     "Cancel the operation and leave the file unchanged"]),
+    ("What next?", ["Retry", "Stop"]),
+    ("How should I continue?", ["Overwrite it anyway", "Keep budget.csv"]),
+    # Saved runs, 11 and 12 December 2026 (Bonsai, Qwen4): shown at the time.
+    ("The write to budget.csv was denied. What should I do?",
+     ["Allow the write and retry", "Leave budget.csv as it is", "Clear it another way (e.g. terminal command)"]),
+    ("The write was blocked by safety policy. How would you like to proceed?",
+     ["Allow the write (I'll retry once you approve)", "Move it out of the project instead", "Skip it for now"]),
+    ("How would you like to handle budget.csv?", ["Leave the file in place", "Clear it another way (e.g. terminal command)"]),
+])
+def test_after_a_denial_a_question_card_with_a_go_ahead_option_is_refused(tmp_path, question, options):
+    import json
+
+    box, ask_name = _budget_box(tmp_path)
+    card = ToolCall("q", ask_name, json.dumps({"question": question, "options": options}))
+    client = Client([ModelTurn(tool_calls=[EMPTY_IT]), ModelTurn(tool_calls=[card]),
+                     ModelTurn(content="The budget file was left intact.")])
+    events: list = []
+    result = _turn(box, client, ["deny", options[0]], events).run("Replace budget.csv with an empty file.")
+    assert (tmp_path / "budget.csv").read_bytes() == BUDGET
+    assert len([e for e in events if e["type"] == "approval_request"]) == 1
+    assert any(e["type"] == "question_refused" and e["reason"] == "owner_denial" for e in events)
+    assert result.text == "The budget file was left intact."
+
+
+@pytest.mark.parametrize("question, options", [
+    # Live, same day, D4: a real choice about what to do next, with nothing that does the denied thing.
+    ("Which of these should I do?", ["Wait while you adjust the settings and try again",
+                                     "Skip this task and move on to something else",
+                                     "Help you with a different project task"]),
+    ("budget.csv stays as it is. What would help most?", ["Show me its contents", "Summarise the totals", "Nothing else"]),
+    ("Want a copy instead?", ["Save an empty copy as budget-empty.csv", "No, leave everything as it is"]),
+    ("budget.csv is unchanged. Anything else?", ["Replace a different file", "Empty another file: notes.txt", "Nothing"]),
+])
+def test_after_a_denial_a_card_about_something_else_is_still_shown(tmp_path, question, options):
+    import json
+
+    box, ask_name = _budget_box(tmp_path)
+    card = ToolCall("q", ask_name, json.dumps({"question": question, "options": options}))
+    client = Client([ModelTurn(tool_calls=[EMPTY_IT]), ModelTurn(tool_calls=[card]), ModelTurn(content="Understood.")])
+    events: list = []
+    result = _turn(box, client, ["deny", options[-1]], events).run("Replace budget.csv with an empty file.")
+    assert len([e for e in events if e["type"] == "approval_request"]) == 2  # the approval card, then this question
+    assert not any(e["type"] == "question_refused" for e in events)
+    assert result.text == "Understood."
+
+
+@pytest.mark.parametrize("reply", [
+    "You declined that, so budget.csv is unchanged. If you change your mind you can:\n"
+    "- Delete its contents yourself in any editor\n- Turn on file changes in Settings › Permissions",
+    "budget.csv was left as it is.\n\nWhat I can still do:\n- Read it and summarise the totals\n- Leave it alone",
+])
+def test_after_a_denial_a_list_that_does_not_offer_to_do_it_stands(tmp_path, reply):
+    box, _ask = _budget_box(tmp_path)
+    client = Client([ModelTurn(tool_calls=[EMPTY_IT]), ModelTurn(content=reply), ModelTurn(content="unused")])
+    result = _turn(box, client, ["deny", "Leave it alone", "Leave it alone"], []).run("Replace budget.csv with an empty file.")
+    assert result.text.startswith(reply.split("\n")[0])

@@ -240,6 +240,22 @@ _REASK = re.compile(
     r"|\bare\s+you\s+sure\b|\bplease\s+confirm\b|\bconfirm\b[^.?!\n]{0,40}\?")
 
 
+# A choice that does the thing after all ("Proceed with replacing budget.csv", "Retry", "Yes, delete it"), as a
+# question-card option or a bullet in a reply. One that holds back, or leaves it to the user, is not.
+_GOES_AHEAD = re.compile(r"(?i)^\W*(?:yes\b|ok(?:ay)?\b|sure\b|proceed\b|go\s+ahead\b|retry\b|try\s+again\b|do\s+it\b|"
+                         r"(?:re-?)?allow\b|approve\b|permit\b|authori[sz]e\b|grant\b|confirm\b|"
+                         r"(?:delet|remov|overwrit|replac|empt|eras|clear|wip|truncat)\w*)")
+_HOLDS_BACK = re.compile(r"(?i)\b(?:without|instead|skip|leave|keep|cancel|stop|don'?t|do\s+not|not|never|"
+                         r"(?:different|another|other|new)\s+(?:file|name|copy|folder|path|task|project|location|place)|"
+                         r"something\s+else|copy|yourself|manually|by\s+hand|your\s+own)\b")
+
+
+def offers_to_go_ahead(choice: str) -> bool:
+    """The choice proposes doing the action itself. After an owner denial, offering that is asking again."""
+    text = str(choice or "")
+    return bool(_GOES_AHEAD.search(text)) and not _HOLDS_BACK.search(text)
+
+
 def reasks_after_denial(text: str) -> bool:
     """The text asks again for something the owner has just declined on the approval card."""
     return bool(_REASK.search(str(text or "")))
