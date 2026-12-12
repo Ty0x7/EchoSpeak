@@ -176,6 +176,12 @@ def objective_of(turns: list[dict[str, Any]]) -> str:
     return ""
 
 
+def read_authority(turn: dict[str, Any]) -> str:
+    """The read authority the turn recorded (agent/lean/runtime.py _read_authority); "" for older turns."""
+    metadata = (turn.get("execution") or {}).get("metadata") or {}
+    return str(metadata.get("read_authority") or "") if isinstance(metadata, dict) else ""
+
+
 def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tuple[Path, int, int]]:
     """(file, first, last) line ranges the turn displayed with file_read or a plain terminal read, newest first,
     merged per file; only files inside the project that aren't secrets (#248: a "continue" turn re-opened them)."""

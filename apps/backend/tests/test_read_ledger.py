@@ -174,3 +174,99 @@ def test_the_carried_note_reads_current_contents_within_its_budget(tmp_path, mon
     assert "  590| value_590 = " in note and "    1| " not in note  # the 600-line range doesn't fit; the next does
     assert [len(c["numbered"]) for c in rt._carried_view] == [11]
     os.utime(tmp_path / "mod.py", ns=(1, 1))
+
+
+# ── Carried reads follow the authority they were read under (#280 review, 12 December 2026) ──────────────────────
+# A "continue" turn re-sends the previous turn's file lines. That is only safe when nothing that decided whether those
+# reads were allowed has changed since: the principal, the project and its root, the privacy/offline mode, and the
+# permission settings. Each turn records a digest of those, and lines are carried only when the digests match.
+
+def _carry_session(tmp_path, monkeypatch, recorded):
+    from agent.lean.runtime import LeanSession
+
+    (tmp_path / "mod.py").write_text(LONG)
+    rt = LeanSession.__new__(LeanSession)
+    rt.project_root, rt.session_id, rt.execution_id, rt.caller_role = str(tmp_path), "s", "now", "owner"
+    metadata = {} if recorded is None else {"read_authority": recorded}
+    last = {"execution": {"project_id": "p", "metadata": metadata}, "tool_runs": [
+        {"tool_name": "file_read", "status": "complete", "canonical_arguments": {"path": "mod.py", "limit": 40},
+         "outcome": {"success": True, "output": f"{tmp_path}/mod.py (600 lines)\n"
+                     + "\n".join(f"{n:>4}| {LONG.splitlines()[n - 1]}" for n in range(1, 41))}}]}
+    monkeypatch.setattr(rt, "_active_project", lambda: "p", raising=False)
+    monkeypatch.setattr(rt, "_continued", lambda: ("fix the bug in mod.py", last), raising=False)
+    return rt
+
+
+def test_carried_reads_need_the_same_authority_as_when_they_were_read(tmp_path, monkeypatch):
+    same = _carry_session(tmp_path, monkeypatch, "A")._continuation_note(allow_reads=True, authority="A")
+    assert "Current contents of what the last turn read" in same and "Previously observed file ranges" in same
+    for recorded, current in (("A", "B"), (None, "A"), ("", ""), ("A", "")):
+        note = _carry_session(tmp_path, monkeypatch, recorded)._continuation_note(allow_reads=True, authority=current)
+        assert "continues earlier work" in note, (recorded, current)  # the objective still carries over
+        assert "Current contents" not in note and "Previously observed" not in note, (recorded, current)
+        assert "def f1()" not in note, (recorded, current)
+
+
+def test_the_read_authority_changes_with_principal_project_privacy_and_permissions(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import agent.state
+    from agent import privacy
+    from agent.lean import runtime
+    from config import config
+
+    state = SimpleNamespace(active_project_id="p")
+    monkeypatch.setattr(agent.state, "get_state_store", lambda: SimpleNamespace(get_thread_state=lambda _s: state))
+    roots = {"root": str(tmp_path)}
+    monkeypatch.setattr(runtime, "project_root_for_session", lambda _s: roots["root"])
+    rt = runtime.LeanSession.__new__(runtime.LeanSession)
+    rt.session_id, rt.caller_role, rt.principal_id, rt.project_root = "s", "owner", "owner-1", str(tmp_path)
+    monkeypatch.setattr(rt, "_active_project", lambda: state.active_project_id, raising=False)
+    mode = {"value": "standard"}
+    monkeypatch.setattr(privacy, "mode", lambda: mode["value"])
+    base = rt._read_authority()
+    assert base and rt._read_authority() == base  # stable while nothing changes
+
+    def changed(apply, undo) -> str:
+        apply()
+        try:
+            return rt._read_authority()
+        finally:
+            undo()
+
+    other = tmp_path / "other"
+    other.mkdir()
+    variants = {
+        "principal": changed(lambda: setattr(rt, "principal_id", "guest-2"), lambda: setattr(rt, "principal_id", "owner-1")),
+        "project": changed(lambda: setattr(state, "active_project_id", "q"), lambda: setattr(state, "active_project_id", "p")),
+        "privacy": changed(lambda: mode.update(value="private"), lambda: mode.update(value="standard")),
+        "offline": changed(lambda: mode.update(value="offline"), lambda: mode.update(value="standard")),
+        "file write permission": changed(lambda: setattr(config, "allow_file_write", not config.allow_file_write),
+                                         lambda: setattr(config, "allow_file_write", not config.allow_file_write)),
+        "approval mode": changed(lambda: setattr(config, "lean_approval_mode", "always"),
+                                 lambda: setattr(config, "lean_approval_mode", "smart")),
+    }
+    roots["root"] = str(other)
+    rt.project_root = str(other)
+    variants["project root"] = rt._read_authority()
+    for name, value in variants.items():
+        assert value != base, name  # "" (no authority) also differs: nothing is carried then
+    rt.caller_role = "guest"
+    assert rt._read_authority() == ""  # only the owner's turns carry reads
+
+
+def test_each_turn_records_its_read_authority_on_its_execution(monkeypatch):
+    from types import SimpleNamespace
+
+    import agent.state
+    from agent.lean.runtime import LeanSession
+
+    record = SimpleNamespace(metadata={"runtime": "lean_v1"})
+    updates = []
+    store = SimpleNamespace(get_execution=lambda _id: record,
+                            update_execution=lambda _id, **kw: updates.append((_id, kw)))
+    monkeypatch.setattr(agent.state, "get_state_store", lambda: store)
+    rt = LeanSession.__new__(LeanSession)
+    rt.execution_id = "e1"
+    rt._record_read_authority("A")
+    assert updates == [("e1", {"metadata": {"runtime": "lean_v1", "read_authority": "A"}, "project_thread": False})]

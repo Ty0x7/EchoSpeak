@@ -1461,8 +1461,11 @@ class LeanSession:
             turn.bind_output_access(self._saved_output_authority)
         if depth == 0 and not guest:
             can_carry_reads = bool(self.project_root and turn.output_authority and "file_read" in toolbox.names)
+            read_authority = self._read_authority()
+            self._record_read_authority(read_authority)
             self._carried_view = []
-            continuing = self._continuation_note(allow_reads=can_carry_reads, access=turn.output_access)
+            continuing = self._continuation_note(allow_reads=can_carry_reads, access=turn.output_access,
+                                                 authority=read_authority)
             if continuing:
                 turn.request_note = continuing + "\n" + turn.request_note
                 turn.carried_reads = list(self._carried_view)
@@ -2566,6 +2569,35 @@ class LeanSession:
         except (OSError, KeyError, RuntimeError, ValueError):
             return ""
 
+    def _read_authority(self) -> str:
+        """What decided whether this turn's reads were allowed: the principal, the project and its root, the
+        privacy/offline mode and the permission settings (the saved-output authority), plus the approval mode.
+
+        A "continue" turn carries the previous turn's lines only when this matches what that turn recorded (#280)."""
+        from agent.coordination import digest
+        from config import config
+
+        base = self._saved_output_authority()
+        if not base:
+            return ""
+        return digest([base, str(getattr(config, "lean_approval_mode", "") or "")])
+
+    def _record_read_authority(self, authority: str) -> None:
+        """Keep this turn's read authority on its execution record, for the next turn's carry check."""
+        from agent.state import get_state_store
+
+        try:
+            store = get_state_store()
+            record = store.get_execution(self.execution_id)
+            if record is None:
+                return
+            metadata = dict(getattr(record, "metadata", None) or {})
+            metadata["read_authority"] = authority
+            store.update_execution(self.execution_id, metadata=metadata, project_thread=False)
+        except Exception:
+            # Without a record the next turn carries nothing (a missing authority never matches).
+            return
+
     CARRY_CHARS = 16000
 
     def _carried_contents(self, last: dict[str, Any]) -> str:
@@ -2600,7 +2632,8 @@ class LeanSession:
         return ("Current contents of what the last turn read (read again by EchoSpeak for this request, so these lines "
                 "are current; no need to read them again):\n" + "\n".join(parts))
 
-    def _continuation_note(self, *, allow_reads: bool = True, access: tool_outputs.Access = None) -> str:
+    def _continuation_note(self, *, allow_reads: bool = True, access: tool_outputs.Access = None,
+                           authority: str = "") -> str:
         """For the end of a "continue" request: what is being continued and why the last turn stopped."""
         objective, last = self._continued()
         if not objective:
@@ -2611,8 +2644,9 @@ class LeanSession:
                 "where it stopped: check what already exists (the record on that turn lists what it changed) and build "
                 "on it, in the same language and structure, instead of starting over.]")
         # What the last turn already learned (#248): its results aren't in the history, so without this "check what
-        # already exists" meant reading every file again.
-        if allow_reads:
+        # already exists" meant reading every file again. Only under the same authority it was read with: a change of
+        # principal, project, privacy/offline mode or permissions since then drops it (#280 review).
+        if allow_reads and authority and work_record.read_authority(last) == authority:
             reads = work_record.carried_reads(last, str(self.project_root or ""), self._active_project())
             if reads:
                 note += "\nPreviously observed file ranges (current contents unverified):\n" + reads

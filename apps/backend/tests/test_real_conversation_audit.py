@@ -511,6 +511,7 @@ def test_continuation_reuses_only_recorded_project_read_ranges(monkeypatch, tmp_
     turns = _gta_turns()
     turns[1]["execution"]["active_project_id"] = "fixture"
     turns[1]["execution"]["verification"] = {"code": {"status": "checks_pass", "checks": 2, "detail": "PRIVATE_DETAIL"}}
+    turns[1]["execution"]["metadata"] = {"read_authority": "A"}  # read under this authority (#280 review)
     runs = turns[1]["tool_runs"]
     def record(path, project="fixture", success=True):
         runs.append({"tool_name": "file_read", "project_id": project, "status": "complete",
@@ -522,11 +523,13 @@ def test_continuation_reuses_only_recorded_project_read_ranges(monkeypatch, tmp_
     record(tmp_path / "other.py", project="other")
     record(tmp_path / "failed.py", success=False)
     monkeypatch.setattr(get_state_store(), "session_timeline", lambda session_id, limit=80: {"turns": turns})
-    note = session._continuation_note()
+    note = session._continuation_note(authority="A")
     assert "allowed.py (lines 4-4" in note
     assert "Checks pass (2 recorded)" in note and "PRIVATE_DETAIL" not in note
-    without_read_grant = session._continuation_note(allow_reads=False)
+    without_read_grant = session._continuation_note(allow_reads=False, authority="A")
     assert "allowed.py" not in without_read_grant and "Checks pass" not in without_read_grant
+    changed_authority = session._continuation_note(authority="B")  # permissions, privacy or principal changed
+    assert "allowed.py" not in changed_authority and "Checks pass" not in changed_authority
     session.caller_role = "guest"
     assert session._continuation_note() == ""
     session.caller_role = "owner"
