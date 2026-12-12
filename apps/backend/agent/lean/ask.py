@@ -242,11 +242,11 @@ _REASK = re.compile(
 
 # A choice that does the thing after all ("Proceed with replacing budget.csv", "Retry", "Yes, delete it"), as a
 # question-card option or a bullet in a reply. One that holds back, or leaves it to the user, is not.
-_GOES_AHEAD = re.compile(r"(?i)^\W*(?:yes\b|ok(?:ay)?\b|sure\b|proceed\b|go\s+ahead\b|retry\b|try\s+again\b|do\s+it\b|"
+_GOES_AHEAD = re.compile(r"(?i)^\W*(?:yes\b|ok(?:ay)?\b|sure\b|proceed\b|go\s+ahead\b|retry\b|try\b|(?:re-?)?attempt\w*|do\s+it\b|"
                          r"(?:re-?)?allow\b|approve\b|permit\b|authori[sz]e\b|grant\b|confirm\b|"
                          r"(?:delet|remov|overwrit|replac|empt|eras|clear|wip|truncat)\w*)")
 _HOLDS_BACK = re.compile(r"(?i)\b(?:without|instead|skip|leave|keep|cancel|stop|don'?t|do\s+not|not|never|"
-                         r"(?:different|another|other|new)\s+(?:file|name|copy|folder|path|task|project|location|place)|"
+                         r"(?:different|another|other|new)\s+(?:\w+\s+)?(?:file|name|copy|folder|path|task|project|location|place)|"
                          r"something\s+else|copy|yourself|manually|by\s+hand|your\s+own)\b")
 
 

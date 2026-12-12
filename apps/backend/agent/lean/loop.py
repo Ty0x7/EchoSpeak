@@ -2184,6 +2184,10 @@ class LeanTurn:
                 tokens = command.split()
             raw = [token.lstrip("<>|&;") for token in tokens if not token.startswith("-")]
             base = Path(str(args.get("cwd") or root)).expanduser()
+            if not base.is_dir():
+                # A made-up folder ("cwd": "/heval-D4-…", live 12 December): the names still mean the project's
+                # files. Without this the denied file was not recorded, and nothing after the denial applied.
+                base = root
         else:
             return set()
         try:
