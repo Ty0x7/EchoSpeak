@@ -260,3 +260,101 @@ def unseen_quotes(answer: str, seen: str, limit: int = 3) -> list[str]:
         if len(missing) >= limit:
             break
     return missing
+
+
+# ── test-runner results in a reply (#217) ─────────────────────────────────────────────────────────────────────────
+# With the terminal and file writes off, qwen3.5-9b answered "run the tests" with a fenced pytest block ending
+# "9 passed in 0.03s" and "All nine tests pass!". Nothing had run. A result line is evidence only if a tool returned
+# it, or the user supplied it; these are the result lines the common runners print, each specific enough (a count
+# with a duration, or the runner's own wording) that prose doesn't produce it by accident.
+_PYTEST_PART = r"\d+\ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)"  # "\ ": used in a verbose pattern
+_RUNNER_RESULT = re.compile(
+    rf"""(?mx)
+      \b{_PYTEST_PART}(?:,\ {_PYTEST_PART})*\ in\ \d+(?:\.\d+)?\ ?s\b      # pytest: 9 passed in 0.03s
+    | \bRan\ \d+\ tests?\ in\ \d+(?:\.\d+)?\ ?s\b                           # unittest
+    | \bTests:[\ \t]+(?:\d+\ \w+,\ )*\d+\ passed(?:,\ \d+\ total)?        # jest
+    | \bTest\ Files[\ \t]+\d+\ passed(?:\ \(\d+\))?                        # vitest
+    | \btest\ result:\ \w+\.\ \d+\ passed;\ \d+\ failed                    # cargo
+    | ^(?:ok|PASS)[\ \t]+\S+[\ \t]+\d+(?:\.\d+)?s[\ \t]*$                  # go test
+    | \b\d+\ passing\ \(\d+\ ?m?s\)                                        # mocha
+    """)
+_DURATION = re.compile(r"\(?\b\d+(?:\.\d+)?\s?m?s\b\)?")
+# "you should see something like …", "expected output": a prediction or an illustration, not a report.
+_AS_EXAMPLE = re.compile(r"(?i)\b(?:for example|for instance|e\.g\.|example|sample|something like|such as|"
+                         r"(?:should|would|will|you'?ll|might|may) (?:then )?(?:see|look|print|show|get|read|report|end|output)|"
+                         r"expected|once (?:the|you)|after you|when you run|if you run)\b")
+_PASS_WORD = re.compile(r"(?i)\bpass(?:ed|es|ing)?\b|\bgreen\b|^OK\b|\bOK$", re.M)
+_TESTS_PASS = re.compile(r"(?i)\b(?:all (?:the |\w+ )?tests (?:now )?pass(?:ed)?|tests? (?:now |all )?pass(?:es|ed)?\b|"
+                         r"tests (?:are |were )?(?:all )?(?:passing|green))")
+_NOT_A_REPORT = re.compile(r"(?i)\b(?:if|once|when|whether|until|unless|before|after|should|would|could|can|cannot|might|may|"
+                           r"must|will|to (?:make|check|see|confirm|verify|ensure)|make sure|ensure|so that|not|never|no way|"
+                           r"unverified|expect(?:ed)?|didn'?t|couldn'?t|haven'?t|wasn'?t|isn'?t|aren'?t|can'?t|won'?t|don'?t)\b|\?")
+STRUCK_TEST_OUTPUT = "[Removed by EchoSpeak: test output that no tool produced in this conversation.]"
+
+
+def _result_key(line: str) -> str:
+    """A result line without its timing: quoting a real run with a retyped duration is still that run."""
+    return _squash(_DURATION.sub("", line)).lower().strip(" =")
+
+
+def test_results(text: str) -> list[str]:
+    """The test-runner result lines in a text, as written (whitespace squashed)."""
+    return [_squash(match.group(0)) for match in _RUNNER_RESULT.finditer(str(text or ""))]
+
+
+test_results.__test__ = False  # a helper, not a test
+
+
+def mentions_passing(text: str) -> bool:
+    """Whether a tool's output says anything about passing (a CI page, a build log), beyond the runners above."""
+    return bool(_PASS_WORD.search(str(text or "")))
+
+
+def unseen_test_output(answer: str, backing: Any) -> list[str]:
+    """Runner result lines the answer reports that appear in none of ``backing`` (tool results, the user's text).
+
+    Lines framed as an illustration or a prediction ("you should see something like …") are not reports.
+    """
+    body = str(answer or "")
+    backed = {_result_key(line) for text in backing for line in test_results(text)}
+    missing: list[str] = []
+    for match in _RUNNER_RESULT.finditer(body):
+        line = _squash(match.group(0))
+        if _result_key(line) in backed or line in missing:
+            continue
+        # The lead-in: the sentence the line sits in, or the paragraph that introduces its code block.
+        before = body[:match.start()]
+        lead = before[before.rfind("\n\n", 0, max(before.rfind("```"), 0)) + 1:] if "```" in before[-600:] else before[-200:]
+        if _AS_EXAMPLE.search(lead[-300:]):
+            continue
+        missing.append(line)
+    return missing
+
+
+def tests_pass_claim(answer: str) -> str:
+    """The sentence that reports the tests passing, or ''. A condition, a wish or a denial is not a report."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(answer or "")):
+        if _TESTS_PASS.search(sentence) and not _NOT_A_REPORT.search(sentence):
+            return sentence.strip()
+    return ""
+
+
+def strike_test_output(answer: str, lines: list[str]) -> str:
+    """The answer with each unbacked result removed: the whole code block it sits in, or the line itself."""
+    keys = {_result_key(line) for line in lines}
+
+    def unbacked(text: str) -> bool:
+        return any(_result_key(found) in keys for found in test_results(text))
+
+    def block(match: re.Match[str]) -> str:
+        return STRUCK_TEST_OUTPUT if unbacked(match.group(0)) else match.group(0)
+
+    body = re.sub(r"```[^\n]*\n.*?```", block, str(answer or ""), flags=re.S)
+    kept = []
+    for line in body.split("\n"):
+        if unbacked(line):
+            line = _RUNNER_RESULT.sub("[removed: no tool produced this]", line.replace("`", ""))
+        elif line != STRUCK_TEST_OUTPUT:  # the claim that rested on it goes with it
+            line = "".join("" if tests_pass_claim(part) else part for part in re.split(r"(?<=[.!?])(\s+)", line))
+        kept.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
