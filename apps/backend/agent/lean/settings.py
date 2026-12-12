@@ -54,8 +54,8 @@ def context_tokens(endpoint: Any = None) -> int:
     except (TypeError, ValueError):
         configured = 0
     if endpoint is not None:
-        registry = dict(getattr(config, "model_capability_profiles", {}) or {})
-        meta = registry.get(f"{endpoint.provider}:{endpoint.model}") or registry.get(endpoint.model) or {}
+        from agent.lean.provider import capability_profile
+        meta = capability_profile(endpoint.provider, endpoint.model)
         known = int(meta.get("context_limit") or 0)
         if not known and endpoint.local:
             known = int(getattr(config.local, "context_length", 0) or 0)

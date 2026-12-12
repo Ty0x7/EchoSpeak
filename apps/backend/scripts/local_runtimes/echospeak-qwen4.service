@@ -1,0 +1,25 @@
+# Qwen4-35B-A3B for EchoSpeak, beside Bonsai, on an 8 GB NVIDIA GPU with 16 GB RAM (measured 11 Dec 2026, docs/local-models/qwen4.md).
+# Install: render qwen4-preset.ini.in to ~/.config/echospeak/qwen4-preset.ini, copy this file to ~/.config/systemd/user/,
+# then `systemctl --user daemon-reload && systemctl --user enable --now echospeak-qwen4`.
+#
+# - Its own router on 127.0.0.1:8081: Bonsai's Prism build can't read this model's tokenizer and upstream llama.cpp can't
+#   read Bonsai's PTQ1_0 weights. EchoSpeak reaches it through the model's capability profile ("base_url"), and
+#   agent/lean/gpu_handoff.py unloads the other router (and Ollama) first, so only one model holds the card.
+# - Attention, SSM and shared weights (~2.4 GB) on the GPU, the 15.3 GB of experts in host memory (--cpu-moe), the
+#   11.2 GB n-gram embedding table read on demand from disk (--lazy-mode). 16 GB of RAM can't hold the experts, so
+#   speed depends on the page cache: 4-11 tok/s generation, 4.5-12.7 tok/s prompt reading (2048 batches).
+# - Router mode: loads on its first request (~21-24 s), unloads on request, sleeps after 120 s idle.
+[Unit]
+Description=Qwen4-35B-A3B (upstream llama.cpp router, experts in host memory) for EchoSpeak
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.llama-app/llama serve \
+  --models-preset %h/.config/echospeak/qwen4-preset.ini --models-max 1 --host 127.0.0.1 --port 8081
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target
