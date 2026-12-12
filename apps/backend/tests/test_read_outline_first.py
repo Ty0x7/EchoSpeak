@@ -63,8 +63,10 @@ def test_a_range_read_and_a_short_file_are_unchanged(project, monkeypatch):
     assert "Map: " not in small and len(read_outline.parse(small)[2]) == 120
 
 
-def test_off_by_default(project, monkeypatch):
+def test_on_by_default_and_the_setting_turns_it_off(project, monkeypatch):
     monkeypatch.delenv("LEAN_READ_OUTLINE_FIRST", raising=False)
+    assert "Map: " in coding.file_read({"path": "catalog.py"})
+    monkeypatch.setenv("LEAN_READ_OUTLINE_FIRST", "0")
     out = coding.file_read({"path": "catalog.py"})
     assert "Map: " not in out and len(read_outline.parse(out)[2]) == 400
 

@@ -76,7 +76,8 @@ def context_tokens(endpoint: Any = None) -> int:
 
 def read_outline_first() -> bool:
     """A long file read without a range answers with the file's map and opening lines (coding.file_read, #248)."""
-    return _as_bool(_setting("lean_read_outline_first", False))
+    # On by default since the #248 measurement (RR1 + RR2, Bonsai and Qwen 3.5, 3 runs per arm): set 0 to restore pages.
+    return _as_bool(_setting("lean_read_outline_first", True))
 
 
 def context_fill(window: int = 0) -> float:
