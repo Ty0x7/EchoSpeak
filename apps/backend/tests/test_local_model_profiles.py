@@ -25,11 +25,13 @@ def no_owner_profiles(monkeypatch):
     monkeypatch.setattr(config, "model_capability_profiles", {})
 
 
-def test_every_bonsai_effort_is_one_its_server_allows_and_the_default_still_sends_xhigh(no_owner_profiles):
+def test_every_bonsai_effort_is_one_its_server_allows_and_the_default_sends_medium(no_owner_profiles):
     sent = {level: reasoning_effort_for(BONSAI, True, level) for level in LEVELS}
     assert set(sent.values()) == {"medium", "xhigh"}               # both reach the model
-    assert sent["medium"] == "xhigh"                               # app default unchanged (owner decision)
-    assert sent["low"] == sent["minimal"] == "medium"
+    # Owner decision 12 Dec 2026: the app default (Medium) sends the template's medium. On RR1 it solved 3/3 with
+    # less time and spread than xhigh (866 ± 106 s vs 1,069 ± 440 s, 3 runs each). High and above still send xhigh.
+    assert sent["medium"] == sent["low"] == sent["minimal"] == "medium"
+    assert sent["high"] == sent["extra_high"] == sent["ultra"] == "xhigh"
     assert reasoning_effort_for(BONSAI, False, "medium") == "none"  # titles, routing, Companion
 
 

@@ -5,7 +5,7 @@ RTX 3060 Ti 8 GB, 16 GB RAM, Omarchy Linux. Measured 11 Dec 2026 through EchoSpe
 
 | Model | Runtime and address | Fit at 32K | Speed | Thinking and effort | Tool call |
 |---|---|---|---|---|---|
-| [Ternary Bonsai 2.5 27B](bonsai.md) | Prism llama.cpp fork, router on `127.0.0.1:8080` (provider LocalAI) | All on GPU, 7.65–7.70 GB VRAM; `fit` moves layers to the CPU when less than ~6.45 GB is free | 48–50 tok/s generation; load 9–14 s | xhigh, medium (Effort Minimal/Low → medium, Medium and up → xhigh) | Valid `read_file` call |
+| [Ternary Bonsai 2.5 27B](bonsai.md) | Prism llama.cpp fork, router on `127.0.0.1:8080` (provider LocalAI) | All on GPU, 7.65–7.70 GB VRAM; `fit` moves layers to the CPU when less than ~6.45 GB is free | 48–50 tok/s generation; load 9–14 s | xhigh, medium (Effort Minimal/Low/Medium → medium, High and up → xhigh) | Valid `read_file` call |
 | [Qwen 3.5 9B](qwen3.5-9b.md) | Ollama `qwen3.5:9b` on `127.0.0.1:11434` | 71% GPU / 29% CPU (q8_0 KV), 7.0 GB | 16.7 tok/s generation, ~1,250 tok/s prompt | On/off; effort passed through | Valid `read_file` call |
 | [Qwen4-35B-A3B](qwen4.md) | Upstream llama.cpp **b13171+** (`llama serve`), router on `127.0.0.1:8081` (provider LocalAI, own `base_url`) | unsloth UD-IQ2_XXS: experts of 11 of 41 layers + attention on GPU (7.1 GB VRAM peak incl. desktop), the rest in RAM (mmap); 11.5 GB n-gram table read from SSD on demand | ~37 tok/s generation, ~1,350 tok/s prompt reading warm (8K prompts) | low, high, xhigh, off (Medium → high) | EchoBench 9/10, D1–D8 9.42 |
 

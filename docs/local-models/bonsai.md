@@ -44,11 +44,15 @@ kept Bonsai's address and every request failed (found in the #243 acceptance che
 
 EchoSpeak ships Bonsai's capability profile (`BUILTIN_LOCAL_PROFILES` in `agent/lean/provider.py`); an entry for
 `localai:Ternary-Bonsai-2.5-27B` in `model_capability_profiles` replaces it. The chat template accepts `xhigh`,
-`medium` and `low`, and the server allows `xhigh` and `medium`. Effort **Minimal** and **Low** send `medium`;
-**Medium** (the app default) and above send `xhigh`, the evaluation's best setting, with the server's 4,096-token
-thinking cap. Until 11 Dec 2026 the documented profile mapped every level to `xhigh`, so the Effort picker never
-reached Bonsai. Whether Medium should send `medium` is an owner decision. Thinking-off calls (titles, routing, the
-Companion) send `reasoning_effort: "none"`.
+`medium` and `low`, and the server allows `xhigh` and `medium`. Effort **Minimal**, **Low** and **Medium** (the app
+default) send `medium`; **High** and above send `xhigh`, with the server's 4,096-token thinking cap. Until 11 Dec 2026
+the documented profile mapped every level to `xhigh`, so the Effort picker never reached Bonsai.
+
+**Default changed 12 Dec 2026 (owner decision, 11.18.1).** Medium used to send `xhigh`. On the RR1 re-read case
+(3 runs each, #248 evaluation) template `medium` solved 3/3, like `xhigh`, in 866 ± 106 s against 1,069 ± 440 s, and
+re-opened fewer files (3.0 against 7.0). That is one case with three runs, not a general quality claim. To go back,
+choose Effort **High**, or set `"medium": "xhigh"` in the Bonsai entry of `model_capability_profiles` (an owner entry
+replaces the built-in profile). Thinking-off calls (titles, routing, the Companion) send `reasoning_effort: "none"`.
 
 ## Switching to Qwen 3.5 9B (or another Ollama model)
 
