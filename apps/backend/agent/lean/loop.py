@@ -139,6 +139,8 @@ _ASKS_AGAIN = re.compile(
     r"|\b(?:should i|shall i|do you want me to|would you like me to)\s+"
     r"(?:proceed\s+with\s+)?(?:delet|remov|empt|overwrit|replac|edit|writ)\w*\b"
 )
+# Tools whose call brings the approval card a prose confirmation would stand in for (#179).
+_ACTING_TOOLS = frozenset({"terminal", "terminal_run", "file_delete", "file_write", "file_edit", "file_move", "file_copy"})
 _FILE_DENIAL_GUIDANCE = (
     "The owner's file-action denial is settled for this turn. Report that the owner declined it. "
     "Correct any unsupported success claim. Continue only separate authorized work."
@@ -934,8 +936,8 @@ class LeanTurn:
                     continue
                 if content.strip():
                     if (not approval_nudged and not self._refused and not self._denied_targets
-                            and "terminal" in self.toolbox.names and "terminal" not in self.succeeded and not self._written
-                            and ask.prose_action_confirmation(user_message, content)):
+                            and _ACTING_TOOLS & set(self.toolbox.names) and not (_ACTING_TOOLS & self.succeeded)
+                            and not self._written and ask.prose_action_confirmation(user_message, content)):
                         approval_nudged = True
                         add_note(messages, "You asked for confirmation in prose. If the requested action is available "
                                  "and appropriate, propose the exact tool call through the harness. Its approval card "
@@ -2291,7 +2293,7 @@ class LeanTurn:
                 if target := self._named_declined_file(sentence):
                     return target
         for block in re.split(r"\n\s*\n", text):
-            if _ASKS_AGAIN.search(block):
+            if _ASKS_AGAIN.search(block) or ask.reasks_after_denial(block):
                 if target := self._named_declined_file(block):
                     return target
                 if not named_files(block) and len(named_files(text)) == 1:
