@@ -33,7 +33,7 @@ from agent.coordination import WorkBudgetExhausted
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access
+from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -412,6 +412,9 @@ class LeanTurn:
         self._warned_ranges: set[str] = set()
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
+        # What this request has displayed, so an unchanged re-read isn't displayed again (#248, append-only).
+        self._ledger = read_ledger.ReadLedger()
+        self.carried_reads: list[dict[str, Any]] = []
         self._read_shapes: dict[str, str] = {}
         self._rereads = 0
         self.output_authority = ""
@@ -750,6 +753,7 @@ class LeanTurn:
         self._history_in_messages = len(self.history)
         self._turn_request = user_message + (f"\n\n{self.request_note}" if self.request_note else "")
         messages.append({"role": "user", "content": self._turn_request})
+        request_message = messages[-1]
         self._goal = user_message  # what the quarantined reader extracts facts for
         self._turn_started, self._unnamed_removed = time.time(), set()
         # What existed when the request began: a removal's ownership comes from this record (removal_scope.py).
@@ -766,6 +770,11 @@ class LeanTurn:
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs = call_counts, set(), set()
         self._forget_read_coverage()
+        self._ledger = read_ledger.ReadLedger()
+        for carried in self.carried_reads:
+            # Lines the runtime put on this request (a "continue" turn): a repeated read of them points there.
+            self._ledger.register(carried["path"], carried["stamp"], carried["numbered"], "carried")
+            self._ledger.attach("carried", request_message, "the current contents carried at the start of this request")
         self._read_shapes, self._rereads = {}, 0
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
@@ -1785,13 +1794,17 @@ class LeanTurn:
                 text += "\n\n" + app_note(f"{requested} is the location the user asked for, and it is outside the folders "
                                           "EchoSpeak may change. Don't put it somewhere else instead: tell the user it "
                                           "couldn't be written there and that the folder isn't one EchoSpeak may change.")
+            displayed = text
+            shown_view = None
+            if ok and not untrusted and not refused:
+                text, shown_view, _whole = self._not_again(call.id, name, _args, output, text, step, messages)
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
-                if checkpoint := self._repair_checkpoint(text):
+                if checkpoint := self._repair_checkpoint(displayed):
                     text += "\n\n" + app_note(checkpoint)
                     self.emit({"type": "repair_checkpoint", "step": step, "repeat_reads": self._repair_rereads})
-                reread = self._note_reread(text)
+                reread = self._note_reread(displayed)
                 if reread:
                     text += "\n\n" + app_note(reread)
                     self.emit({"type": "reread", "step": step, "path": read_outline.read_path(output)[-200:],
@@ -1811,6 +1824,10 @@ class LeanTurn:
                 text += "\n\n" + app_note(measured)
                 self.emit({"type": "verification", "step": step, "tool": name, "note": measured[:600]})
             messages.append({"role": "tool", "tool_call_id": call.id, "name": name, "content": text or "(empty result)"})
+            if shown_view:
+                path, stamp, fresh, label = shown_view
+                self._ledger.register(path, stamp, fresh, call.id)
+                self._ledger.attach(call.id, messages[-1], label)
             if visual_results.get(call.id):
                 messages[-1]["observations"] = visual_results[call.id]
 
@@ -1876,6 +1893,90 @@ class LeanTurn:
 
         self.output_access = access
         self.toolbox.native["read_output"] = tool_outputs.tool(self.session_id, access=access)
+
+    def _ledger_target(self, candidate: str) -> Optional[Path]:
+        """A terminal read's file, when it is inside the attached project and not a secret."""
+        from agent.lean.secret_files import is_secret_path
+
+        root = str(getattr(self.toolbox, "project_root", "") or "")
+        if not root or is_secret_path(candidate):
+            return None
+        try:
+            target = Path(candidate).resolve()
+            if (not target.is_relative_to(Path(root).resolve()) or is_secret_path(str(target))
+                    or file_access.sensitive(target, [Path(root)])):
+                return None
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return target
+
+    def _not_again(self, call_id: str, name: str, args: dict[str, Any], output: str, text: str, step: int,
+                   messages: list[dict[str, Any]]) -> tuple[str, Optional[tuple], bool]:
+        """Append-only answer to a read (#248): lines still on display, unchanged, are replaced by a short pointer to
+        the earlier result; earlier messages are never touched. Returns (text, what to register, all-shown)."""
+        if name == "file_read":
+            parsed = read_outline.parse(text)
+            if parsed is None:
+                return text, None, False
+            path, numbered = parsed[0], parsed[2]
+            kind = "file_read"
+        elif name in {"terminal", "terminal_run"} and text == output:
+            header = output.split("\n", 1)[0]
+            match = re.match(r"^\[ok · .* · (?P<cwd>/[^\]]*)\]$", header)
+            command = str(args.get("command") or args.get("cmd") or "")
+            got = read_ledger.read_terminal(command, output, match.group("cwd"), self._ledger_target) if match else None
+            if got is None:
+                return text, None, False
+            path, numbered = got
+            kind = f"`{command.strip()[:80]}`"
+        else:
+            return text, None, False
+        stamp = read_ledger.stamp_of(path)
+        if stamp is None or not numbered:
+            return text, None, False
+        found, labels = self._ledger.shown(path, stamp, numbered, messages)
+        hidden = set(found)
+        fresh = [(n, line) for n, line in numbered if n not in hidden]
+        label = f"{kind} of lines {read_ledger.span_text([n for n, _ in fresh])}" if fresh else kind
+        view = (path, stamp, fresh, label)
+        if not hidden:
+            return text, view, False
+        whole = not fresh
+        earlier = "; ".join(labels[:3])
+        self.emit({"type": "read_unchanged", "step": step, "call_id": call_id, "tool": name, "path": path[-200:],
+                   "lines": len(hidden), "of": len(numbered), "whole": whole})
+        note = (f"[EchoSpeak: lines {read_ledger.span_text(sorted(hidden))} of {Path(path).name} are unchanged since "
+                f"your earlier read ({earlier}), and that result is still above in this conversation, so they are not "
+                "shown again. Use it from there.]")
+        if whole:
+            first = text.split("\n", 1)[0]
+            tail = [line for line in text.splitlines()[1:] if line.startswith("…")] if kind == "file_read" else []
+            return "\n".join([first, note, *tail]), view, True
+        lines = text.split("\n")
+        out: list[str] = [lines[0]]
+        body = lines[1:]
+        order = iter(numbered) if kind != "file_read" else None
+        run: list[int] = []
+
+        def flush() -> None:
+            if run:
+                out.append(f"  [lines {read_ledger.span_text(run)} unchanged; shown in your earlier read]")
+                run.clear()
+
+        for line in body:
+            if order is not None:
+                number = next(order, (None, ""))[0]
+            else:
+                match = read_outline._NUMBERED.match(line)
+                number = int(match.group("n")) if match else None
+            if number is not None and number in hidden:
+                run.append(number)
+                continue
+            flush()
+            out.append(line)
+        flush()
+        out.append(note)
+        return "\n".join(out), view, False
 
     def _project_read_output(self, output: str) -> bool:
         """Only a direct read inside the attached project is reusable after this execution."""

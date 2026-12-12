@@ -280,19 +280,32 @@ def test_read_only_work_keeps_older_continuation_ranges_without_read_output(proj
     monkeypatch.setattr(session, "_client_for", lambda *_: None)
     previous = {
         "execution_id": "prior",
-        "execution": {"active_project_id": project_id},
+        "execution": {"active_project_id": project_id, "metadata": {}},
         "tool_runs": [{
             "tool_name": "file_read", "project_id": project_id, "status": "complete",
             "canonical_arguments": {"path": "sample.txt"},
             "outcome": {"success": True, "output": f"{root / 'sample.txt'} (5 lines)\n1| recorded sample"},
         }],
     }
-    monkeypatch.setattr(session, "_continued", lambda: ("Inspect the sample", previous))
+
+    def continued():
+        # Read under the same principal, project, privacy mode and permissions as this turn (#280 review). Computed
+        # during the build, as the previous turn recorded it during its own: tools register their policy flags then.
+        if "read_authority" not in previous["execution"]["metadata"]:
+            previous["execution"]["metadata"]["read_authority"] = session._read_authority()
+        return "Inspect the sample", previous
+
+    monkeypatch.setattr(session, "_continued", continued)
 
     turn = session._build_turn(AgentPersona(id="echo", name="Echo", toolsets=["core"]), "continue", history=[], depth=0)
     assert set(turn.toolbox.names) == {"file_read"}
     assert "sample.txt (lines 1-1" in turn.request_note
     assert "recorded sample" not in turn.request_note
+
+    # Read under other settings (here: a different privacy mode), the same record carries nothing.
+    previous["execution"]["metadata"]["read_authority"] = "read under other settings"
+    turn = session._build_turn(AgentPersona(id="echo", name="Echo", toolsets=["core"]), "continue", history=[], depth=0)
+    assert "sample.txt" not in turn.request_note and "continues earlier work" in turn.request_note
 
 
 def test_output_authority_tracks_the_resolved_project_root(project_session):
