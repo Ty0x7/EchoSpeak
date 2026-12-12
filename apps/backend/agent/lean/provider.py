@@ -110,10 +110,11 @@ def provider_affinity(endpoint: Endpoint, transport: str) -> dict:
 # (model_capability_profiles) have no entry for that model. Each effort map names only values the model's
 # chat template accepts, so every Effort choice reaches the model (measured 11 Dec 2026).
 BUILTIN_LOCAL_PROFILES: dict[str, dict[str, Any]] = {
-    # Template: xhigh, medium, low; the server allows xhigh and medium. Medium (the app default) stays xhigh.
+    # Template: xhigh, medium, low; the server allows xhigh and medium. Medium (the app default) sends medium (owner
+    # decision 12 Dec 2026, docs/local-models/bonsai.md); High and above send xhigh.
     "localai:Ternary-Bonsai-2.5-27B": {
         "thinking_supported": True, "thinking_toggle_supported": True, "vision": True,
-        "reasoning_effort_map": {"minimal": "medium", "low": "medium", "medium": "xhigh", "high": "xhigh",
+        "reasoning_effort_map": {"minimal": "medium", "low": "medium", "medium": "medium", "high": "xhigh",
                                  "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"}},
     # Template: xhigh, high, low, off ("medium" is rejected). Served by its own router (docs/local-models/qwen4.md).
     "localai:Qwen4-35B-A3B": {
