@@ -2,7 +2,7 @@
 
 ## v11.18.0 — Three local models
 
-Make Bonsai, Qwen 3.5 9B and Qwen4-35B-A3B each selectable and reachable, with one model on the GPU at a time. Pass the chosen effort to Bonsai and only accepted efforts to Qwen4. Fit Bonsai to the free graphics memory. Also: keyword memory ranking, inline presentation compositions, GitHub directory projection, and removal of two stray captures. [Local milestone notes](docs/releases/v11.18.0.md)
+Make Bonsai, Qwen 3.5 9B and Qwen4-35B-A3B each selectable and reachable, with one model on the GPU at a time. Pass the chosen effort to Bonsai and only accepted efforts to Qwen4. Fit Bonsai to the free graphics memory. Also: keyword memory ranking, inline presentation compositions and GitHub directory projection. [Local milestone notes](docs/releases/v11.18.0.md)
 
 ## v11.17.2 — Reliable interaction cards
 
