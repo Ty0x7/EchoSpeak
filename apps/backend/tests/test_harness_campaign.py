@@ -152,3 +152,20 @@ def test_interrupted_campaign_preserves_completed_arm_for_the_next_invocation(ru
     assert retry == 0 and completed["status"] == "complete"
     assert (old / "judge.json").read_bytes() == scorecard
     assert unloaded == ["local-fixture", "local-fixture"]
+
+
+def test_the_eval_sandbox_gets_a_read_only_python_with_pytest(tmp_path, monkeypatch):
+    """#276: the sandbox's default Python had no pytest, so models hunted for a runner and effort timings were confounded."""
+    import subprocess
+
+    from scripts.harness_eval import sandbox_pytest_python
+
+    monkeypatch.setenv("HEVAL_TOOLS_ROOT", str(tmp_path))
+    tools = sandbox_pytest_python()
+    assert tools is not None and tools.parent.parent == tmp_path
+    for runner in (["python", "-m", "pytest", "--version"], ["pytest", "--version"]):
+        result = subprocess.run([str(tools / runner[0]), *runner[1:]], capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.startswith("pytest "), result.stderr
+    assert sandbox_pytest_python() == tools  # built once, then reused
+    monkeypatch.setenv("HEVAL_SANDBOX_PYTEST", "0")
+    assert sandbox_pytest_python() is None
