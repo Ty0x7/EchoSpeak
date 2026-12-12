@@ -51,6 +51,9 @@
 .wg-ghost:focus-visible, .wg-btn:focus-visible, .wg a:focus-visible, .wg-source:focus-visible, .wg-image-tile:focus-visible { outline: 2px solid rgba(var(--es-edge-rgb), calc(0.6 * var(--es-edge-k))); outline-offset: 2px; }
 .wg-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .wg-fallback { white-space: pre-wrap; font: 12px/1.5 var(--wg-mono); color: var(--wg-dim); }
+.wg-composition, .wg-composition-text { overflow-wrap: anywhere; }
+.wg-composition-text { white-space: pre-wrap; }
+.wg-composition .wg-chart-plot svg { max-width: 100%; height: auto; overflow: hidden; }
 .wg-img { display: block; width: 100%; height: 100%; background: var(--wg-surface-2); }
 .wg-img-missing { display: grid; place-items: center; color: var(--wg-faint); }
 .wg-scroller { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 4px; scrollbar-width: thin; scrollbar-color: rgba(var(--es-edge-rgb), calc(0.15 * var(--es-edge-k))) transparent; }

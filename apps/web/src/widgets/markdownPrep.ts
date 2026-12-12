@@ -43,6 +43,15 @@ export function endsInOpenFence(text: string): boolean {
   return Boolean(fence);
 }
 
+/** Use the Markdown node's offsets, including when the fence is in a quote or list. */
+export function hasClosingFence(text: string, start: number, end: number): boolean {
+  const opening = FENCE.exec(text.slice(start, end))?.[1];
+  const lastLine = Math.max(text.lastIndexOf("\n", end - 1), text.lastIndexOf("\r", end - 1)) + 1;
+  if (!opening || lastLine <= start) return false;
+  const closing = /^[ >\t]*(`{3,}|~{3,})[ \t]*$/.exec(text.slice(lastLine, end))?.[1];
+  return closing?.startsWith(opening) ?? false;
+}
+
 /**
  * Models trained on ChatGPT-style output write math as \( … \) and \[ … \]. remark-math only
  * reads dollar delimiters, so convert those (never inside code). A single $ stays plain text,

@@ -4,6 +4,7 @@ import { Comparison, MapCard, StatTiles, Timeline } from "./Blocks";
 import { CitationChips, MediaGallery, ProductCarousel, ScoreCard } from "./Cards";
 import { ChartView } from "./Chart";
 import { useWidgetEnv } from "./env";
+import type { InlineComposition, PresentationWidget } from "./inlineComposition";
 import type { ArtifactRef, Widget } from "./types";
 import { validateWidget } from "./validate";
 import { WeatherCard } from "./Weather";
@@ -23,6 +24,26 @@ class WidgetBoundary extends React.Component<{ fallback: React.ReactNode; childr
   render() {
     return this.state.failed ? this.props.fallback : this.props.children;
   }
+}
+
+function PresentationView({ widget }: { widget: PresentationWidget }) {
+  switch (widget.type) {
+    case "chart": return <ChartView data={widget.data} />;
+    case "stat": return <StatTiles data={widget.data} />;
+    case "timeline": return <Timeline data={widget.data} />;
+  }
+}
+
+export function InlineCompositionView({ composition }: { composition: InlineComposition }) {
+  const descriptionId = React.useId();
+  return (
+    <WidgetBoundary fallback={<p className="wg-composition-text">{composition.fallback}</p>}>
+      <div className="wg-composition" role="group" aria-label="Inline visualization" aria-describedby={descriptionId}>
+        <span id={descriptionId} className="wg-sr">{composition.fallback}</span>
+        {composition.blocks.map((widget, i) => <PresentationView key={i} widget={widget} />)}
+      </div>
+    </WidgetBoundary>
+  );
 }
 
 const KIND_LABEL: Record<string, string> = { html: "App", svg: "SVG image", mermaid: "Diagram", markdown: "Document", code: "Code" };
@@ -70,7 +91,9 @@ export function WidgetView({ widget }: { widget: unknown }) {
       case "weather":
         return <WeatherCard data={checked.data} />;
       case "chart":
-        return <ChartView data={checked.data} />;
+      case "stat":
+      case "timeline":
+        return <PresentationView widget={checked} />;
       case "product_carousel":
         return <ProductCarousel data={checked.data} />;
       case "media":
@@ -79,12 +102,8 @@ export function WidgetView({ widget }: { widget: unknown }) {
         return <CitationChips data={checked.data} />;
       case "score_card":
         return <ScoreCard data={checked.data} />;
-      case "timeline":
-        return <Timeline data={checked.data} />;
       case "comparison":
         return <Comparison data={checked.data} />;
-      case "stat":
-        return <StatTiles data={checked.data} />;
       case "map":
         return <MapCard data={checked.data} />;
       case "creation":
