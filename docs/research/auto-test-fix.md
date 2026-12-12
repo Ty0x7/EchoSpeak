@@ -102,6 +102,32 @@ cd apps/backend
 .venv/bin/python scripts/auto_test_fix.py run --resume              # continues at the gates
 ```
 
+### A session for an issue runs the issue's own test
+
+```bash
+.venv/bin/python scripts/auto_test_fix.py run --issue 179 --driver manual
+.venv/bin/python scripts/auto_test_fix.py continue --issues 179 217 --start
+```
+
+With `--issue`, the session's dev cases are the ones the issue itself names, on a line of their own in the issue body
+or in a later comment by the owner or a collaborator (the latest wins):
+
+```text
+Acceptance cases: D4, H5
+Held-out cases: CH1
+```
+
+- An issue with no `Acceptance cases:` line doesn't start a session: no test covers it. `--cases` cannot stand in.
+- `--cases` may add cases to the issue's own; it cannot leave any of them out.
+- Acceptance cases must be registered dev cases in `harness_eval.py`; held-out ones go on the `Held-out cases:` line
+  (the default held-out cases are used when the issue names none).
+- If the issue's cases already reach `--target` on the base commit, the session ends as `issue_not_covered` with a
+  non-zero exit: the cases don't reproduce the issue, or it is already fixed.
+- The session records what it read (`acceptance` in `state.json`) and the report names it.
+
+This check runs before any session, worktree or model run exists. It adds nothing to, and takes nothing from, the
+five gates above or the judge.
+
 Output goes to `~/Work/echospeak-model-testing-2026/auto-test-fix/<stamp>-<label>/`. Code goes to the worktree
 `~/Work/echospeak-auto-<stamp>-<label>`, branch `auto/<stamp>-<label>`. To keep a fix, review it with `review`,
 then integrate the verified change through an issue-linked PR. Review retirement and backup scope under the [engineering workflow](../engineering-prompt.md).

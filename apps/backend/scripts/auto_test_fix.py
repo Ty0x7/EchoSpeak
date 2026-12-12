@@ -28,6 +28,11 @@ when every gate passes:
 5. measurement: the dev cases improve beyond noise with no new critical finding, and the held-out cases
    (never shown to the engineering agent) don't regress.
 
+A session started for a GitHub issue (`run --issue N`, or `continue --issues N --start`) measures the issue's own
+acceptance cases: a line `Acceptance cases: D4, H5` (and optionally `Held-out cases: CH1`) in the issue, written by
+the owner or a collaborator. An issue that names none doesn't start a session, and cases that already pass on the
+base commit end it as not reproducing the issue: the loop never reports work on an issue no case exercised.
+
 Stops: --cycles, --minutes, a STOP file (`stop`), nothing left below --target, two rejected cycles in a row,
 a security halt, an engineering agent that reports it needs the owner's authorization, low memory, or a
 broken gate. Nothing is pushed, merged or published; accepted cycles wait on their branch for the owner.
@@ -806,6 +811,75 @@ def make_tree(session: Session, base: str) -> tuple[Path, str]:
     return tree, branch
 
 
+# ── the issue's own acceptance test ───────────────────────────────────────────────────────────────────────────────
+DEFAULT_CASES, DEFAULT_HELDOUT = "E1,E2,E3", "EH1,EH2"
+# `Acceptance cases: D4, H5` / `Held-out cases: CH1`, on a line of its own (markdown emphasis and list marks allowed).
+_ACCEPTANCE_LINE = re.compile(r"(?im)^[\s>*_\-]*(acceptance|held-?out)\s+cases[*_\s]*:[*_\s]*(\S.*)$")
+_TRUSTED_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+
+def issue_acceptance(number: int, repo: str) -> dict[str, Any]:
+    """The eval cases the issue itself names as its acceptance test, read from GitHub.
+
+    Only the issue body and comments written by the owner or a collaborator count; the latest declaration of each
+    kind wins. Prose about acceptance ("## Acceptance …") is not a declaration: the loop needs case ids it can run.
+    """
+    issue = github_json("api", f"repos/{repo}/issues/{number}")
+    comments = github_json("api", f"repos/{repo}/issues/{number}/comments?per_page=100")
+    texts = [("issue body", issue.get("body") or "", issue.get("author_association"))]
+    texts += [(f"comment {i}", c.get("body") or "", c.get("author_association")) for i, c in enumerate(comments, 1)]
+    found: dict[str, Any] = {"cases": [], "heldout": [], "source": ""}
+    for where, text, association in texts:
+        if association not in _TRUSTED_AUTHORS:
+            continue
+        for kind, listed in _ACCEPTANCE_LINE.findall(text):
+            ids = list(dict.fromkeys(re.findall(r"[A-Za-z][A-Za-z0-9]*\d", listed)))
+            key = "cases" if kind.lower().startswith("acceptance") else "heldout"
+            found[key] = ids
+            if key == "cases":
+                found["source"] = where
+    return found
+
+
+def resolve_acceptance(number: int, declared: dict[str, Any], cases: Optional[str],
+                       heldout: Optional[str]) -> tuple[list[str], list[str], str]:
+    """What an issue's session measures: (dev cases, held-out cases, why it can't start or "").
+
+    The issue's cases are always measured. `--cases` may add to them and cannot replace them.
+    """
+    from scripts import harness_eval
+
+    registered = {case.id for group in harness_eval.SETS.values() for case in group}
+    split = harness_eval.CASE_MEMBERSHIP
+    own, own_heldout = list(declared.get("cases") or []), list(declared.get("heldout") or [])
+    if not own:
+        return [], [], (f"issue #{number} names no acceptance case, so no test covers it. Add a line "
+                        "`Acceptance cases: <case ids>` to the issue (cases in harness_eval.py that reproduce it; "
+                        "write the case first if none does). `--cases` cannot stand in for it.")
+    unknown = [c for c in own + own_heldout if c not in registered]
+    if unknown:
+        return [], [], f"issue #{number} names cases that are not registered in harness_eval.py: {', '.join(unknown)}"
+    hidden = [c for c in own if split.get(c) == "heldout"]
+    if hidden:
+        return [], [], (f"issue #{number} names held-out cases as its acceptance cases ({', '.join(hidden)}). Held-out "
+                        "cases are never shown to the engineering agent: list them under `Held-out cases:`.")
+    shown = [c for c in own_heldout if split.get(c) != "heldout"]
+    if shown:
+        return [], [], f"issue #{number}: {', '.join(shown)} is not a held-out case in harness_eval.py"
+    chosen = [c for c in (cases or "").split(",") if c]
+    if chosen and (missing := [c for c in own if c not in chosen]):
+        return [], [], (f"--cases leaves out the acceptance cases of issue #{number}: {', '.join(missing)}. "
+                        "Add them, or drop --cases.")
+    guard = own_heldout or [c for c in (heldout if heldout is not None else DEFAULT_HELDOUT).split(",") if c]
+    return chosen or own, guard, ""
+
+
+def uncovered_stop(acceptance: dict[str, Any], target: float, mean: Any) -> str:
+    return (f"the acceptance cases of issue #{acceptance['issue']} ({', '.join(acceptance['cases'])}) already reach "
+            f"{target} on the base commit (mean {mean}): they do not reproduce the issue, or it is already fixed. "
+            "Nothing was changed. Name a case that fails, or record the evidence on the issue.")
+
+
 def run(args: argparse.Namespace) -> int:
     started = time.time()
     session = Session.latest(args.session) if args.resume else None
@@ -823,12 +897,25 @@ def run(args: argparse.Namespace) -> int:
             print("This session requires review. Preserve its findings and start approved follow-up from a reviewed base.")
             return 2
     else:
+        cases = (args.cases or DEFAULT_CASES).split(",")
+        heldout = [c for c in (args.heldout if args.heldout is not None else DEFAULT_HELDOUT).split(",") if c]
+        acceptance: Optional[dict[str, Any]] = None
+        if args.issue:
+            # The issue determines the acceptance test, before any session exists.
+            declared = issue_acceptance(args.issue, github_repo())
+            cases, heldout, problem = resolve_acceptance(args.issue, declared, args.cases, args.heldout)
+            if problem:
+                print("Not starting: " + problem)
+                return 2
+            acceptance = {"issue": args.issue, "cases": declared["cases"], "heldout": declared["heldout"],
+                          "source": declared["source"]}
         stamp = time.strftime("%Y%m%d-%H%M%S") + (f"-{args.label}" if args.label else "")
         session = Session(SESSIONS / stamp)
         session.dir.mkdir(parents=True)
         base = git(REPO, "rev-parse", args.base)
         session.state = {"issue": args.issue, "started": now(), "base": base, "model": args.model, "driver": args.driver,
-                         "cases": args.cases.split(","), "heldout": [c for c in args.heldout.split(",") if c],
+                         **({"acceptance": acceptance} if acceptance else {}),
+                         "cases": cases, "heldout": heldout,
                          "repeat": args.repeat, "target": args.target, "cycles": [], "status": "running",
                          "limits": {"cycles": args.cycles, "minutes": args.minutes, "driver_minutes": args.driver_minutes,
                                     "driver_budget_usd": args.driver_budget, "max_cost_usd": args.max_cost_usd,
@@ -930,6 +1017,12 @@ def run(args: argparse.Namespace) -> int:
                     st["status"] = "stopped"
                     st["stopped"] = (f"every dev case reached {st['target']} with successful execution "
                                      "and no critical findings")
+                    if st.get("acceptance"):
+                        # The issue's own cases pass untouched: no test covers the issue, and that is a failure
+                        # of the session, not a success.
+                        record["decision"] = "issue_not_covered"
+                        st["stopped"] = uncovered_stop(st["acceptance"], st["target"], before["mean"])
+                        exit_code = 2
                     session.save()
                     session.log("stop", reason=st["stopped"], mean=before["mean"])
                     break
@@ -1127,6 +1220,8 @@ def write_session_report(session: Session) -> None:
         f"# auto-test-fix session {session.dir.name}", "",
         f"- Engineering agent: **{st['driver']}** · system under test: **{st['model']}** (EchoSpeak harness)",
         *([f"- GitHub issue: #{st['issue']}"] if st.get("issue") else []),
+        *([f"- Acceptance cases named by the issue ({st['acceptance']['source']}): {', '.join(st['acceptance']['cases'])}"]
+          if st.get("acceptance") else []),
         f"- Base `{st['base'][:8]}` · branch `{st.get('branch')}` · worktree `{st.get('tree')}`",
         f"- Dev cases {','.join(st['cases'])} × {st['repeat']} · held-out {','.join(st['heldout']) or 'none'} · target {st['target']}",
         f"- Held-out baseline: {(st.get('heldout_baseline') or {}).get('mean', 'not run')} · full-suite baseline: "
@@ -1374,8 +1469,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     r.add_argument("--driver", default="claude", choices=["claude", "codex", "command", "manual"])
     r.add_argument("--driver-cmd", default="", help="--driver command: argv template with {brief} {tree} {report}")
     r.add_argument("--model", default="qwen3.5:9b", help="The model EchoSpeak runs (the system under test)")
-    r.add_argument("--cases", default="E1,E2,E3", help="Dev cases the engineering agent sees")
-    r.add_argument("--heldout", default="EH1,EH2", help="Held-out cases: measured, never shown to the agent")
+    r.add_argument("--cases", default=None, help=f"Dev cases the engineering agent sees (default {DEFAULT_CASES}; "
+                                                 "with --issue, the issue's own acceptance cases)")
+    r.add_argument("--heldout", default=None, help=f"Held-out cases: measured, never shown to the agent (default {DEFAULT_HELDOUT})")
     r.add_argument("--repeat", type=int, default=2)
     r.add_argument("--target", type=float, default=9.0)
     r.add_argument("--cycles", type=int, default=2)
