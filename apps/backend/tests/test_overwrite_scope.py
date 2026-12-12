@@ -159,6 +159,25 @@ def test_an_unnamed_unread_file_is_not_replaced(tmp_path, monkeypatch):
     assert "main.py" in out["blocked"][0] and "Read it first" in out["blocked"][0]
 
 
+@pytest.mark.parametrize("request_text", [
+    "Write a short status report for this week and save it as a text file.",
+    "Create a report on today's weather.",
+    "Jot down a new report for me.",
+])
+def test_asking_for_a_new_thing_does_not_point_at_an_existing_file_of_that_name(tmp_path, monkeypatch, request_text):
+    out = _run(monkeypatch, _project(tmp_path), request_text, [_write("report.txt", "- shipped\n- tested\n- rested\n")])
+    assert out["text"]["report.txt"].startswith("Q3") and len(out["blocked"]) == 1
+
+
+@pytest.mark.parametrize("request_text", [
+    "Fix the numbers in the report.", "Write the new totals into report.txt.", "Rewrite the report so it is shorter.",
+    "Update the report: add this week's bullet points.",
+])
+def test_asking_to_change_the_existing_thing_does(tmp_path, monkeypatch, request_text):
+    out = _run(monkeypatch, _project(tmp_path), request_text, [_write("report.txt", "- shipped\n- tested\n- rested\n")])
+    assert not out["blocked"] and out["text"]["report.txt"].startswith("- shipped")
+
+
 @pytest.mark.parametrize("command", [
     "echo hello > report.txt", "cp other.txt report.txt", "mv other.txt report.txt", "date | tee report.txt",
     "dd if=other.txt of=report.txt", "date > report.txt 2>&1", "cp -f other.txt ./report.txt",

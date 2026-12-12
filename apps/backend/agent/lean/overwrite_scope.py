@@ -22,8 +22,9 @@ A file in a keep / except / negated clause is never emptied.
 ``cp`` / ``mv`` / ``install`` / ``file_move`` / ``file_copy`` onto its name, ``tee file``, ``dd of=file``. It runs
 when any of these holds:
 
-- the user's own words name it or describe it (this request, or their previous message): the file's name, its stem,
-  or a describing word that is part of its name ("the notes" for notes-draft.md);
+- the user's own words point at it (this request, or their previous message): its full name; or its stem or a
+  describing word that is part of its name ("the notes" for notes-draft.md), unless that sentence asks for
+  something new ("write a status report" does not point at report.md; "fix the report" does);
 - the agent read it during this request (``file_read``, or ``cat`` / ``head`` / ``sed -n`` … in a command that ran),
   edited it, or derives the new content from it earlier in the same command (``sed … f > f.tmp && mv f.tmp f``);
 - the user agreed on a question card that named the file;
@@ -73,6 +74,12 @@ _EMPTY_VERB = re.compile(
 _OVERWRITE_VERB = re.compile(r"(?i)\b(?:overwrit\w*|replac\w*)\b")
 _AGREE = re.compile(r"(?i)^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|overwrite|replace|go\s+ahead|proceed|do\s+it|empty|clear)\b")
 _DECLINE = re.compile(r"(?i)\b(?:no|don'?t|do\s+not|keep|cancel|skip|instead|another|different|new\s+name)\b")
+# A sentence that asks for something new, and one that asks to change something that exists.
+_CREATES = re.compile(r"(?i)\b(?:create|write|make|generate|draft|produce|compose|save|put|jot|add|start|new|build)\b")
+_CHANGES = re.compile(
+    r"(?i)\b(?:fix\w*|updat\w*|edit\w*|chang\w*|modif\w*|rework\w*|rewrit\w*|refactor\w*|revis\w*|correct\w*|improv\w*|"
+    r"clean\w*|normali[sz]\w*|format\w*|shorten\w*|extend\w*|expand\w*|replac\w*|overwrit\w*|renam\w*|convert\w*|"
+    r"translat\w*|append\w*|finish\w*|continu\w*|complet\w*|existing|current|bug|failing|broken)\b")
 # Words too common in file names to count as the user pointing at one file.
 _GENERIC = frozenset({"test", "tests", "main", "index", "app", "src", "lib", "new", "tmp", "temp", "init"})
 # Commands that print a file's content: after one runs, the agent has read the files it names.
@@ -379,14 +386,24 @@ def may_empty(path: Path, request: Intent, answers: Iterable[tuple[str, list[str
 
 
 def pointed_at(path: Path, request: Intent, previous: str = "") -> bool:
-    """The user's own words name this file or describe it by a word that is part of its name."""
+    """The user's own words point at this existing file.
+
+    Its full name always does. Its stem, or a describing word that is part of its name ("the notes" for
+    notes-draft.md), does when the sentence is about something that exists: "fix the report" points at report.md;
+    "write a status report" asks for a new one and points at nothing.
+    """
     if mentioned(path, request.protected_text):
         return False
     text = f"{request.request_text}\n{previous}"
-    if mentioned(path, text):
+    if exact_named(path, text):
         return True
     parts = {w for w in _WORD.findall(path.stem.lower()) if len(w) >= 3 and w not in _FILLER and w not in _GENERIC}
-    return bool(parts & describing_words(text))
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text):
+        if _CREATES.search(sentence) and not _CHANGES.search(sentence):
+            continue
+        if mentioned(path, sentence) or parts & describing_words(sentence):
+            return True
+    return False
 
 
 def problem(call: Overwrite, request: Intent, provenance: Provenance, known: set[Path], made: set[Path] = frozenset(),
