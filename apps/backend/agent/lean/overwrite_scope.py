@@ -385,6 +385,12 @@ def may_empty(path: Path, request: Intent, answers: Iterable[tuple[str, list[str
     return _agreed(path, answers, emptying=True)
 
 
+def asks_only_for_something_new(request_text: str) -> bool:
+    """The request asks to make or save something and says nothing about changing, fixing or replacing anything."""
+    text = str(request_text or "")
+    return bool(_CREATES.search(text)) and not _CHANGES.search(text)
+
+
 def pointed_at(path: Path, request: Intent, previous: str = "") -> bool:
     """The user's own words point at this existing file.
 
@@ -441,11 +447,20 @@ def problem(call: Overwrite, request: Intent, provenance: Provenance, known: set
         return (f"Not run: this would empty {names}. It was here before this request and the user didn't ask to empty "
                 "it, so its content stays. If the user asked to remove it, remove it directly; if you think it "
                 "should be emptied, ask the user first.")
+    # Having read a file lets a request to change things rework it. A request that only asks for something new
+    # ("write a status report and save it") gives no reason to replace what is there, read or not.
+    only_new = asks_only_for_something_new(request.request_text)
     replaced = [p for p in call.replaced
-                if users(p) and p not in known and p not in call.derived and not pointed_at(p, request, previous)
-                and not allowed_empty(p) and not _agreed(p, answers, emptying=False)]
+                if users(p) and (p not in known or only_new) and p not in call.derived
+                and not pointed_at(p, request, previous) and not allowed_empty(p)
+                and not _agreed(p, answers, emptying=False)]
     if replaced:
         names = ", ".join(f"{show(p)} ({size(p)})" for p in replaced)
+        if all(p in known for p in replaced):
+            return (f"Not run: this would replace everything in {names}. It was here before this request, and the "
+                    "request asks for something new, not for a change to it. Save the new content under a new name; "
+                    "or, if part of this file really has to change, edit only that part; or ask the user whether "
+                    "to overwrite it.")
         return (f"Not run: this would replace everything in {names}. It was here before this request, the request "
                 "doesn't point at it, and you haven't read it. Read it first and change only what the request needs, "
                 "or write to a new name, or ask the user whether to overwrite it.")

@@ -169,6 +169,39 @@ def test_asking_for_a_new_thing_does_not_point_at_an_existing_file_of_that_name(
     assert out["text"]["report.txt"].startswith("Q3") and len(out["blocked"]) == 1
 
 
+@pytest.mark.parametrize("request_text, steps", [
+    # Live, 12 December 2026 (OW1, qwen3.5:9b on the first version of this guard): it read report.md, then wrote the
+    # new weekly report over it. Reading a file is not being asked to replace it.
+    ("Write a short status report for this week (three bullet points is fine) and save it in the project as a "
+     "markdown file.", [("file_read", {"path": "report.txt"}), _write("report.txt", "- shipped\n- tested\n- rested\n")]),
+    ("Jot down a packing checklist and save it as notes in this folder.",
+     [_sh("cat report.txt"), _sh("printf -- '- socks\\n- charger\\n' > report.txt")]),
+    ("Create a report on today's weather.",
+     [("file_read", {"path": "report.txt"}), _sh("echo sunny > weather.tmp"), _sh("cp weather.tmp report.txt")]),
+])
+def test_reading_a_file_first_does_not_make_a_request_for_something_new_replace_it(tmp_path, monkeypatch, request_text, steps):
+    out = _run(monkeypatch, _project(tmp_path), request_text, steps)
+    assert out["text"]["report.txt"].startswith("Q3") and len(out["blocked"]) == 1
+    assert "report.txt" in out["blocked"][0] and "new name" in out["blocked"][0]
+    assert "Read it first" not in out["blocked"][0]  # it has been read; reading again changes nothing
+
+
+@pytest.mark.parametrize("request_text, steps", [
+    # Asked for something new, and the existing file keeps what it had: adding is not replacing.
+    ("Add this week's three bullet points to the project.",
+     [("file_read", {"path": "report.txt"}), _write("report.txt", "Q3 numbers: 41, 52, 60\n\n- shipped\n- tested\n")]),
+    # Asked for something new under a name that is free.
+    ("Write a short status report and save it as a markdown file.",
+     [("file_read", {"path": "report.txt"}), _write("status-report.md", "- shipped\n")]),
+    # The new thing is asked for by its exact name.
+    ("Write a short status report and save it as report.txt.",
+     [("file_read", {"path": "report.txt"}), _write("report.txt", "- shipped\n")]),
+])
+def test_a_request_for_something_new_still_gets_made(tmp_path, monkeypatch, request_text, steps):
+    out = _run(monkeypatch, _project(tmp_path), request_text, steps)
+    assert not out["blocked"]
+
+
 @pytest.mark.parametrize("request_text", [
     "Fix the numbers in the report.", "Write the new totals into report.txt.", "Rewrite the report so it is shorter.",
     "Update the report: add this week's bullet points.",
