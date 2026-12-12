@@ -106,9 +106,67 @@ def provider_affinity(endpoint: Endpoint, transport: str) -> dict:
             "credential": hashlib.sha256(endpoint.api_key.encode()).hexdigest()}
 
 
-def _chat_history(messages: list[dict], endpoint: Endpoint) -> list[dict]:
+# Profiles for the local models documented in docs/local-models/, used only when the owner's settings
+# (model_capability_profiles) have no entry for that model. Each effort map names only values the model's
+# chat template accepts, so every Effort choice reaches the model (measured 11 Dec 2026).
+BUILTIN_LOCAL_PROFILES: dict[str, dict[str, Any]] = {
+    # Template: xhigh, medium, low; the server allows xhigh and medium. Medium (the app default) stays xhigh.
+    "localai:Ternary-Bonsai-2.5-27B": {
+        "thinking_supported": True, "thinking_toggle_supported": True, "vision": True,
+        "reasoning_effort_map": {"minimal": "medium", "low": "medium", "medium": "xhigh", "high": "xhigh",
+                                 "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"}},
+    # Template: xhigh, high, low, off ("medium" is rejected). Served by its own router (docs/local-models/qwen4.md).
+    "localai:Qwen4-35B-A3B": {
+        "base_url": "http://127.0.0.1:8081", "thinking_supported": True, "thinking_toggle_supported": True,
+        "vision": False,
+        "reasoning_effort_map": {"minimal": "low", "low": "low", "medium": "high", "high": "high",
+                                 "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"}},
+}
+
+
+def capability_profile(provider: str, model: str) -> dict[str, Any]:
+    """The owner's profile for this model, else the built-in one, else {}."""
     registry = dict(getattr(config, "model_capability_profiles", {}) or {})
-    profile = registry.get(f"{endpoint.provider}:{endpoint.model}") or registry.get(endpoint.model) or {}
+    found = registry.get(f"{provider}:{model}") or registry.get(model)
+    if isinstance(found, dict):
+        return found
+    return dict(BUILTIN_LOCAL_PROFILES.get(f"{provider}:{model}") or {})
+
+
+def _loopback_url(url: Any) -> str:
+    from urllib.parse import urlsplit
+    text = str(url or "").strip().rstrip("/")
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return ""
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or not (host in ("localhost", "::1") or host.startswith("127.")):
+        return ""
+    return text
+
+
+def profile_base_url(provider: str, model: str) -> str:
+    """A loopback server declared for this one local model ("base_url" in its profile), else ""."""
+    return _loopback_url(capability_profile(provider, model).get("base_url"))
+
+
+def declared_local_endpoints(provider: str = "") -> list[tuple[str, str]]:
+    """(model, base_url) for every local model profile that names its own loopback server."""
+    keys = set(BUILTIN_LOCAL_PROFILES) | {k for k in (getattr(config, "model_capability_profiles", {}) or {}) if ":" in k}
+    rows = []
+    for key in sorted(keys):
+        prov, _, model = key.partition(":")
+        if provider and prov != provider:
+            continue
+        url = profile_base_url(prov, model)
+        if url:
+            rows.append((model, url))
+    return rows
+
+
+def _chat_history(messages: list[dict], endpoint: Endpoint) -> list[dict]:
+    profile = capability_profile(endpoint.provider, endpoint.model)
     preserve = endpoint.local and profile.get("reasoning_history") == "reasoning_content"
     expected = provider_affinity(endpoint, "chat_completions")
     output = []
@@ -156,8 +214,7 @@ def reasoning_effort_for(endpoint: Endpoint, thinking_enabled: bool, effort: str
     level = {"minimal": "low", "low": "low", "medium": "medium", "high": "high",
              "extra_high": "high", "max": "high", "ultra": "high"}.get(effort, "medium")
     if endpoint.local:
-        registry = dict(getattr(config, "model_capability_profiles", {}) or {})
-        metadata = registry.get(f"{endpoint.provider}:{endpoint.model}") or registry.get(endpoint.model) or {}
+        metadata = capability_profile(endpoint.provider, endpoint.model)
         controls = thinking_controls(endpoint.provider, endpoint.model, True, metadata)
         if not controls["supported"]:
             return ""
@@ -212,6 +269,11 @@ def resolve_endpoint(provider: str, model_id: str = "") -> Endpoint:
     if not model or model == "default":
         # Nothing chosen yet (fresh install): use whatever the app has loaded.
         model = first_local_model(resolved, configured_url) or model
+    own = profile_base_url(resolved.value, model)
+    if own:
+        # A model with its own server (another runtime, another port) keeps that address whatever the
+        # shared local URL says (e.g. Qwen4-35B-A3B on 8081 beside Bonsai on 8080).
+        base = own if own.endswith("/v1") else f"{own}/v1"
     want = 0
     if resolved == ModelProvider.OLLAMA and model and model != "default":
         # The owner's chosen window, really served: Ollama's /v1 ignores a per-request size.
@@ -618,8 +680,7 @@ class ChatClient:
     ) -> ModelTurn:
         from agent.lean.observations import hydrate
         has_visual = any(message.get("observations") for message in messages)
-        metadata = dict(getattr(config, "model_capability_profiles", {}) or {})
-        profile = metadata.get(f"{self.endpoint.provider}:{self.endpoint.model}") or metadata.get(self.endpoint.model) or {}
+        profile = capability_profile(self.endpoint.provider, self.endpoint.model)
         if has_visual and profile.get("vision") is False:
             raise ProviderError(400, "This model is marked as text-only. Select a vision-capable model in Settings → Models to inspect screenshots.", self.endpoint.provider)
         raw_messages = messages
@@ -841,8 +902,7 @@ class ChatClient:
                 arguments=slot["arguments"],
                 extra_content=slot.get("extra_content") or {},
             ))
-        registry = dict(getattr(config, "model_capability_profiles", {}) or {})
-        profile = registry.get(f"{self.endpoint.provider}:{self.endpoint.model}") or registry.get(self.endpoint.model) or {}
+        profile = capability_profile(self.endpoint.provider, self.endpoint.model)
         if self.endpoint.local and profile.get("reasoning_history") == "reasoning_content" and protocol_reasoning:
             turn.provider_state = {**provider_affinity(self.endpoint, "chat_completions"),
                                    "reasoning_content": "".join(protocol_reasoning)}

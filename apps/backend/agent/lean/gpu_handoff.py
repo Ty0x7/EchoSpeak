@@ -10,7 +10,10 @@ Both directions, immediately (``before_call``):
   ask the local Ollama to unload its models (``keep_alive: 0``). A llama-server woken without room aborts
   ("failed to reload model after sleeping"), so this is required, not tidy;
 - calling Ollama: ask each llama-server in router mode on this machine (``LOCAL_GPU_PEERS``, default
-  ``http://127.0.0.1:8080``) to unload its loaded models (``POST /models/unload``). It reloads on its next request.
+  ``http://127.0.0.1:8080`` plus any loopback ``base_url`` a model profile declares) to unload its loaded models
+  (``POST /models/unload``). It reloads on its next request;
+- calling one llama-server router: ask the other routers to unload too (Bonsai needs the Prism fork and
+  Qwen4-35B-A3B needs upstream llama.cpp, so they run as two routers that can't both be resident).
 
 Callers run this inside the local inference gate (agent/admission.py, one local call at a time), so no EchoSpeak
 generation is in flight on either runtime while the other is unloaded. Loopback only, throttled per target, best
@@ -47,8 +50,20 @@ def enabled() -> bool:
 
 
 def _peers() -> list[str]:
-    raw = os.environ.get("LOCAL_GPU_PEERS", "http://127.0.0.1:8080")
-    return [p.strip().rstrip("/") for p in raw.split(",") if p.strip() and _loopback(p.strip())]
+    raw = os.environ.get("LOCAL_GPU_PEERS")
+    peers = [p.strip().rstrip("/") for p in (raw if raw is not None else "http://127.0.0.1:8080").split(",")
+             if p.strip() and _loopback(p.strip())]
+    if raw is not None:
+        return peers  # an explicit list is the whole list
+    try:  # routers declared for single models (a "base_url" in a capability profile) share the card too
+        from agent.lean.provider import declared_local_endpoints
+        declared = [url.removesuffix("/v1").rstrip("/") for _, url in declared_local_endpoints()]
+    except Exception:
+        declared = []
+    for url in declared:
+        if _loopback(url) and url not in peers:
+            peers.append(url)
+    return peers
 
 
 def _throttled(key: str) -> bool:
@@ -66,12 +81,12 @@ def _forget(prefix: str) -> None:
             _last.pop(key, None)
 
 
-def _unload_router_peers(base: str) -> list[str]:
+def _unload_router_peers(base: str, throttle: bool = True) -> list[str]:
     """Ask llama-server routers on loopback to unload their loaded models (not the server being called)."""
     own = urllib.parse.urlsplit(base).netloc
     unloaded = []
     for peer in _peers():
-        if urllib.parse.urlsplit(peer).netloc == own or _throttled("peer:" + peer):
+        if urllib.parse.urlsplit(peer).netloc == own or (throttle and _throttled("peer:" + peer)):
             continue
         try:
             with urllib.request.urlopen(peer + "/models", timeout=0.5) as reply:
@@ -105,17 +120,19 @@ def before_call(endpoint: Any) -> list[str]:
     if provider not in OPENAI_COMPATIBLE:
         return []
     _forget("peer:")
+    # Two llama-server routers (Bonsai on the Prism fork, Qwen4-35B-A3B on upstream) can't share an 8 GB card:
+    # free the other ones. Not throttled, so a following call to Ollama still checks every router.
+    unloaded = _unload_router_peers(base.removesuffix("/v1").rstrip("/"), throttle=False)
     ollama = _ollama_url()
     if not _loopback(ollama) or urllib.parse.urlsplit(ollama).netloc == urllib.parse.urlsplit(base).netloc:
-        return []
+        return unloaded
     if _throttled("ollama:" + ollama):
-        return []
+        return unloaded
     try:
         with urllib.request.urlopen(ollama.rstrip("/") + "/api/ps", timeout=0.5) as reply:
             loaded = [str(m.get("name") or m.get("model") or "") for m in (json.load(reply).get("models") or [])]
     except (OSError, ValueError, AttributeError):
-        return []
-    unloaded = []
+        return unloaded
     for name in filter(None, loaded):
         request = urllib.request.Request(ollama.rstrip("/") + "/api/generate", method="POST",
                                          data=json.dumps({"model": name, "keep_alive": 0}).encode(),

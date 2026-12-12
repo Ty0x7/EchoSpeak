@@ -1,0 +1,17 @@
+# Qwen4-35B-A3B (Uncensored-AD IQ3_S, architecture qwen4exp) for llama-server router mode (see echospeak-qwen4.service).
+# Rendered with `envsubst < qwen4-preset.ini.in > ~/.config/echospeak/qwen4-preset.ini`.
+# Needs upstream llama.cpp (build 13004 tested): the Prism fork that serves Bonsai rejects the "qwen4" pre-tokenizer.
+# Measured settings and limits: docs/local-models/qwen4.md. Not the default model.
+[Qwen4-35B-A3B]
+model = ${HOME}/models/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf
+ctx-size = 32768
+n-gpu-layers = 99
+cpu-moe = true
+flash-attn = on
+parallel = 1
+batch-size = 2048
+ubatch-size = 2048
+threads = 8
+lazy-mode = on
+jinja = 1
+sleep-idle-seconds = 120

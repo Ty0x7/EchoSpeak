@@ -1,7 +1,7 @@
 """Large tool outputs kept whole, outside the context window, behind a chat-scoped handle.
 
-A result too long for the context is saved here and the model gets its head and
-tail plus an ID ("out-…"). read_output reopens any slice or searches it, so
+A result too long for the context is saved here and the model gets a preview
+plus an ID ("out-…"). read_output reopens any slice or searches it, so
 nothing is lost to a cut. Older results cleared from context to save room are
 saved the same way. Like screenshots (agent/lean/observations.py), outputs stay
 in this chat's store, separate from memory, for up to seven days.
@@ -22,6 +22,12 @@ MAX_STORE_BYTES = 256_000_000
 READ_DEFAULT, READ_MAX = 6000, 12000
 _lock = threading.RLock()
 _ID = re.compile(r"out-[a-f0-9]{24}\Z")
+_GITHUB_CONTENTS = re.compile(
+    r"https://api\.github\.com/repos/[\w.-]+/[\w.-]+/contents(?:/[^?#\s]*)?(?:\?ref=[^&#\s]+)?\Z",
+    re.ASCII,
+)
+_FETCH_SUCCESS = "execution_status=success\nresult_state=data_found\n"
+_DIRECTORY_PREVIEW_MAX = 3600
 Access = Optional[Callable[[dict[str, Any]], bool]]
 
 
@@ -98,8 +104,81 @@ def is_untrusted(id_: Any, session: str = "") -> bool:
     return bool(meta.get("untrusted", True)) or bool(session and meta.get("session_id") != session)
 
 
-def preview(text: str, id_: str, limit: int) -> str:
-    """Head and tail (errors and totals usually come last) around a pointer to the rest."""
+def _github_directory_preview(text: str, id_: str, limit: int, objective: str) -> str | None:
+    """Project a safe_web_fetch Contents API array using offsets in the stored tool result."""
+    if not text.startswith(_FETCH_SUCCESS) or len(text) > MAX_OUTPUT_CHARS:
+        return None
+    try:
+        payload, end = json.JSONDecoder().raw_decode(text, len(_FETCH_SUCCESS))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    source = payload.get("url")
+    content_type = payload.get("content_type")
+    structured = payload.get("json_ld")
+    if (not isinstance(source, str) or not _GITHUB_CONTENTS.fullmatch(source)
+            or not isinstance(content_type, str) or "json" not in content_type.casefold()
+            or not isinstance(structured, list) or len(structured) != 1
+            or not isinstance(structured[0], list) or not 0 < len(structured[0]) <= 1000):
+        return None
+
+    # SafePageResult serializes the whole envelope in a canonical form. Verify each raw span
+    # before emitting its offset. read_output offsets index that same serialized text.
+    marker = '"json_ld": [['
+    start = text.find(marker, len(_FETCH_SUCCESS), end)
+    if start < 0:
+        return None
+    cursor = start + len(marker)
+    entries = []
+    for row in structured[0]:
+        if not isinstance(row, dict):
+            return None
+        path, kind = row.get("path"), row.get("type")
+        if not isinstance(path, str) or not path or kind not in ("file", "dir", "symlink", "submodule"):
+            return None
+        try:
+            encoded = json.dumps(row, ensure_ascii=False, sort_keys=True)
+        except (ValueError, RecursionError):
+            return None
+        if len(encoded) > READ_MAX or not text.startswith(encoded, cursor):
+            return None
+        entries.append((path, kind, cursor, len(encoded)))
+        cursor += len(encoded) + 2  # canonical separator ", "
+
+    if objective:
+        from agent.search_rank import query_terms, tokens
+
+        terms = set(query_terms(objective))
+        entries.sort(key=lambda entry: -len(terms.intersection(tokens(entry[0]))))
+
+    # The trailing quality, note and notebook reference belong to the tool envelope.
+    # Some responses don't contain pagination metadata. A count is only for this response.
+    metadata = payload.get("metadata")
+    footer = (f"\nMetadata: {json.dumps(metadata, ensure_ascii=False)}" if metadata else "") + text[end:]
+    intro = (f"{_FETCH_SUCCESS}The full tool output is saved as {id_}: use read_output for exact entries and "
+             f"original metadata. Each @offset:length gives read_output's offset and length.\nGitHub directory source: {source}\n")
+    count_note = f" of {len(entries)} entries in this response. Directory completeness is unverified."
+    available = min(limit, _DIRECTORY_PREVIEW_MAX) - len(intro) - len(footer) - len(count_note) - len("Showing 1000\n")
+    lines = []
+    for path, kind, offset, length in entries:
+        line = f"\n- {kind} {json.dumps(path)} @{offset}:{length}"
+        if len(line) > available:
+            continue
+        lines.append(line)
+        available -= len(line)
+    if not lines:
+        return None
+    projected = intro + f"Showing {len(lines)}" + count_note + "".join(lines) + footer
+    return projected if len(projected) < len(text) else None
+
+
+def preview(text: str, id_: str, limit: int, *, tool: str = "", objective: str = "") -> str:
+    """Project supported tool results; otherwise keep the head and tail around the handle."""
+    if tool == "safe_web_fetch":
+        projected = _github_directory_preview(text, id_, limit, objective)
+        if projected is not None:
+            return projected
     head, tail = text[: limit // 3], text[-(limit * 2) // 3:]
     return (f"{head}\n…[{len(text) - len(head) - len(tail):,} characters in the middle are not shown. The full "
             f"output ({len(text):,} characters) is saved as {id_}: use read_output with that id and an offset, "

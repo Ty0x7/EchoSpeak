@@ -10,15 +10,17 @@ import { DataTable, textOf } from "./DataTable";
 import { ResearchLink } from "./env";
 import { SafeImage } from "./SafeImage";
 import { MermaidDiagram } from "./Mermaid";
-import { endsInOpenFence, normalizeMathDelimiters } from "./markdownPrep";
+import { parseInlineComposition } from "./inlineComposition";
+import { endsInOpenFence, hasClosingFence, normalizeMathDelimiters } from "./markdownPrep";
 import { FENCED_WIDGETS, widgetFromFence } from "./validate";
-import { WidgetView } from "./WidgetView";
+import { InlineCompositionView, WidgetView } from "./WidgetView";
 
 /**
  * Markdown for agent replies, with rich blocks:
  * - fenced code -> highlighted CodeBlock (file name, diff, copy)
  * - ```mermaid -> diagram; ```chart / ```timeline / ```steps / ```comparison / ```stat / ```map -> widgets
  *   (invalid JSON or schema falls back to a plain code block)
+ * - ```inline-ui -> versioned presentation-only composition with a plain-text fallback
  * - $$…$$, \( … \) and \[ … \] -> KaTeX (single $ stays text, so prices like $5 are safe)
  * - while streaming, a diagram or widget draws as soon as its fence closes; only the block still
  *   being written waits
@@ -29,7 +31,7 @@ const REMARK_PLUGINS = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]
 const REHYPE_PLUGINS = [[rehypeKatex, { throwOnError: false, strict: "ignore", output: "html" }]] as const;
 
 type Live = {
-  markdown: string; openTail: boolean;
+  markdown: string; openTail: boolean; streaming: boolean;
   renderImage?(src: string, alt: string): React.ReactNode;
   renderLink?(href: string, children: React.ReactNode): React.ReactNode;
 };
@@ -40,8 +42,8 @@ export const RichMarkdown = React.memo(function RichMarkdown({ text, streaming =
   renderLink?(href: string, children: React.ReactNode): React.ReactNode;
 }) {
   const markdown = React.useMemo(() => normalizeMathDelimiters(text), [text]);
-  const live = React.useRef<Live>({ markdown, openTail: false });
-  live.current = { markdown, openTail: streaming && endsInOpenFence(markdown), renderImage, renderLink };
+  const live = React.useRef<Live>({ markdown, openTail: false, streaming });
+  live.current = { markdown, openTail: streaming && endsInOpenFence(markdown), streaming, renderImage, renderLink };
   // One stable set of renderers for the life of the message. A new object per streamed token
   // would be a new component type to React, remounting every diagram, chart and code block on
   // each token, so a diagram could never finish drawing while the reply was still streaming.
@@ -59,9 +61,20 @@ export const RichMarkdown = React.memo(function RichMarkdown({ text, streaming =
       const meta = String((node as { data?: { meta?: string } } | undefined)?.data?.meta || "");
       // Still being written: the reply is streaming, it ends in an open fence, and this block is that last one.
       const { markdown: current, openTail } = live.current;
-      const end = Number((node as { position?: { end?: { offset?: number } } } | undefined)?.position?.end?.offset ?? source.length);
-      const writing = openTail && end >= current.trimEnd().length - 1;
+      const end = node?.position?.end.offset ?? source.length;
+      const atTail = end >= current.trimEnd().length - 1;
+      const writing = openTail && atTail;
       if (lang === "mermaid") return <MermaidDiagram code={source} streaming={writing} />;
+      if (lang === "inline-ui") {
+        const closed = hasClosingFence(current, node?.position?.start.offset ?? end, end);
+        if (!closed && live.current.streaming && atTail) {
+          return <div className="wg-diagram-wait" role="status">Preparing visualization…</div>;
+        }
+        const composition = parseInlineComposition(source);
+        return closed && composition.blocks
+          ? <InlineCompositionView key={source} composition={composition} />
+          : <p className="wg-composition-text">{composition.fallback}</p>;
+      }
       if (FENCED_WIDGETS.has(lang)) {
         const widget = writing ? null : widgetFromFence(lang, source);
         if (widget) return <WidgetView widget={widget} />;

@@ -1,7 +1,7 @@
 {
   "name": "echospeak-web",
   "private": true,
-  "version": "11.17.2",
+  "version": "11.18.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

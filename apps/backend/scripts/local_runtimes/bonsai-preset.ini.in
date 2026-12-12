@@ -6,7 +6,12 @@ model = ${HOME}/models/bonsai/gguf/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf
 mmproj = ${HOME}/models/bonsai/gguf/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf
 mmproj-offload = 0
 ctx-size = 32768
-n-gpu-layers = 99
+# All layers on the GPU when ~6.45 GB is free (unchanged speed); with less free, fit moves a few layers to the CPU
+# instead of failing to load (11 Dec 2026: 5.78 GB free -> -ngl 99 'cudaMalloc failed: out of memory', fit 18 tok/s).
+# ctx-size above is explicit, so fit never lowers the served window (fit-ctx pins it as well).
+fit = on
+fit-target = 128
+fit-ctx = 32768
 flash-attn = on
 parallel = 1
 jinja = 1

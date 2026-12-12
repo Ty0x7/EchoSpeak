@@ -123,6 +123,38 @@ describe("rich markdown", () => {
   it("waits for a streaming block before drawing it", () => {
     expect(render(<RichMarkdown text={'```chart\n{"labels": ["A"'} streaming />).includes("Preparing chart")).toBe(true);
   });
+
+  it("renders closed inline compositions while waiting for the unfinished tail", () => {
+    const source = JSON.stringify({
+      version: 1, fallback: "Ten cases reviewed.",
+      blocks: [{ type: "stat", data: { items: [{ label: "Cases", value: "10" }] } }],
+    });
+    const open = "```inline-ui\n" + source;
+    const html = render(<RichMarkdown text={open + "\n```\n\n" + open} streaming />);
+    expect(html).toContain('role="group" aria-label="Inline visualization" aria-describedby=');
+    expect(html).toContain('class="wg-sr">Ten cases reviewed.');
+    expect(html).toContain('role="status">Preparing visualization');
+    expect(html.match(/class="wg wg-stats"/g)).toHaveLength(1);
+
+    const quoted = "> ```inline-ui\n> " + source;
+    expect(render(<RichMarkdown text={quoted} streaming />)).toContain("Preparing visualization");
+    expect(render(<RichMarkdown text={quoted + "\n> ```"} streaming />)).toContain("wg-stats");
+    const interrupted = render(<RichMarkdown text={quoted} />);
+    expect(interrupted).toContain('class="wg-composition-text">Ten cases reviewed.');
+    expect(interrupted).not.toContain("wg-stats");
+  });
+
+  it("renders invalid composition fallback as text without interpreting markup", () => {
+    const source = JSON.stringify({
+      version: 1, fallback: '<img src="https://example.test/">',
+      blocks: [{ type: "artifact", data: { id: "abc123def456" } }],
+    });
+    const html = render(<RichMarkdown text={"```inline-ui\n" + source + "\n```"} />);
+    expect(html).toContain("&lt;img");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("wg-artifact");
+    expect(html).not.toContain("wg-code");
+  });
 });
 
 describe("helpers", () => {

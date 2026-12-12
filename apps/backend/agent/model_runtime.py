@@ -291,6 +291,16 @@ def list_local_models(provider: ModelProvider | str, base_url: str = "", timeout
         name = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
         if name and _is_chat_model(name) and name not in names:
             names.append(name)
+    if resolved != ModelProvider.OLLAMA:
+        # Models served by their own runtime on another port (a "base_url" in their capability profile) are
+        # offered under the same provider when that server lists them.
+        from agent.lean.provider import declared_local_endpoints
+        own = _endpoint_key(base)
+        for model, url in declared_local_endpoints(resolved.value):
+            if model in names or _endpoint_key(url) == own:
+                continue
+            if model in list_local_models(resolved, url, timeout):
+                names.append(model)
     return names
 
 
