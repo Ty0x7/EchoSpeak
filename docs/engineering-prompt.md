@@ -1,6 +1,6 @@
 # EchoSpeak Evidence-Driven Engineering Cycle
 
-**Discover → Research → Reproduce → Issue → Implement → Verify → Compare → PR → Acceptance → Main → Release or install when required → Preserve → Cleanup → Continue.**
+**Discover → Research → Reproduce → Issue → Implement → Verify → Compare → PR → Acceptance → Main → Release or install when required → Preserve → Cleanup → Issue sweep → Continue.**
 
 Claude Code and Codex use this cycle for EchoSpeak development, each with its own tools and approvals. Echo Native applies the same stages inside its execution loop. See the [verified-engineering report](research/verified-engineering.md).
 
@@ -70,7 +70,49 @@ To apply an approved local branch retirement, add `--execute --retire-local BRAN
 4. **Propose.** The outer engineering session handles GitHub for the campaign. The bounded driver keeps its existing scoped tools. Use `review --session <dir> --github` for a local Markdown draft of the issue reference, decisions and before/after scores. Inspect full local evidence with ordinary `review`. Review the diff for private content and link redacted findings to the issue. Push the scoped branch normally and open one PR to main with `Closes #N`, reproduction, cause, before/after measurements, independent checks, compatibility, limits, and release/install impact. Use `Refs #N` for partial fixes. A rejected arm belongs in the issue history with its result and the evidence needed to reproduce it.
 5. **Accept.** Integrate through a PR when authorized to merge, the diff is in scope, required checks pass on the reviewed head, the independent evidence meets the issue criteria, and required reviewers have approved. Inspect conflicts and rerun affected checks if either base or head moves. Pin the merge to the reviewed head (for example `gh pr merge N --merge --match-head-commit SHA`). A security-boundary change, disputed measurement or owner-only acceptance criterion needs owner review. Verify the remote merge SHA, check issue closure and track residual defects separately.
 6. **Close out.** Record evidence in the issue, PR, relevant research note and vault index. Confirm whether release and installation are required and separately authorized. Use `auto_test_fix.py reconcile --session PATH --pr NUMBER --reviewed-head SHA` to read and bind the GitHub checkpoints to the session. After integration, provide an owner-attested `--evidence FILE` JSON record with `issue`, `pr`, `head`, `merge_commit`, `issue_update`, `technical_record`, `obsidian_record`, and `release_status` (`installed_verified` or `not_required`). Preserve rejected and blocked results alongside their evidence. Distinguish source-only work, packaged checks, deployment and personal acceptance.
-7. **Continue.** Reconcile existing work before duplicating it. If one task waits for approval, choose independent authorized work from the bounded issue queue. Use `auto_test_fix.py continue --issues N M` to select an open issue. Add `--start` to begin one cycle with the existing driver under its budget and billing checks. Keep the legacy cleanup proposal in issue #120 outside routine engineering queues.
+7. **Sweep, then continue.** Run the [issue sweep](#every-session-ends-with-an-issue-sweep) before the session's final report. Reconcile existing work before duplicating it. If one task waits for approval, choose independent authorized work from the bounded issue queue. Use `auto_test_fix.py continue --issues N M` to select an open issue. Add `--start` to begin one cycle with the existing driver under its budget and billing checks. Keep the legacy cleanup proposal in issue #120 outside routine engineering queues.
+
+## Issue and branch discipline
+
+These rules keep the issue list and the branch list true. They apply to every session, by Claude Code and Codex alike.
+
+### Every issue carries exactly one status
+
+Each open issue has one of these five labels, and only one. An issue with no status label, or with two, is a defect in the list and is fixed in the next sweep.
+
+| Label | Meaning | What the issue must say |
+|---|---|---|
+| `fixing-now` | Someone is working on it in the current session or campaign. | The branch or worktree. |
+| `waiting-for-merge` | The fix exists in an open PR and waits for the owner. | The PR number. |
+| `needs-owner-decision` | The next step is a choice only the owner can make. | The question, and a recommendation. |
+| `parked` | Deliberately set aside. | **The reason, and the condition that would un-park it.** A parked issue without both is `unplanned`. |
+| `unplanned` | Real, but nobody has a plan for it yet. | Nothing more. |
+
+### Every session ends with an issue sweep
+
+Before the final report, check each open issue against current `main`:
+
+1. Reproduce it where that is cheap and needs no new model runs. Reuse saved runs and replays first.
+2. Update its status label and the note the label requires.
+3. Where an issue looks fixed or stale, write the evidence in a comment and **propose** closure. The owner closes issues; an engineering agent never closes one unasked.
+4. List the proposed closures and every status change in the session's final report.
+
+### Every session pays down debt
+
+Alongside its main goal, a session fixes one or two existing issues. Trust and safety bugs come first: anything where Echo says something it can't back, acts without the approval it needs, or can damage the user's files or data.
+
+If more than 10 issues are `unplanned`, the next session is a fix session: it has no new main goal until the count is back to 10 or fewer.
+
+### New issues need a plan
+
+Open an issue only when there is a plan to work it: who, roughly when, and what would count as done. Everything else stays in the backlog file (Echo Labs `backlog/backlog.json`) until it has one. A confirmed, reproducible defect found during a session still gets an issue, with a status label from the start.
+
+### Branches end with their PR
+
+- A branch is deleted when its PR merges or closes. Both repositories delete head branches automatically on merge; a closed, unmerged PR's branch is deleted in the same session unless a written reason to keep it is on the PR.
+- A branch without a PR lives at most 14 days. After that it needs a written reason (in an issue, or in the session report), a PR, or deletion with the owner's approval.
+- Deleting a branch that holds unmerged work still needs the owner's approval naming the scope, as [Preservation and retirement](#preservation-and-retirement) requires. Record the full branch name and tip SHA before any deletion so it can be restored.
+- Remove the local worktree with its branch.
 
 ## Preservation and retirement
 

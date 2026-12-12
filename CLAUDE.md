@@ -4,7 +4,7 @@ Before engineering work, read and follow the [authoritative engineering workflow
 
 @docs/engineering-prompt.md
 
-After verification, reconcile the scoped PR and record preservation before selecting another bounded issue. Follow the closeout checkpoints in the imported workflow.
+After verification, reconcile the scoped PR and record preservation before selecting another bounded issue. Follow the closeout checkpoints in the imported workflow. End every session with its issue sweep, and keep exactly one status label on every open issue.
 
 ## Project documentation
 
