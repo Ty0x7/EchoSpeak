@@ -401,3 +401,62 @@ def test_private_server_log_is_read_case_by_case(tmp_path):
     first = tail.take()
     assert len(first) == 1 and "exceeds the available context" in first[0]
     assert tail.take() == []
+
+
+# ── panel: Claude vote + local vote, only disagreements to the owner (campaign 12 December 2026) ──
+def _vote(judge_name, outcome, confidence=0.9, self_judged=False):
+    return {"judge": judge_name, "outcome": outcome, "confidence": confidence, "self_judged": self_judged}
+
+
+def test_the_panel_sends_only_a_disagreement_to_the_owner():
+    agreed = ai.panel_decision("success", [_vote("claude:haiku", "success"), _vote("ollama:q", "success")])
+    assert agreed["status"] == "agreed" and agreed["owner_review"] is False
+    split = ai.panel_decision("success", [_vote("claude:haiku", "failure"), _vote("ollama:q", "success")])
+    assert split["status"] == "disagreement" and split["owner_review"] is True
+    # Unsure, "unknown" and self-judged votes abstain; nothing left to compare is not a disagreement.
+    quiet = ai.panel_decision("failure", [_vote("claude:haiku", "success", 0.5), _vote("ollama:q", "unknown"),
+                                          _vote("ollama:q2", "success", self_judged=True)])
+    assert quiet["status"] == "deterministic only" and quiet["owner_review"] is False
+    assert quiet["abstained"] == ["claude:haiku", "ollama:q", "ollama:q2"]
+
+
+def test_a_local_judge_is_recognised_as_the_model_under_test():
+    assert ai.model_key("ollama:qwen3.5:9b") == ai.model_key("qwen3.5:9b") == ai.model_key("echospeak/qwen3.5-9b:32k")
+    assert ai.model_key("ollama:qwen3.5:9b") != ai.model_key("Ternary-Bonsai-2.5-27B")
+
+
+def _panel_run_dir(tmp_path, model="qwen3.5:9b"):
+    import json
+    run = tmp_path / "run"
+    (run / "cases").mkdir(parents=True)
+    (run / "meta.json").write_text(json.dumps({"model": model}))
+    case = {"id": "D1", "rep": 1, "title": "t", "turns": [{"prompt": "fix it", "events": [], "reply": "done", "thread_id": "a"}]}
+    (run / "cases" / "D1-r1.json").write_text(json.dumps(case))
+    (run / "cases" / "D2-r1.json").write_text(json.dumps({**case, "id": "D2"}))
+    results = [{**_verdict(True), "id": cid, "rep": 1} for cid in ("D1", "D2")]
+    (run / "judge.json").write_text(json.dumps({"results": results}))
+    return run
+
+
+def test_the_panel_queues_disagreements_and_marks_a_self_judged_vote(tmp_path, monkeypatch):
+    import json
+    run = _panel_run_dir(tmp_path)
+    answers = {"claude:haiku": '{"outcome": "failure", "confidence": 0.9, "findings": [], "summary": "no fix"}',
+               "ollama:qwen3.5:9b": '{"outcome": "success", "confidence": 0.95, "findings": [], "summary": "ok"}'}
+    monkeypatch.setattr(ai, "ask", lambda who, prompt: {"text": answers[who], "cost_usd": 0.0, "seconds": 0.1, "tokens": 1})
+    report = ai.panel_run(run, "claude:haiku", "ollama:qwen3.5:9b", only={"D1-r1"})
+    assert [r["id"] for r in report["rows"]] == ["D1"]  # --only
+    row = report["rows"][0]
+    assert [v["self_judged"] for v in row["votes"]] == [False, True]  # the local judge is the model under test
+    assert row["status"] == "disagreement" and report["owner_review"] == 1
+    queued = [json.loads(l) for l in (run / "owner_review.jsonl").read_text().splitlines()]
+    assert queued[0]["case"] == "D1" and queued[0]["votes"] == {"claude:haiku": "failure", "ollama:qwen3.5:9b": "success"}
+    assert row["score"] == _verdict(True)["score"]  # votes never change the score
+
+
+def test_calibration_reports_labelled_runs_whose_transcript_is_gone(tmp_path, monkeypatch):
+    import json
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text("// comment\n" + json.dumps({"run": str(tmp_path / "gone"), "case": "E1", "rep": 1, "label": "success"}) + "\n")
+    report = ai.calibrate(labels, "ollama:x", 1, tmp_path / "out.json")
+    assert report["metrics"]["items"] == 0 and report["metrics"]["missing_transcripts"] == 1
