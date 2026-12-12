@@ -87,6 +87,72 @@ def outline(numbered: list[tuple[int, str]], path: str = "", limit: int = 24) ->
     return entries
 
 
+# A top-level name bound to a bracket that closes many lines later: a data table (PRODUCTS = {…}), worth one entry.
+_DATA_START = re.compile(r"^(?:export\s+)?(?:const\s+|let\s+|var\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*[\[{(]\s*$")
+_DATA_MIN_LINES = 20
+
+
+def file_map(lines: list[str], path: str = "", limit: int = 48) -> list[str]:
+    """The whole file's shape, in line order: definitions ('L512 unit_price_cents()') and long top-level data blocks
+    ('L19-505 PRODUCTS'). For a long file read without a range (coding.file_read, lean_read_outline_first)."""
+    numbered = list(enumerate(lines, start=1))
+    entries: list[tuple[int, str]] = []
+    skip_until = 0
+    for n, text in numbered:
+        if n <= skip_until:
+            continue
+        data = _DATA_START.match(text)
+        if data:
+            closer = {"{": "}", "[": "]", "(": ")"}[text.rstrip()[-1]]
+            end = next((m for m, line in numbered[n:] if line.startswith(closer)), 0)
+            if end and end - n + 1 >= _DATA_MIN_LINES:
+                entries.append((n, f"L{n}-{end} {data.group('name')}"))
+                skip_until = end
+                continue
+        found = outline([(n, text)], path, limit=2)
+        if found:
+            entries.append((n, found[0]))
+    if len(entries) > limit:
+        entries = _families(entries)
+    names = [entry for _, entry in entries]
+    if len(names) > limit:
+        names = names[:limit] + [f"… {len(names) - limit} more (file_search finds them)"]
+    return names
+
+
+_ENTRY = re.compile(r"^L(?P<first>\d+)(?:-\d+)? (?P<kind>class )?(?P<name>[\w$]+)(?P<call>\(\))?$")
+
+
+def _family(name: str) -> str:
+    """reorder_point_07 → reorder_point, tax_note_north_coast → tax_note: generated variants of one thing."""
+    stem = re.sub(r"_?\d+$", "", name)
+    tokens = stem.split("_")
+    return "_".join(tokens[:2]) if len(tokens) > 2 else stem
+
+
+def _families(entries: list[tuple[int, str]], least: int = 4) -> list[tuple[int, str]]:
+    """Over the limit, each family of ≥ `least` look-alike definitions becomes one 'L53-448 tax_note_* ×20' entry
+    (RR1's pricing.py: 40 generated tax notes and footers pushed order_total_cents, the code that mattered, past the
+    map's limit)."""
+    groups: dict[str, list[tuple[int, str]]] = {}
+    for n, entry in entries:
+        match = _ENTRY.match(entry)
+        if match and match.group("call"):
+            groups.setdefault(_family(match.group("name")), []).append((n, entry))
+    big = {key: rows for key, rows in groups.items() if len(rows) >= least}
+    out: list[tuple[int, str]] = []
+    for n, entry in entries:
+        match = _ENTRY.match(entry)
+        key = _family(match.group("name")) if match and match.group("call") else ""
+        if key in big:
+            rows = big[key]
+            if n == rows[0][0]:
+                out.append((n, f"L{rows[0][0]}-{rows[-1][0]} {key}_*() ×{len(rows)}"))
+            continue
+        out.append((n, entry))
+    return out
+
+
 def summary(content: str, note: str, max_chars: int = 900) -> Optional[str]:
     """The trimmed form of a file_read result: path, size, the range read and its outline. None if not a read."""
     parsed = parse(content)
@@ -95,7 +161,9 @@ def summary(content: str, note: str, max_chars: int = 900) -> Optional[str]:
     path, total, numbered = parsed
     first, last = numbered[0][0], numbered[-1][0]
     span = "all of it" if first == 1 and last >= total else f"lines {first}-{last}"
-    entries = outline(numbered, path)
+    # A map read (file_map) keeps the whole file's map, not just the outline of the opening lines it showed.
+    mapped = next((line[5:] for line in str(content).splitlines() if line.startswith("Map: ")), "")
+    entries = mapped.split(" · ") if mapped else outline(numbered, path)
     text = f"{path} ({total} lines; you read {span}) …[{note}]"
     if entries:
         shown = ""

@@ -101,6 +101,8 @@ def file_read(args: dict[str, Any]) -> str:
     if error:
         return error
     lines = text.splitlines()
+    if args.get("offset") in (None, "") and args.get("limit") in (None, "") and _outline_first(lines):
+        return _map_read(target, lines)
     try:
         offset = max(1, int(args.get("offset") or 1))
         limit = max(1, min(int(args.get("limit") or 400), 2000))
@@ -113,6 +115,49 @@ def file_read(args: dict[str, Any]) -> str:
     if offset - 1 + limit < len(lines):
         tail = f"\n… {len(lines) - (offset - 1 + limit)} more lines. Continue with offset={offset + limit}."
     return f"{target} ({len(lines)} lines)\n{body}{tail}"
+
+
+# A long file read without a range: its map and opening lines instead of a 400-line page (#248, lean_read_outline_first).
+# At 32K a default page of a 500-line module was ~17K characters (~5K tokens) of a ~12-16K-token working budget: over
+# the 14,000-character preview (its middle dropped, then fetched again), and soon trimmed to an outline of only the
+# lines shown, so the model re-read pages to find a function past line 400 (RR1, 12 December 2026).
+_PAGE_LINES, _PAGE_CHARS, _MAP_HEAD_LINES, _MAP_HEAD_CHARS = 400, 12000, 40, 2500
+
+
+def _outline_first(lines: list[str]) -> bool:
+    from agent.lean import settings
+
+    if not settings.read_outline_first() or len(lines) <= _MAP_HEAD_LINES:
+        return False
+    if len(lines) > _PAGE_LINES:
+        return True
+    width = len(str(len(lines)))
+    return sum(len(line) + width + 3 for line in lines) > _PAGE_CHARS
+
+
+def _map_read(target: Path, lines: list[str]) -> str:
+    from agent.lean import read_outline
+
+    entries = read_outline.file_map(lines, str(target))
+    width = len(str(len(lines)))
+    head, used = [], 0
+    for n, line in enumerate(lines[:_MAP_HEAD_LINES], start=1):
+        row = f"{str(n).rjust(width)}| {line}"
+        if head and used + len(row) > _MAP_HEAD_CHARS:
+            break
+        head.append(row)
+        used += len(row) + 1
+    shown = len(head)
+    beyond = next((e.split()[0][1:].split("-")[0] for e in entries if e[1:2].isdigit()
+                   and int(e.split()[0][1:].split("-")[0]) > shown), str(shown + 1))
+    parts = [f"{target} ({len(lines)} lines)",
+             f"This file is long, so here is its map and its first {shown} lines, not a 400-line page."]
+    if entries:
+        parts.append("Map: " + " · ".join(entries))
+    parts.append("\n".join(head))
+    parts.append(f"… {len(lines) - shown} more lines not shown. Read the lines you need with offset and limit "
+                 f"(for example offset={beyond} limit=40), or find text with file_search.")
+    return "\n".join(parts)
 
 
 # ── file_edit ───────────────────────────────────────────────────────────
