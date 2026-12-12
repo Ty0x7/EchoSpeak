@@ -32,6 +32,7 @@ def fake_ollama(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("OLLAMA_HOST", f"127.0.0.1:{server.server_port}")
     monkeypatch.delenv("LOCAL_GPU_HANDOFF", raising=False)
+    monkeypatch.setenv("LOCAL_GPU_PEERS", "")  # never reach the real routers on this machine
     gpu_handoff.reset()
     yield seen
     server.shutdown()
@@ -125,7 +126,20 @@ def test_the_documented_bonsai_address_lets_each_chat_reach_its_own_runtime(monk
     configured = "http://127.0.0.1:8080"  # docs/local-models/bonsai.md, echospeak-bonsai.service
     assert resolve("localai", configured).endswith(":8080")
     assert resolve("ollama", configured).endswith(":11434")
-    assert gpu_handoff._peers() == ["http://127.0.0.1:8080"]
+    assert gpu_handoff._peers() == ["http://127.0.0.1:8080", "http://127.0.0.1:8081"]  # + Qwen4's own router
+    monkeypatch.setenv("LOCAL_GPU_PEERS", "http://127.0.0.1:8080")
+    assert gpu_handoff._peers() == ["http://127.0.0.1:8080"]  # an explicit list is the whole list
+
+
+def test_calling_one_router_unloads_the_other_router_so_two_models_never_share_the_card(fake_ollama, fake_router):
+    """Bonsai (Prism router) and Qwen4-35B-A3B (upstream router) each need most of the 8 GB card (11 Dec 2026)."""
+    state, port = fake_router
+    qwen4 = Endpoint("http://127.0.0.1:1/v1", "", "Qwen4-35B-A3B", "localai", True)  # not the fake router
+    assert gpu_handoff.before_call(qwen4) == [f"http://127.0.0.1:{port}:Ternary-Bonsai-2.5-27B", "qwen3.5:9b"]
+    state["loaded"] = True
+    own = Endpoint(f"http://127.0.0.1:{port}/v1", "", "Ternary-Bonsai-2.5-27B", "localai", True)
+    assert f"http://127.0.0.1:{port}:Ternary-Bonsai-2.5-27B" not in gpu_handoff.before_call(own)  # never itself
+    assert gpu_handoff.before_call(Endpoint("http://127.0.0.1:11434/v1", "", "q", "ollama", True)) != []  # not throttled
 
 
 def test_companion_residency_probe_neither_loads_nor_swaps_model(fake_ollama, fake_router):

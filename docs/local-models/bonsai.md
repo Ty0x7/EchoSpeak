@@ -39,15 +39,16 @@ kept Bonsai's address and every request failed (found in the #243 acceptance che
 
 ```json
 "local": {"provider": "localai", "base_url": "http://127.0.0.1:8080", "model_name": "Ternary-Bonsai-2.5-27B",
-          "context_length": 32768},
-"model_capability_profiles": {"localai:Ternary-Bonsai-2.5-27B": {"thinking_supported": true,
-  "thinking_toggle_supported": true, "reasoning_effort_map": {"minimal": "xhigh", "low": "xhigh", "medium": "xhigh",
-  "high": "xhigh", "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"}}}
+          "context_length": 32768}
 ```
 
-The chat template accepts only `xhigh`, `medium` and `low` (`low` behaves like `xhigh`); the evaluation's best
-setting was `xhigh` with the server's 4,096-token thinking cap. Thinking-off calls (titles, routing, the Companion)
-send `reasoning_effort: "none"`.
+EchoSpeak ships Bonsai's capability profile (`BUILTIN_LOCAL_PROFILES` in `agent/lean/provider.py`); an entry for
+`localai:Ternary-Bonsai-2.5-27B` in `model_capability_profiles` replaces it. The chat template accepts `xhigh`,
+`medium` and `low`, and the server allows `xhigh` and `medium`. Effort **Minimal** and **Low** send `medium`;
+**Medium** (the app default) and above send `xhigh`, the evaluation's best setting, with the server's 4,096-token
+thinking cap. Until 11 Dec 2026 the documented profile mapped every level to `xhigh`, so the Effort picker never
+reached Bonsai. Whether Medium should send `medium` is an owner decision. Thinking-off calls (titles, routing, the
+Companion) send `reasoning_effort: "none"`.
 
 ## Switching to Qwen 3.5 9B (or another Ollama model)
 
@@ -56,8 +57,8 @@ in both directions: before a call to Bonsai EchoSpeak asks Ollama to unload, and
 Bonsai from the router (`agent/lean/gpu_handoff.py`; `LOCAL_GPU_PEERS` lists routers, `LOCAL_GPU_HANDOFF=0`
 disables it). Measured: Bonsai → Qwen → Bonsai → Qwen, every reply correct, 7–12 s per switch including the load.
 This runs inside EchoSpeak's one-at-a-time local inference gate; a client outside EchoSpeak using the same servers is
-not coordinated. Qwen on this card fits 25–28 of its 33 layers; set
-`OLLAMA_KV_CACHE_TYPE=q4_0` for the best fit at 32K.
+not coordinated. Qwen at 32K runs 71% on the GPU with the installed q8_0 KV cache (75% and ~6% faster with q4_0; see
+[qwen3.5-9b.md](qwen3.5-9b.md)).
 
 ## Limits
 
@@ -66,8 +67,13 @@ not coordinated. Qwen on this card fits 25–28 of its 33 layers; set
 - The GPU runs at its 199 W limit under load.
 - Companion uses its prepared templates while the local model is unloaded or busy. Optional wording never wakes
   Bonsai or evicts another resident model.
-- When both VRAM and host memory are under pressure, a cold load can still fail. Keep the tested 32K launch
-  configuration and check available resources before changing the model or context.
+- Loading needs about 6.45 GB of free VRAM at 32K: weights 5,440 MiB, KV cache 576 MiB, recurrent state 150 MiB,
+  compute buffer 92 MiB, plus the CUDA context. With `n-gpu-layers = 99` a load with less free failed before inference
+  (`cudaMalloc failed: out of memory`; the 2 Dec failure was the 92 MiB compute buffer). The preset now uses
+  `fit = on` with a 128 MiB margin and the window pinned at 32,768: with normal headroom every layer stays on the GPU
+  (7.67 GB, 50 tok/s, unchanged), and with 5.78 GB free it loaded and answered at 18 tok/s instead of failing
+  (11 Dec 2026).
+- [Qwen4-35B-A3B](qwen4.md) runs as a second router on port 8081; EchoSpeak unloads one router before calling the other.
 
 ## Rollback
 

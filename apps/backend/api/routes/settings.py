@@ -932,8 +932,8 @@ async def get_provider_info(session_id: Optional[str] = Query(default=None)):
         await asyncio.to_thread(_autoconfigure_local_provider)
     providers = list_available_providers()
     def _profile_for(prov: ModelProvider, model_name: str) -> dict[str, Any]:
-        registry = dict(getattr(config, "model_capability_profiles", {}) or {})
-        overrides = dict(registry.get(f"{prov.value}:{model_name}") or registry.get(model_name) or {})
+        from agent.lean.provider import capability_profile
+        overrides = dict(capability_profile(prov.value, model_name))
         # Real configured window for every provider — no local 32k / hosted 128k guess.
         trim = int(getattr(config, "llm_trim_max_tokens", 0) or 0)
         ctx_len = int(getattr(config.local, "context_length", 0) or 0)
