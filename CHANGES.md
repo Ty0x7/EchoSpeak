@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.1 — Carried reads, Qwen4 config and a faster Bonsai default
+
+A "continue" turn starts from the current lines of the files the last turn read, and a re-read of unchanged lines points to them instead of repeating them; nothing is carried if the principal, project, privacy mode or permissions changed (#280). Bonsai's default effort sends `medium` (owner decision). Qwen4-35B-A3B's documented configuration is unsloth UD-IQ2_XXS with llama.cpp b13171 (#278). The eval sandbox runs pytest (#279) and a judge panel routes disagreements to the owner (#282). [Local milestone notes](docs/releases/v11.18.1.md)
+
 ## v11.18.0 — Three local models
 
 Make Bonsai, Qwen 3.5 9B and Qwen4-35B-A3B each selectable and reachable, with one model on the GPU at a time. Pass the chosen effort to Bonsai and only accepted efforts to Qwen4. Fit Bonsai to the free graphics memory. Also: keyword memory ranking, inline presentation compositions and GitHub directory projection. [Local milestone notes](docs/releases/v11.18.0.md)
