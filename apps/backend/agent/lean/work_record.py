@@ -176,6 +176,62 @@ def objective_of(turns: list[dict[str, Any]]) -> str:
     return ""
 
 
+def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tuple[Path, int, int]]:
+    """(file, first, last) line ranges the turn displayed with file_read or a plain terminal read, newest first,
+    merged per file; only files inside the project that aren't secrets (#248: a "continue" turn re-opened them)."""
+    from agent.lean import read_ledger, read_outline
+    from agent.lean.secret_files import is_secret_path
+
+    base = Path(root)
+    if not base.is_absolute():
+        return []
+    found: dict[Path, list[tuple[int, int]]] = {}
+    for run in reversed(turn.get("tool_runs") or []):
+        if not _ok(run):
+            continue
+        recorded_project = run.get("project_id") or (turn.get("execution") or {}).get("project_id")
+        if recorded_project and recorded_project != project_id:
+            continue
+        args = run.get("canonical_arguments") or {}
+        output = str((run.get("outcome") or {}).get("output") or "")
+        name = run.get("tool_name")
+        if name == "file_read":
+            parsed = read_outline.parse(output)
+            if not parsed:
+                continue
+            target, first, last = Path(parsed[0]), parsed[2][0][0], parsed[2][-1][0]
+        elif name in ("terminal", "terminal_run"):
+            got = read_ledger.terminal_read(str(args.get("command") or ""))
+            header = re.match(r"^\[ok · .* · (?P<cwd>/[^\]]*)\]", output)
+            if got is None or header is None:
+                continue
+            target = Path(got[1]) if Path(got[1]).is_absolute() else Path(header.group("cwd")) / got[1]
+            first, last = got[2], got[3]
+            if first < 0:
+                first, last = 0, 0  # "the end of the file": resolved below
+        else:
+            continue
+        try:
+            target = target.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not target.is_relative_to(base.resolve()) or is_secret_path(str(target)) or not target.is_file():
+            continue
+        found.setdefault(target, []).append((first, last))
+    out: list[tuple[Path, int, int]] = []
+    for target, ranges in found.items():
+        merged: list[tuple[int, int]] = []
+        for first, last in sorted(ranges):
+            last = last or 10 ** 9
+            first = first or 1
+            if merged and first <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+            else:
+                merged.append((first, last))
+        out += [(target, a, b) for a, b in merged]
+    return out
+
+
 def carried_reads(turn: dict[str, Any], root: str, project_id: str) -> str:
     """Describe historical line coverage without opening files or importing their contents."""
     from agent.lean import read_outline

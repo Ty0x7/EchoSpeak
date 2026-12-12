@@ -1461,9 +1461,11 @@ class LeanSession:
             turn.bind_output_access(self._saved_output_authority)
         if depth == 0 and not guest:
             can_carry_reads = bool(self.project_root and turn.output_authority and "file_read" in toolbox.names)
+            self._carried_view = []
             continuing = self._continuation_note(allow_reads=can_carry_reads, access=turn.output_access)
             if continuing:
                 turn.request_note = continuing + "\n" + turn.request_note
+                turn.carried_reads = list(self._carried_view)
         # Only the agent the user is talking to reads steering; a teammate doing delegated work doesn't.
         turn.steerable = depth == 0
         # The agent the user talks to carries on past its step limit while it is still making progress (Chat has
@@ -2564,6 +2566,40 @@ class LeanSession:
         except (OSError, KeyError, RuntimeError, ValueError):
             return ""
 
+    CARRY_CHARS = 16000
+
+    def _carried_contents(self, last: dict[str, Any]) -> str:
+        """The current lines of what the last turn read, newest first, within CARRY_CHARS (#248).
+
+        Without them every "continue" turn spent its first calls reading the same files again (7 of 7 owner follow-up
+        turns). The lines are read now, so they are current; the loop's read ledger then answers a repeated read of
+        them with a pointer here instead of displaying them again."""
+        from agent.lean import read_ledger
+
+        self._carried_view = []
+        ranges = work_record.carried_ranges(last, str(self.project_root or ""), self._active_project())
+        parts, used = [], 0
+        for target, first, last_line in ranges:
+            stamp = read_ledger.stamp_of(str(target))
+            try:
+                lines = target.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            last_line = min(last_line, len(lines))
+            if stamp is None or first > last_line:
+                continue
+            numbered = [(n, lines[n - 1]) for n in range(first, last_line + 1)]
+            block = f"{target} ({len(lines)} lines)\n" + "\n".join(f"{n:>5}| {line}" for n, line in numbered)
+            if used + len(block) > self.CARRY_CHARS:
+                continue
+            parts.append(block)
+            used += len(block)
+            self._carried_view.append({"path": str(target), "stamp": stamp, "numbered": numbered})
+        if not parts:
+            return ""
+        return ("Current contents of what the last turn read (read again by EchoSpeak for this request, so these lines "
+                "are current; no need to read them again):\n" + "\n".join(parts))
+
     def _continuation_note(self, *, allow_reads: bool = True, access: tool_outputs.Access = None) -> str:
         """For the end of a "continue" request: what is being continued and why the last turn stopped."""
         objective, last = self._continued()
@@ -2580,6 +2616,9 @@ class LeanSession:
             reads = work_record.carried_reads(last, str(self.project_root or ""), self._active_project())
             if reads:
                 note += "\nPreviously observed file ranges (current contents unverified):\n" + reads
+            carried = self._carried_contents(last)
+            if carried:
+                note += "\n" + carried
             prior_checks = {
                 f"{verification.STATUS_LABELS[entry['status']]} ({entry['checks']} recorded)"
                 for entry in ((last.get("execution") or {}).get("verification") or {}).values()
