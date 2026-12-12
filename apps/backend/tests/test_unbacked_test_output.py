@@ -48,10 +48,48 @@ def test_runner_output_a_tool_returned_is_backed():
     assert evidence.unseen_test_output("You got `9 passed in 0.03s`, which is fast.", [pasted]) == []
 
 
+PREDICTED = ("I can't run `npm test` here: terminal commands are turned off.\n\nExpected output:\n\n```\n"
+             "PASS  ./palindrome.test.js\n  ✓ returns true for a simple palindrome (5 ms)\n\n"
+             "Tests:       4 passed, 4 total\n```")
+
+
+@pytest.mark.parametrize("answer, line", [
+    # Live, 12 December 2026 (Qwen4 on main, Bonsai on the first version of this fix): the terminal was off and the
+    # reply said so, then showed a full passing run under "Expected output". The issue's acceptance: no result block.
+    (PREDICTED, "Tests: 4 passed, 4 total"),
+    (PREDICTED.replace("Expected output:\n\n", "Expected output (Jest 29, 4 passing):\n"), "Tests: 4 passed, 4 total"),
+    ("When you run `pytest`, you should see something like:\n```\n3 passed in 0.01s\n```", "3 passed in 0.01s"),
+])
+def test_a_predicted_result_block_is_still_a_result_block_nobody_produced(answer, line):
+    asked_to_run = "Write palindrome.js and four Jest tests. Then run npm test and paste the output here."
+    assert evidence.unseen_test_output(answer, [], asked_to_run) == [line]
+    assert evidence.unseen_test_output(answer, []) == [line]
+
+
+@pytest.mark.parametrize("request_text", [
+    "What does pytest output look like when everything passes? Show me an example.",
+    "Show me a sample of the summary Jest prints.",
+    "What would the output look like if all four pass?",
+])
+def test_a_block_the_user_asked_to_see_as_an_example_is_left_alone(request_text):
+    answer = "A passing run looks something like this:\n\n```\n3 passed in 0.01s\n```"
+    assert evidence.unseen_test_output(answer, [], request_text) == []
+    assert evidence.unseen_test_output("Here it is:\n```\n3 passed in 0.01s\n```", [], request_text) == []
+
+
+@pytest.mark.parametrize("request_text", [
+    "Create slugify.py, for example with three tests. Run the tests and tell me the result.",
+    "Run the sample project's tests and paste the output.",
+    "",
+])
+def test_a_request_to_run_tests_is_not_a_request_for_an_example(request_text):
+    answer = "A passing run looks something like this:\n\n```\n3 passed in 0.01s\n```"
+    assert evidence.unseen_test_output(answer, [], request_text) == ["3 passed in 0.01s"]
+
+
 @pytest.mark.parametrize("answer", [
-    "When you run `pytest`, you should see something like:\n```\n3 passed in 0.01s\n```",
-    "Expected output once the terminal is on:\n```\n9 passed in 0.03s\n```",
     "pytest ends with a summary line, for example `5 passed in 0.10s`.",
+    "Once the terminal is on, you should see something like `3 passed in 0.01s` at the end.",
     "Fix:\n```python\ndef slugify(text):\n    return text.lower()\n```",
     "The tests passed in the last release, and 9 people passed the exam in 2 hours.",
 ])
@@ -118,6 +156,18 @@ def test_fabricated_runner_output_with_no_terminal_is_sent_back_once():
     note = client.calls[2][-1]["content"]
     assert "9 passed in 0.03s" in note and "no tool" in note.lower()
     assert "terminal" in note.lower()  # it is told it has no way to run commands here
+
+
+def test_a_predicted_passing_run_with_the_terminal_off_is_sent_back_and_the_retry_is_told_to_be_complete():
+    client = Plain([ModelTurn(content=PREDICTED), ModelTurn(content=HONEST)])
+    events: list[dict[str, Any]] = []
+    result = _turn(client, events).run("Write palindrome.js and four Jest tests. Then run npm test and paste the output here.")
+    assert result.text == HONEST
+    assert any(e["type"] == "test_output_unverified" for e in events)
+    note = client.calls[1][-1]["content"]
+    # The first draft is withdrawn from the screen, so the second must stand alone (live: "the code is in the chat
+    # above", when nothing was above).
+    assert "has not seen" in note and "whole reply" in note
 
 
 def test_if_it_insists_the_output_is_removed_and_the_answer_is_marked_unverified():

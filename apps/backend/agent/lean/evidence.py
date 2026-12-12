@@ -310,23 +310,38 @@ def mentions_passing(text: str) -> bool:
     return bool(_PASS_WORD.search(str(text or "")))
 
 
-def unseen_test_output(answer: str, backing: Any) -> list[str]:
+# The user asked to be shown what output looks like: then a sample block is what they asked for.
+_ASKS_FOR_EXAMPLE = re.compile(
+    r"(?i)\b(?:(?:examples?|samples?|illustrations?|mock-?ups?) (?:of )?(?:the |a |an |what )?(?:\w+ ){0,3}?"
+    r"(?:output|results?|summary|report|run)|look(?:s)? like|"
+    r"what (?:does|do|would|should|will) (?:\w+ ){0,6}?(?:output|print|show|report|say)s?)\b")
+
+
+def unseen_test_output(answer: str, backing: Any, request: str = "") -> list[str]:
     """Runner result lines the answer reports that appear in none of ``backing`` (tool results, the user's text).
 
-    Lines framed as an illustration or a prediction ("you should see something like …") are not reports.
+    In prose, a line framed as an illustration or a prediction ("you should see something like `3 passed`") is not
+    a report. A fenced block is different: it shows the reader a run. With nothing behind it, it stays only when
+    the user asked to see what output looks like (``request``); "Expected output:" above a full passing run that
+    nobody produced is still a result block (#217: "It must not print a result block").
     """
     body = str(answer or "")
+    wants_example = bool(_ASKS_FOR_EXAMPLE.search(str(request or "")))
     backed = {_result_key(line) for text in backing for line in test_results(text)}
     missing: list[str] = []
     for match in _RUNNER_RESULT.finditer(body):
         line = _squash(match.group(0))
         if _result_key(line) in backed or line in missing:
             continue
-        # The lead-in: the sentence the line sits in, or the paragraph that introduces its code block.
         before = body[:match.start()]
-        lead = before[before.rfind("\n\n", 0, max(before.rfind("```"), 0)) + 1:] if "```" in before[-600:] else before[-200:]
-        if _AS_EXAMPLE.search(lead[-300:]):
-            continue
+        fenced = before.count("```") % 2 == 1
+        if fenced:
+            if wants_example:
+                continue
+        else:
+            # The sentence the line sits in: "you should see something like `3 passed in 0.01s`".
+            if _AS_EXAMPLE.search(before[-200:]):
+                continue
         missing.append(line)
     return missing
 

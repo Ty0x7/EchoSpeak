@@ -594,7 +594,7 @@ class LeanTurn:
         shown = [_FORGED_NOTE.sub("", str(m.get("content") or "")) for m in messages
                  if m.get("role") not in {"assistant", "system"}]
         backing = self._test_backing + shown
-        lines = evidence.unseen_test_output(content, backing)
+        lines = evidence.unseen_test_output(content, backing, getattr(self, "_goal", "") or "")
         if lines:
             return lines, ""
         measured = bool(self.verifier is not None and getattr(self.verifier, "checks", None))
@@ -1121,8 +1121,11 @@ class LeanTurn:
                                    "without the result."
                                    if can_run else
                                    "You have no terminal tool in this conversation, so you cannot run tests or any "
-                                   "other command here. Reply again without any test output or pass/fail result: "
-                                   "say plainly that the tests were not run, why, and how the user can run them.")))
+                                   "other command here. Reply again without any test output or pass/fail result, "
+                                   "predicted or expected ones included: say plainly that the tests were not run, "
+                                   "why, and how the user can run them.")
+                                + " That reply was withdrawn and the user has not seen it, so write the whole reply "
+                                  "again, with any code or explanation you want them to have."))
                             self.emit({"type": "test_output_unverified", "step": step, "lines": len(fake_lines),
                                        "claim": shown[:200]})
                             self._retract_text(step)
