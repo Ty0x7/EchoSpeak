@@ -457,6 +457,8 @@ class LeanTurn:
         # Files the agent read or edited in this request, and paths it created (agent/lean/overwrite_scope.py, #178).
         self._known_files: set[Path] = set()
         self._made_files: set[Path] = set()
+        # What each existing file held when this request first touched it: "replaced" is measured from here.
+        self._original_text: dict[Path, str] = {}
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
         self._outcomes_by_call: dict[str, str] = {}
         self._screen_changed: Optional[float] = None
@@ -1663,7 +1665,9 @@ class LeanTurn:
                     self._tool_finished(call, name, args, step, False, scope, 0, outcome="skipped")
                     continue
                 self._unnamed_removed = getattr(self, "_unnamed_removed", set()) | used
-            overwriting = overwrite_scope.overwrite(name, args, self._project_root()) if not problem else None
+            overwrite_scope.remember(name, args, self._project_root(), self._original_text, self._made_files)
+            overwriting = (overwrite_scope.overwrite(name, args, self._project_root(), self._original_text)
+                           if not problem else None)
             if overwriting is not None:
                 # A file that was here before the request isn't emptied, or replaced unread, unless the request
                 # asked for it (agent/lean/overwrite_scope.py, #178). Before the approval card, in every mode.

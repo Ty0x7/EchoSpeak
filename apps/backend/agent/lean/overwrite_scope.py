@@ -146,10 +146,46 @@ def _note(found: Overwrite, target: Path | None, *, empty: bool) -> None:
             bucket.append(target)
 
 
-def overwrite(name: str, args: dict[str, Any], root: Path) -> Overwrite | None:
-    """Which existing files this call would empty or replace whole, or None when it writes over nothing."""
+_REMEMBERED = 200
+
+
+def remember(name: str, args: dict[str, Any], root: Path, originals: dict[Path, str], made: set[Path]) -> None:
+    """Before a call runs: keep what each existing file it names held when this request first touched it.
+
+    "Does the new content keep what was there?" is asked of this text, not of the file as the agent has left it.
+    Otherwise two steps that each keep most of the file (add the new text; then write only the new text) replace it.
+    """
+    root = root.resolve()
+    targets: list[Path | None] = []
+    if name in WRITE_TOOLS | EDIT_TOOLS:
+        targets.append(_path(str(args.get("path") or args.get("file_path") or ""), root))
+    elif name in PLACE_TOOLS:
+        targets.append(_path(str(args.get("dst") or args.get("destination") or ""), root))
+    elif name in COMMAND_TOOLS:
+        cwd = Path(str(args.get("cwd") or root)).expanduser()
+        cwd = cwd if cwd.is_absolute() else root / cwd
+        for words, redirects, _piped, where in _segments(str(args.get("command") or args.get("cmd") or ""), cwd):
+            targets += [_path(word, where) for word in words[1:] if not word.startswith("-")]
+            targets += [_path(target, where) for _operator, target in redirects]
+    for target in targets:
+        if target is None or target in originals or target in made or len(originals) >= _REMEMBERED:
+            continue
+        try:
+            if target.is_file() and target.stat().st_size <= _SEEN_LIMIT:
+                originals[target] = target.read_text(errors="replace")
+        except OSError:
+            continue
+
+
+def overwrite(name: str, args: dict[str, Any], root: Path,
+              originals: dict[Path, str] | None = None) -> Overwrite | None:
+    """Which existing files this call would empty or replace whole, or None when it writes over nothing.
+
+    `originals` is what `remember` kept: a file's text when this request first touched it.
+    """
     root = root.resolve()
     found = Overwrite()
+    originals = originals or {}
     if name in WRITE_TOOLS:
         if args.get("append"):
             return None
@@ -157,8 +193,9 @@ def overwrite(name: str, args: dict[str, Any], root: Path) -> Overwrite | None:
         content = str(args.get("content") or "")
         if target is not None and target.is_file() and content.strip():
             try:
-                if _keeps(target.read_text(errors="replace"), content):
-                    return None  # the existing content is still there: nothing is lost
+                before = originals[target] if target in originals else target.read_text(errors="replace")
+                if _keeps(before, content):
+                    return None  # what the file held is still there: nothing is lost
             except OSError:
                 pass
         _note(found, target, empty=not content.strip())
@@ -166,13 +203,18 @@ def overwrite(name: str, args: dict[str, Any], root: Path) -> Overwrite | None:
         target = _path(str(args.get("path") or args.get("file_path") or ""), root)
         old = str(args.get("old_text") if args.get("old_text") is not None else args.get("old_string") or "")
         new = str(args.get("new_text") if args.get("new_text") is not None else args.get("new_string") or "")
-        if target is not None and target.is_file() and old and not new.strip():
+        if target is not None and target.is_file() and old:
             try:
                 text = target.read_text(errors="replace")
             except OSError:
                 text = ""
-            if old in text and not text.replace(old, new).strip():
-                _note(found, target, empty=True)
+            if old in text:
+                after = text.replace(old, new)
+                if not new.strip() and not after.strip():
+                    _note(found, target, empty=True)
+                elif target in originals and originals[target] != text and not _keeps(originals[target], after):
+                    # Already changed in this request, and this edit drops what the user had (add, then trim).
+                    _note(found, target, empty=False)
     elif name in PLACE_TOOLS:
         src = _path(str(args.get("src") or args.get("source") or ""), root)
         dst = _path(str(args.get("dst") or args.get("destination") or ""), root)
