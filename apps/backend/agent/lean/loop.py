@@ -1903,7 +1903,8 @@ class LeanTurn:
             return None
         try:
             target = Path(candidate).resolve()
-            if not target.is_relative_to(Path(root).resolve()) or is_secret_path(str(target)):
+            if (not target.is_relative_to(Path(root).resolve()) or is_secret_path(str(target))
+                    or file_access.sensitive(target, [Path(root)])):
                 return None
         except (OSError, RuntimeError, ValueError):
             return None

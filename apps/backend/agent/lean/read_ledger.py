@@ -21,7 +21,6 @@ import shlex
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-CARRIED_MARK = "[EchoSpeak: current contents of files the last turn read"
 
 
 def stamp_of(path: str) -> Optional[tuple]:

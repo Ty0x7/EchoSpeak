@@ -179,7 +179,7 @@ def objective_of(turns: list[dict[str, Any]]) -> str:
 def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tuple[Path, int, int]]:
     """(file, first, last) line ranges the turn displayed with file_read or a plain terminal read, newest first,
     merged per file; only files inside the project that aren't secrets (#248: a "continue" turn re-opened them)."""
-    from agent.lean import read_ledger, read_outline
+    from agent.lean import file_access, read_ledger, read_outline
     from agent.lean.secret_files import is_secret_path
 
     base = Path(root)
@@ -215,7 +215,8 @@ def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tup
             target = target.resolve()
         except (OSError, RuntimeError):
             continue
-        if not target.is_relative_to(base.resolve()) or is_secret_path(str(target)) or not target.is_file():
+        if (not target.is_relative_to(base.resolve()) or is_secret_path(str(target)) or not target.is_file()
+                or file_access.sensitive(target, [base])):
             continue
         found.setdefault(target, []).append((first, last))
     out: list[tuple[Path, int, int]] = []
