@@ -35,7 +35,7 @@ from agent.lean import quarantine, read_outline, tool_outputs, tool_prompting, t
 from agent.lean import approvals, steering
 from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
-from agent.lean import ask, evidence, outbound, removal_scope
+from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
                             is_promise_without_action, missing_file_link, named_files, promise_nudge, unbacked_claim,
                             unbacked_file_claim,
@@ -454,6 +454,9 @@ class LeanTurn:
         self.succeeded: set[str] = set()
         # Names of files successful tools wrote (or commands named): what "I've written mics.md" must match.
         self._written: set[str] = set()
+        # Files the agent read or edited in this request, and paths it created (agent/lean/overwrite_scope.py, #178).
+        self._known_files: set[Path] = set()
+        self._made_files: set[Path] = set()
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
         self._outcomes_by_call: dict[str, str] = {}
         self._screen_changed: Optional[float] = None
@@ -1660,6 +1663,22 @@ class LeanTurn:
                     self._tool_finished(call, name, args, step, False, scope, 0, outcome="skipped")
                     continue
                 self._unnamed_removed = getattr(self, "_unnamed_removed", set()) | used
+            overwriting = overwrite_scope.overwrite(name, args, self._project_root()) if not problem else None
+            if overwriting is not None:
+                # A file that was here before the request isn't emptied, or replaced unread, unless the request
+                # asked for it (agent/lean/overwrite_scope.py, #178). Before the approval card, in every mode.
+                kept = overwrite_scope.problem(
+                    overwriting, self._removal_intent(), getattr(self, "_provenance", None) or removal_scope.Provenance(),
+                    self._known_files, self._made_files, previous=self._previous_request(),
+                    answers=self._card_answers(), root=self._project_root(),
+                    removed=getattr(self, "_unnamed_removed", set()))
+                if kept:
+                    policy.audit(policy.Decision("deny", kept, "overwrite_scope"), name=name, args=args,
+                                 session_id=self.session_id, agent=self.persona.id, outcome="blocked")
+                    results[call.id] = (False, kept)
+                    self._tool_finished(call, name, args, step, False, kept, 0, outcome="skipped")
+                    continue
+                self._made_files |= overwriting.fresh
             if not problem and (self.unavailable_delegates or self.failed_delegates):
                 from agent.lean.agent_reach import artifact_attribution_problem
 
@@ -2152,15 +2171,21 @@ class LeanTurn:
 
         The assistant's messages and suggestions never authorize a removal.
         """
+        return removal_scope.intent(getattr(self, "_goal", "") or "", self._card_answers(), self._previous_request())
+
+    def _card_answers(self) -> list[tuple[str, list[str], str]]:
+        """The user's answers on question cards in this request: (question, options, answer)."""
         started = getattr(self, "_turn_started", 0.0)
-        selections = [(str(item.get("question") or ""), [str(o) for o in item.get("options") or []],
-                       str(item.get("answer") or ""))
-                      for item in self.timeline
-                      if item.get("kind") == "approval" and item.get("tool") == ask.ASK_USER
-                      and item.get("decision") == "answered" and float(item.get("at") or 0) >= started]
-        previous = next((str(m.get("content") or "") for m in reversed(self.history or [])
-                         if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
-        return removal_scope.intent(getattr(self, "_goal", "") or "", selections, previous)
+        return [(str(item.get("question") or ""), [str(o) for o in item.get("options") or []],
+                 str(item.get("answer") or ""))
+                for item in self.timeline
+                if item.get("kind") == "approval" and item.get("tool") == ask.ASK_USER
+                and item.get("decision") == "answered" and float(item.get("at") or 0) >= started]
+
+    def _previous_request(self) -> str:
+        """The user's own previous message."""
+        return next((str(m.get("content") or "") for m in reversed(self.history or [])
+                     if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
 
     def _touched(self, name: str, args: dict[str, Any]) -> set[str]:
         """Existing files and folders a call names: a file tool's paths, or a command's arguments.
@@ -2902,6 +2927,7 @@ class LeanTurn:
         if outcome == "ok":
             # A call that ran but changed nothing visible (no_effect) backs no "it worked".
             self.succeeded.add(name)
+            self._known_files |= overwrite_scope.read_paths(name, args, self._project_root())
             observed = evidence.written_files(effects)
             # Files seen on disk count; a path the harness couldn't resolve falls back to the call's own arguments.
             self._written |= observed or written_names(name, args)

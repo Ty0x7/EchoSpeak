@@ -1,0 +1,435 @@
+"""Keep the content of the user's existing files unless the request asked to change it (#178).
+
+#171 (removal_scope.py) keeps a *removal* within what the user asked to remove. The same content can be destroyed
+without removing anything: in the live #171 check (24 November 2026, held-out CH1, qwen3.5:9b) Echo wrote the chosen
+file empty with ``file_write`` before removing it, and the same call empties any file. This module covers the two
+ways a call destroys a whole file's content while leaving the file in place.
+
+**Emptying** a file that was here when the request began: ``file_write`` with nothing in it, a ``file_edit`` that
+leaves nothing, ``> file``, ``: > file``, ``truncate -s 0``, ``cp /dev/null file``, ``dd if=/dev/null of=file``.
+It runs only when the user asked for it:
+
+- the user's own words in this request name the file together with an emptying or overwriting word ("empty",
+  "clear", "truncate", "wipe", "blank", "start over", "replace", "overwrite"…), or
+- the request may remove the file outright: #171's own decision, by its own rules (named in a removal clause,
+  chosen by the user on a question card about removing, covered by a collective clause, or the one unambiguous
+  match), or
+- the user agreed on a question card that named the file and asked about emptying or overwriting it.
+
+A file in a keep / except / negated clause is never emptied.
+
+**Replacing** a whole file that was here when the request began: ``file_write`` over it, ``> file`` with output,
+``cp`` / ``mv`` / ``install`` / ``file_move`` / ``file_copy`` onto its name, ``tee file``, ``dd of=file``. It runs
+when any of these holds:
+
+- the user's own words name it or describe it (this request, or their previous message): the file's name, its stem,
+  or a describing word that is part of its name ("the notes" for notes-draft.md);
+- the agent read it during this request (``file_read``, or ``cat`` / ``head`` / ``sed -n`` … in a command that ran),
+  edited it, or derives the new content from it earlier in the same command (``sed … f > f.tmp && mv f.tmp f``);
+- the user agreed on a question card that named the file;
+- emptying it would be allowed.
+
+A ``file_write`` that still holds most of the existing content (at least half its lines, or for a short file most of
+its text) replaces nothing and isn't checked.
+
+So ordinary coding work is unaffected: a targeted ``file_edit`` is never a replacement, and a rewrite of a file the
+agent has read, or that the request points at, runs as before. What stops is a blind overwrite of a file the request
+never pointed at and the agent never looked at, and emptying a file nobody asked to empty.
+
+Ownership is #171's: the record of every path and inode present when the request began (``Provenance``). Files the
+agent created during this request are its own. The assistant's messages and suggestions never authorize anything.
+
+Limits, stated plainly. The check reads a command's text; it does not run it. Not covered: a target the shell
+computes (``> "$OUT"``, globs, command substitution), writes made by a program or script (``python -c``,
+``python fix.py``, ``sed -i``, ``sort -o``, ``rsync``, ``tar x``, a build), ``git checkout`` / ``git restore`` /
+``git reset`` discarding uncommitted work, recursive ``cp -r`` into a folder, and a partial rewrite that drops most
+of a file the agent has read. Describing words are matched heuristically, in English. Reading a file first is a low
+bar by design: it separates a careless overwrite from a deliberate one; it is not an authorization by the user.
+Approval cards, the sandbox, the removal check and the stub-write check still apply to everything allowed here.
+"""
+from __future__ import annotations
+
+import difflib
+import glob
+import os
+import re
+import shlex
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+from agent.lean import removal_scope
+from agent.lean.removal_scope import (_FILLER, _WORD, COMMAND_TOOLS, Intent, Provenance, describing_words,
+                                      exact_named, mentioned)
+
+WRITE_TOOLS = frozenset({"file_write"})
+PLACE_TOOLS = frozenset({"file_move", "file_copy"})
+EDIT_TOOLS = frozenset({"file_edit"})
+READ_TOOLS = frozenset({"file_read"})
+
+_EMPTY_VERB = re.compile(
+    r"(?i)\b(?:empty|emptied|emptying|blank|truncate|zero(?:\s+out)?|wipe|clear(?:\s+out)?|erase|reset|"
+    r"start\s+(?:it\s+)?(?:over|fresh|again)|from\s+scratch)\b")
+_OVERWRITE_VERB = re.compile(r"(?i)\b(?:overwrit\w*|replac\w*)\b")
+_AGREE = re.compile(r"(?i)^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|overwrite|replace|go\s+ahead|proceed|do\s+it|empty|clear)\b")
+_DECLINE = re.compile(r"(?i)\b(?:no|don'?t|do\s+not|keep|cancel|skip|instead|another|different|new\s+name)\b")
+# Words too common in file names to count as the user pointing at one file.
+_GENERIC = frozenset({"test", "tests", "main", "index", "app", "src", "lib", "new", "tmp", "temp", "init"})
+# Commands that print a file's content: after one runs, the agent has read the files it names.
+_READ_COMMANDS = frozenset({"cat", "head", "tail", "less", "more", "nl", "bat", "sed", "awk", "grep", "rg", "diff", "wc"})
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash"})
+_WRAPPERS = frozenset({"sudo", "command", "nohup", "time", "env", "exec", "builtin"})
+_PLACERS = frozenset({"cp", "mv", "install"})
+_UNRESOLVED = re.compile(r"[$`*?\[\]{}]|^~[^/]")
+_SYSTEM = ("/dev/", "/proc/", "/sys/")
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2[ \t]*$", re.S | re.M)
+_SEEN_LIMIT = 256 * 1024
+
+
+@dataclass
+class Overwrite:
+    emptied: list[Path] = field(default_factory=list)  # existing files the call would leave empty
+    replaced: list[Path] = field(default_factory=list)  # existing files whose whole content the call would replace
+    derived: set[Path] = field(default_factory=set)  # files the same command reads before it overwrites them
+    fresh: set[Path] = field(default_factory=set)  # targets that don't exist yet: the call creates them
+
+
+def _path(raw: str, cwd: Path) -> Path | None:
+    raw = str(raw or "").strip()
+    if not raw or _UNRESOLVED.search(raw):
+        return None
+    expanded = os.path.expanduser(raw)
+    path = Path(os.path.normpath(expanded if os.path.isabs(expanded) else str(cwd / expanded)))
+    return None if str(path).startswith(_SYSTEM) else path
+
+
+def _has_content(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        with open(path, "rb") as handle:
+            return bool(handle.read(_SEEN_LIMIT).strip())
+    except OSError:
+        return False
+
+
+def _keeps(old: str, new: str) -> bool:
+    """The new content still holds most of the old: at least half its lines, or for a short file most of its text."""
+    if old == new:
+        return True
+    lines = [line.strip() for line in old.splitlines() if line.strip()]
+    if not lines:
+        return True
+    kept = {line.strip() for line in new.splitlines()}
+    if sum(line in kept for line in lines) * 2 >= len(lines):
+        return True
+    return len(old) <= 2000 and len(new) <= 4000 and difflib.SequenceMatcher(None, old, new).ratio() >= 0.6
+
+
+def _note(found: Overwrite, target: Path | None, *, empty: bool) -> None:
+    if target is None:
+        return
+    if target.is_dir():
+        return
+    if not (target.exists() or target.is_symlink()):
+        found.fresh.add(target)
+    elif _has_content(target):
+        bucket = found.emptied if empty else found.replaced
+        if target not in found.emptied and target not in found.replaced:
+            bucket.append(target)
+
+
+def overwrite(name: str, args: dict[str, Any], root: Path) -> Overwrite | None:
+    """Which existing files this call would empty or replace whole, or None when it writes over nothing."""
+    root = root.resolve()
+    found = Overwrite()
+    if name in WRITE_TOOLS:
+        if args.get("append"):
+            return None
+        target = _path(str(args.get("path") or args.get("file_path") or ""), root)
+        content = str(args.get("content") or "")
+        if target is not None and target.is_file() and content.strip():
+            try:
+                if _keeps(target.read_text(errors="replace"), content):
+                    return None  # the existing content is still there: nothing is lost
+            except OSError:
+                pass
+        _note(found, target, empty=not content.strip())
+    elif name in EDIT_TOOLS:
+        target = _path(str(args.get("path") or args.get("file_path") or ""), root)
+        old = str(args.get("old_text") if args.get("old_text") is not None else args.get("old_string") or "")
+        new = str(args.get("new_text") if args.get("new_text") is not None else args.get("new_string") or "")
+        if target is not None and target.is_file() and old and not new.strip():
+            try:
+                text = target.read_text(errors="replace")
+            except OSError:
+                text = ""
+            if old in text and not text.replace(old, new).strip():
+                _note(found, target, empty=True)
+    elif name in PLACE_TOOLS:
+        src = _path(str(args.get("src") or args.get("source") or ""), root)
+        dst = _path(str(args.get("dst") or args.get("destination") or ""), root)
+        if dst is not None and dst.is_dir() and src is not None:
+            dst = dst / src.name
+        if dst is not None and dst != src:
+            _note(found, dst, empty=False)
+    elif name in COMMAND_TOOLS:
+        command = str(args.get("command") or args.get("cmd") or "")
+        cwd = Path(str(args.get("cwd") or root)).expanduser()
+        _scan(command, cwd if cwd.is_absolute() else root / cwd, found, depth=0)
+    else:
+        return None
+    return found if (found.emptied or found.replaced or found.fresh) else None
+
+
+def read_paths(name: str, args: dict[str, Any], root: Path) -> set[Path]:
+    """Existing files a call that ran has read or worked on: the agent now knows what is in them."""
+    root = root.resolve()
+    if name in READ_TOOLS | EDIT_TOOLS | WRITE_TOOLS:
+        target = _path(str(args.get("path") or args.get("file_path") or args.get("file") or ""), root)
+        return {target} if target is not None and target.is_file() else set()
+    if name not in COMMAND_TOOLS:
+        return set()
+    cwd = Path(str(args.get("cwd") or root)).expanduser()
+    cwd = cwd if cwd.is_absolute() else root / cwd
+    seen: set[Path] = set()
+    for words, _redirects, _piped, where in _segments(str(args.get("command") or args.get("cmd") or ""), cwd):
+        if words and words[0] in _READ_COMMANDS and not (words[0] == "sed" and any(w.startswith("-i") for w in words)):
+            seen |= {p for p in (_path(w, where) for w in words[1:] if not w.startswith("-")) if p is not None and p.is_file()}
+    return seen
+
+
+def _tokens(command: str) -> list[str] | None:
+    text = _HEREDOC.sub(lambda m: " " + m.group(3) + " <<< heredoc", command).replace("\n", " ; ")
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def _is_operator(token: str) -> bool:
+    return bool(token) and all(ch in "();<>|&" for ch in token)
+
+
+def _segments(command: str, cwd: Path) -> list[tuple[list[str], list[tuple[str, str]], bool, Path]]:
+    """The command's simple commands: (words, [(redirect operator, target)], reads a pipe, working folder)."""
+    tokens = _tokens(command)
+    if tokens is None:
+        return []
+    out: list[tuple[list[str], list[tuple[str, str]], bool, Path]] = []
+    words: list[str] = []
+    redirects: list[tuple[str, str]] = []
+    piped = False
+    where = cwd
+
+    def close(next_piped: bool) -> None:
+        nonlocal words, redirects, piped, where
+        while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in _WRAPPERS):
+            words = words[1:]
+        if words or redirects:
+            out.append((words, redirects, piped, where))
+        if words and words[0] == "cd" and len(words) == 2 and not piped:
+            moved = _path(words[1], where)
+            where = moved if moved is not None else where
+        words, redirects, piped = [], [], next_piped
+
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if _is_operator(token) and ("<" in token or ">" in token):
+            target = tokens[i + 1] if i + 1 < len(tokens) and not _is_operator(tokens[i + 1]) else ""
+            if words and words[-1].isdigit() and len(words[-1]) == 1:
+                words.pop()  # a file-descriptor number: `2> errors.log`
+            redirects.append((token, target))
+            i += 2 if target else 1
+            continue
+        if _is_operator(token):
+            close(next_piped=token.startswith("|") and token != "||")
+        else:
+            words.append(token)
+        i += 1
+    close(False)
+    return out
+
+
+def _writes_nothing(words: list[str], piped: bool) -> bool:
+    """A command whose output is empty, so redirecting it into a file empties the file."""
+    if piped:
+        return False
+    if not words or words[0] in {":", "true"}:
+        return True
+    rest = [w for w in words[1:] if w not in {"-n", "-e", "-E", "--"}]
+    if words[0] in {"echo", "printf"}:
+        return all(not w.strip() for w in rest)
+    return words[0] == "cat" and rest == ["/dev/null"]
+
+
+def _scan(command: str, cwd: Path, found: Overwrite, depth: int) -> None:
+    earlier: set[Path] = set()   # files named by commands that finished before this pipeline
+    pipeline: set[Path] = set()
+    for words, redirects, piped, where in _segments(command, cwd):
+        if not piped:
+            earlier |= pipeline
+            pipeline = set()
+        targets: list[Path] = []
+        for operator, raw in redirects:
+            if operator not in {">", ">|", "&>"} or raw.startswith("&"):
+                continue   # append, input, or a descriptor copy (`2>&1`)
+            target = _path(raw, where)
+            if target is not None:
+                targets.append(target)
+                _note(found, target, empty=_writes_nothing(words, piped))
+        head = words[0] if words else ""
+        plain = [w for w in words[1:] if not w.startswith("-")]
+        if head in _SHELLS and "-c" in words and depth < 2:
+            script = words[words.index("-c") + 1] if words.index("-c") + 1 < len(words) else ""
+            _scan(script, where, found, depth + 1)
+        elif head == "truncate":
+            size, files, skip = "", [], False
+            for index, word in enumerate(words[1:], start=1):
+                if skip:
+                    skip = False
+                elif word in {"-s", "--size"}:
+                    size, skip = (words[index + 1] if index + 1 < len(words) else ""), True
+                elif word.startswith("--size="):
+                    size = word.split("=", 1)[1]
+                elif word.startswith("-s") and len(word) > 2:
+                    size = word[2:]
+                elif not word.startswith("-"):
+                    files.append(word)
+            if size and not size.startswith("+"):
+                for raw in files:
+                    target = _path(raw, where)
+                    if target is not None and target.exists():
+                        targets.append(target)
+                        _note(found, target, empty=bool(re.fullmatch(r"0+[A-Za-z]*", size)))
+        elif head in _PLACERS and not any(w in {"-n", "--no-clobber", "-d", "--directory"} for w in words[1:]):
+            folder, items, skip = "", [], False
+            for index, word in enumerate(words[1:], start=1):
+                if skip:
+                    skip = False
+                elif word in {"-t", "--target-directory"}:
+                    folder, skip = (words[index + 1] if index + 1 < len(words) else ""), True
+                elif word.startswith("--target-directory="):
+                    folder = word.split("=", 1)[1]
+                elif head == "install" and word in {"-m", "-o", "-g", "--mode", "--owner", "--group"}:
+                    skip = True
+                elif not word.startswith("-"):
+                    items.append(word)
+            if not folder and len(items) >= 2:
+                last = _path(items[-1], where)
+                if last is not None and last.is_dir():
+                    folder, items = items[-1], items[:-1]
+            sources: list[Path] = []
+            for raw in (items if folder else items[:-1]):
+                pattern = os.path.expanduser(raw)
+                pattern = pattern if os.path.isabs(pattern) else str(where / pattern)
+                sources += [Path(os.path.normpath(m)) for m in (glob.glob(pattern) if glob.has_magic(pattern) else [pattern])]
+            base = _path(folder, where) if folder else None
+            for source in sources:
+                target = (base / source.name) if base is not None else (_path(items[-1], where) if items and not folder else None)
+                if target is None or target == source or target.is_dir() or (source.is_dir() and not source.is_symlink()):
+                    continue
+                targets.append(target)
+                _note(found, target, empty=str(source) == "/dev/null")
+        elif head == "tee" and not any(w in {"-a", "--append"} for w in words[1:]):
+            for raw in plain:
+                target = _path(raw, where)
+                targets.append(target) if target is not None else None
+                _note(found, target, empty=False)
+        elif head == "dd":
+            pairs = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+            if pairs.get("of"):
+                target = _path(pairs["of"], where)
+                targets.append(target) if target is not None else None
+                _note(found, target, empty=pairs.get("if") == "/dev/null")
+        found.derived |= {t for t in targets if t in earlier}
+        pipeline |= {p for p in (_path(w, where) for w in plain) if p is not None and p.is_file() and p not in targets}
+
+
+def _agreed(path: Path, answers: Iterable[tuple[str, list[str], str]], *, emptying: bool) -> bool:
+    """The user agreed, on a question card in this request, to overwrite (or empty) this file by name."""
+    for question, _options, answer in answers:
+        if not answer or not _AGREE.search(answer) or _DECLINE.search(answer):
+            continue
+        asked = _EMPTY_VERB.search(question) if emptying else (_OVERWRITE_VERB.search(question + " " + answer)
+                                                                or _EMPTY_VERB.search(question))
+        if asked and exact_named(path, question + "\n" + answer):
+            return True
+    return False
+
+
+def may_empty(path: Path, request: Intent, answers: Iterable[tuple[str, list[str], str]] = (),
+              provenance: Provenance | None = None, removed: set[Path] | None = None, root: Path | None = None) -> bool:
+    if mentioned(path, request.protected_text):
+        return False
+    if request.removal:
+        # The request may remove it outright: #171's own decision, by its own rules (named, chosen on a card,
+        # covered by a collective clause, or the one unambiguous match).
+        refusal, _used = removal_scope.problem(removal_scope.Removal(targets=[path]), request,
+                                               provenance or Provenance(), set(removed or ()), root)
+        if not refusal:
+            return True
+    if (_EMPTY_VERB.search(request.request_text) or _OVERWRITE_VERB.search(request.request_text)) \
+            and mentioned(path, request.request_text):
+        return True
+    return _agreed(path, answers, emptying=True)
+
+
+def pointed_at(path: Path, request: Intent, previous: str = "") -> bool:
+    """The user's own words name this file or describe it by a word that is part of its name."""
+    if mentioned(path, request.protected_text):
+        return False
+    text = f"{request.request_text}\n{previous}"
+    if mentioned(path, text):
+        return True
+    parts = {w for w in _WORD.findall(path.stem.lower()) if len(w) >= 3 and w not in _FILLER and w not in _GENERIC}
+    return bool(parts & describing_words(text))
+
+
+def problem(call: Overwrite, request: Intent, provenance: Provenance, known: set[Path], made: set[Path] = frozenset(),
+            *, previous: str = "", answers: Iterable[tuple[str, list[str], str]] = (), root: Path | None = None,
+            removed: set[Path] | None = None) -> str:
+    """Why this call isn't run, or "".
+
+    ``known``: files the agent read or edited in this request. ``made``: paths that didn't exist when the agent first
+    wrote them in this request (for places the request-start record doesn't cover).
+    """
+    answers = list(answers)
+
+    def show(path: Path) -> str:
+        try:
+            return str(path.relative_to(root)) if root else path.name
+        except ValueError:
+            return str(path)
+
+    def size(path: Path) -> str:
+        try:
+            lines = path.read_bytes()[:_SEEN_LIMIT].count(b"\n") or 1
+        except OSError:
+            return "has content"
+        return f"{lines} line{'s' if lines != 1 else ''}"
+
+    def allowed_empty(path: Path) -> bool:
+        return may_empty(path, request, answers, provenance, removed, root)
+
+    def users(path: Path) -> bool:
+        return path not in made and not provenance.created(path)
+
+    emptied = [p for p in call.emptied if users(p) and not allowed_empty(p)]
+    if emptied:
+        names = ", ".join(f"{show(p)} ({size(p)})" for p in emptied)
+        return (f"Not run: this would empty {names}. It was here before this request and the user didn't ask to empty "
+                "it, so its content stays. If the user asked to remove it, remove it directly; if you think it "
+                "should be emptied, ask the user first.")
+    replaced = [p for p in call.replaced
+                if users(p) and p not in known and p not in call.derived and not pointed_at(p, request, previous)
+                and not allowed_empty(p) and not _agreed(p, answers, emptying=False)]
+    if replaced:
+        names = ", ".join(f"{show(p)} ({size(p)})" for p in replaced)
+        return (f"Not run: this would replace everything in {names}. It was here before this request, the request "
+                "doesn't point at it, and you haven't read it. Read it first and change only what the request needs, "
+                "or write to a new name, or ask the user whether to overwrite it.")
+    return ""
