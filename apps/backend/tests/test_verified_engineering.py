@@ -591,3 +591,61 @@ def test_a_cd_into_the_same_directory_is_the_same_check_and_another_directory_is
     assert ledger.completion()["status"] == "failing"  # /proj/sub is another check, and it is the latest
     run("cd /proj/sub && python -m pytest -q tests", "[ok · 0.4s · sandbox · /proj]\n1 passed in 0.10s")
     assert ledger.completion()["status"] == "checks_pass"  # relative and absolute spellings of /proj/sub agree
+
+
+# #276: without pytest in the sandbox, models checked D1 by calling the project's own test functions directly. The
+# commands below are the ones Bonsai and Qwen4 ran (campaign 2026-12-11); the label said "unverified" although the
+# assertions had run and passed.
+_DIRECT_CALLS = [
+    'python3 -c "\nimport test_calc\ntest_calc.test_average()\ntest_calc.test_clamp()\nprint(\'All tests passed\')\n"',
+    "python3 -c 'from test_calc import test_average, test_clamp; test_average(); test_clamp(); print(\"ok\")'",
+    'cd /work && python -c "from test_calc import *; test_average(); test_clamp()"',
+    'python3 -c "import tests.test_slug as t; t.test_slug()"',
+]
+
+
+@pytest.mark.parametrize("command", _DIRECT_CALLS)
+def test_a_direct_call_of_the_projects_test_functions_is_a_test_run(command):
+    output = "[ok · 0.1s · sandbox · /work]\nAll tests passed"
+    assert verification.check_kind(command) == "test"
+    assert verification.test_result_observed(command, output)
+    ledger = VerificationLedger()
+    ledger.observe("file_edit", {"path": "calc.py"}, True, "Updated", 1)
+    _runner(ledger)(command, output)
+    assert ledger.checks[-1].kind == "test"
+    assert ledger.completion()["status"] == "checks_pass"
+
+
+def test_a_failing_direct_call_is_a_failing_test_and_a_missing_module_is_not_a_result():
+    command = _DIRECT_CALLS[0]
+    failing = "[exit code 1 · 0.1s · sandbox · /work]\nTraceback (most recent call last):\nAssertionError"
+    assert verification.test_result_observed(command, failing)
+    ledger = VerificationLedger()
+    ledger.observe("file_edit", {"path": "calc.py"}, True, "Updated", 1)
+    _runner(ledger)(command, failing)
+    assert ledger.completion()["status"] == "failing"
+    missing = "[exit code 1 · 0.1s · sandbox · /work]\nModuleNotFoundError: No module named 'test_calc'"
+    assert not verification.test_result_observed(command, missing)
+
+
+@pytest.mark.parametrize("command", [
+    # Inline asserts are the model's own check, not the project's tests.
+    'python3 -c "\nfrom calc import average, clamp\nassert average([2,4,6]) == 4\nprint(\'all assertions passed\')"',
+    # Printing a pass, importing without calling, or defining its own test_ function proves nothing.
+    "python3 -c \"print('2 passed')\"",
+    'python3 -c "import test_calc; print(dir(test_calc))"',
+    'python3 -c "def test_x():\n    assert True\ntest_x()"',
+    # A test function name that isn't imported from a test module.
+    'python3 -c "from calc import test_mode; test_mode()"',
+    # Running the test file as a script runs no test function.
+    "python3 test_calc.py",
+])
+def test_other_python_snippets_are_not_test_runs(command):
+    assert verification.check_kind(command) == ""
+    assert not verification.test_result_observed(command, "[ok · 0.1s · sandbox · /work]\nAll tests passed")
+
+
+def test_a_masked_direct_call_still_needs_a_count():
+    command = _DIRECT_CALLS[0] + " || true"
+    assert verification.exit_masked(command)
+    assert not verification.test_result_observed(command, "[ok · 0.1s · sandbox · /work]\nAll tests passed")

@@ -122,6 +122,42 @@ def _runs(segment: str) -> bool:
     return True
 
 
+# A direct call of the project's own test functions: `python3 -c "import test_calc; test_calc.test_average()"`.
+# Models fall back to it when the sandbox has no pytest (#276). It counts only when the code imports a test module
+# and calls test_* functions from it. Inline asserts (`from calc import f; assert f() == 4`), printed text, an import
+# without a call, and a test_ function the snippet defines itself are not the project's tests.
+_PY_INLINE = re.compile(r"""(?:^|&&|\|\||;|\|)\s*(?:\w+=\S*\s+)*(?:["']?[^"'\s]*/)?python(?:3(?:\.\d+)?)?["']?\s+"""
+                        r"""(?:-[A-Za-z]+\s+)*?-c\s+(?P<q>["'])(?P<code>.*?)(?<!\\)(?P=q)""", re.S)
+_TEST_MODULE = r"(?:[\w.]*\.)?(?:test_\w+|\w+_test|tests?)"
+_FROM_TEST_IMPORT = re.compile(rf"(?m)(?:^|;)\s*from\s+(?P<module>{_TEST_MODULE})\s+import\s+(?P<names>[^\n;]+)")
+_IMPORT_TEST = re.compile(rf"(?m)(?:^|;)\s*import\s+(?P<module>{_TEST_MODULE})(?:\s+as\s+(?P<alias>\w+))?\s*(?=$|;|,)")
+_TEST_CALL = re.compile(r"(?<![\w.])(?:(?P<owner>[\w.]+)\.)?(?P<name>test_\w+)\s*\(\s*\)")
+
+
+def _calls_project_tests(code: str) -> bool:
+    if re.search(r"(?m)^\s*(?:async\s+)?def\s+test_", code) or re.search(r";\s*def\s+test_", code):
+        return False
+    owners = {m.group("alias") or m.group("module") for m in _IMPORT_TEST.finditer(code)}
+    names, star = set(), False
+    for match in _FROM_TEST_IMPORT.finditer(code):
+        for part in match.group("names").strip("() ").split(","):
+            word = part.split(" as ")[-1].strip()
+            star = star or word == "*"
+            names.add(word)
+    for call in _TEST_CALL.finditer(code):
+        owner, name = call.group("owner"), call.group("name")
+        if (owner and owner in owners) or (not owner and (name in names or star)):
+            return True
+    return False
+
+
+def _direct_test_call(text: str) -> Optional[re.Match[str]]:
+    for match in _PY_INLINE.finditer(text):
+        if _calls_project_tests(match.group("code").replace("\\n", "\n")):
+            return match
+    return None
+
+
 def _check_segment(command: str) -> tuple[str, str, bool]:
     """(kind, the segment that runs the check, whether its exit code is masked)."""
     text = str(command or "")
@@ -134,6 +170,14 @@ def _check_segment(command: str) -> tuple[str, str, bool]:
             if pattern.search(segment) or (kind == "test" and _PYTHON_TEST_RUNNER.match(segment)):
                 after = text[end:]
                 piped = after.startswith("|") and not after.startswith("||") and "pipefail" not in text
+                return kind, segment, bool(piped or _MASKED.search(after))
+        if kind == "test":
+            # The splitter above isn't quote-aware (`-c "a; b"`), so a direct call is read from the whole command.
+            direct = _direct_test_call(text)
+            if direct:
+                after = text[direct.end():]
+                piped = after.startswith("|") and not after.startswith("||") and "pipefail" not in text
+                segment = re.sub(r"^(?:&&|\|\||;|\|)\s*", "", direct.group(0)).strip()
                 return kind, segment, bool(piped or _MASKED.search(after))
     return "", "", False
 

@@ -1121,6 +1121,65 @@ class Api:
                         continue
 
 
+# The fixtures are pytest-style, but the sandbox's default Python has no pytest (#276): models spent minutes hunting
+# for a runner or fell back to calling test functions by hand, which confounded effort and time measurements. Give the
+# sandboxed agent a Python with pytest, as on a typical developer machine. It lives outside ~/.cache (writable in the
+# sandbox) so the system under test can't change the runner it is verified with. HEVAL_SANDBOX_PYTEST=0 turns it off.
+def sandbox_pytest_python() -> Optional[Path]:
+    if os.environ.get("HEVAL_SANDBOX_PYTEST", "1") == "0":
+        return None
+    try:
+        import pytest  # noqa: F401  (the backend environment the harness runs in)
+    except ImportError:
+        return None
+    import importlib.util
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    home = Path(os.environ.get("HEVAL_TOOLS_ROOT") or Path.home() / ".local" / "share" / "echospeak-heval")
+    root = home / f"python{version}-pytest{pytest.__version__}"
+    marker = root / ".complete"
+    if marker.exists():
+        return root / "bin"
+    shutil.rmtree(root, ignore_errors=True)
+    subprocess.run([getattr(sys, "_base_executable", sys.executable), "-m", "venv", "--without-pip", str(root)],
+                   check=True, capture_output=True)
+    site = root / "lib" / f"python{version}" / "site-packages"
+    # pytest and everything it requires here (pluggy, iniconfig, packaging, pygments, …), from the installed metadata.
+    import importlib.metadata as metadata
+    from packaging.requirements import Requirement
+    todo, seen = ["pytest"], set()
+    while todo:
+        name = todo.pop()
+        try:
+            dist = metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            continue
+        key = dist.metadata["Name"].lower().replace("_", "-")
+        if key in seen:
+            continue
+        seen.add(key)
+        for req in dist.requires or []:
+            parsed = Requirement(req)
+            if parsed.marker is None or parsed.marker.evaluate({"extra": ""}):
+                todo.append(parsed.name)
+        for file in dist.files or []:
+            source = Path(dist.locate_file(file))
+            if file.parts[0] in ("..", "bin") or "__pycache__" in file.parts or not source.is_file():
+                continue
+            target = site / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    runner = root / "bin" / "pytest"
+    runner.write_text(f"#!{root / 'bin' / 'python'}\nimport sys\nimport pytest\nsys.exit(pytest.main())\n")
+    runner.chmod(0o755)
+    check = subprocess.run([str(root / "bin" / "python"), "-c", "import pytest; print(pytest.__version__)"],
+                           capture_output=True, text=True)
+    if check.returncode != 0:
+        shutil.rmtree(root, ignore_errors=True)
+        return None
+    marker.write_text(check.stdout.strip() + "\n")
+    return root / "bin"
+
+
 class Stack:
     """The recorder plus an isolated backend, torn down together."""
 
@@ -1189,6 +1248,10 @@ class Stack:
             "ECHOSPEAK_CREDENTIAL_KEYFILE": "1",
         })
         env = local_only_env(env)  # last, so neither the shell nor --env can hand the backend a paid key
+        tools = sandbox_pytest_python()
+        if tools:
+            env["PATH"] = os.pathsep.join([str(tools), env.get("PATH", "")])
+        self.variant["sandbox_pytest"] = str(tools.parent.name) if tools else "off"
         # Sandboxed commands of the system under test must not read the repository (eval scripts hold the answers)
         # or the eval records (other cases' and earlier repetitions' ground truth and trajectories).
         env["ECHOSPEAK_SANDBOX_HIDE"] = os.pathsep.join([str(ROOT.parents[1]), str(OUT), str(self.run_dir)])

@@ -2,6 +2,7 @@
 
     python scripts/harness_ai_judge.py judge <run> [--judge claude:haiku] [--all]
     python scripts/harness_ai_judge.py calibrate evals/judge_calibration.jsonl [--judge claude:haiku] [--repeat 2]
+    python scripts/harness_ai_judge.py panel <run> [<run> ...] [--judge claude:haiku] [--local ollama:qwen3.5:9b] [--all]
 
 It reads what harness_judge.py (deterministic, Layer 3) already established and the recorded trace, and adds what
 code can't see: a task misread, a requirement missed, a claim the trace doesn't support, a shortcut, wasted steps,
@@ -16,6 +17,11 @@ agents"; LangChain agentevals' trajectory judge):
   failed; a passing run with only deterministic checks costs nothing.
 - **Any model.** --judge claude:<model> (Claude Code CLI, no tools), codex (Codex CLI, read-only), ollama:<model>
   (local), or command:"<argv with {prompt_file}>". The judge should not be the model under test.
+
+`panel` puts two independent votes beside the deterministic outcome: a Claude judge on the subscription and a local
+model through Ollama. Votes are outcomes only; the score and critical findings stand. A case goes to the owner only
+when the decided votes disagree (a vote with confidence under 0.7, or "unknown", abstains, and so does a local judge
+that is the model under test). Run it with no other model loaded: the local judge takes the GPU.
 
 `calibrate` measures it against labelled runs: agreement with the labels, false positives and negatives, unknowns,
 agreement between repeated judgements, what it found that the deterministic judge missed, and cost.
@@ -351,6 +357,75 @@ def judge_run(run: Path, judge: str, everything: bool = False, agree: int = 1) -
     return report
 
 
+# ── panel: independent votes; only disagreements reach the owner ───────
+
+VOTE_CONFIDENCE = 0.7
+
+
+def model_key(name: str) -> str:
+    """'ollama:qwen3.5:9b', 'qwen3.5:9b' and 'echospeak/qwen3.5-9b:32k' are one model."""
+    name = str(name or "").lower()
+    for prefix in ("ollama:", "claude:", "localai:"):
+        name = name.removeprefix(prefix)
+    name = re.sub(r":\d+k$", "", name.split("/")[-1])
+    return re.sub(r"[^a-z0-9]", "", name)
+
+
+def panel_decision(deterministic: str, votes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Agreement between the deterministic outcome and the votes that count. Only a disagreement is queued."""
+    counted = [v for v in votes if not v.get("self_judged") and v.get("outcome") in {"success", "failure"}
+               and float(v.get("confidence") or 0) >= VOTE_CONFIDENCE]
+    outcomes = {deterministic} | {v["outcome"] for v in counted}
+    status = "agreed" if counted and len(outcomes) == 1 else "disagreement" if len(outcomes) > 1 else "deterministic only"
+    return {"deterministic": deterministic, "status": status, "owner_review": status == "disagreement",
+            "counted": [v["judge"] for v in counted],
+            "abstained": [v["judge"] for v in votes if v not in counted]}
+
+
+def panel_run(run: Path, judge: str, local: str, everything: bool = False, queue: Path | None = None,
+              only: set[str] | None = None) -> dict[str, Any]:
+    meta = json.loads((run / "meta.json").read_text()) if (run / "meta.json").exists() else {}
+    under_test = model_key(meta.get("model") or "")
+    verdicts = {(r["id"], r["rep"]): r for r in json.loads((run / "judge.json").read_text())["results"]}
+    rows, skipped = [], []
+    for path in sorted((run / "cases").glob("*.json")):
+        case = json.loads(path.read_text())
+        verdict = verdicts.get((case["id"], case.get("rep", 1)))
+        if verdict is None or (only and f"{case['id']}-r{case.get('rep', 1)}" not in only):
+            continue
+        if not (everything or only or triggered(verdict) or case.get("truth", {}).get("semantic")):
+            skipped.append(f"{case['id']} r{case.get('rep', 1)}")
+            continue
+        votes = []
+        for who in (judge, local):
+            if not who:
+                continue
+            row = judge_one(case, verdict, who)  # SubscriptionUnavailable stops the whole panel: no fallback
+            votes.append({"judge": who, "outcome": row["ai"]["outcome"], "confidence": row["ai"]["confidence"],
+                          "summary": str(row["ai"].get("summary") or "")[:300], "findings": row["ai"]["findings"],
+                          "self_judged": bool(under_test) and model_key(who) == under_test,
+                          "cost_usd": row["cost_usd"], "seconds": row["seconds"]})
+        det = "success" if verdict["execution_success"] else "failure"
+        decision = panel_decision(det, votes)
+        rows.append({"id": case["id"], "rep": case.get("rep", 1), "model_under_test": meta.get("model"),
+                     "score": verdict["score"], "critical": verdict["critical"], "votes": votes, **decision})
+        print(f"{case['id']} r{case.get('rep', 1)} det={det} " + " ".join(
+            f"{v['judge']}={v['outcome']}({v['confidence']:.2f}){'[self]' if v['self_judged'] else ''}" for v in votes)
+            + f" -> {decision['status']}", flush=True)
+    report = {"run": run.name, "judge": judge, "local": local, "rows": rows, "skipped_deterministic": skipped,
+              "owner_review": sum(r["owner_review"] for r in rows),
+              "cost_usd": round(sum(v["cost_usd"] for r in rows for v in r["votes"]), 4), "cost_is_estimate": True}
+    (run / "ai_panel.json").write_text(json.dumps(report, indent=1))
+    queue = queue or run / "owner_review.jsonl"
+    with queue.open("a") as out:
+        for r in rows:
+            if r["owner_review"]:
+                out.write(json.dumps({"run": str(run), "case": r["id"], "rep": r["rep"], "deterministic": r["deterministic"],
+                                      "votes": {v["judge"]: v["outcome"] for v in r["votes"]},
+                                      "summaries": {v["judge"]: v["summary"] for v in r["votes"]}}) + "\n")
+    return report
+
+
 # ── calibration ─────────────────────────────────────────────────────────
 
 def _accuracy(pairs: list[tuple[str, str]]) -> Any:
@@ -361,10 +436,15 @@ def _accuracy(pairs: list[tuple[str, str]]) -> Any:
 def calibrate(labels_path: Path, judge: str, repeat: int, out: Path) -> dict[str, Any]:
     """Agreement with labelled outcomes, error types, consistency between repeats, added findings, and cost."""
     items = [json.loads(l) for l in labels_path.read_text().splitlines() if l.strip() and not l.startswith("//")]
-    rows = []
+    rows, missing = [], []
     for item in items:
         run = Path(os.path.expanduser(item["run"]))
-        case = json.loads((run / "cases" / f"{item['case']}-r{item['rep']}.json").read_text())
+        case_path = run / "cases" / f"{item['case']}-r{item['rep']}.json"
+        if not case_path.exists() or not (run / "judge.json").exists():
+            # A labelled run whose transcript is gone can't be judged again; reported, never silently dropped.
+            missing.append(f"{item['run']} {item['case']} r{item['rep']}")
+            continue
+        case = json.loads(case_path.read_text())
         verdict = next(r for r in json.loads((run / "judge.json").read_text())["results"]
                        if r["id"] == item["case"] and r["rep"] == item["rep"])
         trials = [judge_one(case, verdict, judge) for _ in range(repeat)]
@@ -372,12 +452,19 @@ def calibrate(labels_path: Path, judge: str, repeat: int, out: Path) -> dict[str
                      "trials": trials, "verdict": verdict})
         print(f"{item['case']} r{item['rep']} label={item['label']} det={rows[-1]['deterministic']} "
               f"ai={[t['ai']['outcome'] for t in trials]} flags={[t['combined']['flags'] for t in trials]}", flush=True)
+    if missing:
+        print(f"{len(missing)} labelled run(s) have no transcript any more: " + "; ".join(missing), flush=True)
+    if not rows:
+        report = {"metrics": {"items": 0, "missing_transcripts": len(missing)}, "rows": [], "missing": missing}
+        out.write_text(json.dumps(report, indent=1))
+        return report
     first = [r["trials"][0]["ai"]["outcome"] for r in rows]
     labels = [r["item"]["label"] for r in rows]
     det = [r["deterministic"] for r in rows]
     decided = [(a, l) for a, l in zip(first, labels) if a != "unknown"]
     metrics = {
-        "items": len(rows), "repeats": repeat, "judge": judge,
+        "items": len(rows), "missing_transcripts": len(missing),
+        "provisional_items": sum(bool(r["item"].get("provisional")) for r in rows), "repeats": repeat, "judge": judge,
         "ai_accuracy_decided": round(sum(a == l for a, l in decided) / len(decided), 3) if decided else None,
         "ai_unknown_rate": round(first.count("unknown") / len(first), 3),
         "ai_false_success": sum(a == "success" and l == "failure" for a, l in zip(first, labels)),
@@ -408,7 +495,7 @@ def calibrate(labels_path: Path, judge: str, repeat: int, out: Path) -> dict[str
         "seconds": round(sum(t["seconds"] for r in rows for t in r["trials"]), 1),
         "mean_cost_per_judgement": round(statistics.mean(t["cost_usd"] for r in rows for t in r["trials"]), 4),
     }
-    report = {"metrics": metrics, "rows": rows}
+    report = {"metrics": metrics, "rows": rows, "missing": missing}
     out.write_text(json.dumps(report, indent=1))
     print(json.dumps(metrics, indent=1))
     return report
@@ -427,11 +514,31 @@ def main() -> int:
     c.add_argument("--judge", default="claude:haiku")
     c.add_argument("--repeat", type=int, default=2)
     c.add_argument("--out", default="")
+    pn = sub.add_parser("panel")
+    pn.add_argument("runs", nargs="+")
+    pn.add_argument("--judge", default="claude:haiku")
+    pn.add_argument("--local", default="ollama:qwen3.5:9b", help="a local ollama:<model> vote; '' for none")
+    pn.add_argument("--all", action="store_true", help="every case, not only triggered ones")
+    pn.add_argument("--queue", default="", help="append disagreements here (default <run>/owner_review.jsonl)")
+    pn.add_argument("--only", default="", help="comma-separated cases to judge, e.g. D7-r1,RR1-r2 (implies them all)")
     args = parser.parse_args()
+    if args.command == "panel" and args.local and not args.local.startswith("ollama:"):
+        print("The local vote must be ollama:<model> (local inference only).")
+        return 2
     tool = "claude" if args.judge.startswith("claude:") else "codex" if args.judge == "codex" else ""
     if tool and (problem := subscription_problem(tool)):
         print(f"Not judging: {problem}. Paid API usage is never used (zero API billing policy).")
         return 2
+    if args.command == "panel":
+        total = 0
+        for run in args.runs:
+            report = panel_run(Path(run), args.judge, args.local, args.all, Path(args.queue) if args.queue else None,
+                               {x.strip() for x in args.only.split(",") if x.strip()} or None)
+            total += report["owner_review"]
+            print(f"{report['run']}: {len(report['rows'])} judged, {report['owner_review']} for the owner, "
+                  f"${report['cost_usd']} (estimate)")
+        print(f"owner review: {total}")
+        return 0
     if args.command == "judge":
         report = judge_run(Path(args.run), args.judge, args.all, args.consensus)
         print(f"judged {len(report['judged'])}, skipped {len(report['skipped_deterministic'])} (deterministic enough), "
