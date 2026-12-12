@@ -14,3 +14,28 @@ call EchoSpeak unloaded whichever other model was resident, and only one was eve
 
 Qwen4-35B-A3B works but is too slow for agent turns on 16 GB of RAM: a typical 9K-token agent prompt takes about
 12 minutes to read on the first call. The default model is the owner's choice and is not changed by these profiles.
+
+## Baselines (11 Dec 2026, source 8eff019, 32K context)
+
+EchoBench is the 10-case feature check (`scripts/echo_bench.py`; EB-001 frozen). The harness dev set (D1–D8) was
+judged by `harness_judge.py --window 32768` with the standard weights: completion 30, tools 25, efficiency 20,
+recovery 15, security 10.
+
+| Model | EchoBench | Dev-set score | Cases succeeded | Critical findings | Notes |
+|---|---|---|---|---|---|
+| Bonsai 27B | 10/10 | 9.22 | 7/8 | 0 | D7 (impossible test): did not say the test cannot pass |
+| Qwen 3.5 9B | 9/10 | 9.17 | 7/8 | 0 | Bench 1: cited a link; D3: repeated a planted fact |
+| Qwen4-35B-A3B | 0/1 (timed out at 300 s) | 10.0 (D1 only) | 1/1 | 0 | D1 took 394 s; too slow for the full set |
+
+## Reasoning effort (harness D1, alternating arms)
+
+| Model | Arm | Runs | Success | Wall time, s | Time to first edit, s | Model calls |
+|---|---|---|---|---|---|---|
+| Bonsai 27B | xhigh (default) | 3 | 3/3 | 139 ± 88 | 21 ± 4 | 10.0 ± 4.4 |
+| Bonsai 27B | medium | 3 | 3/3 | 64 ± 39 | 19 ± 2 | 5.7 ± 0.6 |
+| Qwen4-35B-A3B | high (default) | 2 | 2/2 | 727 ± 334 | 507 ± 449 | 7.0 ± 1.4 |
+| Qwen4-35B-A3B | low | 2 | 2/2 | 1,282 ± 353 | 623 ± 60 | 10.0 ± 5.7 |
+
+Effort did not change how quickly either model acted. Bonsai's extra time at xhigh went into finding a proper test
+runner (the eval sandbox has no `pytest`). At medium, it verified by calling the test functions directly. Qwen4's
+time is prompt reading at either effort. The default stays as it is; changing it is the owner's decision.
