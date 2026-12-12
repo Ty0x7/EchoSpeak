@@ -74,6 +74,11 @@ def context_tokens(endpoint: Any = None) -> int:
     return max(local, 64000)
 
 
+def read_outline_first() -> bool:
+    """A long file read without a range answers with the file's map and opening lines (coding.file_read, #248)."""
+    return _as_bool(_setting("lean_read_outline_first", False))
+
+
 def context_fill(window: int = 0) -> float:
     """The share of the window a turn may fill before older work is trimmed and compacted (LeanTurn._fit_context),
     after the reply's reserve. Clamped to 0.6–0.92; window.py catches a prompt the server cut anyway.
