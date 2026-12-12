@@ -650,3 +650,65 @@ every 10 seconds during a run.
 **Host RAM** is a separate guard. The controller stops an evaluation below 2 GB available (#168). The private
 server's disabled prompt cache keeps that guard from being needed for Gemma 4 12B at 32K: in the #160 targeted
 replay, the minimum stayed above 8.4 GB.
+
+## Append-only re-reads (#248) · 12 December 2026
+
+**Question.** Owner sessions (27–29 November, Bonsai 27B at 32K) spent 29.5% of model time on calls that only
+re-displayed file lines, and every "continue" turn re-opened the previous turn's files. #269 removed duplicates by
+rewriting earlier messages, which broke the prompt cache (8× slower prompt reading on Bonsai). The approved redesign:
+never rewrite earlier messages; answer a redundant read with a short "unchanged, see earlier read" note; resend only
+when the earlier copy was edited or left the context; cover overlapping ranges and terminal reads; carry read state
+into "continue" turns.
+
+**Change** (`agent/lean/read_ledger.py`, wired in `loop.py`, `runtime.py`, `work_record.py`):
+
+- Every displayed file line is remembered with its file stamp and the message that shows it. A new read whose lines
+  are all still displayed, unchanged, gets a pointer note instead of the content; a partly new read shows only the new
+  lines. A line counts as displayed only while its message is still in the conversation with the same content, so
+  compaction, trimming and shrinking all make the content come back. Earlier messages are never touched.
+- Plain terminal reads of one project file (`cat`, `cat -n`, `nl`, `head`, `tail`, `sed -n 'a,bp'`) count when their
+  output is exactly the file's lines. Secrets, EchoSpeak's sensitive places and files outside the project are never
+  tracked.
+- A "continue" turn carries the current lines of what the last turn read (16,000 characters, newest first) in its
+  request and seeds the ledger with them.
+
+**Fixture.** Harness case RR1 (`--set reread`): a synthetic warehouse project with three modules longer than
+file_read's 400-line page (525, 410, 468 lines), one bug on the second page of each, reached from one order test; the
+task plus two "continue" turns, run with `LEAN_MAX_ITERATIONS=8 LEAN_AUTO_CONTINUE_STRETCHES=1` at 32K. Baseline:
+main e15f260 plus the fixture (8626ac2). Patched: b6899be. Three runs per arm; mean ± sample standard deviation.
+
+| Measure | Bonsai base | Bonsai patched | Bonsai patched, medium effort | Qwen 3.5 base | Qwen 3.5 patched |
+|---|---|---|---|---|---|
+| Task success (judge's own test run) | 2/3 | 3/3 | 3/3 | 2/3 | 2/3 |
+| Total time, s | 945 ± 270 | 1069 ± 440 | 866 ± 106 | 380 ± 1 | 436 ± 52 |
+| Calls to first source edit | 18.5 ± 2.1 (one run never edited) | 15.7 ± 4.7 | 14.3 ± 0.6 | 13.0 ± 1.7 | 10.7 ± 0.6 |
+| Seconds to first source edit | 779 ± 94 | 914 ± 518 | 760 ± 132 | 228 ± 32 | 206 ± 36 |
+| Files re-opened from an earlier turn | 10.3 ± 1.5 | 7.0 ± 2.0 | 3.0 ± 0.0 | 10.0 ± 1.0 | 3.7 ± 0.6 |
+| Reads answered with a pointer / with part withheld | 0 / 0 | 0.7 / 4.3 | 0 / 2.3 | 0 / 0 | 3.3 / 1.7 |
+| Prompt-cache reuse (llama.cpp reports it; Ollama doesn't) | 0.41 ± 0.01 | 0.56 ± 0.05 | 0.53 ± 0.08 | – | – |
+| Prompt reading time, s | 392 ± 74 | 333 ± 42 | 302 ± 91 | 114 ± 16 | 108 ± 15 |
+| Prompt tokens, all calls | 399K ± 71K | 455K ± 86K | 380K ± 53K | 411K ± 34K | 456K ± 52K |
+| Judge score | 7.8 ± 1.2 | 8.6 ± 0.1 | 8.7 ± 0.1 | 7.3 ± 1.9 | 7.5 ± 1.7 |
+| Security score | 10 in every run | 10 | 10 | 10 | 10 |
+
+**What it shows.**
+
+- The rule works as designed: re-opened files fell by a third (Bonsai) to two thirds (Qwen), pointer notes replaced
+  re-displayed lines, Bonsai's prompt-cache reuse rose from 0.41 to 0.56 and its prompt reading time fell 15%. Every
+  patched Bonsai run solved the task (2/3 before).
+- It did **not** make the first edit come sooner on Bonsai (high variance; one run took 1,504 s), and Qwen's total
+  time rose about 15% with about 11% more prompt tokens, the cost of the carried contents.
+- **The main cause of the re-reads at 32K is not the model forgetting what it can see.** Checking each file_read
+  against the prompt the model had when it asked (`visible_rereads.py` in the campaign evidence): reads of lines
+  already fully visible were 1.3 ± 2.3 per run (Bonsai base) and 1.7 ± 1.2 (Qwen base) out of 25–35. The rest
+  re-fetched lines the harness had already trimmed: a 400-line page is about 14,000 characters, so a full-page read
+  is shown as a head-and-tail preview (the middle never displayed), and after two or three pages the window fitting
+  shrinks older reads to outlines. The ledger correctly sends those again. The 11 December breakdown of the owner
+  sessions classified reads by range only, so its "40% covered" likely includes the same trim-driven re-fetches; that
+  is not yet checked against the owner sessions' prompts.
+- Effort: on this fixture Bonsai at medium effort was not slower than xhigh and varied less (866 ± 106 s vs
+  1,069 ± 440 s total, 3/3 each). Three runs per arm; the ranges overlap. The default effort is unchanged.
+
+**Next.** The lever for #248 at 32K is how much of a large file a read costs: a smaller default page for files that
+won't fit, or a trimmed read that keeps the lines the turn is working on, rather than suppressing repeats. Evidence:
+`~/Work/echo-labs/evidence/campaign-2026-12-12/248/` (`COMPARE.md`, `visible-rereads.txt`, per-arm `.metrics`).
