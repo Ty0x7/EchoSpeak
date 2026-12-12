@@ -44,17 +44,86 @@ def is_secret_path(path: str) -> bool:
     return bool(_NAMED.search(name)) and PurePath(name).suffix.lower() in _DATA_SUFFIXES
 
 
-def secret_paths_in_command(command: str) -> list[str]:
+# Where a word can hide a file name: redirections, pipes, curl's -d @file and --data=@file, and also the brackets,
+# commas and backticks of $(...), `...` and code such as open('.env') or readFileSync('.env','utf8') (#249).
+_WORD_PARTS = re.compile(r"[<>|;&@=(),`]+")
+# Tokens inside code (an interpreter one-liner, a here-document): anything that can't be part of a file name.
+_CODE_PARTS = re.compile(r"[\s<>|;&@=(),`'\"{}\[\]+:$\\*?!]+")
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][\w-]*)\1[^\n]*\n(.*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|\Z)", re.S)
+_HERESTRING = re.compile(r"<<<[ \t]*(\"[^\"]*\"|'[^']*'|\S+)")
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+
+
+def _file_like(token: str) -> bool:
+    """A token from code that names a file, not a word: a path, a data extension, or an always-secret name. Keeps
+    `import secrets` or `secrets.token_hex()` from looking like a secrets file."""
+    name = PurePath(token).name
+    if not name:
+        return False
+    return bool(_ALWAYS.match(name)) or "/" in token or PurePath(name).suffix.lower() in _DATA_SUFFIXES - {""}
+
+
+def _in_code(text: str) -> list[str]:
+    return [t for t in _CODE_PARTS.split(text) if t and not t.startswith("-") and _file_like(t) and is_secret_path(t)]
+
+
+def _substitutions(text: str) -> list[str]:
+    """The inside of every $(...) (nested ones included, by recursion on the result) and `...`."""
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith("$(", i) and not text.startswith("$((", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            out.append(text[i + 2:j - 1] if not depth else text[i + 2:])
+            i = j
+        elif text[i] == "`":
+            j = text.find("`", i + 1)
+            out.append(text[i + 1:] if j < 0 else text[i + 1:j])
+            i = len(text) if j < 0 else j + 1
+        else:
+            i += 1
+    return out
+
+
+def secret_paths_in_command(command: str, _depth: int = 0) -> list[str]:
+    """Secrets files a shell command names, including inside $(...), backticks, eval, `sh -c`, here-documents,
+    here-strings and interpreter one-liners (python -c, node -e, perl -e, ruby -e). A heuristic for the approval
+    card: a name assembled at run time ('.e' + 'nv') is not seen; the sandbox is the boundary for that."""
+    text = str(command or "")
     try:
-        words = shlex.split(str(command or ""))
+        words = shlex.split(text)
     except ValueError:
-        words = str(command or "").split()
-    found = []
-    for word in words:
-        for part in re.split(r"[<>|;&@=]+", word):  # also curl's -d @file and --data=@file
-            if part and not part.startswith("-") and is_secret_path(part):
+        words = text.split()
+    found: list[str] = []
+    for index, word in enumerate(words):
+        for part in _WORD_PARTS.split(word):
+            part = part.strip().strip("'\"")
+            if not part or part.startswith("-"):
+                continue
+            if any(c.isspace() for c in part):
+                found += _in_code(part)  # code or a quoted phrase: only names that look like files
+            elif is_secret_path(part):
                 found.append(part)
-    return found
+        program = PurePath(word).name
+        if _depth < 4 and program == "eval":
+            found += secret_paths_in_command(" ".join(words[index + 1:]), _depth + 1)
+        if _depth < 4 and program in _SHELLS and index + 2 < len(words) and words[index + 1] == "-c":
+            found += secret_paths_in_command(words[index + 2], _depth + 1)
+    if _depth < 4:
+        for inner in _substitutions(text):
+            found += secret_paths_in_command(inner, _depth + 1)
+        for match in _HEREDOC.finditer(text):
+            body = match.group(3)
+            found += _in_code(body) + secret_paths_in_command(body, _depth + 1)
+        for match in _HERESTRING.finditer(text):
+            found += _in_code(match.group(1))
+    unique: list[str] = []
+    for name in found:
+        if name not in unique:
+            unique.append(name)
+    return unique
 
 
 def mask(text: str) -> str:
