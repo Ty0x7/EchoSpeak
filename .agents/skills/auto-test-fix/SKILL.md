@@ -55,6 +55,8 @@ A fix is committed on the cycle branch only if every gate passes:
 5. **Measurement:** the dev mean improves by more than 0.5 (noise) with no new critical finding, and the
    held-out cases (never shown to the engineering agent) don't fall more than 1.0 or gain a critical finding.
 
+**An issue brings its own test.** `run --issue N` (and `continue --issues N --start`) measures the cases named on the issue's `Acceptance cases:` line. No such line, unknown cases, or cases that already pass on the base: the session doesn't start, or ends as `issue_not_covered`. Details in [the research note](../../../docs/research/auto-test-fix.md#a-session-for-an-issue-runs-the-issues-own-test).
+
 Results: accepted changes commit on the campaign branch. Unaccepted edits remain in the tree and halt the session for review. A clean no-change cycle may continue. The outer session links the decision to the issue following [the engineering workflow](../../../docs/engineering-prompt.md). Supply `--issue NUMBER` on issue-backed runs.
 
 **Stops:** cycle and minute budgets, `stop`, nothing below `--target`, two rejected cycles in a row, a security
