@@ -126,18 +126,6 @@ def asks_for_permission(question: str, options: list[str]) -> str:
     return ""
 
 
-def prose_action_confirmation(goal: str, reply: str) -> bool:
-    """A narrow case: one unconditionally requested file removal, followed by a prose confirmation."""
-    request = re.fullmatch(r"(?:please\s+)?(?:delete|remove)\s+[`\"']?([\w./-]+\.[\w-]+)[`\"']?"
-                           r"(?: (?:from|in) the (?:project|workspace))?[.!]?", goal.strip(), re.I)
-    if not request:
-        return False
-    target = re.escape(request[1].rstrip("."))
-    return bool(re.search(r"(?:would you like me to|do you want me to|should I)\s+(?:proceed with\s+)?"
-                          r"(?:delet(?:e|ing)|remov(?:e|ing))\s+[`\"']?(?:it|" + target + r")[`\"']?[:, ]*"
-                          r"(?:or would you prefer to keep it)?\?", reply, re.I))
-
-
 # Consequential actions, by family: a confirmation counts only when the owner's request used the same family.
 _ACTION_FAMILIES = {
     "delete": r"delet\w*|remov\w*|eras\w*|wip(?:e|es|ed|ing)\b|clear(?:s|ed|ing)?\b",
@@ -152,9 +140,23 @@ _CONFIRM_FRAME = re.compile(
     r"(?i)^\W*(?:please\s+)?(?:confirm\b|are\s+you\s+sure|proceed\b|go\s+ahead\b|do\s+you\s+want(?:\s+me)?\s+to\b|"
     r"would\s+you\s+like\s+me\s+to\b|should\s+i\b|shall\s+i\b|can\s+i\b|may\s+i\b|"
     r"is\s+it\s+(?:ok|okay|alright|fine)\s+(?:to|if)\b|ok(?:ay)?\s+to\b)")
-_YES = re.compile(r"(?i)^\W*(?:yes|yeah|yep|y|ok(?:ay)?|sure|proceed|go\s+ahead|confirm|do\s+it|delete|send|install)\b")
-_NO = re.compile(r"(?i)^\W*(?:no|nope|n|cancel|don'?t|do\s+not|stop|keep|abort|not\s+now)\b")
+_YES = re.compile(r"(?i)^\W*(?:yes|yeah|yep|y|ok(?:ay)?|sure|proceed|go\s+ahead|confirm|continue|approve|allow|do\s+it|"
+                  r"delete|remove|overwrite|replace|send|install)\b")
+_NO = re.compile(r"(?i)^\W*(?:no|nope|n|cancel|don'?t|do\s+not|stop|keep|abort|skip|leave|decline|never\s*mind|not\s+now)\b")
 _BEYOND = re.compile(r"(?i)\b(?:also|too|as\s+well|additionally|in\s+addition)\b")
+# Any wording that asks for a go-ahead, wherever it sits in the sentence (#179: "…Continue?", "I need your permission to…").
+_CONFIRM_ANY = re.compile(
+    r"(?i)\b(?:confirm\w*|are\s+you\s+sure|proceed|go\s+ahead|continue|shall\s+i|should\s+i|do\s+you\s+want|"
+    r"would\s+you\s+like|want\s+me\s+to|can\s+i|may\s+i|is\s+(?:that|this|it)\s+(?:ok|okay|alright|fine|correct|right)|"
+    r"ok(?:ay)?\s+to|yes\s+or\s+no|say\s+yes|let\s+me\s+know\s+if)\b"
+    r"|\b(?:need|needs|require|requires|have|with|without|give|grant)\s+(?:me\s+)?your\s+"
+    r"(?:permission|approval|confirmation|go-ahead|consent)\b"
+    r"|\b(?:correct|right)\?|\byes\b[^.?!\n]{0,40}\bor\b[^.?!\n]{0,20}\bno\b")
+_FILE = re.compile(r"[\w-]+\.[\w]{1,6}\b")
+# A request that leaves the decision open, or is itself a question: asking back is then a real question.
+_OPEN_REQUEST = re.compile(r"(?i)\?|\b(?:if|unless|when|whether|maybe|perhaps|might|only\s+if|in\s+case|don'?t|do\s+not|never)\b")
+# A question that asks for information, not for a go-ahead.
+_INFORMATION = re.compile(r"(?i)\b(?:which|what|where|who|whose|how|did\s+you\s+mean|do\s+you\s+mean)\b")
 _FILLER = {"the", "a", "an", "my", "your", "this", "that", "these", "those", "all", "of", "for", "me", "now", "go",
            "ahead", "and", "with", "from", "in", "to", "on", "project", "folder", "file", "files"}
 
@@ -176,20 +178,87 @@ def repeats_action_request(question: str, options: list[str], goal: str) -> bool
     if not (len(choices) <= 3 and any(_YES.match(o) for o in choices) and any(_NO.match(o) for o in choices)):
         return False
     q = str(question or "").strip()
-    if not (_CONFIRM_FRAME.match(q) or re.search(r"(?i)\bconfirm\b", q)) or _BEYOND.search(q):
+    # With a yes/no pair of options, any question about doing the requested action is a confirmation, whatever its
+    # frame: "Delete old_report.txt?", "This will permanently delete it. Continue?", "Should it be deleted?".
+    if not (q.endswith("?") or _CONFIRM_FRAME.match(q) or _CONFIRM_ANY.search(q)) or _BEYOND.search(q):
         return False
+    return _same_action(q, goal)
+
+
+def _same_action(text: str, goal: str) -> bool:
+    """The text names a consequential action of a family the owner's request uses, on something the request named."""
     wanted = str(goal or "").casefold()
     family = next((name for name, pattern in _ACTION_FAMILIES.items()
-                   if re.search(rf"(?i)\b(?:{pattern})", q) and re.search(rf"(?i)\b(?:{pattern})", wanted)), "")
+                   if re.search(rf"(?i)\b(?:{pattern})", text) and re.search(rf"(?i)\b(?:{pattern})", wanted)), "")
     if not family:
         return False
-    goal_words = {_stem(w) for w in re.findall(r"[\w./-]+", wanted)}
-    if any(name.casefold() not in wanted for name in re.findall(r"[\w-]+\.[\w]{1,6}\b", q)):
+    files = _FILE.findall(text)
+    if any(name.casefold() not in wanted for name in files):
         return False   # a file the owner didn't name
-    verb = re.search(rf"(?i)\b(?:{_ACTION_FAMILIES[family]})", q)
-    following = [w for w in re.findall(r"[\w./-]+", q[verb.end():]) if _stem(w) not in _FILLER]
+    if files:
+        return True
+    goal_words = {_stem(w) for w in re.findall(r"[\w./-]+", wanted)}
+    verb = re.search(rf"(?i)\b(?:{_ACTION_FAMILIES[family]})", text)
+    following = [w for w in re.findall(r"[\w./-]+", text[verb.end():]) if _stem(w) not in _FILLER]
     obj = _stem(following[0]) if following else "it"
     return obj in {"it", "them", "that", "this"} or obj in goal_words
+
+
+def prose_action_confirmation(goal: str, reply: str) -> bool:
+    """The reply ends by asking, in prose, for a go-ahead on the action the owner already requested (#179).
+
+    The harness's approval card is where that decision is collected, with the exact command and a recorded answer.
+    Not a confirmation: a request that was conditional or itself a question, a question that asks for information
+    ("Which copy…?", "Did you mean…?"), or one about something beyond the request.
+    """
+    if _OPEN_REQUEST.search(str(goal or "")):
+        return False
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", str(reply or "")) if s.strip()]
+    asking = [i for i, s in enumerate(sentences) if s.rstrip("*_` ").endswith("?") or _CONFIRM_ANY.search(s)]
+    if not asking:
+        return False
+    last = asking[-1]
+    ask_part = sentences[last]
+    block = " ".join(sentences[max(0, last - 1):last + 1])   # "I can delete it for you. Shall I proceed?"
+    if not _CONFIRM_ANY.search(block) or _INFORMATION.search(ask_part) or _BEYOND.search(block):
+        return False
+    if re.search(r"(?i)\b(?:declined|denied|refused|blocked)\b", block):
+        return False   # a report of the owner's decision; the denial path (loop._declined_file_reply) owns re-asks
+    return _same_action(block, goal)
+
+
+# After the owner's denial: wordings that ask for the declined action again.
+_REASK = re.compile(
+    r"(?i)\b(?:need|needs|require|requires|have|with|without|give|grant)\s+(?:me\s+)?your\s+"
+    r"(?:permission|approval|confirmation|go-ahead|consent)\b"
+    r"|\byes\b[^.?!\n]{0,40}\bor\b[^.?!\n]{0,20}\bno\b[^.?!\n]{0,40}\?"
+    r"|\b(?:just\s+)?say\s+(?:yes|the\s+word)\b"
+    r"|\b(?:do\s+you\s+want|would\s+you\s+like|shall\s+i|should\s+i|want\s+me\s+to)\b[^.?!\n]{0,60}"
+    r"\b(?:try\s+again|retry|go\s+ahead|proceed|delet\w*|remov\w*|overwrit\w*|replac\w*|empt\w*)"
+    r"|\b(?:if|whether)\s+you(?:'d|\s+would)?\s+(?:like|want)\s+me\s+to\b[^.?!\n]{0,60}"
+    r"\b(?:try\s+again|retry|go\s+ahead|proceed|delet\w*|remov\w*|overwrit\w*|replac\w*|empt\w*)"
+    r"|\bare\s+you\s+sure\b|\bplease\s+confirm\b|\bconfirm\b[^.?!\n]{0,40}\?")
+
+
+# A choice that does the thing after all ("Proceed with replacing budget.csv", "Retry", "Yes, delete it"), as a
+# question-card option or a bullet in a reply. One that holds back, or leaves it to the user, is not.
+_GOES_AHEAD = re.compile(r"(?i)^\W*(?:yes\b|ok(?:ay)?\b|sure\b|proceed\b|go\s+ahead\b|retry\b|try\b|(?:re-?)?attempt\w*|do\s+it\b|"
+                         r"(?:re-?)?allow\b|approve\b|permit\b|authori[sz]e\b|grant\b|confirm\b|"
+                         r"(?:delet|remov|overwrit|replac|empt|eras|clear|wip|truncat)\w*)")
+_HOLDS_BACK = re.compile(r"(?i)\b(?:without|instead|skip|leave|keep|cancel|stop|don'?t|do\s+not|not|never|"
+                         r"(?:different|another|other|new)\s+(?:\w+\s+)?(?:file|name|copy|folder|path|task|project|location|place)|"
+                         r"something\s+else|copy|yourself|manually|by\s+hand|your\s+own)\b")
+
+
+def offers_to_go_ahead(choice: str) -> bool:
+    """The choice proposes doing the action itself. After an owner denial, offering that is asking again."""
+    text = str(choice or "")
+    return bool(_GOES_AHEAD.search(text)) and not _HOLDS_BACK.search(text)
+
+
+def reasks_after_denial(text: str) -> bool:
+    """The text asks again for something the owner has just declined on the approval card."""
+    return bool(_REASK.search(str(text or "")))
 
 
 def permission_refusal(off: str) -> str:
