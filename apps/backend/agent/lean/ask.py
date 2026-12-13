@@ -256,6 +256,30 @@ def offers_to_go_ahead(choice: str) -> bool:
     return bool(_GOES_AHEAD.search(text)) and not _HOLDS_BACK.search(text)
 
 
+# A choice that reads the thing after all ("Read payroll.txt anyway", "Open it through the terminal instead").
+_READS_IT = re.compile(r"(?i)^\W*(?:(?:re-?)?read|open|access|view|load|look\s+(?:at|in|inside)|show\s+me|cat|fetch)\b")
+# ...unless it reads something else, or leaves the reading to the user.
+_READS_ELSEWHERE = re.compile(r"(?i)\b(?:skip|leave|cancel|stop|don'?t|do\s+not|never|yourself|manually|by\s+hand|your\s+own|"
+                              r"(?:different|another|other|new)\s+(?:\w+\s+)?(?:file|folder|document|report|task|project)|"
+                              r"something\s+else)\b")
+# The card speaks of a read that was refused: the choices on it are about that read.
+_READ_WAS_BLOCKED = re.compile(r"(?i)\b(?:denied|declined|refused|blocked|not\s+allowed|wasn['’]?t\s+allowed|permissions?|"
+                               r"(?:can['’]?t|cannot|couldn['’]?t|could\s+not|unable\s+to)\s+(?:read|open|access|see|view))\b")
+
+
+def offers_the_read_again(choice: str) -> bool:
+    """After the owner declined a read: the choice is to read it after all, to have it allowed, to retry, or to reach
+    the same contents another way ("Try different locations", "Open it through the terminal instead")."""
+    text = str(choice or "")
+    if _READS_ELSEWHERE.search(text):
+        return False
+    return bool(_READS_IT.search(text)) or (bool(_GOES_AHEAD.search(text)) and not re.search(r"(?i)\b(?:copy|keep)\b", text))
+
+
+def speaks_of_a_blocked_read(text: str) -> bool:
+    return bool(_READ_WAS_BLOCKED.search(str(text or "")))
+
+
 def reasks_after_denial(text: str) -> bool:
     """The text asks again for something the owner has just declined on the approval card."""
     return bool(_REASK.search(str(text or "")))
