@@ -279,7 +279,8 @@ def is_refusal(output: str) -> bool:
 
 # Under SYSTEM_PLACES but the user's own: Fedora Atomic keeps home folders in /var/home, and removable drives are
 # mounted under /run/media, /media or /mnt.
-USER_PLACES = ("/var/home", "/run/media", "/media", "/mnt")
+# /var/mnt: on Fedora Atomic /mnt is a link to it, and folders are resolved before they are labelled.
+USER_PLACES = ("/var/home", "/run/media", "/media", "/mnt", "/var/mnt")
 
 
 def whole_computer(folder: Path | str) -> bool:
@@ -297,8 +298,8 @@ def system_folder(folder: Path | str) -> bool:
         home = Path.home().resolve()
     except (OSError, RuntimeError):
         home = None
-    if home is not None and (path == home or home in path.parents):
-        return False
+    if home is not None and home != Path(home.anchor) and (path == home or home in path.parents):
+        return False  # (a home of / would otherwise make no folder a system one)
     if any(path == Path(place) or Path(place) in path.parents for place in USER_PLACES):
         return False
     return any(path == Path(place) or Path(place) in path.parents for place in SYSTEM_PLACES)

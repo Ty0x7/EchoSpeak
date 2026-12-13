@@ -288,14 +288,20 @@ def _tmp_destinations(command: str) -> list[str]:
     text = _HEREDOC.sub(lambda m: m.group(0).split("\n", 1)[0], command or "")
     found: list[str] = []
     here = ""
-    for line in text.split("\n"):
+    pending = ""
+    for raw in text.split("\n"):
+        # A quote left open runs on to the next line (git commit -m "line one\nmkdir /tmp/x …"): read the lines
+        # together, so text inside quotes is never taken for a command. An unclosed quote at the end reads nothing.
+        line = f"{pending}\n{raw}" if pending else raw
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = "#"
         try:
             tokens = list(lexer)
         except ValueError:
+            pending = line
             continue
+        pending = ""
         segments: list[list[str]] = [[]]
         for token in tokens:
             if token in _SEPARATORS:
@@ -324,8 +330,9 @@ def _tmp_destinations(command: str) -> list[str]:
                 name, args = posixpath.basename(words[0]), words[1:]
                 plain = [a for a in args if not a.startswith("-")]
                 if name == "cd":
-                    here = (plain[0] if plain[0].startswith("/") else posixpath.join(here, plain[0]) if here else "") \
-                        if plain else ""
+                    # cd ~, cd "$HOME", cd - or a bare cd leave /tmp for somewhere this parser can't name.
+                    here = "" if not plain or plain[0].startswith(("~", "$")) or plain[0] == "-" else \
+                        plain[0] if plain[0].startswith("/") else posixpath.join(here, plain[0]) if here else ""
                 elif name in {"cp", "mv", "install", "ln", "rsync"} and len(plain) >= 2:
                     targets.append(plain[-1])
                 elif name in {"touch", "mkdir", "tee", "mktemp"}:
@@ -1492,7 +1499,8 @@ class Terminal:
         hint = (failure_hint(launch.code, launch.out + "\n" + launch.err, where, command, self.shell_for(args, where),
                              cwd=str(cwd))
                 if launch.code != 0 else (launcher_note(command, launch.code, launch.out, launch.err, where)
-                                          or tmp_note(command, where, workspace_roots(self.project_root))))
+                                          or (tmp_note(command, where, workspace_roots(self.project_root))
+                                              if where == "bwrap" else "")))
         return f"[{status} · {elapsed:.1f}s · {label} · {cwd}]\n{body}" + (f"\n{hint}" if hint else "")
 
     def process_start(self, args: dict[str, Any]) -> str:

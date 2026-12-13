@@ -100,3 +100,21 @@ def test_only_the_linux_sandbox_empties_tmp():
 def test_the_step_line_keeps_the_commands_output():
     output = "[ok · 0.0s · sandbox · /p]\nkept\n" + terminal.tmp_note("echo kept > /tmp/a", "bwrap")
     assert steps.summarize("terminal", {"command": "echo kept > /tmp/a"}, True, output) == "kept"   # as on main
+
+
+def test_leaving_tmp_with_cd_home_drops_the_folder():
+    """Second review, notes 1 and 2: cd ~ / cd "$HOME" leave /tmp; a quote open across lines is text, not commands."""
+    for command in ("cd /tmp && cd ~ && echo hi > x", 'cd /tmp; cd "$HOME"; echo hi > x', "cd /tmp && cd && echo hi > x",
+                    'git commit -m "Fix\nmkdir /tmp/x was wrong\nend"', "echo 'one\ncd /tmp\ntwo' && echo hi > x"):
+        assert terminal.tmp_note(command, "bwrap") == "", command
+    assert terminal.tmp_note('git commit -m "a\nb" && touch /tmp/after', "bwrap").startswith("Hint: /tmp/after")
+
+
+def test_odd_homes_and_atomic_mounts_keep_their_labels(monkeypatch):
+    """Second review, notes 3 and 4: Fedora Atomic's /mnt resolves to /var/mnt; a home of / labels nothing as home."""
+    from pathlib import Path
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/var/home/me")))
+    assert not file_access.system_folder("/var/mnt/data")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/")))
+    assert file_access.system_folder("/etc") and file_access.system_folder("/var/log")
+    assert not file_access.system_folder("/mnt/data")
