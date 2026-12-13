@@ -11,7 +11,10 @@
 export const MAX_BYTES = 24_000;
 export const MAX_ELEMENTS = 2_000;
 export const MAX_PER_REPLY = 3;
-/** Elements drawn again by <use>, in all. A nested <use> is refused outright (a 1.7 KB visual froze Chromium). */
+/**
+ * Elements drawn again by <use> and by markers, in all. A nested <use> is refused outright (a 1.7 KB visual froze
+ * Chromium), and markers never draw markers (three levels reached 1.35 GB at 10^5 copies, review round 2).
+ */
 export const MAX_COPIES = 20_000;
 const TITLE_LIMIT = 80;
 const TEXT_LIMIT = 600;
@@ -41,6 +44,16 @@ const NUMBERING_ATTRS = new Set(["start", "value"]);
  * own address for background: url(#x) and cursor="url(#x)", and for none of these.
  */
 const URL_REFERENCE = new Set(["fill", "stroke", "clip-path", "mask", "marker", "marker-start", "marker-mid", "marker-end"]);
+/**
+ * Markers draw a copy of their content at a shape's vertices. A marker reference stays only on a shape (markers
+ * inherit, so one on a group would reach every shape in it) outside the elements whose content is drawn by reference;
+ * there a marker would draw markers. The backend (visuals.py) uses the same rules.
+ */
+const MARKER_ATTRS = ["marker", "marker-start", "marker-mid", "marker-end"];
+const MARKER_SHAPES = new Set(["path", "line", "polyline", "polygon"]);
+const RESOURCES = new Set(["marker", "pattern", "mask", "clippath", "symbol"]);
+const MARKER_PROPERTY = /(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)/gi;
+const NUMBERS = /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
 
 // Checked against the CSS as written, nothing removed first: a comment can open inside a string ("/*") and hide what
 // follows from a checker that strips comments, so no comment is allowed at all. Same order as the backend.
@@ -50,6 +63,7 @@ const CSS_BANNED: Array<[string, RegExp | null]> = [
   ["font-face", /@font-face/i],
   ["url", null],                    // urlProblem
   ["url", /image-set\s*\(/i],
+  ["url", /(?<![\w-])(?:src|image)\s*\(/i],   // load nothing in Chromium 158; other engines may
   ["expression", /expression\s*\(/i],
   ["binding", /-moz-binding/i],
   ["behavior", /behavior\s*:/i],
@@ -101,6 +115,57 @@ export function attributeProblem(element: string, attrName: string, value: strin
   if (["javascript:", "vbscript:", "data:"].some((scheme) => squashed.includes(scheme))) return `attribute:${name}`;
   if (squashed.includes("url(") && (/url\((?!['"]?#)/.test(squashed) || !URL_REFERENCE.has(name))) return `attribute:${name}`;
   return "";
+}
+
+function urlId(value: string): string {
+  const m = /^\s*url\(\s*["']?\s*#([^"')\s]+)/i.exec(value || "");
+  return m ? m[1] : "";
+}
+
+function hasMarkerProperty(css: string): boolean {
+  MARKER_PROPERTY.lastIndex = 0;
+  return MARKER_PROPERTY.test(css || "");
+}
+
+/** The removal reason for a marker reference that may not stay ("" otherwise). The backend's marker_problem. */
+export function markerProblem(element: string, attrName: string, value: string, inResource: boolean): string {
+  const name = attrName.toLowerCase();
+  let reason = "";
+  if (MARKER_ATTRS.includes(name)) reason = `attribute:${name}`;
+  else if (name === "style" && hasMarkerProperty(value)) reason = "css:marker";
+  else return "";
+  return MARKER_SHAPES.has(element) && !inResource ? "" : reason;
+}
+
+/** [copies, marker id] for each marker a kept shape draws: one at its start and end, one per middle vertex. */
+function markerCopies(el: Element): Array<[number, string]> {
+  const tag = el.localName.toLowerCase();
+  if (!MARKER_SHAPES.has(tag)) return [];
+  const source = el.getAttribute(tag === "path" ? "d" : "points") || "";
+  const vertices = tag === "line" ? 2 : Math.max(2, Math.floor((source.match(NUMBERS) || []).length / 2));
+  const per: Record<string, number> = { "marker-start": 1, "marker-end": 1, "marker-mid": Math.max(0, vertices - 2), marker: vertices };
+  const out: Array<[number, string]> = [];
+  for (const name of ["marker", "marker-start", "marker-mid", "marker-end"]) {
+    const value = el.getAttribute(name);
+    const target = value === null ? "" : urlId(value);
+    if (target) out.push([per[name], target]);
+  }
+  const style = el.getAttribute("style") || "";
+  MARKER_PROPERTY.lastIndex = 0;
+  for (let m = MARKER_PROPERTY.exec(style); m; m = MARKER_PROPERTY.exec(style)) {
+    const target = urlId(m[2]);
+    if (target) out.push([per[m[1].toLowerCase()], target]);
+  }
+  return out;
+}
+
+/** Inside an element whose content is drawn by reference (`except` leaves one out). */
+function inResource(el: Element, root: Element, except = ""): boolean {
+  for (let p = el.parentElement; p && p !== root; p = p.parentElement) {
+    const tag = p.localName.toLowerCase();
+    if (RESOURCES.has(tag) && tag !== except) return true;
+  }
+  return false;
 }
 
 export type VisualBlock = { title: string; text: string; source: string; body: string; kind: "svg" | "html" };
@@ -171,9 +236,16 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
       el.remove();
       return;
     }
+    if (tag === "use" && inResource(el, root, "symbol")) {
+      // A <use> inside a marker, pattern, mask or clip path would draw its copies wherever that resource is drawn.
+      removed.push("element:use");
+      el.remove();
+      return;
+    }
     kept += 1;
+    const resource = inResource(el, root);
     for (const attr of Array.from(el.attributes)) {
-      const problem = attributeProblem(tag, attr.name, attr.value);
+      const problem = attributeProblem(tag, attr.name, attr.value) || markerProblem(tag, attr.name, attr.value, resource);
       if (problem) {
         removed.push(problem);
         el.removeAttributeNode(attr);
@@ -185,6 +257,7 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
       const css = (el.textContent || "").replace(/<!\[CDATA\[|\]\]>/g, "");
       const problems = cssProblems(css);
       if (el.children.length || css.includes("<")) problems.push("markup");
+      if (hasMarkerProperty(css)) problems.push("marker");   // a selector can reach inside a marker
       if (problems.length) {            // the whole <style> goes, reported by its reasons
         problems.forEach((p) => removed.push(`css:${p}`));
         el.remove();
@@ -220,19 +293,29 @@ function reference(value: string): string {
   return target.startsWith("#") ? target.slice(1) : "";
 }
 
-/** A <use> of something that holds a <use> (copies of copies, or a loop), or more than MAX_COPIES elements in all. */
+/**
+ * A <use> of something that holds a <use> or a marker reference (copies of copies, or a loop), or more than
+ * MAX_COPIES elements drawn again by <use> and by markers in all.
+ */
 function useProblem(root: Element): boolean {
   const ids = new Map<string, Element>();
   for (const el of Array.from(root.querySelectorAll("[id]"))) {
     const id = el.getAttribute("id") || "";
     if (!ids.has(id)) ids.set(id, el);                 // the first in document order, as the browser resolves it
   }
+  const marked = (el: Element): boolean => [el, ...Array.from(el.querySelectorAll("*"))].some((e) => markerCopies(e).length > 0);
   let copies = 0;
   for (const use of Array.from(root.querySelectorAll("use"))) {
     const target = ids.get(reference(use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? ""));
     if (!target) continue;
-    if (target.localName === "use" || target.querySelector("use")) return true;
+    if (target.localName === "use" || target.querySelector("use") || marked(target)) return true;
     copies += 1 + target.querySelectorAll("*").length;
+  }
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    for (const [count, id] of markerCopies(el)) {
+      const target = ids.get(id);
+      if (target) copies += count * (1 + target.querySelectorAll("*").length);
+    }
   }
   return copies > MAX_COPIES;
 }

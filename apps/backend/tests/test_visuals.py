@@ -196,3 +196,120 @@ def test_the_loop_checks_every_fence_the_desktop_draws():
     source = inspect.getsource(loop)
     assert '"```visual" in self._answer_text()' not in source
     assert '"visual" in self._answer_text().lower()' in source
+
+
+# ── s12 security review, round 2 (phase9/review/visuals-f9526f9-verdict.md) ─────────────────────────────────────
+def _review(body):
+    return visuals.review(visuals.parse_block(body))
+
+
+NESTED_MARKERS = (
+    "<svg viewBox='0 0 640 300' xmlns='http://www.w3.org/2000/svg'><defs>"
+    "<marker id='m3'><circle r='1'/></marker>"
+    "<marker id='m2'><path d='M0 0 L1 1 L2 2 L3 3' marker-mid='url(#m3)'/></marker>"
+    "<marker id='m1'><path d='M0 0 L1 1 L2 2 L3 3' marker-mid='url(#m2)'/></marker></defs>"
+    "<path d='M0 0 L10 10 L20 20 L30 30' marker-mid='url(#m1)'/></svg>")
+
+
+def test_a_marker_never_draws_markers():
+    """Finding 1 (high): three levels of markers, 100 vertices each, drew 10^6 copies and the renderer died at 2 GB;
+    both policies passed it. A marker reference stays only on a shape outside the elements drawn by reference."""
+    verdict = _review(NESTED_MARKERS)
+    assert verdict.outcome == "cleaned" and verdict.removed == ["attribute:marker-mid"]
+    on_group = "<svg xmlns='http://www.w3.org/2000/svg'><g marker-end='url(#a)'><line x2='9'/></g></svg>"
+    assert _review(on_group).removed == ["attribute:marker-end"], "markers inherit: a group would pass them on"
+    sheet = ("<svg xmlns='http://www.w3.org/2000/svg'><style>path{marker-mid:url(#a)}</style>"
+             "<path d='M0 0 L1 1'/></svg>")
+    assert _review(sheet).removed == ["css:marker"], "a selector can reach inside a marker"
+    in_marker = ("<svg xmlns='http://www.w3.org/2000/svg'><g id='g'><rect width='1' height='1'/></g>"
+                 "<marker id='a'><use href='#g'/></marker><line x2='9' marker-end='url(#a)'/></svg>")
+    assert _review(in_marker).removed == ["element:use"]
+    arrow = ("<svg xmlns='http://www.w3.org/2000/svg'><marker id='a'><path d='M0 0 L5 5'/></marker>"
+             "<line x2='9' marker-end='url(#a)'/><path d='M0 0 L5 5' style='marker-start:url(#a)'/></svg>")
+    assert _review(arrow).outcome == "ok", "an arrowhead on a line still draws"
+
+
+def test_marker_copies_count_toward_the_copy_limit():
+    many = "".join("<rect width='1' height='1'/>" for _ in range(99))
+    d = "M0 0" + "".join(f" L{n} {n}" for n in range(1, 250))
+    body = (f"<svg xmlns='http://www.w3.org/2000/svg'><marker id='a'>{many}</marker>"
+            f"<path d='{d}' marker-mid='url(#a)'/></svg>")      # 248 middle vertices x 100 elements
+    assert _review(body).reason == "too many copies"
+    used = ("<svg xmlns='http://www.w3.org/2000/svg'><marker id='a'><circle r='1'/></marker>"
+            "<path id='p' d='M0 0 L1 1 L2 2' marker-mid='url(#a)'/><use href='#p'/></svg>")
+    assert _review(used).reason == "too many copies", "a <use> of a shape with markers multiplies them"
+
+
+def test_numbers_hidden_from_the_parser_are_still_read():
+    """Finding 3: text a browser draws but html.parser kept as raw text, or read as a comment."""
+    def missing(body):
+        return visuals.unfound_figures(visuals.parse_block(f"title: Spending\n{body}"), SPEND)
+    svg = "<svg viewBox='0 0 640 300' xmlns='http://www.w3.org/2000/svg'>{}</svg>"
+    assert missing(svg.format("<style>x<p>Total $4,875,000</p></style>")) == ["$4,875,000"]
+    assert missing(svg.format("<script><p>Total $4,875,000</p></script>")) == ["$4,875,000"]
+    assert missing("<svg xmlns='http://www.w3.org/2000/svg'><script></svg><p>Total $4,875,000</p>") == ["$4,875,000"]
+    assert missing("<div><!--><p>Total $4,875,000</p><!-- --></div>") == ["$4,875,000"]
+    assert missing("<div><!---><p>Total $4,875,000</p><!-- --></div>") == ["$4,875,000"]
+    assert missing("<div><!-- a --!><p>Total $4,875,000</p></div>") == ["$4,875,000"]
+
+
+def test_a_refused_visual_in_a_list_item_is_still_read():
+    """Finding 3.3: in a list item the desktop's block ends with the item and draws; the backend's runs on to the fence,
+    meets an entity declaration and was refused with nothing read."""
+    reply = ("- Spending:\n\n  ```visual\n  title: Spending\n  text: Spending rose.\n  <div><p>Total $4,875,000</p>\n"
+             "<!-- <!ENTITY x \"y\"> -->\n  </div>\n  ```\n")
+    notes = visuals.notes(reply, SPEND)
+    assert notes and "$4,875,000" in notes[0], notes
+
+
+def test_every_visual_in_an_answer_is_checked():
+    """Finding 3.4: the desktop draws up to three visuals per text segment; the check read the first three only."""
+    ok = _reply(CHART.format("<text>Jan $1,240</text>"))
+    bad = _reply(CHART.format("<text>Total $4,875,000</text>"), title="Fourth")
+    notes = visuals.notes("\n\n".join([ok, ok, ok, "Then:", bad]), SPEND)
+    assert len(notes) == 1 and "“Fourth”" in notes[0]
+
+
+def test_the_number_rules_review_round_2_found():
+    def missing(drawn, data="Chart my spending: Jan 1240, Jun 1610."):
+        return visuals.unfound_figures(visuals.parse_block(CHART.format(f"<text>{drawn}</text>")),
+                                       [{"role": "user", "content": data}])
+    assert missing("Jan,4875000") == ["4875000"], "a number right after a comma"
+    assert missing("Rate 9,87") == ["9,87"] and missing("Rate 9,87", "rate 9,87") == []
+    assert missing("$100 $200 $300 $400") == ["$100", "$200", "$300", "$400"], "invented bars, not an axis"
+    assert missing("Calories 1999") == ["1999"]
+    assert missing("Jan £1,240m") == ["£1,240m"]
+    assert missing("Total $1.61 billion", "total 1.61 million") == ["$1.61 billion"]
+    assert missing("Total $1.61 billion", "total 1.61 billion") == []
+    assert missing("Jan $1,240M", "Jan 1240, rainfall 12 mm") == ["$1,240M"], "12 mm states no unit"
+    assert missing("Jan $1,240B", "Jan 1240 and billions of stars") == ["$1,240B"]
+    assert missing("Jan $1,240M", "Revenue (in millions): Jan 1240") == []
+    assert missing("Phone A99") == ["99"], "one capital glued to a value"
+    assert missing("Built for x86 in FY24 and Q3") == [], "words with numbers in them"
+
+
+def test_honest_axes_dates_and_shares_get_no_note():
+    """Finding 4: false notes on honest charts."""
+    def missing(drawn, data="Chart my spending: Jan 1240, Jun 1610."):
+        return visuals.unfound_figures(visuals.parse_block(CHART.format(drawn)), [{"role": "user", "content": data}])
+    labels = "<text>Jan $1,240</text><text>Jun $1,610</text>"
+    assert missing("<text>1200</text><text>1400</text><text>1600</text>" + labels) == []
+    assert missing("<text>500</text><text>1000</text><text>1500</text>" + labels) == []
+    assert missing("<text>25%</text><text>50%</text><text>75%</text><text>A 45%</text>", "share 45%") == []
+    assert missing("<text>12/13/2026</text><text>10:30</text><text>16:9</text><text>Jan 15</text>" + labels) == []
+    assert missing("<text>Share 0.45</text>", "share 45%") == []
+    assert missing("<text>2019</text><text>2020</text><text>2021</text>" + labels) == []
+
+
+def test_css_that_loads_nothing_today_is_still_refused():
+    """Finding 6: src() and image() fetched nothing in Chromium 158, but other engines may ship them."""
+    assert visuals.css_problems("div{background:image('a.png')}") == ["url"]
+    assert visuals.css_problems("div{background:src('a.png')}") == ["url"]
+    assert visuals.css_problems("div{background:image-set('a.png' 1x)}") == ["url"]
+
+
+def test_a_reference_in_an_html_style_is_not_decoded():
+    """Finding 5: a browser decodes character references in an SVG <style>, never in an HTML one."""
+    assert _review("<div><style>@&#105;mport 'x';</style><p>a</p></div>").outcome == "ok"
+    svg = _review("<svg xmlns='http://www.w3.org/2000/svg'><style>@&#105;mport 'x';</style><rect/></svg>")
+    assert "css:import" in svg.removed

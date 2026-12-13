@@ -93,6 +93,9 @@ export function VisualFrame({ source, streaming = false, beyondLimit = false, ne
       <iframe
         className="vf-frame"
         sandbox=""
+        // Out of the Tab order: pointer-events: none stops the mouse, not the keyboard (review round 2: Tab reached a
+        // raw link in the frame and Enter loaded it).
+        tabIndex={-1}
         referrerPolicy="no-referrer"
         loading="lazy"
         title={title}

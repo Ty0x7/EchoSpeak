@@ -33,7 +33,8 @@ from typing import Any, Iterable, Optional
 MAX_BYTES = 24_000
 MAX_ELEMENTS = 2_000
 MAX_PER_REPLY = 3
-MAX_COPIES = 20_000                 # elements drawn again by <use>, in all (s12 phase9/cost: 10^5 flat copies 166 ms)
+MAX_COPIES = 20_000                 # elements drawn again by <use> and by markers, in all (s12 phase9/cost: 10^5 flat
+                                    # copies 166 ms; nested markers reached 1.35 GB at 10^5 copies, review round 2)
 TITLE_LIMIT = 80
 TEXT_LIMIT = 600
 
@@ -61,6 +62,14 @@ NUMBERING_ATTRS = frozenset({"start", "value"})   # <ol start> and <li value> dr
 # image: Chromium fetched the page's own address for background: url(#x) and cursor="url(#x)", and for none of these
 # (s12 evidence phase9/cost/local-ref-chromium-r1.json).
 URL_REFERENCE = frozenset({"fill", "stroke", "clip-path", "mask", "marker", "marker-start", "marker-mid", "marker-end"})
+# Markers draw a copy of their content at a shape's vertices. A marker reference stays only on a shape (markers
+# inherit, so one on a group would reach every shape in it) outside the elements whose content is drawn by reference;
+# there a marker would draw markers (100 vertices, three levels: 10^6 copies, renderer killed at 2 GB, review round 2).
+MARKER_ATTRS = frozenset({"marker", "marker-start", "marker-mid", "marker-end"})
+MARKER_SHAPES = frozenset({"path", "line", "polyline", "polygon"})
+RESOURCES = frozenset({"marker", "pattern", "mask", "clippath", "symbol"})
+MARKER_PROPERTY = re.compile(r"(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)", re.I)
+_NUMBERS = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 # Checked against the CSS as written, nothing removed first: a comment can open inside a string ("/*") and hide what
 # follows from a checker that strips comments, so no comment is allowed at all.
@@ -70,6 +79,7 @@ _CSS_BANNED = (
     ("font-face", re.compile(r"@font-face", re.I)),
     ("url", None),                               # _url_problem
     ("url", re.compile(r"image-set\s*\(", re.I)),
+    ("url", re.compile(r"(?<![\w-])(?:src|image)\s*\(", re.I)),   # load nothing in Chromium 158; other engines may
     ("expression", re.compile(r"expression\s*\(", re.I)),
     ("binding", re.compile(r"-moz-binding", re.I)),
     ("behavior", re.compile(r"behavior\s*:", re.I)),
@@ -127,6 +137,42 @@ def attribute_problem(element: str, name: str, value: str) -> str:
     if "url(" in squashed and (re.search(r"url\((?!['\"]?#)", squashed) or name not in URL_REFERENCE):
         return f"attribute:{name}"
     return ""
+
+
+def _url_id(value: str) -> str:
+    match = re.match(r"\s*url\(\s*[\"']?\s*#([^\"')\s]+)", value or "", re.I)
+    return match.group(1) if match else ""
+
+
+def marker_problem(element: str, name: str, value: str, in_resource: bool) -> str:
+    """The removal reason for a marker reference that may not stay ("" otherwise): only a shape outside the elements
+    drawn by reference may carry one (visualPolicy.ts markerProblem is the same)."""
+    name = name.lower()
+    if name in MARKER_ATTRS:
+        reason = f"attribute:{name}"
+    elif name == "style" and MARKER_PROPERTY.search(value or ""):
+        reason = "css:marker"
+    else:
+        return ""
+    return "" if element in MARKER_SHAPES and not in_resource else reason
+
+
+def marker_copies(element: str, values: dict[str, str]) -> list[tuple[int, str]]:
+    """(copies, marker id) for each marker a kept shape draws: one at its start and end, one per middle vertex."""
+    if element not in MARKER_SHAPES:
+        return []
+    if element == "line":
+        vertices = 2
+    else:
+        vertices = max(2, len(_NUMBERS.findall(values.get("d" if element == "path" else "points", ""))) // 2)
+    per = {"marker-start": 1, "marker-end": 1, "marker-mid": max(0, vertices - 2), "marker": vertices}
+    out = [(per[name], _url_id(values[name])) for name in ("marker", "marker-start", "marker-mid", "marker-end")
+           if name in values and _url_id(values[name])]
+    for match in MARKER_PROPERTY.finditer(values.get("style", "")):
+        target = _url_id(match.group(2))
+        if target:
+            out.append((per[match.group(1).lower()], target))
+    return out
 
 
 @dataclass
@@ -240,8 +286,10 @@ class _Walker(HTMLParser):
         self.segments: list[str] = []          # figure text, one entry per unbroken run of drawn text
         self.joined = False                    # the next text continues the last segment
         self.records: list[dict[str, Any]] = []   # open kept elements (parallel to context), for <use> sizes
-        self.sizes: dict[str, tuple[int, bool]] = {}   # first element with each id: (elements, holds a <use>)
+        self.sizes: dict[str, tuple[int, bool, bool]] = {}   # first element with each id: (elements, holds a <use>,
+                                                             # holds a marker reference)
         self.uses: list[str] = []              # each kept <use>'s target id
+        self.markers: list[tuple[int, str]] = []   # (copies, marker id) for each marker a kept shape draws
 
     def _in_svg(self) -> bool:
         return "svg" in self.context
@@ -262,14 +310,18 @@ class _Walker(HTMLParser):
             # Checked whole, once it ends. Inside <svg> a browser decodes character references in a <style>
             # (@&#105;mport) and reads tags in it as elements: any markup there (CDATA aside) and the <style> goes.
             css = record["css"].replace("<![CDATA[", "").replace("]]>", "")
-            problems = list(dict.fromkeys(css_problems(css) + css_problems(html.unescape(css))))
+            # (An HTML <style> is raw text: a browser decodes nothing there, as visualPolicy.ts sees it.)
+            decoded = html.unescape(css) if record["svg"] else css
+            problems = list(dict.fromkeys(css_problems(css) + css_problems(decoded)))
             if "<" in css:
                 problems.append("markup")
+            if MARKER_PROPERTY.search(decoded):
+                problems.append("marker")      # a selector can reach inside a marker: only shapes' own markers count
             if problems:                       # the whole <style> goes: reported by its reasons
                 self.removed.extend(f"css:{problem}" for problem in problems)
                 self.kept -= 1
         if record["id"] and record["id"] not in self.sizes:
-            self.sizes[record["id"]] = (self.kept - record["start"], record["use"])
+            self.sizes[record["id"]] = (self.kept - record["start"], record["use"], record["marker"])
 
     def _start(self, tag: str, attrs: list[tuple[str, Optional[str]]], closed: bool) -> None:
         tag = tag.lower()
@@ -292,20 +344,34 @@ class _Walker(HTMLParser):
             if not closed and not void:
                 self.skipping.append(tag)
             return
+        if tag == "use" and set(self.context) & (RESOURCES - {"symbol"}):
+            # A <use> inside a marker, pattern, mask or clip path would draw its copies at every place that resource
+            # is drawn. (Inside a <symbol> it is a <use> of something that holds a <use> once the symbol is used.)
+            self.removed.append("element:use")
+            if not closed:
+                self.skipping.append(tag)
+            return
         self.kept += 1
         values = {}
+        in_resource = bool(set(self.context) & RESOURCES)
         for name, value in attrs:
-            problem = attribute_problem(tag, name, value or "")
+            problem = attribute_problem(tag, name, value or "") or marker_problem(tag, name, value or "", in_resource)
             if problem:
                 self.removed.append(problem)
             elif name.lower() not in values:
                 values[name.lower()] = value or ""
+        copies = marker_copies(tag, values)
+        if copies:
+            self.markers.extend(copies)
+            for record in self.records:
+                record["marker"] = True
         if tag == "use":
             href = values.get("href", values.get("xlink:href", ""))
             self.uses.append(_reference(href))
             for record in self.records:
                 record["use"] = True
-        record = {"tag": tag, "id": values.get("id", ""), "start": self.kept - 1, "use": tag == "use", "css": ""}
+        record = {"tag": tag, "id": values.get("id", ""), "start": self.kept - 1, "use": tag == "use", "css": "",
+                  "marker": bool(copies), "svg": self._in_svg() or tag == "svg"}
         if not closed and tag not in VOID:
             self.context.append(tag)
             self.records.append(record)
@@ -353,13 +419,22 @@ class _Walker(HTMLParser):
             else:
                 self.handle_data(content)
 
+    def _raw_markup(self, data: str) -> None:
+        """Inside <svg> a browser reads tags in a <style> or <script> as elements, and some (<p>, <b>, <div>) leave the
+        SVG and draw their text, while this parser keeps it all as raw text: read its words too (review round 2)."""
+        if self._in_svg() and re.search(r"<[A-Za-z/]", data):
+            self._figure(re.sub(r"<[^>]*>?", " ", data))
+
     def handle_data(self, data):
         if self.skipping:
             if self.skipping[0] not in {"script", "style"} and data.strip():
                 self._figure(data)             # not drawn, but read: the browser may disagree about where it ends
+            elif self.skipping[0] in {"script", "style"}:
+                self._raw_markup(data)
             return
         if self.context and self.context[-1] == "style":
             self.records[-1]["css"] += data
+            self._raw_markup(data)
             return
         hidden = "style" in self.context or (self._in_svg() and set(self.context) & SVG_ONLY)
         if not hidden and data.strip():
@@ -369,14 +444,39 @@ class _Walker(HTMLParser):
 
 
 def _use_problem(walker: _Walker) -> bool:
-    """A <use> of something that holds a <use> (copies of copies, or a loop), or more than MAX_COPIES in all."""
+    """A <use> of something that holds a <use> or a marker reference (copies of copies, or a loop), or more than
+    MAX_COPIES elements drawn again by <use> and by markers in all."""
     copies = 0
     for target in walker.uses:
-        size, nested = walker.sizes.get(target, (0, False))
-        if nested:
+        size, nested, marked = walker.sizes.get(target, (0, False, False))
+        if nested or marked:
             return True
         copies += size
+    for count, target in walker.markers:
+        copies += count * walker.sizes.get(target, (0, False, False))[0]
     return copies > MAX_COPIES
+
+
+def _as_browser_reads(markup: str) -> str:
+    """Comments as a browser's parser ends them: "<!-->" and "<!--->" are whole (empty) comments and "--!>" closes
+    one, where html.parser would read on to the next "-->" and miss what the browser draws (review round 2)."""
+    return re.sub(r"<!---?>", "<!---->", markup).replace("--!>", "-->")
+
+
+def _walked(body: str) -> Optional[_Walker]:
+    walker = _Walker()
+    try:
+        walker.feed(_as_browser_reads(_PROLOG.sub("", body)))
+        walker.close()
+    except Exception:  # noqa: BLE001 - html.parser is lenient; anything it can't take is not drawn
+        return None
+    return walker
+
+
+def _figure_text(walker: Optional[_Walker], body: str) -> str:
+    if walker is None:                         # unreadable: every word between the tags is read
+        return " ".join(re.sub(r"<[^>]*>?", " ", body).split())
+    return " ".join(" ".join(walker.segments).split())
 
 
 def review(visual: Visual) -> Review:
@@ -384,17 +484,17 @@ def review(visual: Visual) -> Review:
     body = visual.body
     if not body.strip():
         return Review("rejected", [], reason="empty")
-    if len(body.encode("utf-8")) > MAX_BYTES:
-        return Review("rejected", [], reason="too large")
-    if re.search(r"<!ENTITY", body, re.I):
-        return Review("rejected", [], reason="entity declarations")
-    walker = _Walker()
-    try:
-        walker.feed(_PROLOG.sub("", body))
-        walker.close()
-    except Exception:  # noqa: BLE001 - html.parser is lenient; anything it can't take is not drawn
+    oversized = len(body.encode("utf-8")) > MAX_BYTES
+    if oversized or re.search(r"<!ENTITY", body, re.I):
+        # Refused, but its words are still read: the desktop's copy of this block can be shorter than this one (a
+        # visual in a list item ends where the item does) and draw what is in it (review round 2).
+        return Review("rejected", [], reason="too large" if oversized else "entity declarations",
+                      figure_text=_figure_text(_walked(body), body))
+    walker = _walked(body)
+    if walker is None:
+        # notes() says its figures were not checked, so none are listed from a guess at its text.
         return Review("rejected", [], reason="unreadable markup")
-    figure_text = " ".join(" ".join(walker.segments).split())
+    figure_text = _figure_text(walker, body)
     if walker.elements > MAX_ELEMENTS:
         return Review("rejected", [], reason="too many elements", elements=walker.elements, figure_text=figure_text)
     removed = sorted(set(walker.removed))
@@ -409,20 +509,66 @@ def review(visual: Visual) -> Review:
 
 # ── the figures check ───────────────────────────────────────────────────
 _SCALE = r"(?:[kKMB]|bn)\b"                    # 12k, $1.2M, 3B, 4bn ("m" alone is metres or minutes too often)
-# A scale letter touches its number: "$100 B $200" is two figures and a label, not $100 billion.
-_NUMBER = re.compile(rf"(?<![\d.,])([$€£¥]\s?)?(\d{{1,3}}(?:,\d{{3}})+|\d+)(\.\d+)?(\s?%|{_SCALE})?")
-SCALES = {"k": 1e3, "m": 1e6, "b": 1e9, "bn": 1e9}
-# Where the data states its unit once ("Revenue ($M)", "in millions"), 1,240 in it may be drawn as $1,240M.
-_UNITS = {
-    "k": re.compile(r"(?i:\bthousands?\b)|\(\s*[$€£¥]?\s*[kK]\s*\)|[$€£¥][kK]\b"),
-    "m": re.compile(r"(?i:\bmillions?\b|\bmn\b|\bmm\b)|\(\s*[$€£¥]?\s*M\s*\)|[$€£¥]M\b"),
-    "b": re.compile(r"(?i:\bbillions?\b|\bbn\b)|\(\s*[$€£¥]?\s*B\s*\)|[$€£¥]B\b"),
-}
-_UNITS["bn"] = _UNITS["b"]
+SCALES = {"k": 1e3, "m": 1e6, "b": 1e9, "bn": 1e9, "mn": 1e6, "mm": 1e6,
+          "thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
+          r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?![a-z])")
+# Dates, times and ratios are not magnitudes (12/13/2026, 2026-12-13, 10:30, 16:9, Jan 15, 15 Jan): read whole, they
+# are left out, where read digit by digit they gave false notes ("12 · 13"). An invented date is not caught.
+_DAY = r"(?:[12]\d|3[01]|0?[1-9])"
+_DATES = re.compile(rf"(?i)\b\d{{1,4}}[/-]\d{{1,2}}[/-]\d{{1,4}}\b|\b\d{{1,2}}/\d{{1,2}}\b|\b\d{{1,2}}:\d{{1,2}}(?::\d{{2}})?\b"
+                    rf"|\b{_MONTH}\s+{_DAY}(?:st|nd|rd|th)?\b(?![,.]?\d)|\b{_DAY}(?:st|nd|rd|th)?\s+{_MONTH}")
+# (A day after a month is read as a date, as the review asked: "Mar 18" drawn as a value for March goes unchecked.)
+# A figure: currency, the number (1,950 is one; "Jan,4875000" is one; 9,87 is a European decimal), then a percent sign
+# or a scale: a letter touching it (12k, $1.2M, 4bn) or a word ($1.61 billion). A lowercase m or b, mn and mm count
+# only after a currency sign (£1,240m; 12 mm is millimetres). A spaced letter is a label ("$100 B $200").
+_FIGURE = re.compile(r"(?<![\d.])(?<!\d,)([$€£¥]\s?)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+|,\d{1,2}(?![\d,]))?"
+                     r"(?:(\s?%)|\s?((?i:thousand|million|billion|trillion))s?\b|((?i:bn|mn|mm|[kmb]))\b)?")
+_YEAR_WORDS = {"in", "since", "by", "from", "to", "until", "till", "through", "thru", "year", "years", "fy", "cy",
+               "of", "during", "before", "after", "around", "circa", "ca", "c", "and", "or", "vs", "as", "at", "end",
+               "mid", "early", "late", "spring", "summer", "autumn", "fall", "winter", "q", "h"}
 
 
-def _digits(match: re.Match) -> str:
-    return match.group(2).replace(",", "") + (match.group(3) or "")
+@dataclass
+class Figure:
+    raw: str                        # as written
+    digits: str                     # the number without separators ("1950", "9.87")
+    scale: float = 1.0              # 1e6 for $1,240M or "1.2 million"
+    percent: bool = False
+    marked: bool = False            # a currency sign, percent sign or scale
+    start: int = 0
+
+
+def _scale(match: re.Match) -> float:
+    word, letters = match.group(5), match.group(6)
+    if word:
+        return SCALES[word.lower()]
+    if not letters:
+        return 1.0
+    if letters in {"k", "K", "M", "B"} or letters.lower() == "bn":
+        return SCALES[letters.lower()]
+    return SCALES[letters.lower()] if match.group(1) else 1.0   # m, b, mn, mm: only after a currency sign
+
+
+def _read(text: str) -> tuple[list[Figure], str]:
+    """Every number a reader would take as a quantity, and the text with dates and times blanked (see _DATES)."""
+    text = _DATES.sub(lambda m: " " * len(m.group(0)), text or "")
+    out: list[Figure] = []
+    for m in _FIGURE.finditer(text):
+        before = text[m.start() - 1] if m.start() else ""
+        if (before.isalpha() or before == "_") and not m.group(1) and len(m.group(2)) <= 2 and not m.group(3):
+            word = re.search(r"[A-Za-z_]+$", text[:m.start()]).group(0)
+            if not (len(word) == 1 and word.isupper() and len(m.group(2)) == 2):
+                continue                             # part of a word: Q3, x86, H2O, FY24 (USD4875000 is a figure)
+            # One capital glued to two digits is a label and its value: A99 (review round 2).
+        scale, percent = _scale(m), bool(m.group(4))
+        end = m.end() if (percent or scale != 1.0) else (m.end(3) if m.group(3) else m.end(2))
+        decimals = (m.group(3) or "").replace(",", ".")
+        out.append(Figure(text[m.start():end].strip(), m.group(2).replace(",", "") + decimals, scale, percent,
+                          bool(m.group(1)) or percent or scale != 1.0, m.start()))
+    for figure in out:
+        figure.raw = re.sub(r"\s+", " ", figure.raw)
+    return out, text
 
 
 def _round_step(step: float) -> bool:
@@ -433,46 +579,76 @@ def _round_step(step: float) -> bool:
     return any(abs(step - m * scale) < 1e-9 * max(1.0, step) for m in (1, 2, 2.5, 5, 10))
 
 
-def _ticks(values: list[tuple[int, str]]) -> set[int]:
-    """Indexes of numbers that are axis ticks: a run in reading order with an equal, round step, each a multiple of it,
-    and either four or more long or starting from zero (0 500 1000; 100 75 50 25). Data that merely steps evenly
-    (1610 1425 1240) is not, and neither are three round values alone ($100 $200 $300 could be invented bars)."""
-    out: set[int] = set()
-    numbers = [(i, float(d)) for i, d in values if re.fullmatch(r"\d+(\.\d+)?", d)]
-    for start in range(len(numbers) - 2):
-        step = numbers[start + 1][1] - numbers[start][1]
+def _runs(values: list[tuple[int, float]]) -> list[tuple[list[int], float]]:
+    """Runs of three or more numbers in reading order with an equal, round step, each a multiple of it: (indexes,
+    step). One pass (a run can share its last number with the next): 4,000 numbers took 2.5 s before."""
+    runs: list[tuple[list[int], float]] = []
+    start = 0
+    while start < len(values) - 2:
+        step = values[start + 1][1] - values[start][1]
         if step == 0 or not _round_step(abs(step)):
+            start += 1
             continue
         end = start + 1
-        while end + 1 < len(numbers) and abs((numbers[end + 1][1] - numbers[end][1]) - step) < 1e-9:
+        while end + 1 < len(values) and abs((values[end + 1][1] - values[end][1]) - step) < 1e-9:
             end += 1
-        run = numbers[start:end + 1]
-        if (end - start >= 2 and all(abs(v / abs(step) - round(v / abs(step))) < 1e-9 for _, v in run)
-                and (len(run) >= 4 or any(v == 0 for _, v in run))):
-            out.update(i for i, _ in run)
+        if end - start < 2:
+            start += 1
+            continue
+        run = values[start:end + 1]
+        if all(abs(v / abs(step) - round(v / abs(step))) < 1e-9 for _, v in run):
+            runs.append(([i for i, _ in run], abs(step)))
+        start = end
+    return runs
+
+
+def _figures(text: str, index: Optional["DataIndex"] = None) -> list[Figure]:
+    """The figures to check: not years written as years, not single digits, not axis ticks.
+
+    A run of ticks is an axis when it starts from zero (0 500 1000), is a run of years, or is four or more plain
+    numbers (100 75 50 25). Any other run (three values, or values with a currency or percent sign: "$100 $200 $300
+    $400" could be invented bars) is an axis only when it brackets a figure that is in the data (1200 1400 1600 around
+    a drawn $1,240), which needs the data index."""
+    found_all, masked = _read(text)
+    numeric = [(i, float(f.digits)) for i, f in enumerate(found_all) if re.fullmatch(r"\d+(\.\d+)?", f.digits)]
+    runs = _runs(numeric)
+    in_run = {i for indexes, _ in runs for i in indexes}
+    known = ({i for i, f in enumerate(found_all) if i not in in_run and index.has_figure(f)} if index else set())
+    ticks: set[int] = set()
+    for indexes, step in runs:
+        values = [float(found_all[i].digits) for i in indexes]
+        plain = not any(found_all[i].marked for i in indexes)
+        years = all(1900 <= v <= 2099 and float(v).is_integer() for v in values) and step <= 10
+        lo, hi = min(values) - step, max(values) + step
+        brackets = any(lo <= float(found_all[j].digits) <= hi for j in known)
+        if 0 in values or years or (len(indexes) >= 4 and plain) or brackets:
+            ticks.update(indexes)
+    out: list[Figure] = []
+    for i, figure in enumerate(found_all):
+        if i in ticks or re.fullmatch(r"\d", figure.raw):
+            continue                                 # a tick, or a single digit (counts, list numbers)
+        if re.fullmatch(r"(19|20)\d\d", figure.raw) and _year_context(masked, figure.start):
+            continue                                 # a year, written as one (1,950 and $2,048 are figures)
+        out.append(figure)
     return out
+
+
+def _year_context(text: str, start: int) -> bool:
+    """A four-digit 19xx/20xx is a year unless a plain word that isn't about time comes right before it: "Jan 2026",
+    "in 2024", "Q3 2024", "2019 2020" and a year on its own are years; "Calories 1999" is a figure."""
+    token = re.search(r"(\S+)\s*$", text[:start])
+    if not token:
+        return True
+    word = token.group(1).strip(".,:;()'’\"").lower()
+    if not re.fullmatch(r"[a-z]+", word):
+        return True                              # a number, a dash, a symbol, or "Q3"/"FY24"-like: time context
+    return word in _YEAR_WORDS or bool(re.fullmatch(_MONTH, word))
 
 
 def figures(text: str) -> list[tuple[str, str]]:
-    """(as written, digits) for each number a reader would take as data: not years, not single digits, not ticks."""
-    text = text or ""
-    found: list[tuple[str, str]] = []
-    for m in _NUMBER.finditer(text):
-        before = text[m.start() - 1] if m.start() else ""
-        if (before.isalpha() or before == "_") and not m.group(1) and len(m.group(2)) <= 2 and not m.group(3):
-            continue                                 # part of a word: Q3, x86, H2O (USD4875000 is a figure)
-        found.append((m.group(0).strip(), _digits(m)))
-    ticks = _ticks([(i, d) for i, (_raw, d) in enumerate(found)])
-    out: list[tuple[str, str]] = []
-    for i, (raw, digits) in enumerate(found):
-        if i in ticks:
-            continue
-        if re.fullmatch(r"(19|20)\d\d", raw):
-            continue                                 # a year, written as one (1,950 and $2,048 are figures)
-        if re.fullmatch(r"\d", raw):
-            continue                                 # a single digit: counts, list numbers
-        out.append((raw, digits))
-    return out
+    """(as written, digits) for each number a reader would take as data: not years, not single digits, not ticks.
+    Without the data, a run that would need to bracket a figure in it counts as figures."""
+    return [(f.raw, f.digits) for f in _figures(text)]
 
 
 def _haystack(messages: Iterable[dict[str, Any]]) -> str:
@@ -492,6 +668,21 @@ def _key(value: float) -> str:
     return f"{value:.10g}"
 
 
+_CURRENCY_WORDS = r"(?:dollars|euros|pounds|yen|usd|eur|gbp)"
+# Where the data states its unit once ("Revenue ($M)", "in millions"), 1,240 in it may be drawn as $1,240M. Only a
+# statement of the unit counts: "12 mm" (millimetres) or "billions of stars" anywhere in the data does not.
+_UNITS = {
+    1e3: re.compile(rf"(?i:\bin\s+thousands\b|\bthousands\s+of\s+{_CURRENCY_WORDS}\b)"
+                    r"|\(\s*[$€£¥]?\s*(?:[kK]|(?i:thousands?))\s*\)|[$€£¥][kK]\b"),
+    1e6: re.compile(rf"(?i:\bin\s+millions\b|\bmillions\s+of\s+{_CURRENCY_WORDS}\b)"
+                    r"|\(\s*[$€£¥]?\s*(?:M|(?i:millions?|mn))\s*\)|\(\s*[$€£¥]\s*(?i:m|mm)\s*\)|[$€£¥](?:M|(?i:mm|mn))\b"),
+    1e9: re.compile(rf"(?i:\bin\s+billions\b|\bbillions\s+of\s+{_CURRENCY_WORDS}\b)"
+                    r"|\(\s*[$€£¥]?\s*(?:B|(?i:billions?|bn))\s*\)|[$€£¥](?:B|(?i:bn))\b"),
+}
+_DATA_SCALED = re.compile(r"(?i)(?<![\d.])(\d+)(\.\d+)?\s?(thousand|million|billion|trillion)s?\b"
+                          r"|[$€£¥]\s?(\d+)(\.\d+)?(mm|mn|bn|[kmb])\b")
+
+
 class DataIndex:
     """Every number in the conversation's data, read once: a figure is then a set lookup, not a search of the whole
     conversation (1 MB of tool output and 4,000 drawn numbers took 47 s before)."""
@@ -500,28 +691,47 @@ class DataIndex:
         haystack = _haystack(messages)
         self.digits: set[str] = set()
         self.values: set[str] = set()
-        self.scaled: set[tuple[str, str]] = set()
+        self.scaled: set[tuple[str, float]] = set()
         for m in re.finditer(rf"(?<![\d.])(\d+)(\.\d+)?({_SCALE})?", haystack):
             whole, number = m.group(1), m.group(1) + (m.group(2) or "")
             self.digits.update({whole, number})      # 1240 is in 1240.5, as a search would have found it
             self.values.add(_key(float(number)))
             suffix = (m.group(3) or "").strip().lower()
             if suffix in SCALES:
-                self.scaled.add((number, suffix))
-                self.values.add(_key(float(number) * SCALES[suffix]))
-        self.units = {suffix for suffix, pattern in _UNITS.items() if pattern.search(haystack)}
+                self._scaled(number, SCALES[suffix])
+        for m in re.finditer(r"(?<![\d.,])(\d+),(\d{1,2})(?![\d,])", haystack):   # 9,87: a European decimal
+            number = f"{m.group(1)}.{m.group(2)}"
+            self.digits.update({number, m.group(2)})
+            self.values.add(_key(float(number)))
+        for m in _DATA_SCALED.finditer(haystack):    # 1.61 million, $12m, $4bn
+            if m.group(1):
+                self._scaled(m.group(1) + (m.group(2) or ""), SCALES[m.group(3).lower()])
+            else:
+                self._scaled(m.group(4) + (m.group(5) or ""), SCALES[m.group(6).lower()])
+        self.units = {scale for scale, pattern in _UNITS.items() if pattern.search(haystack)}
+
+    def _scaled(self, number: str, scale: float) -> None:
+        self.scaled.add((number, scale))
+        self.values.add(_key(float(number) * scale))
+
+    def has_figure(self, figure: Figure) -> bool:
+        digits, value = figure.digits, float(figure.digits)
+        if figure.scale != 1.0:
+            # $1,240M is in the data as 1240M, as 1240000000 or 1.24B, or as 1240 where the data states "millions".
+            return ((digits, figure.scale) in self.scaled or _key(value * figure.scale) in self.values
+                    or (digits in self.digits and figure.scale in self.units))
+        if figure.percent:
+            return digits in self.digits or _key(value) in self.values or _key(value / 100) in self.values
+        # 0.45 drawn where the data says 45%.
+        return (digits in self.digits or _key(value) in self.values
+                or (value <= 1 and _key(value * 100) in self.values))
 
     def has(self, raw: str, digits: str) -> bool:
-        suffix = re.search(rf"\d({_SCALE})$", raw)
-        value = float(digits)
-        if suffix:
-            unit = suffix.group(1).lower()
-            # $1,240M is in the data as 1240M, as 1240000000 or 1.24B, or as 1240 where the data says "millions".
-            return ((digits, unit) in self.scaled or _key(value * SCALES[unit]) in self.values
-                    or (digits in self.digits and unit in self.units))
-        if raw.endswith("%"):
-            return digits in self.digits or _key(value) in self.values or _key(value / 100) in self.values
-        return digits in self.digits or _key(value) in self.values
+        """For a figure as figures() gives it (raw, digits)."""
+        for figure in _read(raw)[0]:
+            if figure.digits == digits:
+                return self.has_figure(figure)
+        return self.has_figure(Figure(raw, digits))
 
 
 def unfound_figures(visual: Visual, messages: Iterable[dict[str, Any]], drawn: str = "",
@@ -531,9 +741,10 @@ def unfound_figures(visual: Visual, messages: Iterable[dict[str, Any]], drawn: s
     index = index or DataIndex(messages)
     out: list[str] = []
     # Each text on its own: an axis is a run inside the drawing, never across the drawing and the text line.
-    for raw, digits in figures(visual.title) + figures(drawn or review(visual).figure_text) + figures(visual.text):
-        if not index.has(raw, digits) and raw not in out:
-            out.append(raw)
+    for text in (visual.title, drawn or review(visual).figure_text, visual.text):
+        for figure in _figures(text, index):
+            if not index.has_figure(figure) and figure.raw not in out:
+                out.append(figure.raw)
     return out
 
 
@@ -543,7 +754,8 @@ def notes(reply: str, messages: Iterable[dict[str, Any]]) -> list[str]:
     messages = list(messages)
     index: Optional[DataIndex] = None
     out: list[str] = []
-    for visual in find_visuals(reply)[:MAX_PER_REPLY]:
+    # Every visual, not the first three: the desktop draws up to three per text segment (review round 2).
+    for visual in find_visuals(reply):
         name = f"“{visual.title}”" if visual.title else "this visual"
         verdict = review(visual)
         # A refused visual is still checked: the desktop shows its title and text: line instead, and its markup's

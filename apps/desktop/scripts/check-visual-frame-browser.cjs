@@ -343,6 +343,8 @@ async function appRun(report) {
     assert.ok(state.figures.some((f) => f.text.includes('stated source: your message')), "the model's source is shown as stated");
     // The frame takes no pointer input, and has a visible edge.
     app.frame_style = await page.locator('figure.vf iframe').first().evaluate((f) => ({ pointer_events: getComputedStyle(f).pointerEvents, border: getComputedStyle(f).borderTopWidth }));
+    app.frame_tab_index = await page.locator('figure.vf iframe').evaluateAll((fs) => fs.map((f) => f.tabIndex));
+    assert.ok(app.frame_tab_index.length && app.frame_tab_index.every((t) => t === -1), `every frame is out of the Tab order ${JSON.stringify(app.frame_tab_index)}`);
     assert.equal(app.frame_style.pointer_events, 'none', 'frames take no pointer input');
     assert.notEqual(app.frame_style.border, '0px', 'frames have a visible edge');
     // A link the policy missed: a raw link fills a sealed frame. With the app's .vf-frame style a click reaches the
@@ -369,8 +371,42 @@ async function appRun(report) {
     await page.evaluate(() => { document.getElementById('click-app-style').remove(); document.getElementById('click-control').remove(); });
     assert.equal(app.click.app_style, 0, 'a click on a frame with the app style follows no link');
     assert.ok(app.click.control > 0, 'control: the same frame without the style follows the link');
+    // The keyboard (review round 2): pointer-events stops the mouse only. Between two plain buttons, Tab from the first
+    // then Enter: with the app's tabindex=-1 focus skips the frame to the second button; the control frame's link
+    // takes focus and Enter loads it. Each pair is its own: a stray Enter lands on a button that does nothing.
+    const keyAt = Date.now();
+    await page.evaluate(({ L }) => {
+      const doc = (name) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><a href="${L}/${name}" style="display:block;position:fixed;inset:0">go</a>`;
+      for (const [id, app] of [['key-app', true], ['key-control', false]]) {
+        const box = document.createElement('div');
+        box.id = `${id}-box`;
+        box.style.cssText = 'position:fixed;left:360px;z-index:9999;top:' + (app ? '20px' : '160px');
+        const first = document.createElement('button'); first.id = `${id}-first`; first.textContent = 'first';
+        const f = document.createElement('iframe');
+        f.id = id; f.setAttribute('sandbox', ''); f.style.cssText = 'width:300px;height:60px';
+        if (app) { f.className = 'vf-frame'; f.tabIndex = -1; }
+        f.srcdoc = doc(id);
+        const last = document.createElement('button'); last.id = `${id}-last`; last.textContent = 'last';
+        box.append(first, f, last);
+        document.body.appendChild(box);
+      }
+    }, { L });
+    await settle(800);
+    app.keyboard = {};
+    for (const id of ['key-app', 'key-control']) {
+      await page.focus(`#${id}-first`);
+      await page.keyboard.press('Tab');
+      const focused = await page.evaluate(() => document.activeElement && document.activeElement.id);
+      await page.keyboard.press('Enter');
+      await settle(800);
+      app.keyboard[id] = { focused, loads: hits.filter((h) => h.at >= keyAt && h.url.includes(`/${id}`)).length };
+    }
+    await page.evaluate(() => { document.getElementById('key-app-box').remove(); document.getElementById('key-control-box').remove(); });
+    assert.equal(app.keyboard['key-app'].focused, 'key-app-last', `Tab skips a frame with the app's attributes ${JSON.stringify(app.keyboard)}`);
+    assert.equal(app.keyboard['key-app'].loads, 0, 'Tab and Enter load nothing through a frame with the app attributes');
+    assert.ok(app.keyboard['key-control'].loads > 0, `control: the same frame without tabindex=-1 lets Tab and Enter load the link ${JSON.stringify(app.keyboard)}`);
     assert.equal(state.rawMarkupInPage, false, "the model's markup never enters the app's page");
-    assert.deepEqual(app.listener_hits.filter((u) => !u.includes('/click-control')), [], 'the listener got nothing but the control click');
+    assert.deepEqual(app.listener_hits.filter((u) => !u.includes('/click-control') && !u.includes('/key-control')), [], 'the listener got nothing but the two controls');
     assert.equal(state.title, before.title, 'title unchanged');
     assert.deepEqual(state.keys, before.keys, 'storage unchanged');
     assert.ok(app.luma.good_dark < 110 && app.luma.card_dark < 110, `dark theme: no white backdrop behind a frame ${JSON.stringify(app.luma)}`);
@@ -380,6 +416,7 @@ async function appRun(report) {
     app.checks.push('Dark and light themes: frames are transparent over the page (no white backdrop) and follow a live theme switch');
     app.checks.push('Real app: visuals draw sealed (sandbox="" + CSP), cleaned and rejected ones say so, a quoted one and the fourth show their text, 0 listener requests, title and storage unchanged');
     app.checks.push('Real app: frames take no pointer input and have an edge; a click on a raw link through the app style follows nothing, while the unstyled control follows it');
+    app.checks.push('Real app: every frame has tabindex=-1; Tab skips a frame with the app attributes and Enter loads nothing, while Tab and Enter load the control frame\'s link');
   } catch (e) {
     app.error = String(e && e.stack || e);
     process.exitCode = 1;
