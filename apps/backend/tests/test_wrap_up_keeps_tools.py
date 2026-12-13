@@ -10,6 +10,16 @@ at all, so the server read the whole conversation again:
   (55.1 s); same tool list with tool_choice "none" = 30 tokens (1.3 s).
 
 So the call keeps the list and tells the server no tool may be called.
+
+The first live run of that (qwen4-wrapup-1, 13 December) still read all 7,638 tokens again. Qwen4's own chat template
+begins every prompt with the line "Reasoning effort is set to high." (or low, or off), and the wrap-up call switched
+thinking off: the prompt differed at character 46. Replaying one recorded request on the test server
+(tools/think_off_probe.py): thinking level kept + tool_choice "none" = 4 tokens read, 7,010 reused; thinking off +
+tool_choice "none" = 7,015 read, 0 reused. So the call keeps the thinking level as well.
+
+And tool_choice "none" stops the server reading a call, not the model writing one: in that run the reply ended
+"...Now I need to create the JavaScript file with the game logic.<tool_call>". What the model writes as a call is
+cut from the answer and never run.
 """
 from __future__ import annotations
 
@@ -53,7 +63,9 @@ def _run(replies: list[bytes], provider: str = "localai"):
         looked.append(args)
         return f"Found {args.get('q')}."
 
-    turn = _turn(_client(respond, provider), _toolbox({"look_up": look_up}), events, threading.Event())
+    client = _client(respond, provider)
+    client.reasoning_effort = "high"
+    turn = _turn(client, _toolbox({"look_up": look_up}), events, threading.Event())
     turn.promise_guard = False
     turn.max_steps_override = 2
     turn.final_grace = True
@@ -86,3 +98,49 @@ def test_text_that_comes_with_a_forbidden_call_is_the_answer():
 def test_a_runtime_where_it_was_not_measured_is_unchanged():
     _result, requests, _events, _looked = _run([_call(1), _call(2), ANSWER], provider="ollama")
     assert "tools" not in requests[2] and "tool_choice" not in requests[2]
+
+
+def test_the_wrap_up_call_keeps_the_thinking_level_so_the_first_line_of_the_prompt_stays_the_same():
+    _result, requests, _events, _looked = _run([_call(1), _call(2), ANSWER])
+    assert requests[1]["reasoning_effort"] == "high"
+    assert requests[2]["reasoning_effort"] == "high"               # "none" here made Qwen4 read everything again
+
+
+def test_where_the_list_is_not_kept_the_wrap_up_call_still_has_thinking_off():
+    """Ollama: unchanged, including the reason thinking was switched off there (the 9B wrote its answer as reasoning)."""
+    _result, requests, _events, _looked = _run([_call(1), _call(2), ANSWER], provider="ollama")
+    assert requests[1]["reasoning_effort"] == "high" and requests[2]["reasoning_effort"] == "none"
+
+
+WRITTEN = "<tool_call>\n<function=look_up>\n<parameter=q>\npart 3\n</parameter>\n</function>\n</tool_call>"
+
+
+def _visible(events) -> str:
+    text = ""
+    for event in events:
+        if event.get("type") == "agent_token":
+            text += str(event.get("data") or "")
+        elif event.get("type") == "text_replace":
+            text = str(event.get("text") or "")
+    return text
+
+
+def test_a_tool_call_the_model_writes_as_text_is_cut_from_the_answer_and_never_run():
+    reply = _packet({"content": "Two parts are looked up; the third is left." + WRITTEN}, "stop")
+    result, requests, events, looked = _run([_call(1), _call(2), reply])
+    assert len(looked) == 2 and len(requests) == 3
+    assert result.text.strip() == "Two parts are looked up; the third is left."
+    assert "<tool_call" not in _visible(events) and "<function=" not in _visible(events)
+
+
+def test_a_written_call_that_the_output_limit_cut_short_is_cut_from_the_answer_too():
+    reply = _packet({"content": "Two parts are looked up; the third is left.<tool_call>\n<function=look_up>\n<parameter=q>\npar"}, "length")
+    result, _requests, events, looked = _run([_call(1), _call(2), reply])
+    assert len(looked) == 2 and result.text.strip() == "Two parts are looked up; the third is left."
+    assert "<tool_call" not in _visible(events)
+
+
+def test_a_reply_that_is_only_a_written_call_gets_the_old_call_without_the_list():
+    result, requests, events, looked = _run([_call(1), _call(2), _packet({"content": WRITTEN}, "stop"), ANSWER])
+    assert len(looked) == 2 and "tools" not in requests[3]
+    assert "Two parts are looked up" in result.text and "<tool_call" not in _visible(events)

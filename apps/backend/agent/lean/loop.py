@@ -2526,20 +2526,24 @@ class LeanTurn:
             "required format, using only what you actually found. Say what you couldn't confirm.")
         add_note(messages, ask.removeprefix("[EchoSpeak]: "))  # keeps strict role alternation
         try:
+            kept = self._wrap_up_tools()
             # Thinking off: with it on, qwen3.5:9b wrote the whole answer as reasoning and no reply, and the owner
             # got "I ran out of steps" under an answer they had watched being thought (19 November 2026).
-            self._no_think_next = True
-            kept = self._wrap_up_tools()
+            # Not where the tool list is kept: there the point is that the prompt starts exactly as before, and
+            # Qwen4's chat template writes the thinking level into the prompt's first line. With thinking switched
+            # off for this call the server read all 7,638 tokens again (qwen4-wrapup-1, 13 December 2026).
+            self._no_think_next = not kept
             turn = self._call_model(messages, kept, step, answer_only=bool(kept))
             if turn.finish_reason == "repeated_prose":
                 self._discard_step(step)
                 return ""
-            text = str(turn.content or "").strip()
-            if kept and turn.tool_calls:
-                # The server let a call through anyway. It is never run. Text that came with it is the answer;
-                # with none, the call is made the old way, without the list.
+            wrote = bool(str(turn.content or "").strip())
+            text = self._wrap_up_text(turn, step) if kept else str(turn.content or "").strip()
+            if kept and not text and (turn.tool_calls or wrote):
+                # Only a call came back: one the server let through, or one the model wrote as text. It is never run,
+                # and this call is made the old way, without the list, so an answer still comes.
                 turn.tool_calls = []
-                if not text and not self.cancel.is_set():
+                if not self.cancel.is_set():
                     self._discard_step(step)
                     self._no_think_next = True
                     turn = self._call_model(messages, [], step)
@@ -2547,6 +2551,7 @@ class LeanTurn:
                         self._discard_step(step)
                         return ""
                     text = str(turn.content or "").strip()
+            turn.tool_calls = [] if kept else turn.tool_calls     # text that came beside a call is the answer
             reasoning = str(getattr(turn, "reasoning", "") or "").strip()
             if not text and reasoning and not self.cancel.is_set():
                 # Written as reasoning anyway: once more, from it.
@@ -2557,10 +2562,34 @@ class LeanTurn:
                 if turn.finish_reason == "repeated_prose":
                     self._discard_step(step)
                     return ""
-                text = "" if kept and turn.tool_calls and not str(turn.content or "").strip() else str(turn.content or "").strip()
+                text = self._wrap_up_text(turn, step) if kept else str(turn.content or "").strip()
         except Exception:
             logger.debug("Grace answer failed", exc_info=True)
             return ""
+        return text
+
+    # Where a tool call written as text begins: <tool_call>, <|tool_call|>, <function=name> (Qwen4's own format).
+    _WRITTEN_CALL = re.compile(r"<\|?tool_call\b|<function=", re.I)
+
+    def _wrap_up_text(self, turn: ModelTurn, step: int) -> str:
+        """The wrap-up answer without any tool call the model wrote as text.
+
+        tool_choice "none" stops the server reading a call, not the model writing one: a live wrap-up reply ended
+        "...Now I need to create the JavaScript file with the game logic.<tool_call>" (Qwen4, 13 December 2026).
+        Everything from the call on is cut, here and in what the owner sees, and nothing in it is run.
+        """
+        raw = str(turn.content or "").strip()
+        _written, text = extract_text_tool_calls(raw, set(self.toolbox.names))
+        if (begins := self._WRITTEN_CALL.search(text)):
+            text = text[:begins.start()]
+        text = text.strip()
+        if text != raw:
+            turn.content = text
+            for item in reversed(self.timeline):
+                if item.get("kind") == "text" and item.get("step") == step:
+                    item["text"] = text
+                    break
+            self.emit({"type": "text_replace", "step": step, "text": text})
         return text
 
     # Runtimes where the tool list was measured to stay reusable with tool_choice "none" (llama-server; session 1b).
@@ -2571,7 +2600,8 @@ class LeanTurn:
 
         The list sits at the start of the prompt. Sent without it, the wrap-up call made the server read the whole
         conversation again (9,215 tokens in the owner's session of 12 December 2026; 7,426 against 30 in the probe).
-        Sent with it and tool_choice "none", the server reuses what it has read and no tool may be called.
+        Sent with it, with tool_choice "none" and with the thinking level unchanged, the server reuses what it has
+        read (4 tokens read, 7,010 reused in the probe) and no tool may be called.
         """
         endpoint = getattr(self.client, "endpoint", None)
         if not getattr(endpoint, "local", False) or str(getattr(endpoint, "provider", "")) not in self._KEEPS_LIST_PROVIDERS:
