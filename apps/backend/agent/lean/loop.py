@@ -1866,6 +1866,12 @@ class LeanTurn:
                 results[call.id] = (ok, output)
                 self._tool_finished(call, name, args, step, ok, output, 0, outcome="ok" if ok else "skipped")
                 continue
+            check = getattr((getattr(self.toolbox, "native", None) or {}).get(name), "check", None)
+            if check is not None and (cannot := str(check(args) or "")):
+                # Said before the card, never after it: the owner isn't asked to approve what can't be done.
+                results[call.id] = (False, cannot)
+                self._tool_finished(call, name, args, step, False, cannot, 0, outcome="refused")
+                continue
             handoff = self.toolbox.handoff(name)
             if handoff is not None:
                 note = str(handoff(args) or "")
