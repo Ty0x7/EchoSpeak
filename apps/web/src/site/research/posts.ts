@@ -10,6 +10,8 @@ export interface Post {
   status: PostStatus;
   tags: string[];
   evidence: string[];
+  /** False for a page kept at its address but left out of the research list (front matter `listed: false`). */
+  listed: boolean;
   body: string;
 }
 
@@ -19,7 +21,7 @@ export const STATUS_LABEL: Record<PostStatus, string> = {
   negative: "Negative result",
   hypothesis: "Hypothesis",
   method: "Method",
-  philosophy: "Research direction",
+  philosophy: "Project note",
 };
 
 const files = import.meta.glob("../../../content/research/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
@@ -46,20 +48,24 @@ function parse(raw: string): Post {
     status: (head.status as PostStatus) || "method",
     tags: parseList(head.tags || ""),
     evidence: parseList(head.evidence || ""),
+    listed: head.listed !== "false",
     body: match ? match[2] : raw,
   };
 }
 
-/** Reading order: the five founding posts in the order a newcomer should read them. */
-const ORDER = ["accessible-hardware", "same-model-better-harness", "bonsai-27b-on-8gb", "evidence-based-execution", "research-methodology"];
+/** Reading order for a newcomer. */
+const ORDER = ["same-model-better-harness", "bonsai-27b-on-8gb", "evidence-based-execution", "research-methodology"];
 
-export const POSTS: Post[] = Object.values(files)
+const ALL: Post[] = Object.values(files)
   .map(parse)
   .filter((p) => p.slug)
   .sort((a, b) => (ORDER.indexOf(a.slug) + 1 || 99) - (ORDER.indexOf(b.slug) + 1 || 99) || b.date.localeCompare(a.date));
 
+/** The research list. A page marked `listed: false` keeps its address (see findPost) but is not research. */
+export const POSTS: Post[] = ALL.filter((p) => p.listed);
+
 export function findPost(slug: string | undefined): Post | undefined {
-  return POSTS.find((p) => p.slug === slug);
+  return ALL.find((p) => p.slug === slug);
 }
 
 export const REPO_BLOB = "https://github.com/Ty0x7/EchoSpeak/blob/main/";

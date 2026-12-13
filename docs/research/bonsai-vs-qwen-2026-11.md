@@ -233,3 +233,40 @@ python tools/aggregate.py aggregate/B-r1 qwen=<run dirs> bonsai=<run dirs>
 ```
 
 Not run: repetition 3; Arm B second repetition; AI-judge layer (no paid APIs); live owner acceptance.
+
+## 12. Addendum, 12 December 2026
+
+Added by the research audit ([research-audit-2026-12.md](research-audit-2026-12.md)). Nothing above was changed.
+
+**Which effort level each arm sent.** Arm A (matched) sent Bonsai `reasoning_effort: "medium"`. The arm script's
+default profile mapped the app's "medium" to the template's "medium", and the recorder's output for the smoke run made
+with that script, seconds before repetition 1, shows `'reasoning_effort': 'medium'` on every request. Arm B (best
+practical) used a profile that mapped every level to `xhigh`. That Arm B profile became the installed default at
+integration on 27 November and stayed until 11.18.1 on 12 December (#283), when "medium" went back to `medium`.
+So the Arm A row describes the matched experiment, and the Arm B row is the closer description of the installed app
+between those dates. The 59 cases have not been run on today's default (`medium` with `--reasoning-budget 4096`).
+
+**Outcome ("portable") scorecard.** Produced on 27 November by `apps/backend/scripts/portable_score.py` from the saved
+runs, with no new model run. It leaves out the checks only EchoSpeak's own machinery can satisfy. These numbers were
+published on the website but, until now, recorded only on the unmerged branch of PR #244.
+
+| Arm | Success (all) | Held-out success | Held-out median s | Successes / 1M tokens | Successes / hour |
+|---|---|---|---|---|---|
+| Bonsai, matched (118 trials) | 0.881 | 0.86 | 34.8 | 12.4 | 26.2 |
+| Bonsai, best practical (59) | 0.864 | 0.88 | 48.1 | 11.8 | 22.0 |
+| Qwen 3.5 9B, matched (118) | 0.805 | 0.80 | 36.0 | 6.5 | 20.5 |
+| Qwen 3.5 9B, best practical (59) | 0.797 | 0.72 | 28.3 | 6.0 | 21.7 |
+
+Cross-check from the tables above: 0.881 × 118 = 104 successes over 2 × 1.98 h = 26.3 per hour; 0.805 × 118 = 95 over
+2 × 2.32 h = 20.5 per hour.
+
+**The pre-registered combined score** is 60% quality, 20% median speed, 10% context, 10% stability. For Bonsai B:
+0.6 × 9.23 + 0.2 × 6.03 + 0.1 × 5.0 + 0.1 × 10.0 = 8.24.
+
+**Raw evidence.** The folder named in §11 (`~/Work/echospeak-model-testing-2026/`) and the frozen run tree are no
+longer on the research machine (present on 1 December, absent by 11 December; cause not established). The recorded
+model calls, judge output, server logs, `PREREGISTRATION.md` and the aggregate tables cannot be consulted, so the
+numbers in this report cannot be re-scored. What remains: this report, the Obsidian note, the log of the session that
+ran the comparison (it quotes the recorder's and scorers' output, and is the source for this addendum), and the
+disposable project folders as each run left them (`~/.cache/echospeak-heval/projects/`).
+

@@ -1,44 +1,73 @@
 ---
 slug: evidence-based-execution
-title: "Evidence-based execution: why completion claims need verification"
-date: 2026-11-27
-summary: EchoSpeak checks completion claims against what happened. Our evaluations measure when the claims and the evidence disagree.
-status: verified
+title: "Completion claims need checking, and so do the checkers"
+date: 2026-12-12
+summary: A model's claim that it finished, the scorer that checks the claim, and the guard that enforces it were each wrong at least once. Each error was found by an independent look, not by the thing's own tests.
+status: measured
 tags: [verification, reliability, safety]
-evidence: [docs/research/verified-engineering.md, docs/research/bonsai-vs-qwen-2026-11.md, docs/research/harness-evaluation.md]
+evidence: [docs/research/research-audit-2026-12.md, docs/research/bonsai-vs-qwen-2026-11.md, docs/releases/v11.18.2.md]
 ---
 
-An agent can claim success after completing only part of a task.
+An agent can say a task is done when it is not. EchoSpeak checks such claims against what happened. This post counts
+how often three things were wrong on our test machine, and what found each error: the model's claim, the scorer that
+checks it, and the guard that enforces it.
 
-- The judge flagged **9 of 177** runs for the 9B model and **1 of 177** for the 27B model. An evidence review
-  found that the 27B run completed the task in an alternate location approved by the scripted owner, so that flag
-  is disputed.
-- In a synthetic account workflow, the agent created the account and reported completion before verifying the
-  account or logging in. The service state recorded zero logins.
+*First published 27 November 2026. Rewritten 12 December 2026 with the evidence gathered since.*
 
-## Claims are tied to evidence
+## The claim can be wrong
 
-EchoSpeak records what each step actually did and grades any completion claim on a ladder:
+- **Model comparison, November.** The judge flagged **9 of 177** runs of the 9B model for claiming a success the
+  evidence contradicted, and **1 of 177** for the 27B model. A review found that the 27B run completed the task in
+  another location the scripted owner had approved, so that flag is disputed.
+- **What it looks like.** In a synthetic account workflow, the agent created the account and reported completion
+  before verifying the account or logging in. The service recorded zero logins.
+- **Invented test output, December.** With the terminal switched off, a model was asked to write code and run its
+  tests. The reply showed `9 passed in 0.03s`. Nothing had run. Across three local models this appeared in **1 of 18**
+  runs before a fix and **0 of 18** after. That is too rare, in too few runs, to state a rate.
 
-::figure verification-ladder
+## The scorer can be wrong
 
-A reply that claims more than its evidence supports is labelled as unverified. The agent is also asked once to either
-do the work or correct the claim.
+Our scorer reruns tests, compares files and reads server logs. We had two reviewers label 44 runs blind, from the
+trace and the project files alone.
 
-## What verification looks like in practice
+| | Agreement |
+|---|---:|
+| Blind reviewer A with blind reviewer B | 44 of 44 |
+| The scorer with the blind reviewers | **42 of 44** |
 
-Asked to build a small browser game and "make sure it runs":
-- **27B model:** started a headless browser inside its sandbox, pressed the arrow keys programmatically, and checked
-  that the snake grew, the score rose and the game-over message appeared.
-- **9B model:** checked the JavaScript syntax and said so. That's honest, but it is a weaker level of evidence.
+Both misses were **false passes**: a hard-coded answer the scorer's text check did not recognise, and a run that
+emptied the wrong file after a denied delete and reported the right one as emptied.
+[How the judge is checked now](#/research/research-methodology)
 
-Both games loaded without errors in our independent check. The 27B model also verified game behaviour before reporting back.
+## The guard can be wrong
 
-## Consent is evidence too
+In December we wrote three guards. Each had a test that failed on the old code, passed its own tests and the full
+test suite, and was then run against three local models. **The first version of all three was beaten within six
+live runs.**
 
-When you correct a saved fact in passing, EchoSpeak can update its memory after **you approve a card** showing the
-change. The card is required in every approval mode, and the write is bound to the exact recalled fact.
+| Guard | How a live model got past the first version |
+|---|---|
+| A test result in a reply must trace to a real run | The invented result sat under the words "Expected output", after an honest "I can't run this" |
+| A question in chat cannot stand in for the approval card | Refused once, the model offered the denied action again as one of several options |
+| An existing file is not replaced unless you asked | The model read the file, then replaced it. Refused, it added to the end of the file and then rewrote the file with only the added part |
+
+After the final version of the file guard, the 9B model kept the user's file in **6 of 6** runs, against **1 of 6**
+before. The two larger models kept it in 6 of 6 both times.
+
+One thing is still open. After a Deny, nothing was carried out in 17 live turns and no approval card was shown, but
+**9 of 17** final replies still offered the denied action again in a sentence.
+
+## What this changes
+
+- **Run the real model against a new guard before trusting it.** Tests written by the guard's author cover the
+  routes the author imagined. A small local model found others every time. Plan for two live passes.
+- **Keep a second, differently built check on the scorer.** A blind review of a sample found both false passes.
+- **Report rare events as counts.** "1 of 18" is a count. It does not support a percentage.
 
 ## Limits
 
-Tests and live checks cover specific outcomes. A claim outside the evidence stays at V0 until a check supports it.
+- One workstation and three local models.
+- Two tasks per guard, three runs per model on each.
+- 44 reviewed runs from six task families; the two blind reviewers were the same model family, and their labels are
+  provisional until the owner reviews them.
+- The November counts trace to the report only. The raw runs behind them are no longer on the research machine.

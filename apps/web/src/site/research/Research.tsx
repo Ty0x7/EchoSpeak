@@ -21,18 +21,18 @@ function useTitle(title: string) {
 }
 
 const FINDINGS: { status: Post["status"]; title: string; text: string; slug: string }[] = [
-  { status: "verified", title: "Harness changes raised task completion", slug: "same-model-better-harness",
+  { status: "measured", title: "Harness changes raised task completion", slug: "same-model-better-harness",
     text: "Overall execution success rose from 48% to 83% across 14 tasks with the same 9B model." },
   { status: "measured", title: "A 27B model fits an 8 GB card", slug: "bonsai-27b-on-8gb",
-    text: "At 1.76 bits per weight with a 4-bit cache: 32K of context, 96% of agent tasks completed, vision 18 of 18." },
+    text: "With a 4-bit cache: 32K of context, 96% of the 13 agent tasks completed, screenshot questions 18 of 18." },
   { status: "measured", title: "Completion claims need evidence", slug: "evidence-based-execution",
     text: "The judge flagged 9 of 177 runs for the 9B model and 1 of 177 for the 27B. The 27B flag was disputed." },
+  { status: "measured", title: "The scorer and the guards needed checking too", slug: "evidence-based-execution",
+    text: "Blind reviewers found 2 false passes in 44 scored runs. All 3 new guards passed their own tests and were then beaten by a live local model." },
   { status: "measured", title: "Quality and speed can disagree", slug: "bonsai-27b-on-8gb",
-    text: "The stronger model writes 2.6× faster but thinks longer, so a typical task takes longer. We report both." },
+    text: "The stronger model writes about 2.5× faster but reasons about four times as much, so its median task takes longer. We report both." },
   { status: "negative", title: "A listed skill went unused", slug: "same-model-better-harness",
     text: "A 9B model never opened an available written procedure in 182 requests. We kept nothing from that experiment." },
-  { status: "hypothesis", title: "Does the harness matter less as models grow?", slug: "accessible-hardware",
-    text: "Open. Planned: the same tasks with other agent software and on larger hardware, same weights and judge." },
 ];
 
 export function ResearchIndex() {
@@ -74,9 +74,8 @@ export function ResearchIndex() {
         <section className="r-section r-next" aria-labelledby="next-title">
           <h2 id="next-title">What we're investigating next</h2>
           <ul>
-            <li><strong>EchoSpeak compared with other configurations.</strong> Planned comparisons use the same 27B weights and tasks where the runtime and available capabilities allow.</li>
-            <li><strong>Scaling.</strong> The same tasks and judge on larger hardware and larger models.</li>
-            <li><strong>Learning on stronger models.</strong> Whether lessons an agent keeps help on fresh tasks once the model is capable of using them.</li>
+            <li><strong>Learning on the current local models.</strong> Whether lessons an agent keeps help on fresh tasks, with learning on against learning off on the same tasks. Designed, not yet run.</li>
+            <li><strong>Hostile instructions in web pages and files.</strong> How often they are followed with the quarantined reader on and off, on isolated test fixtures. Designed, not yet run.</li>
           </ul>
         </section>
       </main>
@@ -100,7 +99,7 @@ export function ResearchPost() {
     );
   }
   const index = POSTS.findIndex((p) => p.slug === post.slug);
-  const next = POSTS[index + 1];
+  const next = index >= 0 ? POSTS[index + 1] : undefined;
   return (
     <div className="site">
       <SiteHeader />

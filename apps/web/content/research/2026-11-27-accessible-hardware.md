@@ -4,6 +4,7 @@ title: Why we build for an 8 GB graphics card
 date: 2026-11-27
 summary: We use consumer hardware to study what a local agent can do within an 8 GB graphics memory budget.
 status: philosophy
+listed: false
 tags: [hardware, quantization, local-first]
 evidence: [docs/research/bonsai-vs-qwen-2026-11.md, docs/research/context-strategy.md]
 ---
@@ -23,9 +24,9 @@ We chose that constraint for accessibility. EchoSpeak also supports larger local
   additional check when the evidence is missing.
 - **What counts as useful.** We report successful tasks per hour and per million tokens alongside quality scores.
 
-## Where it goes next
+## What we have not tested
 
-We plan to reuse the same tasks and judge on larger hardware. One [open question](#/research) is how much of the
-measured benefit from EchoSpeak's harness carries over as models grow.
+Larger hardware. Whether the measured benefit from EchoSpeak's harness carries over as models grow is an open
+question, and no experiment for it is scheduled.
 
 ::figure platform
