@@ -1,0 +1,87 @@
+# Publishing rules
+
+What goes on the EchoSpeak website, and what has to be true first. The short form is in the
+[engineering workflow](engineering-prompt.md#publishing); this page adds the reasons and the checklist.
+
+Names: **Echo** is the brand. **EchoSpeak** is the harness (the app, the CLI and the backend). **Echo Research** is
+the research section of the EchoSpeak website. **EchoBench** is the benchmark.
+
+Publishing is the owner's decision. An engineering agent prepares the page in a pull request and stops there.
+
+## 1. The Echo Research bar
+
+A finding is published in Echo Research only if it passes all four tests.
+
+| Test | It passes when | It fails when |
+|---|---|---|
+| **New** | It isn't already well known. | It restates something any practitioner would expect, or something we already published. |
+| **Useful** | Someone building or running local models could act on it: a setting to copy, a mistake to avoid, a method to reuse. | It describes our product, our plans or our reasons. |
+| **Measured** | It has numbers, a method, and enough runs for the claim it makes. | It rests on one run, an anecdote, or a difference smaller than the run-to-run spread. |
+| **Honest** | It states what was not tested: which models, how many runs, which machine, what could not be re-checked. | It leaves the reader to assume more than was measured. |
+
+Two more rules:
+
+- **A negative result qualifies when it changes what people should do.** "A 9B model never opened the written
+  procedure in 182 requests" is worth publishing. "We tried a setting and saw no clear difference in three runs" is
+  not, until there are enough runs to say there is no difference.
+- **Discovering something is not by itself a reason to publish it.** Most findings belong in a report under
+  `docs/research/`, an issue, or a release note.
+
+### Labels
+
+A post carries one of the site's status labels, and the label has to match the evidence.
+
+| Label | Use it when |
+|---|---|
+| Measured on one machine | The default for our work: one workstation, the runs and tasks stated. |
+| Verified finding | Confirmed by two different kinds of check **and** repeated on more than one model or by an independent party. |
+| Negative result | Something we expected to work did not, with enough runs to say so. |
+| Method | How we work. No result is claimed. |
+
+A statement of purpose, a plan or a hypothesis with no experiment scheduled is not research. It goes on a project
+page.
+
+### Checklist before proposing a post
+
+Fill this in, in the pull request that proposes the post.
+
+```text
+Finding, in one sentence:
+New: what was known before, and how this differs:
+Useful: who can act on it, and what they would do:
+Measured: models, tasks, runs per task, machine, code revision:
+Honest: what was not tested; what cannot be re-checked:
+Label proposed, and why that one:
+Every number -> the committed file and line that contains it:
+Raw runs kept at (local path), checked present on (date):
+Owner approval to publish: (the owner fills this in)
+```
+
+## 2. Four kinds of content, kept separate
+
+| Kind | What it is | Where it goes | What it must not become |
+|---|---|---|---|
+| **A small update** | A patch or minor version: fixes, small features. | A few lines in the changelog (`CHANGES.md`) and its note under `docs/releases/`. | A launch page or a research post. |
+| **A major release** (such as 12.0.0) | A finished product step that changes what a new user gets. | Its own visual launch page, with the download at the bottom. | A changelog entry with a banner. |
+| **A model release** | A model we publish or newly support as a first-class choice. | Its own page: what it is, what it needs, how it was measured. | Part of a harness release. A model release is never merged with a harness release. |
+| **Research** | A finding that passes the bar above. | Echo Research. | A release announcement. |
+
+**A release is not automatically research.** A release may link to a research post, and a research post may name the
+version it measured. Neither stands in for the other.
+
+When one piece of work produces more than one kind (a new model setting and a measured finding about it, for
+example), write each as its own page and link them.
+
+## 3. One rule across all four
+
+**Every number on any page links to its evidence.**
+
+- The link goes to a committed file in this repository that contains that number: a report under `docs/research/`,
+  a model page under `docs/local-models/`, a release note. A link to an unmerged branch does not count.
+- A number in a chart or in a summary line follows the same rule as a number in the text.
+- If the raw runs behind a number are no longer available, the page says so next to the number or in its limits.
+- A number with no evidence is removed, or the sentence says it was not measured.
+
+The December 2026 audit of the first five posts ([PR #294](https://github.com/Ty0x7/EchoSpeak/pull/294), which adds
+`docs/research/research-audit-2026-12.md`) is the worked example: it found two rates recorded only on an unmerged branch, four statements with no
+recorded measurement, and raw runs that were no longer on the research machine.
