@@ -322,6 +322,9 @@ class NativeTool:
     # Asks the owner on every call, whatever the approval mode and without an "always allow" grant: the reason shown
     # on the card. Used where the owner's explicit consent is the authorisation itself (a memory correction, #239).
     consent: str = ""
+    # Called with the arguments before any approval card: returns "Error: ..." when the call can't be carried out as
+    # given, so the owner is never asked to approve something that would then be refused (use_project_folder).
+    check: Optional[Callable[[dict[str, Any]], str]] = None
 
 
 def _alias_key(name: str) -> str:

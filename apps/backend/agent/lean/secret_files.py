@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any
 
 HIDDEN = "[hidden: secret value]"
@@ -164,6 +164,35 @@ def _mask_matching_lines(text: str) -> str:
     return "\n".join(out)
 
 
+_OWN_REFUSAL = re.compile(
+    r"(?:Error: )?(?:Not readable: (?P<kept>[^\n=]{1,400}?) holds [^\n=]{3,80}\. EchoSpeak never lets agents read it, "
+    r"with or without approval\. Don't look for another way in; tell the user if the task needs it\."
+    r"|Not found: (?P<missing>[^\n=]{1,400}?) doesn't exist on this computer\. The folders this conversation can read "
+    r"are: [^\n=]{0,2000})\Z")
+_ONE_FILE_READS = {"file_read", "read_file", "self_read"}
+
+
+def _own_refusal(name: str, path: str, output: str) -> bool:
+    """A read tool's whole result is EchoSpeak's own refusal for this very path (agent/lean/file_access.py explain).
+
+    Nothing was read in that case, so there is nothing to hide. Deliberately narrow: one of the two fixed sentences,
+    on one line, with no assignment in it, naming the path that was asked for, and only for the tools that read one
+    file (a search result is file content). A file that was read never looks like this: its result starts with
+    "Read N of N chars from" and the file marker.
+    """
+    if name not in _ONE_FILE_READS:
+        return False
+    found = _OWN_REFUSAL.match(str(output or "").strip())
+    if not found:
+        return False
+    named = (found.group("kept") or found.group("missing") or "").strip()
+    try:
+        asked = {path, str(Path(path).expanduser()), str(Path(path).expanduser().resolve())}
+    except (OSError, RuntimeError, ValueError):
+        asked = {path}
+    return named in asked
+
+
 def guard_output(name: str, args: dict[str, Any], output: str) -> str:
     """Hide secret values in what a tool returns, when the call read a secrets file."""
     if not output:
@@ -171,6 +200,10 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
     if name in _READ_TOOLS:
         path = str(args.get("path") or args.get("file_path") or "")
         if path and is_secret_path(path):
+            if _own_refusal(name, path, output):
+                # Nothing was read: this is EchoSpeak's one-line refusal. Masked, "Error: Not readable: ~/.ssh/id …
+                # holds credentials" became "Error: [hidden: secret value]" and explained nothing (session 1b).
+                return output
             return mask(output)
         if name in {"file_search", "self_grep"}:
             return _mask_matching_lines(output)

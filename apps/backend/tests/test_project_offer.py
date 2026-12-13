@@ -14,7 +14,10 @@ def test_folders_that_can_be_offered(tmp_path):
     game.mkdir()
     (game / "game.js").write_text("//")
     assert project_offer.check_folder(str(game))[0] == game.resolve()
-    assert project_offer.check_folder(str(tmp_path / "missing"))[0] is None
+    # Until session 1b (12 December 2026) a folder that didn't exist was refused, after the approval card. It is now
+    # offered for creation, and created only when the owner approves (tests/test_project_offer_new_folder.py).
+    missing = project_offer.offer(str(tmp_path / "missing"))
+    assert missing.create and missing.path == tmp_path / "missing" and not (tmp_path / "missing").exists()
     assert project_offer.check_folder(str(game / "game.js"))[0] is None              # a file
     assert project_offer.check_folder("GTA_CLONE")[0] is None                        # not a full path
     assert project_offer.check_folder(str(Path.home()))[0] is None                   # the whole home folder
