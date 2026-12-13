@@ -593,8 +593,9 @@ class EchoTUI:
                 wants.append(L.Want("search", 1, 1, 1))
             wants.append(L.Want("bottom_rule", 1, 1, 5))
             if self._ctxbar_wanted():
-                # Under the input, live during a run: kept before the rules, after running steps.
-                wants.append(L.Want("ctxbar", 1, 1, 4))
+                # Under the input, live during a run. On a short terminal it goes before the rules do (the footer
+                # then shows "context N%" again), so small sizes keep main's layout.
+                wants.append(L.Want("ctxbar", 1, 1, 6))
         else:
             natural = self._dialog_natural()
             wants.append(L.Want("dialog", natural, min(natural, self._dialog_minimum()), 0))

@@ -447,8 +447,10 @@ def context_bar(prompt: int, limit: int, width: int, caps: Caps) -> Fragments:
     style = "class:error" if shown >= CONTEXT_FULL else "class:attention" if shown >= CONTEXT_WARN else "class:accent"
     used, window = fmt_tokens(prompt), fmt_tokens(limit)
     indent = "  " if width >= 24 else ""
-    forms = [("context ", 24, f" {shown}% · {used} of {window} tokens"), ("context ", 16, f" {shown}% · {used}/{window}"),
-             ("", 12, f" {shown}% · {used}/{window}"), ("", 8, f" {shown}%"), ("", 4, f" {shown}%")]
+    sep = caps.glyphs.sep
+    forms = [("context ", 24, f" {shown}% {sep} {used} of {window} tokens"),
+             ("context ", 16, f" {shown}% {sep} {used}/{window}"),
+             ("", 12, f" {shown}% {sep} {used}/{window}"), ("", 8, f" {shown}%"), ("", 4, f" {shown}%")]
     for label, cells, tail in forms:
         if width_of(indent + label) + cells + width_of(tail) <= width:
             filled, empty = _bar(pct, cells, caps)

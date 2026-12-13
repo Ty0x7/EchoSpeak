@@ -51,7 +51,8 @@ def test_the_fill_turns_amber_then_red_as_the_window_fills(prompt, style):
 
 def test_ascii_terminals_get_a_plain_bar():
     caps = Caps(ascii=True, glyphs=ASCII_GLYPHS)
-    assert text(M.context_bar(16_384, 32_768, 80, caps)).startswith("  context ############------------")
+    assert text(M.context_bar(16_384, 32_768, 80, caps)) == "  context ############------------ 50% - 16.4k of 32.8k tokens"
+    assert text(M.context_bar(16_384, 32_768, 80, caps)).isascii()
 
 
 def test_no_window_known_no_bar():
@@ -81,6 +82,17 @@ def test_the_bar_sits_under_the_input_and_the_footer_stops_repeating_it():
 def test_before_any_model_call_there_is_no_bar_and_the_footer_is_unchanged():
     rows, footer = _screen(lambda t: None)
     assert not any("tokens" in r for r in rows)
+    assert "context" not in footer and "qwen3.5:9b" in footer        # main's footer: no window known, no context item
+
+
+def test_when_the_bar_gets_no_row_the_footer_says_the_context_again():
+    """A short terminal drops the bar before the rules; the footer's "context N%" comes back."""
+    for height in (4, 5):
+        rows, footer = _screen(lambda t: setattr(t, "context", (11_800, 32_768)), width=100, height=height)
+        assert not any("tokens" in r for r in rows) and "context 36%" in footer
+    rows, footer = _screen(lambda t: setattr(t, "context", (11_800, 32_768)), width=100, height=6)
+    rules = [r for r in rows if r.strip().startswith("─")]
+    assert any("tokens" in r for r in rows) and "context 36%" not in footer and len(rules) == 2   # both rules kept
 
 
 def test_the_bar_follows_each_model_call_of_a_run():
@@ -115,6 +127,28 @@ def test_the_output_shows_under_the_step_on_a_tall_terminal():
     assert "test_week_5 PASSED" in joined and "collecting 214 items" not in joined
 
 
+def test_a_progress_sample_with_carriage_returns_or_tabs_is_one_line():
+    run = Run("r", 0.0, glyphs=CAPS.glyphs)
+    run.feed({"type": "agent_start", "message_id": "m1", "agent": {"id": "echo", "name": "Echo"}}, 0)
+    run.feed({"type": "tool_start", "message_id": "m1", "id": "t", "name": "terminal", "label": "Running `make`"}, 0)
+    run.feed({"type": "tool_progress", "id": "t", "text": "10%\r 20%\tdone\x1b[31m red\x1b[0m"}, 1)
+    assert run.tools["t"].tail == ["10% 20% done red"]
+
+
+def test_many_steps_with_output_keep_mains_step_lines_and_fit():
+    from test_layout_matrix import _running
+
+    def state(t):
+        _running(t, tools=5, pending=0)
+        for tool in t.run.tools.values():
+            tool.tail = [f"line {i}" for i in range(6)]
+
+    rows, _ = _screen(state, width=100, height=30)
+    assert len(rows) == 30
+    lines = _steps(state)
+    assert sum("Running `pytest" in line for line in lines) == 3 and "+2 more" in lines[-1]
+
+
 def test_a_short_terminal_shows_the_step_line_only():
     rows, _ = _screen(_running_output, width=80, height=14)
     assert not any("PASSED" in r for r in rows)
@@ -133,7 +167,7 @@ def _steps(tui_state, width=100, height=30):
 
 @pytest.mark.parametrize("count", [4, 5, 6])
 def test_many_steps_keep_mains_step_lines(count):
-    """As on main: three steps then "+N more" (four steps when exactly four run), output or not."""
+    """As on main: three steps then "+N more" (four steps when exactly four run); with output: the next test."""
     from test_layout_matrix import _running
 
     lines = _steps(lambda t: _running(t, tools=count, pending=0))

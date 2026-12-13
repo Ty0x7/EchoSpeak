@@ -206,7 +206,7 @@ class Tool:
     started: float
     detail: str = ""
     msg: str = ""
-    tail: list[str] = field(default_factory=list)   # a running command's newest output lines (tool_progress)
+    tail: list[str] = field(default_factory=list)   # a running command's sampled output lines (tool_progress)
 
 
 RUN_TAIL = 6   # output lines a running command keeps for its block in the live region
@@ -405,10 +405,11 @@ class Run:
             if tool:
                 tool.detail = one_line(evt.get("text"), 120)
                 if bucket_of(tool.name) == "run":
-                    # The terminal reports its newest output line every ~0.6 s: keep the distinct ones, so the
-                    # running block shows the last few lines of output as they arrive (Claude Code's ⎿ block).
-                    line = sanitize(str(evt.get("text") or "")).rstrip()
-                    if line.strip() and (not tool.tail or tool.tail[-1] != line):
+                    # The terminal reports its latest output line about every 0.6 s: keep a few of those samples
+                    # (not every line it printed), so the running block shows output as it arrives. One line each:
+                    # a carriage return or tab in the sample would break the rows the layout planned.
+                    line = one_line(evt.get("text"), 400)
+                    if line and (not tool.tail or tool.tail[-1] != line):
                         tool.tail = (tool.tail + [line])[-RUN_TAIL:]
             return []
         if kind == "tool_end":
