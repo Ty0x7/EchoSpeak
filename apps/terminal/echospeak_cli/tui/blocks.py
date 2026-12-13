@@ -369,8 +369,65 @@ def hard_breaks(text: str) -> str:
     return "\n".join(out)
 
 
+_VISUAL_OPEN = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*visual\s*$", re.IGNORECASE)
+_VISUAL_HEADER = re.compile(r"^\s*(title|text|source)\s*:\s*(.*)$", re.IGNORECASE)
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>#|~])")
+
+
+def _md_escape(text: str) -> str:
+    return _MD_SPECIAL.sub(r"\\\1", " ".join(text.split()))
+
+
+def visual_fallbacks(text: str, caps: Caps) -> str:
+    """A ```visual block (SVG/HTML drawn in a sealed frame on the desktop) as text: its title, its text fallback
+    and its source. The markup itself is never printed; while the block is still being written, a placeholder."""
+    if "visual" not in text:
+        return text
+    icon = "[visual]" if caps.ascii else "▣"
+    lines, out, i, other = text.split("\n"), [], 0, ""
+    while i < len(lines):
+        m = None if other else _VISUAL_OPEN.match(lines[i])
+        if not m:
+            f = _FENCE_LINE.match(lines[i])
+            if other and f and f.group(1)[0] == other[0] and len(f.group(1)) >= len(other):
+                other = ""                       # an example inside another code block stays code
+            elif not other and f:
+                other = f.group(1)
+            out.append(lines[i])
+            i += 1
+            continue
+        fence, body, i = m.group(1), [], i + 1
+        closed = False
+        while i < len(lines):
+            close = _FENCE_LINE.match(lines[i])
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence) and not lines[i].strip()[len(close.group(1)):].strip():
+                closed, i = True, i + 1
+                break
+            body.append(lines[i])
+            i += 1
+        head: dict[str, str] = {}
+        for line in body:
+            if line.lstrip().startswith("<"):
+                break
+            h = _VISUAL_HEADER.match(line)
+            if h and h.group(1).lower() not in head:
+                head[h.group(1).lower()] = h.group(2).strip()
+        title = _md_escape(head.get("title", "")[:80]) or "Visual"
+        if not closed:
+            out += [f"{icon} **Visual** {caps.glyphs.sep} {title} {caps.glyphs.sep} preparing{caps.glyphs.ellipsis}"]
+            break
+        where = "open this conversation in the desktop app to see it"
+        source = _md_escape(head.get("source", "")[:120])
+        rows = [f"{icon} **Visual** {caps.glyphs.sep} {title}"]
+        if head.get("text"):
+            rows.append(_md_escape(head["text"][:600]))
+        rows.append(f"*{'source: ' + source + f' {caps.glyphs.sep} ' if source else ''}{where}*")
+        out += ["  \n".join(rows)]
+    return "\n".join(out)
+
+
 def _markdown(b: MarkdownBlock, width: int, caps: Caps) -> str:
-    text = hard_breaks(sanitize(b.text).strip("\n"))
+    text = hard_breaks(visual_fallbacks(sanitize(b.text).strip("\n"), caps))
     if not text.strip():
         return ""
     md = EchoMarkdown(text, code_theme="ansi_dark", hyperlinks=False, inline_code_theme="ansi_dark")
