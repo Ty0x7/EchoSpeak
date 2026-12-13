@@ -118,3 +118,25 @@ def test_the_output_shows_under_the_step_on_a_tall_terminal():
 def test_a_short_terminal_shows_the_step_line_only():
     rows, _ = _screen(_running_output, width=80, height=14)
     assert not any("PASSED" in r for r in rows)
+
+
+def _steps(tui_state, width=100, height=30):
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        tui, out = make_tui()
+        out.size = Size(rows=height, columns=width)
+        with set_app(tui.app):
+            tui_state(tui)
+        render_live(tui, out, width, height)
+        with set_app(tui.app):
+            return text(tui._steps_text()).split("\n")
+
+
+@pytest.mark.parametrize("count", [4, 5, 6])
+def test_many_steps_keep_mains_step_lines(count):
+    """As on main: three steps then "+N more" (four steps when exactly four run), output or not."""
+    from test_layout_matrix import _running
+
+    lines = _steps(lambda t: _running(t, tools=count, pending=0))
+    heads = [line for line in lines if "Running `pytest" in line]
+    assert len(heads) == (4 if count == 4 else 3)
+    assert (f"+{count - 3} more" in lines[-1]) == (count > 4)

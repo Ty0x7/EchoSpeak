@@ -720,9 +720,12 @@ class EchoTUI:
         indent = "  " if w >= L.MICRO else ""
         if rows == 1 and len(tools) > 1:
             return [("class:dim", M.truncate(f"{indent}{len(tools)} steps running", w))]
-        heads = min(len(tools), 3, rows)
-        show = tools[:heads] if len(tools) <= heads else tools[:max(1, heads - 1)]
-        more = len(tools) - len(show)
+        # Step lines exactly as before: up to three (four when exactly four run), else "+N more" on the last row.
+        # Only rows beyond those go to a running command's output.
+        n = len(tools)
+        base = min(rows, min(3, n) + (1 if n > 3 else 0))
+        show = tools[:base] if n <= base else tools[:base - 1]
+        more = n - len(show)
         # Rows left after one line per step (and the "+N more" line) go to running commands' output, in order.
         spare = max(0, rows - len(show) - (1 if more else 0))
         tails: list[list[str]] = []
