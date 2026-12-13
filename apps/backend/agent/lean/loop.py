@@ -510,6 +510,10 @@ class LeanTurn:
         # A build or coding job in a conversation without a project (agent/lean/build_request.py): a reply in words
         # alone, before use_project_folder or ask_user was called, is sent back once.
         self.build_offer = False
+        # A thinking effort for this turn's first model call only ("" leaves the client's setting). Set where the
+        # first step is one small action that planning doesn't improve: the folder offer for a build request.
+        self.first_step_effort = ""
+        self._first_step_lowered = False
         # Environment hooks (Chat: agent/lean/chat_run.py). tool_observer sees every finished call
         # (name, args, ok, output, step, duration_ms, meta); final_check may ask for one correction
         # before an answer is accepted (an output guardrail); grace_prompt asks for the best answer
@@ -1499,6 +1503,14 @@ class LeanTurn:
             saved = getattr(self.client, "reasoning_effort", "")
             try:
                 self.client.reasoning_effort = "none"
+                return self._call_model(messages, tools, step)
+            finally:
+                self.client.reasoning_effort = saved
+        if self.first_step_effort and step == 1 and not self._first_step_lowered:
+            self._first_step_lowered = True
+            saved = getattr(self.client, "reasoning_effort", "")
+            try:
+                self.client.reasoning_effort = self.first_step_effort
                 return self._call_model(messages, tools, step)
             finally:
                 self.client.reasoning_effort = saved

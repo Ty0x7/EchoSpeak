@@ -200,3 +200,36 @@ def test_a_turn_that_is_not_a_build_request_is_left_alone(tmp_path, monkeypatch)
     client, events, turn, _attached = _loop(tmp_path, monkeypatch, [ModelTurn(content=CANT)], build=False)
     assert turn.run("what is a game loop?").text == CANT
     assert not any(e["type"] == "build_offer_nudge" for e in events)
+
+
+# ── the folder offer is one small action: it is made without long thinking ─────────────────────────────────────────
+
+def test_the_first_step_of_a_build_request_in_chat_uses_the_lowest_thinking_effort(env, monkeypatch):
+    """Quiet-machine run, 13 December 2026: before making any call, Qwen4 at "high" spent its whole 8,192-token
+    output limit (about 200 seconds) on a request whose only possible action here is to ask for a folder."""
+    from agent.lean.provider import reasoning_effort_for
+    turn = _chat_turn(env, monkeypatch, BUILD_REQUEST, model="qwen3.5:9b")      # a model the test provider can think on
+    lowest = reasoning_effort_for(turn.client.endpoint, True, "low")
+    assert turn.first_step_effort == lowest == "low"
+    ordinary = _chat_turn(env, monkeypatch, "what is the best app for taking notes?", model="qwen3.5:9b")
+    assert not ordinary.first_step_effort
+
+
+def test_only_the_first_call_of_the_turn_is_lowered_and_the_setting_is_put_back(tmp_path, monkeypatch):
+    seen: list = []
+
+    class Client(_Client):
+        reasoning_effort = "high"
+
+        def stream_turn(self, messages, **kw):
+            seen.append(self.reasoning_effort)
+            return super().stream_turn(messages, **kw)
+
+    folder = tmp_path / "projects" / "starfall"
+    offer = ToolCall("c1", project_offer.NAME, json.dumps({"path": str(folder), "why": "build the game"}))
+    _client, events, turn, _attached = _loop(tmp_path, monkeypatch, [], build=True)
+    turn.client = Client([ModelTurn(content="", tool_calls=[offer]), ModelTurn(content="The work continues there.")])
+    turn.first_step_effort = "low"
+    turn.run(BUILD_REQUEST)
+    assert seen == ["low", "high"] and turn.client.reasoning_effort == "high"
+    project_offer._pending.pop("s-build", None)

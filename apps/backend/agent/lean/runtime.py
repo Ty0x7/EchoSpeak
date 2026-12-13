@@ -1463,6 +1463,11 @@ class LeanSession:
             import config as config_module
             turn.request_note += "\n" + build_request.note(str(config_module.default_workspace()))
             turn.build_offer = True
+            # The only action possible here is the folder offer: lowest thinking for that one call (the work itself
+            # is planned in the next turn, in the project, at the owner's setting).
+            endpoint = getattr(turn.client, "endpoint", None)
+            if endpoint is not None and self.thinking_enabled:
+                turn.first_step_effort = reasoning_effort_for(endpoint, True, "low")
         if depth == 0 and not guest and memory_quality.refuses_memory(self._user_message):
             turn.request_note += (
                 "\nThe owner declined saving memory for this request. That preference is settled. "
