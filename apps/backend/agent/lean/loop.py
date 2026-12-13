@@ -507,6 +507,13 @@ class LeanTurn:
         self.failed_delegates: dict[str, set[str]] = {}
         # Appended to the current request only (the time, the git status): agent/lean/prompt.py request_note.
         self.request_note = ""
+        # A build or coding job in a conversation without a project (agent/lean/build_request.py): a reply in words
+        # alone, before use_project_folder or ask_user was called, is sent back once.
+        self.build_offer = False
+        # A thinking effort for this turn's first model call only ("" leaves the client's setting). Set where the
+        # first step is one small action that planning doesn't improve: the folder offer for a build request.
+        self.first_step_effort = ""
+        self._first_step_lowered = False
         # Environment hooks (Chat: agent/lean/chat_run.py). tool_observer sees every finished call
         # (name, args, ok, output, step, duration_ms, meta); final_check may ask for one correction
         # before an answer is accepted (an output guardrail); grace_prompt asks for the best answer
@@ -861,6 +868,7 @@ class LeanTurn:
         empty_retries_total = 0
         approval_nudged = False
         promise_nudges = 0
+        build_nudged = False
         claim_nudges = 0
         memory_repairs = 0
         check_nudges = 0
@@ -1011,6 +1019,15 @@ class LeanTurn:
                     add_note(messages, NUDGE_CONTINUE)
                     self._no_think_next = True
                     self.emit({"type": "answer_continue", "step": step, "count": continuations})
+                    continue
+                if (content.strip() and self.build_offer and not build_nudged and has_next_step
+                        and not any(row.get("kind") == "tool" and row.get("name") in {"use_project_folder", ask.ASK_USER}
+                                    for row in self.timeline)):
+                    from agent.lean import build_request
+                    build_nudged = True
+                    self._retract_text(step)
+                    add_note(messages, build_request.NUDGE)
+                    self.emit({"type": "build_offer_nudge", "step": step})
                     continue
                 if content.strip():
                     if (not approval_nudged and not self._refused and not self._denied_targets
@@ -1291,7 +1308,20 @@ class LeanTurn:
 
             self._mark_interim(step)
             outcomes_before = len(self._outcomes)
+            offers_folder = any(call.name == "use_project_folder" for call in calls)
+            if offers_folder:
+                from agent.lean import project_offer
+                handover_before = project_offer.pending(self.session_id)
             self._run_tools(calls, messages, step, call_counts)
+            if offers_folder and project_offer.pending(self.session_id) not in (None, handover_before):
+                if handed := project_offer.handover_line(self.session_id):   # approved in this very step
+                    # The owner approved the folder: this turn is over and the next one, which has the file and
+                    # terminal tools, starts by itself. No further model call here.
+                    final_text = handed
+                    self._append_text("text", step, final_text)
+                    self.emit({"type": "agent_token", "step": step, "data": final_text})
+                    stop_reason = "deterministic_reply"
+                    break
             if empty_retries and any(self._outcomes[outcomes_before:]):
                 empty_retries = 0
             file_claim = (unbacked_file_claim(content, self._written,
@@ -1486,6 +1516,14 @@ class LeanTurn:
             saved = getattr(self.client, "reasoning_effort", "")
             try:
                 self.client.reasoning_effort = "none"
+                return self._call_model(messages, tools, step)
+            finally:
+                self.client.reasoning_effort = saved
+        if self.first_step_effort and step == 1 and not self._first_step_lowered:
+            self._first_step_lowered = True
+            saved = getattr(self.client, "reasoning_effort", "")
+            try:
+                self.client.reasoning_effort = self.first_step_effort
                 return self._call_model(messages, tools, step)
             finally:
                 self.client.reasoning_effort = saved
