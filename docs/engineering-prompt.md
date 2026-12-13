@@ -189,20 +189,16 @@ Record the release and installation state separately. A passing baseline starts 
 
 ### One heavy job at a time
 
-The workstation has 16 GB of memory. On 13 December 2026 these ran side by side:
-- a local model run;
-- a full backend test suite;
-- two reviewer agents.
+The workstation has 16 GB of memory. On 13 December 2026 a local model run, a full backend test suite and two reviewer agents ran side by side. With memory at 95% and swap at 90% (22.5 of 24.9 GB), systemd-oomd killed the session's own terminal scope: 464 processes, holding 10.8 GB of swap. The lab model server that used the most memory ran outside that scope and survived. Overcommitting kills your session and all its background work, not the server that used the memory.
 
-Three short evaluation stacks had run in the minutes just before. systemd-oomd killed the session's whole terminal scope (464 processes), and every background job in it was lost.
-
-- **One heavy job at a time.** Heavy means:
-  - a local model run (a lab model server and the evaluation that drives it);
+- **Heavy jobs:**
+  - a local model run (a lab model server and the evaluation driving it);
   - a full test suite;
   - a browser lab.
 
-  Never run two at once, and no suite while a model chain runs.
-- **Check memory before each one starts.** Run `free -m`, record its output in the job's log, and confirm that no other heavy job of yours is running. If available memory is low or swap is already heavily used, stop your own idle jobs or wait.
+  A queue of model runs counts as one heavy job from its first run to its last, so no suite runs in the gaps between runs. A subagent counts as the heaviest job it may run. A reviewer told to only read is light. One that may run a suite or a browser lab is heavy and waits its turn. Write "reading only" in its brief when you mean it.
+- **Never two at once.** Before starting one, confirm that no other heavy job is running on the machine: yours, another agent's or the owner's. For example, check `systemctl --user list-units 'echolab-*'` and `pgrep -af pytest`. Stop only your own.
+- **Check memory before each one starts.** Run `free -m` and record its output in the job's log. Start only if `available` is at least 6,000 MiB and swap `used` is under 12,000 MiB. Otherwise, stop your own idle jobs and lab servers and check again. If memory is still short, wait for your running job to end or tell the owner. Never stop another agent's or the owner's processes. During a run, the [model-harness-testing skill](../.agents/skills/model-harness-testing/SKILL.md#memory-on-a-16-gb-machine) keeps its own memory watchdog.
 - **Light work can go alongside:** reading, editing, targeted tests, Git and GitHub.
 - **Stop your own lab servers when their run ends.** An idle server still holds memory.
 
