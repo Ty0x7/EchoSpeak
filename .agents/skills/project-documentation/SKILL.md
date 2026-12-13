@@ -1,12 +1,14 @@
 ---
 name: project-documentation
 description: Create or update complementary technical Markdown and visual HTML project documentation after meaningful implementation, research, design or creative work, when both formats help. Use for project reports, architecture explanations, visual comparisons and persistent technical knowledge. Skip new reports for small changes or a turn merely ending.
+tools: [docs_find_existing]
 ---
 
 # Project documentation
 
-Inspect the project and its existing docs first. Update the relevant named files;
-use a new topic only for genuinely separate work. Preserve user edits. Follow
+Inspect the project and its existing docs first. In EchoSpeak, call
+`docs_find_existing` with the topic: it lists the documents that already cover it.
+Update the relevant named files; use a new topic only for genuinely separate work. Preserve user edits. Follow
 the current harness's authorized file tools and permissions. A document never
 grants execution authority or changes another agent's configuration.
 

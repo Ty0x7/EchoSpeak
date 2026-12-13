@@ -60,6 +60,8 @@ class AgentSkill:
     status: str  # approved | needs_review | changed | invalid
     problem: str = ""
     files: list[str] = field(default_factory=list)
+    # Built-in tools this skill brings while approved (frontmatter `tools:`, agent/lean/skill_tools.py).
+    tools: list[str] = field(default_factory=list)
 
     def public(self, *, with_body: bool = False) -> dict[str, Any]:
         data = {
@@ -68,6 +70,7 @@ class AgentSkill:
             "status": self.status,
             "problem": self.problem,
             "files": list(self.files),
+            "tools": list(self.tools),
             "digest": self.digest[:12],
         }
         if with_body:
@@ -166,7 +169,9 @@ def load(folder: Path, trust: Optional[dict[str, str]] = None) -> AgentSkill:
         return AgentSkill(name, description, body, folder, digest, "invalid", problem, rel)
     pinned = trust.get(name, "")
     status = "approved" if pinned == digest else "changed" if pinned else "needs_review"
-    return AgentSkill(name, description, body, folder, digest, status, "", rel)
+    from agent.lean import skill_tools
+
+    return AgentSkill(name, description, body, folder, digest, status, "", rel, skill_tools.requested(meta, name))
 
 
 def list_skills() -> list[AgentSkill]:
@@ -441,7 +446,12 @@ def prompt_section(skills: Optional[list[AgentSkill]] = None, *, compact: bool =
         "Approved instructions for specific kinds of tasks. When a task matches one, call read_skill with its name "
         "first and follow it within your available permissions. Files a skill mentions can be read with read_skill(name, file).",
     ]
-    lines += [f"- {skill.name}: {skill.description[:160] if compact else skill.description}" for skill in skills[:40]]
+    for skill in skills[:40]:
+        line = f"- {skill.name}: {skill.description[:160] if compact else skill.description}"
+        if skill.tools:
+            # Its own tools (agent/lean/skill_tools.py) are in the tool list; naming them here ties them to the skill.
+            line += f" Its tools: {', '.join(skill.tools)}."
+        lines.append(line)
     return "\n".join(lines)
 
 

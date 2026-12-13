@@ -1779,6 +1779,10 @@ class LeanSession:
         tools.append(ask_user_tool())
         if agent_skills.approved():
             tools.append(agent_skills.read_skill_tool())
+            # Approved skills' own narrow tools (frontmatter `tools:`): read-only, bound to this conversation's project.
+            from agent.lean import skill_tools
+
+            tools.extend(skill_tools.tools_for(agent_skills.approved(), self.project_root))
         # Drafting a skill: only the owner's agent in a chat they're in. It waits for their review either way.
         if self.caller_role == "owner" and self.source in INTERACTIVE_SOURCES and depth == 0:
             tools.append(agent_skills.propose_skill_tool())

@@ -436,6 +436,12 @@ This is memory-based adaptation, not recursive self-improvement: no weights, pro
 - **Looking vs doing.** `take_screenshot`, `vision_qa` and `read_image` only look; `computer_action` acts. `vision_qa` asked to "click" says it didn't (outcome `no_effect`). A captured window that names nothing but its title bar is marked as drawn (games, canvases), with the coordinate-click route.
 - **Stalls.** `agent/lean/loop.py` `_screen_progress` adds a note after 3 looks in a row without an action, and after 2 screen actions in a row that failed or changed nothing. Desktop tools' failure texts count as failures (`toolbox._FAILURE_PREFIXES`).
 - **Skills.** `propose_skill` (owner, interactive) drafts a SKILL.md that waits for review. Settings › Skills offers bundled skills (`resources/agent-skills`, including `desktop-apps-and-games`) and ones in `~/.echospeak/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`.
+- **Skills with their own tools** (`agent/lean/skill_tools.py`).
+  - A SKILL.md's frontmatter may list `tools:` from a small built-in registry: `docs_find_existing` (project-documentation) and `find_hardcoded_answers` (the failing-test-triage variant in `docs/experiments/2026-11-16-check-integrity/failing-test-triage-tools`).
+  - A skill can't define code: unknown names are dropped with a warning.
+  - The tools join the toolbox only while the skill is approved and a project is attached. They stay listed under a small model's focus (`always`), are read-only, stay inside the project, and skip hidden and dependency folders and secrets files.
+  - The Skills section of the prompt names them beside the skill.
+  - Why: session 1a saw a 9B model never call `read_skill` in 182 requests, while models do call the tools they see.
 - **`~/.echospeak`** (`agent/home.py`): your `AGENTS.md` and `skills/`, like `~/.codex` and `~/.claude`. The attached project's `AGENTS.md` (else `CLAUDE.md`) is read too, up to 32 KiB together.
 - **This PC terminal.** Lists installed programs, PowerShell equivalents for bash habits, and runs Git Bash with `shell="bash"` when it's installed.
 - **Details:** [computer-control-2026-10-25.md](computer-control-2026-10-25.md).
