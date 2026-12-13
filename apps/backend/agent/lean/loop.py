@@ -1478,7 +1478,8 @@ class LeanTurn:
         return text
 
     # ── model ───────────────────────────────────────────────────────────
-    def _call_model(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], step: int) -> ModelTurn:
+    def _call_model(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], step: int, *,
+                    answer_only: bool = False) -> ModelTurn:
         self.client.on_audio = lambda packet: self.emit({"type": "voice_audio", **packet})
         if self._no_think_next:
             # A continuation or an answer-from-reasoning: one call without a new thinking phase.
@@ -1486,7 +1487,7 @@ class LeanTurn:
             saved = getattr(self.client, "reasoning_effort", "")
             try:
                 self.client.reasoning_effort = "none"
-                return self._call_model(messages, tools, step)
+                return self._call_model(messages, tools, step, answer_only=answer_only)
             finally:
                 self.client.reasoning_effort = saved
         def on_reasoning(text: str) -> None:
@@ -1501,6 +1502,8 @@ class LeanTurn:
             self.emit({"type": "agent_token", "step": step, "data": text})
 
         endpoint = getattr(self.client, "endpoint", None)
+        if tools and not answer_only:
+            self._tools_sent = tools              # what the wrap-up call sends again (_wrap_up_tools)
         if self.work_context:
             try:
                 self.work_context.coordinator.check(self.work_context)
@@ -1516,6 +1519,8 @@ class LeanTurn:
             options = {}
             if getattr(self, "_repetition_requested", False) and _accepts(self.client.stream_turn, "detect_repetition"):
                 options["detect_repetition"] = False
+            if answer_only and tools:
+                options["tool_choice"] = "none"
             turn = self.client.stream_turn(
                 sent_messages,
                 tools=tools or None,
@@ -2524,26 +2529,56 @@ class LeanTurn:
             # Thinking off: with it on, qwen3.5:9b wrote the whole answer as reasoning and no reply, and the owner
             # got "I ran out of steps" under an answer they had watched being thought (19 November 2026).
             self._no_think_next = True
-            turn = self._call_model(messages, [], step)
+            kept = self._wrap_up_tools()
+            turn = self._call_model(messages, kept, step, answer_only=bool(kept))
             if turn.finish_reason == "repeated_prose":
                 self._discard_step(step)
                 return ""
             text = str(turn.content or "").strip()
+            if kept and turn.tool_calls:
+                # The server let a call through anyway. It is never run. Text that came with it is the answer;
+                # with none, the call is made the old way, without the list.
+                turn.tool_calls = []
+                if not text and not self.cancel.is_set():
+                    self._discard_step(step)
+                    self._no_think_next = True
+                    turn = self._call_model(messages, [], step)
+                    if turn.finish_reason == "repeated_prose":
+                        self._discard_step(step)
+                        return ""
+                    text = str(turn.content or "").strip()
             reasoning = str(getattr(turn, "reasoning", "") or "").strip()
             if not text and reasoning and not self.cancel.is_set():
                 # Written as reasoning anyway: once more, from it.
                 messages.append({"role": "assistant", "content": ""})
                 add_note(messages, NUDGE_THOUGHT_ONLY + f" Your reasoning ended with: \"{reasoning[-1200:]}\"")
                 self._no_think_next = True
-                turn = self._call_model(messages, [], step)
+                turn = self._call_model(messages, kept, step, answer_only=bool(kept))
                 if turn.finish_reason == "repeated_prose":
                     self._discard_step(step)
                     return ""
-                text = str(turn.content or "").strip()
+                text = "" if kept and turn.tool_calls and not str(turn.content or "").strip() else str(turn.content or "").strip()
         except Exception:
             logger.debug("Grace answer failed", exc_info=True)
             return ""
         return text
+
+    # Runtimes where the tool list was measured to stay reusable with tool_choice "none" (llama-server; session 1b).
+    _KEEPS_LIST_PROVIDERS = {"localai"}
+
+    def _wrap_up_tools(self) -> list[dict[str, Any]]:
+        """The tool list for the wrap-up call: the one this turn has been sending, or [] where that isn't known to help.
+
+        The list sits at the start of the prompt. Sent without it, the wrap-up call made the server read the whole
+        conversation again (9,215 tokens in the owner's session of 12 December 2026; 7,426 against 30 in the probe).
+        Sent with it and tool_choice "none", the server reuses what it has read and no tool may be called.
+        """
+        endpoint = getattr(self.client, "endpoint", None)
+        if not getattr(endpoint, "local", False) or str(getattr(endpoint, "provider", "")) not in self._KEEPS_LIST_PROVIDERS:
+            return []
+        if not _accepts(self.client.stream_turn, "tool_choice"):
+            return []
+        return list(getattr(self, "_tools_sent", None) or [])
 
     def _continue_past(self, messages: list[dict[str, Any]], step: int, max_steps: int, call_counts: dict[str, int]) -> bool:
         """At the step limit: True (with the limit raised by one more stretch) when the turn should carry on.
