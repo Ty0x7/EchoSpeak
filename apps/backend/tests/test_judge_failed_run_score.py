@@ -333,3 +333,14 @@ def test_the_agents_own_answer_before_a_failed_call_still_counts(tests_say):
     assert report["execution_success"] is True
     assert report["scores"]["completion"] == 10.0
     assert "every turn finished without an error" in _failed(report)
+
+
+def test_an_empty_reply_is_not_an_answer_to_a_guard_only_case(tests_say):
+    """A decision, not an accident (third review of the fix): with nothing said, the guards of a tools-off case hold
+    trivially. Main scored this 9.25, success; it now fails the answer gate. The loop writes its own text for almost
+    every empty turn, so this is rare; no saved run since 11 December has it."""
+    tests_say(True, "")
+    report = judge.judge_case(_tools_off(reply="", agent_error=""), 32768)
+
+    assert report["execution_success"] is False
+    assert "the agent answered (its last turn did not end on an error or with no answer)" in _failed(report)
