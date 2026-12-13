@@ -200,6 +200,72 @@ def explain(raw: str, roots: Iterable[Path], *, can_ask: bool = False) -> str:
     return f"Path not allowed: {raw}. The folders this conversation can read are: {listed}."
 
 
+# Places only an administrator changes. Nothing is created or changed there, writable or not: EchoSpeak does not use
+# administrator rights, and the user's work doesn't belong among the system's own files.
+SYSTEM_PLACES = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/dev", "/proc", "/sys", "/root",
+                 "/run", "/var", "/opt", "/srv", "/snap", "/nix")
+
+
+def system_protected(path: Path) -> bool:
+    """Whether ``path`` is, or would be created in, a system-protected place.
+
+    Judged at its nearest existing parent: directly under the drive's top folder, under one of SYSTEM_PLACES, or
+    anywhere the current user has no right to write.
+    """
+    try:
+        path = Path(path).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError):
+        return True
+    parent = path if path.is_dir() else path.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    if parent == Path(parent.anchor) or path == Path(path.anchor):
+        return True
+    if any(parent == Path(place) or Path(place) in parent.parents for place in SYSTEM_PLACES):
+        return True
+    return not os.access(parent, os.W_OK | os.X_OK)
+
+
+def allowed_instead(name: str) -> Path:
+    """Where something of this name can go without asking for more than the owner's own files."""
+    import config
+
+    return Path(config.default_workspace()) / (name or "project")
+
+
+def explain_change(raw: str, roots: Iterable[Path], verb: str = "changed") -> str:
+    """One line for a change a file tool refuses: what was not done, why, and what would make it possible.
+
+    Three kinds of place, in the order they are checked: credentials and private data (no approval changes that),
+    system-protected places (an allowed location is offered; administrator rights are never used), and anywhere
+    else outside the conversation's folders (the owner can attach that folder as a project).
+    """
+    from agent.tools import _candidate_file_path, _file_tool_root
+
+    raw = str(raw or "").strip() or "."
+    roots = [Path(r) for r in roots]
+    try:
+        asked = Path(os.path.normpath(_candidate_file_path(raw, _file_tool_root()).expanduser()))
+        resolved = asked.resolve()
+    except Exception:
+        return f"Not {verb}: {raw} isn't a usable path."
+    why = sensitive(asked, roots) or sensitive(resolved, roots)
+    if why:
+        return (f"Not {verb}: {resolved} holds {why}. EchoSpeak never lets agents change it, with or without approval. "
+                "Don't look for another way in; tell the user if the task needs it.")
+    if system_protected(resolved):
+        # Something new can go somewhere allowed instead; a file that is already there cannot be deleted "instead".
+        offer = ("Tell the user in one sentence." if verb in {"deleted", "changed"} else
+                 f"It can go in {allowed_instead(resolved.name)} instead: tell the user that in one sentence and offer "
+                 "that location.")
+        return (f"Not {verb}: {resolved} is in a system-protected place, which needs administrator rights, and "
+                f"EchoSpeak never uses those. {offer}")
+    listed = "; ".join(str(r) for r in roots) or "none (no folder is attached to this conversation)"
+    return (f"Not {verb}: {resolved} is outside the folders this conversation may change ({listed}). The owner can "
+            "attach its folder as a project to work there (/project in the terminal, the project chip in the desktop "
+            "app). Don't put a copy somewhere else instead: tell the user.")
+
+
 _REFUSALS = ("Not readable:", "Not allowed yet:")
 
 

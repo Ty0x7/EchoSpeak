@@ -1452,6 +1452,22 @@ class LeanSession:
         # The exact records shown to the model, as the verified visibility predicate returned them (agent/memory.py
         # runtime_memory_projection): a correction may only replace one of these (#239).
         self._memory_recalled_rows = [dict(row) for row in memories]
+        from agent.lean import build_request
+        project_offer_name = "use_project_folder"
+        if (depth == 0 and not guest and self.model_first and project_offer_name in toolbox.native
+                and build_request.is_build_job(message)):
+            # A build or coding job in a conversation without a project (session 1b): the work moves to a project
+            # folder, or Echo asks where. It doesn't run out of Chat's answer budget explaining that it can't write.
+            toolbox.deferred -= {project_offer_name, "ask_user"}
+            toolbox.schema_version += 1
+            import config as config_module
+            turn.request_note += "\n" + build_request.note(str(config_module.default_workspace()))
+            turn.build_offer = True
+            # The only action possible here is the folder offer: lowest thinking for that one call (the work itself
+            # is planned in the next turn, in the project, at the owner's setting).
+            endpoint = getattr(turn.client, "endpoint", None)
+            if endpoint is not None and self.thinking_enabled:
+                turn.first_step_effort = reasoning_effort_for(endpoint, True, "low")
         if depth == 0 and not guest and memory_quality.refuses_memory(self._user_message):
             turn.request_note += (
                 "\nThe owner declined saving memory for this request. That preference is settled. "

@@ -366,6 +366,12 @@ def failure_hint(code: int, text: str, where: str, command: str = "", shell: str
 
     if (hint := git_hint(text)):
         return hint
+    if where != "host" and "read-only file system" in low:
+        return ("Hint: this is the sandbox, not a fault. Commands here can change files only inside the project folder "
+                "(and temporary files); that path is outside it, so nothing was changed. The owner can attach that "
+                "folder as a project to work there. EchoSpeak never uses administrator rights.")
+    if where != "host" and code in {6, 7} and first in {"curl", "wget"}:
+        return "Hint: no internet for this command. Run it again with network=true."
     if any(phrase in low for phrase in ("could not resolve host", "temporary failure in name resolution",
                                         "network is unreachable", "getaddrinfo enotfound", "eai_again")):
         return "Hint: no internet for this command" + (". Run it again with network=true." if where != "host" else ".")

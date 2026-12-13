@@ -42,7 +42,7 @@ from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_cod
                             unbacked_screen_claim, written_names)
 from agent.lean.recall import REMIND_EVERY, reminder
 from agent.lean.personas import AgentPersona
-from agent.lean.provider import ChatClient, ModelTurn, ProviderError, ToolCall, extract_text_tool_calls
+from agent.lean.provider import ChatClient, ModelTurn, ProviderError, ToolCall, ToolCallCutOff, extract_text_tool_calls
 from agent.lean.toolbox import Toolbox, ToolResult, call_target, describe_call, safe_args_preview
 
 Emit = Callable[[dict[str, Any]], None]
@@ -85,6 +85,11 @@ NUDGE_INCOMPLETE = ("Your last reply didn't come through complete: if it contain
 NUDGE_WINDOW_SPENT = ("Your reasoning filled the model's context window before you wrote the answer. Write the answer "
                       "now, directly and concisely, from what you already worked out. Don't deliberate again.")
 CONTINUATIONS = 2
+# A tool call cut off by the output limit is asked for again this many times before the turn says so and stops.
+CUT_CALL_RETRIES = 2
+NUDGE_CUT_CALL = ("Your {tool} call was cut off by the output limit before its arguments were complete, so it did not run "
+                  "and nothing was saved. Make the call again now. Keep it small enough to finish: one file per call, "
+                  "and a long file in parts. Don't explain first.")
 # A model call that failed for a passing reason (rate limit, server error, dropped connection, a local runner
 # that crashed and reloads) is retried this many times per turn, after these pauses, before the turn ends with
 # the error. One hiccup used to end a long task outright. Only calls that streamed nothing visible are retried,
@@ -149,6 +154,10 @@ _REPLY_AFTER_DENIAL = (
     "In your reply, say it was not done because they declined, and what state things are in now. Do not offer "
     "to do it or try it again, do not ask them to approve or confirm it, and do not propose another way to reach "
     "the same result. You may say once, in one short sentence, that they can ask again if they change their mind."
+)
+_READ_DENIAL_GUIDANCE = (
+    "Not shown. The owner declined that read on the approval card, and that is settled for this request: a question "
+    "can't ask for it again, offer to retry it, or offer another way to get the same contents. " + _REPLY_AFTER_DENIAL
 )
 _FILE_DENIAL_GUIDANCE = (
     "The owner's file-action denial is settled for this turn. Report that the owner declined it. "
@@ -457,6 +466,9 @@ class LeanTurn:
         # mode held) in this turn: later changes to them ask again, whatever tool they come through.
         self._denied_targets: set[str] = set()
         self._owner_denied_targets: set[str] = set()
+        # Files and folders whose read the owner declined on the approval card in this request (#302): a question
+        # card can't offer that read again. Kept apart from the changes above, which also rewrite replies.
+        self._owner_denied_reads: set[str] = set()
         # Locations the user named that the folder boundary refused to write (W1): the reply must say so.
         self._unwritable_requested: list[str] = []
         # Failures in a row per tool, whatever the arguments: after a few, say so.
@@ -507,6 +519,13 @@ class LeanTurn:
         self.failed_delegates: dict[str, set[str]] = {}
         # Appended to the current request only (the time, the git status): agent/lean/prompt.py request_note.
         self.request_note = ""
+        # A build or coding job in a conversation without a project (agent/lean/build_request.py): a reply in words
+        # alone, before use_project_folder or ask_user was called, is sent back once.
+        self.build_offer = False
+        # A thinking effort for this turn's first model call only ("" leaves the client's setting). Set where the
+        # first step is one small action that planning doesn't improve: the folder offer for a build request.
+        self.first_step_effort = ""
+        self._first_step_lowered = False
         # Environment hooks (Chat: agent/lean/chat_run.py). tool_observer sees every finished call
         # (name, args, ok, output, step, duration_ms, meta); final_check may ask for one correction
         # before an answer is accepted (an output guardrail); grace_prompt asks for the best answer
@@ -861,9 +880,11 @@ class LeanTurn:
         empty_retries_total = 0
         approval_nudged = False
         promise_nudges = 0
+        build_nudged = False
         claim_nudges = 0
         memory_repairs = 0
         check_nudges = 0
+        cut_retries = 0
         present_nudges = 0
         verify_nudges = 0
         location_nudges = 0
@@ -922,6 +943,32 @@ class LeanTurn:
             except _RetryStep:
                 step -= 1  # the same step again, now that the call can be made properly (bounded: detected once)
                 continue
+            except ToolCallCutOff as exc:
+                # The output limit ended the reply inside a tool call. The words before it led into a call that never
+                # ran, so they are taken back, and the call is asked for again with thinking off so the output goes
+                # to the call. It is not a step of work and not an outage.
+                cut = exc.tools[0]
+                self._discard_step(step)
+                if self.cancel.is_set():
+                    step -= 1
+                    continue                                    # the owner pressed Stop: the loop ends the turn as stopped
+                again = cut_retries < CUT_CALL_RETRIES
+                self.emit({"type": "tool_call_cut_off", "step": step, "tool": cut, "retry": again})
+                if again:
+                    cut_retries += 1
+                    add_note(messages, NUDGE_CUT_CALL.format(tool=cut))
+                    self._no_think_next = True
+                    step -= 1
+                    continue
+                stop_reason = "output_limit"
+                success = False
+                error = (f"The model's {cut} call was cut off by the output limit {cut_retries + 1} times in a row, so it "
+                         "never ran. The model server is working; the call was too long to finish.")
+                final_text = (f"I couldn’t finish this turn: my `{cut}` call kept running past the output limit before it "
+                              "was complete, so it never ran. Nothing from it was saved.")
+                self._append_text("text", step, final_text)
+                self.emit({"type": "agent_token", "step": step, "data": final_text})
+                break
             except ProviderError as exc:
                 if exc.context_overflow and overflow_retries < 2:
                     overflow_retries += 1
@@ -1011,6 +1058,15 @@ class LeanTurn:
                     add_note(messages, NUDGE_CONTINUE)
                     self._no_think_next = True
                     self.emit({"type": "answer_continue", "step": step, "count": continuations})
+                    continue
+                if (content.strip() and self.build_offer and not build_nudged and has_next_step
+                        and not any(row.get("kind") == "tool" and row.get("name") in {"use_project_folder", ask.ASK_USER}
+                                    for row in self.timeline)):
+                    from agent.lean import build_request
+                    build_nudged = True
+                    self._retract_text(step)
+                    add_note(messages, build_request.NUDGE)
+                    self.emit({"type": "build_offer_nudge", "step": step})
                     continue
                 if content.strip():
                     if (not approval_nudged and not self._refused and not self._denied_targets
@@ -1291,7 +1347,20 @@ class LeanTurn:
 
             self._mark_interim(step)
             outcomes_before = len(self._outcomes)
+            offers_folder = any(call.name == "use_project_folder" for call in calls)
+            if offers_folder:
+                from agent.lean import project_offer
+                handover_before = project_offer.pending(self.session_id)
             self._run_tools(calls, messages, step, call_counts)
+            if offers_folder and project_offer.pending(self.session_id) not in (None, handover_before):
+                if handed := project_offer.handover_line(self.session_id):   # approved in this very step
+                    # The owner approved the folder: this turn is over and the next one, which has the file and
+                    # terminal tools, starts by itself. No further model call here.
+                    final_text = handed
+                    self._append_text("text", step, final_text)
+                    self.emit({"type": "agent_token", "step": step, "data": final_text})
+                    stop_reason = "deterministic_reply"
+                    break
             if empty_retries and any(self._outcomes[outcomes_before:]):
                 empty_retries = 0
             file_claim = (unbacked_file_claim(content, self._written,
@@ -1478,7 +1547,8 @@ class LeanTurn:
         return text
 
     # ── model ───────────────────────────────────────────────────────────
-    def _call_model(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], step: int) -> ModelTurn:
+    def _call_model(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], step: int, *,
+                    answer_only: bool = False) -> ModelTurn:
         self.client.on_audio = lambda packet: self.emit({"type": "voice_audio", **packet})
         if self._no_think_next:
             # A continuation or an answer-from-reasoning: one call without a new thinking phase.
@@ -1486,6 +1556,14 @@ class LeanTurn:
             saved = getattr(self.client, "reasoning_effort", "")
             try:
                 self.client.reasoning_effort = "none"
+                return self._call_model(messages, tools, step, answer_only=answer_only)
+            finally:
+                self.client.reasoning_effort = saved
+        if self.first_step_effort and step == 1 and not self._first_step_lowered:
+            self._first_step_lowered = True
+            saved = getattr(self.client, "reasoning_effort", "")
+            try:
+                self.client.reasoning_effort = self.first_step_effort
                 return self._call_model(messages, tools, step)
             finally:
                 self.client.reasoning_effort = saved
@@ -1501,6 +1579,8 @@ class LeanTurn:
             self.emit({"type": "agent_token", "step": step, "data": text})
 
         endpoint = getattr(self.client, "endpoint", None)
+        if tools and not answer_only:
+            self._tools_sent = tools              # what the wrap-up call sends again (_wrap_up_tools)
         if self.work_context:
             try:
                 self.work_context.coordinator.check(self.work_context)
@@ -1516,6 +1596,8 @@ class LeanTurn:
             options = {}
             if getattr(self, "_repetition_requested", False) and _accepts(self.client.stream_turn, "detect_repetition"):
                 options["detect_repetition"] = False
+            if answer_only and tools:
+                options["tool_choice"] = "none"
             turn = self.client.stream_turn(
                 sent_messages,
                 tools=tools or None,
@@ -1865,6 +1947,13 @@ class LeanTurn:
                 ok, output = self._ask_user(call, args, step)
                 results[call.id] = (ok, output)
                 self._tool_finished(call, name, args, step, ok, output, 0, outcome="ok" if ok else "skipped")
+                continue
+            check = getattr((getattr(self.toolbox, "native", None) or {}).get(name), "check", None)
+            cannot = self._unreachable_change(name, args)
+            if cannot or (check is not None and (cannot := str(check(args) or ""))):
+                # Said before the card, never after it: the owner isn't asked to approve what can't be done.
+                results[call.id] = (False, cannot)
+                self._tool_finished(call, name, args, step, False, cannot, 0, outcome="refused")
                 continue
             handoff = self.toolbox.handoff(name)
             if handoff is not None:
@@ -2486,6 +2575,32 @@ class LeanTurn:
             return self._named_declined_file(choice)
         return self._named_declined_file(around) or self._named_declined_file(getattr(self, "_goal", "") or "")
 
+    def _offers_denied_read(self, question: str, options: list[str]) -> bool:
+        """A question card that offers a read the owner declined on the approval card in this request (#302).
+
+        A choice counts when it reads it after all, asks to be allowed, retries or goes another way round, and the
+        card is about that read: it names the declined file or folder, or it speaks of a read that was blocked. A
+        choice that names a different file is about that file.
+        """
+        if not self._owner_denied_reads:
+            return False
+        names = set()
+        for raw in self._owner_denied_reads:
+            names.update({raw.lower(), Path(raw).name.lower()})
+        names.discard("")
+        text = "\n".join([question, *options]).lower()
+        about_it = any(re.search(rf"(?<![\w./\\-]){re.escape(name)}(?![\w/\\-]|\.\w)", text) for name in names)
+        if not about_it and not ask.speaks_of_a_blocked_read(question):
+            return False
+        for option in options:
+            if not ask.offers_the_read_again(option):
+                continue
+            others = named_files(option) - names
+            if others and not any(name in option.lower() for name in names):
+                continue
+            return True
+        return False
+
     def _forget_reads(self) -> None:
         """Let reads repeat again: after a change, or after compaction summarised their results away, "the result is
         above" was no longer true (live LT1, 19 November: 21 refused reads and a 9-call failure streak). The
@@ -2521,29 +2636,89 @@ class LeanTurn:
             "required format, using only what you actually found. Say what you couldn't confirm.")
         add_note(messages, ask.removeprefix("[EchoSpeak]: "))  # keeps strict role alternation
         try:
+            kept = self._wrap_up_tools()
             # Thinking off: with it on, qwen3.5:9b wrote the whole answer as reasoning and no reply, and the owner
             # got "I ran out of steps" under an answer they had watched being thought (19 November 2026).
-            self._no_think_next = True
-            turn = self._call_model(messages, [], step)
+            # Not where the tool list is kept: there the point is that the prompt starts exactly as before, and
+            # Qwen4's chat template writes the thinking level into the prompt's first line. With thinking switched
+            # off for this call the server read all 7,638 tokens again (qwen4-wrapup-1, 13 December 2026).
+            self._no_think_next = not kept
+            turn = self._call_model(messages, kept, step, answer_only=bool(kept))
             if turn.finish_reason == "repeated_prose":
                 self._discard_step(step)
                 return ""
-            text = str(turn.content or "").strip()
+            wrote = bool(str(turn.content or "").strip())
+            text = self._wrap_up_text(turn, step) if kept else str(turn.content or "").strip()
+            if kept and not text and (turn.tool_calls or wrote):
+                # Only a call came back: one the server let through, or one the model wrote as text. It is never run,
+                # and this call is made the old way, without the list, so an answer still comes.
+                turn.tool_calls = []
+                if not self.cancel.is_set():
+                    self._discard_step(step)
+                    self._no_think_next = True
+                    turn = self._call_model(messages, [], step)
+                    if turn.finish_reason == "repeated_prose":
+                        self._discard_step(step)
+                        return ""
+                    text = str(turn.content or "").strip()
+            turn.tool_calls = [] if kept else turn.tool_calls     # text that came beside a call is the answer
             reasoning = str(getattr(turn, "reasoning", "") or "").strip()
             if not text and reasoning and not self.cancel.is_set():
                 # Written as reasoning anyway: once more, from it.
                 messages.append({"role": "assistant", "content": ""})
                 add_note(messages, NUDGE_THOUGHT_ONLY + f" Your reasoning ended with: \"{reasoning[-1200:]}\"")
                 self._no_think_next = True
-                turn = self._call_model(messages, [], step)
+                turn = self._call_model(messages, kept, step, answer_only=bool(kept))
                 if turn.finish_reason == "repeated_prose":
                     self._discard_step(step)
                     return ""
-                text = str(turn.content or "").strip()
+                text = self._wrap_up_text(turn, step) if kept else str(turn.content or "").strip()
         except Exception:
             logger.debug("Grace answer failed", exc_info=True)
             return ""
         return text
+
+    # Where a tool call written as text begins: <tool_call>, <|tool_call|>, <function=name> (Qwen4's own format).
+    _WRITTEN_CALL = re.compile(r"<\|?tool_call\b|<function=", re.I)
+
+    def _wrap_up_text(self, turn: ModelTurn, step: int) -> str:
+        """The wrap-up answer without any tool call the model wrote as text.
+
+        tool_choice "none" stops the server reading a call, not the model writing one: a live wrap-up reply ended
+        "...Now I need to create the JavaScript file with the game logic.<tool_call>" (Qwen4, 13 December 2026).
+        Everything from the call on is cut, here and in what the owner sees, and nothing in it is run.
+        """
+        raw = str(turn.content or "").strip()
+        _written, text = extract_text_tool_calls(raw, set(self.toolbox.names))
+        if (begins := self._WRITTEN_CALL.search(text)):
+            text = text[:begins.start()]
+        text = text.strip()
+        if text != raw:
+            turn.content = text
+            for item in reversed(self.timeline):
+                if item.get("kind") == "text" and item.get("step") == step:
+                    item["text"] = text
+                    break
+            self.emit({"type": "text_replace", "step": step, "text": text})
+        return text
+
+    # Runtimes where the tool list was measured to stay reusable with tool_choice "none" (llama-server; session 1b).
+    _KEEPS_LIST_PROVIDERS = {"localai"}
+
+    def _wrap_up_tools(self) -> list[dict[str, Any]]:
+        """The tool list for the wrap-up call: the one this turn has been sending, or [] where that isn't known to help.
+
+        The list sits at the start of the prompt. Sent without it, the wrap-up call made the server read the whole
+        conversation again (9,215 tokens in the owner's session of 12 December 2026; 7,426 against 30 in the probe).
+        Sent with it, with tool_choice "none" and with the thinking level unchanged, the server reuses what it has
+        read (4 tokens read, 7,010 reused in the probe) and no tool may be called.
+        """
+        endpoint = getattr(self.client, "endpoint", None)
+        if not getattr(endpoint, "local", False) or str(getattr(endpoint, "provider", "")) not in self._KEEPS_LIST_PROVIDERS:
+            return []
+        if not _accepts(self.client.stream_turn, "tool_choice"):
+            return []
+        return list(getattr(self, "_tools_sent", None) or [])
 
     def _continue_past(self, messages: list[dict[str, Any]], step: int, max_steps: int, call_counts: dict[str, int]) -> bool:
         """At the step limit: True (with the limit raised by one more stretch) when the turn should carry on.
@@ -2628,6 +2803,36 @@ class LeanTurn:
         self.emit({"type": "model_retry", "step": step, "attempt": attempt + 1, "reason": reason, "detail": str(exc)[:300],
                    "pause_s": pause})
         return not self.cancel.wait(pause)  # Stop during the pause ends the turn instead
+
+    # File tools that change something, by the arguments that name where and the word for what was not done.
+    _CHANGE_PATHS = {"file_delete": (("path",), "deleted"), "file_move": (("src", "dst"), "moved"),
+                     "file_copy": (("src", "dst"), "copied"), "file_mkdir": (("path",), "created")}
+
+    def _unreachable_change(self, name: str, args: dict[str, Any]) -> str:
+        """The refusal for a delete, move, copy or new folder outside the folders this conversation may change, or "".
+
+        Decided before the approval card. With approvals on, the card "this can delete or overwrite work" was shown
+        for a file the tool then refused to touch (session 1b grid). The tool makes the same check again itself.
+        """
+        keys, verb = self._CHANGE_PATHS.get(name, ((), ""))
+        if not keys or name not in getattr(self.toolbox, "entries", {}):
+            return ""
+        try:
+            from agent.tools import _file_change_refusal, _safe_file_path, _tool_execution_context
+        except Exception:
+            return ""
+        # Under this conversation's own tool context (its attached project and folders), exactly as the tool runs.
+        token = _tool_execution_context.set(self.toolbox.tool_context())
+        try:
+            for key in keys:
+                raw = str(args.get(key) or "")
+                if raw and _safe_file_path(raw) is None:
+                    return _file_change_refusal(raw, verb)
+        except Exception:
+            return ""
+        finally:
+            _tool_execution_context.reset(token)
+        return ""
 
     def _in_declined_folder(self, name: str, args: dict[str, Any]) -> str:
         """The declined folder this call would read or touch (a file tool's path, a command's paths), or ""."""
@@ -2853,6 +3058,8 @@ class LeanTurn:
             return True, "", ""
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))
+            if decision == "deny":
+                self._owner_denied_reads.update({str(folder), str(file_access.target(name, args) or "")} - {"", "."})
         if decision == "timeout":
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
@@ -2870,6 +3077,9 @@ class LeanTurn:
                                            or any(self._offered_again(option, question) for option in options)):
             self.emit({"type": "question_refused", "step": step, "reason": "owner_denial"})
             return False, _FILE_DENIAL_GUIDANCE
+        if self._offers_denied_read(question, options):
+            self.emit({"type": "question_refused", "step": step, "reason": "owner_denial"})
+            return False, _READ_DENIAL_GUIDANCE
         if repeats_request:
             self.emit({"type": "question_refused", "step": step, "reason": "action_confirmation"})
             return False, ("This was already requested. Use the available tool so the harness can present its "
