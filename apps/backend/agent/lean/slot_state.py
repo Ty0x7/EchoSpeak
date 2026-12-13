@@ -20,12 +20,15 @@ shortly before the sleep (that would keep the model loaded for a second idle per
 
 The identity a file is checked against: the server's arguments (minus the ones that don't change what a state means),
 and the path, size and modification time of the server program, the libraries beside it, every file named in the
-arguments, and every part of a split model. A state is never saved or restored when any of those can't be read.
+arguments except the server's own output files (``--log-file``, ``--lookup-cache-dynamic``: they change while it
+runs), and every part of a split model. A state is never saved or restored when any of those can't be read.
 Environment variables of the server's service (such as ``LLAMA_ATTN_ROT_DISABLE`` for Bonsai) are not visible here and
 not covered.
 
-Only loopback llama.cpp routers that report ``--slot-save-path`` in ``GET /models``, serving one slot (``--parallel 1``,
-or a caller that pins its conversation to slot 0); nothing else is touched. Every
+Only loopback llama.cpp routers that report ``--slot-save-path`` in ``GET /models``, serving one slot (``--parallel 1``
+in the arguments; newer llama.cpp starts several slots when it is missing), or a caller that pins its conversation to
+slot 0; nothing else is touched. A restore first hands the GPU to this server (agent/lean/gpu_handoff.py), as the model
+call itself would: restoring wakes the model. Every
 step is best effort: a failure leaves the conversation to be re-read, as without this module. Callers hold the local
 inference gate (agent/admission.py), so no other call runs between a restore and the request it serves.
 ``LOCAL_SLOT_STATE=0`` turns it off.
@@ -40,6 +43,7 @@ import re
 import shutil
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -54,6 +58,9 @@ MIN_TOKENS = 2048
 # Settings that do not change what a saved state means.
 _IGNORED_ARGS = {"--port", "--host", "--sleep-idle-seconds", "--slot-save-path", "--log-colors", "--alias",
                  "--threads", "--log-prompts-dir"}
+# Files the server writes while it runs: their size and time change on every call, which would make every state look
+# foreign (review of 0bc7960).
+_OUTPUT_FILE_ARGS = {"--log-file", "--lookup-cache-dynamic", "-lcd"}
 _lock = threading.Lock()
 _last_user: dict[str, str] = {}  # server|model -> the conversation slot 0 holds, as far as this process knows
 _last_call: dict[str, str] = {}  # server|model -> the conversation whose model call went to it last
@@ -97,10 +104,12 @@ def _applies(endpoint: Any) -> bool:
 
 
 def _arg(args: list[str], flag: str) -> str:
+    """The flag's value; the last one wins, as in llama.cpp's own argument parser."""
+    found = ""
     for index, value in enumerate(args[:-1]):
         if value == flag:
-            return str(args[index + 1])
-    return ""
+            found = str(args[index + 1])
+    return found
 
 
 def server_state(endpoint: Any, timeout: float = 1.0) -> dict[str, Any]:
@@ -133,9 +142,10 @@ def server_state(endpoint: Any, timeout: float = 1.0) -> dict[str, Any]:
     if files is None:
         return {}  # something the state depends on can't be read: never save or restore against it
     identity = hashlib.sha256(json.dumps({"args": kept, "files": files}).encode()).hexdigest()
-    slots = _arg(args, "--parallel") or _arg(args, "-np") or "1"
+    slots = _arg(args, "--parallel") or _arg(args, "-np")
+    # Missing or unreadable: unknown, so not one slot (newer llama.cpp starts several when it isn't given).
     return {"status": str(status.get("value") or ""), "folder": folder, "identity": identity,
-            "slots": int(slots) if slots.isdigit() else 1}
+            "slots": int(slots) if slots.isdigit() else 0}
 
 
 def _stat(path: Path) -> list[Any]:
@@ -166,7 +176,9 @@ def _identity_files(args: list[str]) -> list[list[Any]] | None:
             rows += [_stat(model_path.with_name(f"{parts.group(1)}{i:05d}-of-{total:05d}.gguf")) for i in range(1, total + 1)]
         else:
             rows.append(_stat(model_path))
-        for value in args[1:]:
+        for index, value in enumerate(args[1:], start=1):
+            if args[index - 1] in _OUTPUT_FILE_ARGS:
+                continue
             if os.path.isabs(value) and value != model and os.path.isfile(value):
                 rows.append(_stat(Path(value)))
         return rows
@@ -258,6 +270,9 @@ def after_turn(endpoint: Any, conversation: str, tokens: int, pinned: bool = Fal
         saved = _post(endpoint, "save", f"{name}.bin", timeout=120)
     except (OSError, ValueError) as exc:
         logger.debug("Saving the slot failed: %s", exc)
+        # A failed or timed-out save may have left a partial file, or half overwritten this conversation's last good
+        # one: remove both, so nothing outside the limits stays behind (review of 0bc7960).
+        _forget(conversation, state["folder"])
         return {}
     try:
         target.chmod(0o600)  # a conversation's state: readable by its owner only
@@ -284,13 +299,17 @@ def after_turn(endpoint: Any, conversation: str, tokens: int, pinned: bool = Fal
 
 def before_call(endpoint: Any, conversation: str, pinned: bool = False) -> dict[str, Any]:
     """Restore this conversation's saved state when the server no longer holds it. Returns what was done."""
-    if not conversation or not _applies(endpoint):
+    if not _applies(endpoint):
         return {}
     key = f"{_root(endpoint)}|{_model(endpoint)}"
     with _lock:
         previous = _last_user.get(key)
+        # A call without a conversation (a swarm worker) still uses slot 0: mark it, so no conversation saves the
+        # worker's tokens as its own and the next one's state is restored (review of 0bc7960).
         _last_user[key] = _last_call[key] = conversation
-    _clean_up_now_and_then()
+    _clean_up_now_and_then(endpoint)
+    if not conversation:
+        return {}
     record_path = _record_path(conversation)
     if not record_path.exists():
         return {}
@@ -307,12 +326,26 @@ def before_call(endpoint: Any, conversation: str, pinned: bool = False) -> dict[
         _forget(conversation, str(record.get("folder") or ""))
         return {"restored": False, "reason": "saved for another model or other settings: removed"}
     try:
+        # Restoring wakes the model: free the GPU first, as the model call would (review of 0bc7960, finding 1). A
+        # server woken while another runtime holds the card fails to load, or loads partly on the CPU.
+        from agent.lean import gpu_handoff
+        gpu_handoff.before_call(endpoint)
+    except Exception:
+        logger.debug("GPU handoff before a restore failed", exc_info=True)
+    try:
         began = time.monotonic()
         restored = _post(endpoint, "restore", f"{_name(conversation)}.bin", timeout=600)
-    except (OSError, ValueError) as exc:
+    except urllib.error.HTTPError as exc:
         logger.debug("Restoring the slot failed: %s", exc)
-        _forget(conversation, state["folder"])  # a refused file (truncated, foreign) is not tried again
-        return {"restored": False, "reason": f"the server refused: {str(exc)[:120]}; removed"}
+        if exc.code == 400:
+            # llama.cpp's answer to a file it can't use ("invalid slot save file"): not tried again.
+            _forget(conversation, state["folder"])
+            return {"restored": False, "reason": f"the server refused the file: {str(exc)[:120]}; removed"}
+        return {"restored": False, "reason": f"the server failed: {str(exc)[:120]}; kept"}
+    except (OSError, ValueError) as exc:
+        # A timeout, a reset connection, a server still loading: the file may be fine. Kept for next time.
+        logger.debug("Restoring the slot failed: %s", exc)
+        return {"restored": False, "reason": f"the restore did not complete: {str(exc)[:120]}; kept"}
     return {"restored": True, "tokens": int(restored.get("n_restored") or 0),
             "seconds": round(time.monotonic() - began, 2), "server_status": state["status"]}
 
@@ -336,8 +369,9 @@ def forget_session(session_id: str) -> int:
     return removed
 
 
-def _clean_up_now_and_then() -> None:
-    """Clean-up also when nothing is saved for a while (review finding 5): at most every _CLEAN_EVERY seconds."""
+def _clean_up_now_and_then(endpoint: Any = None) -> None:
+    """Clean-up also when nothing is saved for a while (review finding 5): at most every _CLEAN_EVERY seconds, in the
+    folders the records name and this server's own folder (which no record may name any more)."""
     global _last_clean
     now = time.time()
     with _lock:
@@ -345,7 +379,8 @@ def _clean_up_now_and_then() -> None:
             return
         _last_clean = now
     try:
-        clean_up(now)
+        folder = server_state(endpoint).get("folder") if endpoint is not None else None
+        clean_up(now, folders=[folder] if folder else None)
     except OSError:
         logger.debug("Slot clean-up failed", exc_info=True)
 

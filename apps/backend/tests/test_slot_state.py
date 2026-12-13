@@ -9,6 +9,7 @@ server runs now, and the clean-up. A fake router stands in for llama.cpp; it is 
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,8 @@ class FakeRouter:
         self.status = "loaded"
         self.program = "llama"  # args[0] as the router reports it (a real router gives the absolute path)
         self.extra_args: list[str] = []
+        self.parallel: str | None = "1"  # a router renders the preset's "parallel = 1" as --parallel 1
+        self.restore_status: int | None = None  # answer restores with this error code instead
         self.slot_path = True
         self.requests: list[tuple[str, str, dict]] = []
         router = self
@@ -55,7 +58,8 @@ class FakeRouter:
             def do_GET(self) -> None:
                 router.requests.append(("GET", self.path, {}))
                 args = [router.program, "serve", "--host", "127.0.0.1", "--port", "0", "--ctx-size", "32768",
-                        "--model", str(router.model_file), "--sleep-idle-seconds", "600", *router.extra_args]
+                        "--model", str(router.model_file), "--sleep-idle-seconds", "600",
+                        *(["--parallel", router.parallel] if router.parallel is not None else []), *router.extra_args]
                 if router.slot_path:
                     args += ["--slot-save-path", str(router.folder)]
                 self._send(200, {"data": [{"id": MODEL, "status": {"value": router.status, "args": args}}]})
@@ -71,6 +75,8 @@ class FakeRouter:
                     router.status = "loaded"
                     return self._send(200, {"id_slot": 0, "filename": body["filename"], "n_saved": 3012, "n_written": 1000})
                 if "action=restore" in self.path:
+                    if router.restore_status is not None:
+                        return self._send(router.restore_status, {"error": {"message": "loading model"}})
                     if not target.exists():
                         return self._send(400, {"error": {"message": "failed to restore"}})
                     router.status = "loaded"  # a restore wakes the model
@@ -496,3 +502,106 @@ def test_the_restore_happens_inside_the_gate_and_before_the_model_call(router):
         slot_state.before_call = real_before
 
     assert order[:2] == ["restore:in gate", "model call"]
+
+
+# ── review of 0bc7960 ─────────────────────────────────────────────────────
+
+
+def _saved(router: FakeRouter, conversation: str = "chat-1|echo") -> tuple[dict, Path, Path]:
+    record = slot_state.after_turn(_endpoint(router), conversation, 3012)
+    assert record
+    return record, router.folder / (record["conversation"] + ".bin"), slot_state._record_path(conversation)
+
+
+def test_the_gpu_is_handed_to_the_server_before_the_restore_wakes_its_model(router, monkeypatch):
+    """Finding 1: the restore loaded the model while Ollama or the other router could still hold the card."""
+    from agent.lean import gpu_handoff
+    _saved(router)
+    router.status = "unloaded"
+    order: list[str] = []
+    monkeypatch.setattr(gpu_handoff, "before_call", lambda endpoint: order.append("handoff") or [])
+    seen = len(router.requests)
+
+    done = slot_state.before_call(_endpoint(router), "chat-1|echo")
+
+    order += ["restore" for method, path, _ in router.requests[seen:] if method == "POST" and "action=restore" in path]
+    assert done["restored"] is True and order == ["handoff", "restore"]
+
+
+@pytest.mark.parametrize("failure", ["server error", "timeout"])
+def test_a_restore_that_fails_for_a_passing_reason_keeps_the_file(router, monkeypatch, failure):
+    """Finding 2: a timeout, or a 5xx from a server still loading, deleted a good saved state."""
+    _, state_file, record_file = _saved(router)
+    router.status = "sleeping"
+    if failure == "server error":
+        router.restore_status = 503
+    else:
+        real_post = slot_state._post
+        monkeypatch.setattr(slot_state, "_post", lambda endpoint, action, filename, timeout: (_ for _ in ()).throw(
+            TimeoutError("timed out")) if action == "restore" else real_post(endpoint, action, filename, timeout))
+
+    done = slot_state.before_call(_endpoint(router), "chat-1|echo")
+
+    assert done["restored"] is False and done["reason"].endswith("kept")
+    assert state_file.exists() and record_file.exists()
+
+
+def test_a_save_that_fails_leaves_neither_a_file_nor_a_stale_record(router, monkeypatch):
+    """A save that times out may have half overwritten the last good file: neither may stay behind."""
+    _, state_file, record_file = _saved(router)
+
+    def half_written(endpoint, action, filename, timeout):
+        (router.folder / filename).write_bytes(b"x" * 10)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(slot_state, "_post", half_written)
+
+    assert slot_state.after_turn(_endpoint(router), "chat-1|echo", 3012) == {}
+    assert not state_file.exists() and not record_file.exists()
+
+
+def test_the_servers_own_output_files_do_not_change_the_identity(router, tmp_path):
+    """A log file grows on every call: counting it made every saved state look foreign."""
+    log = tmp_path / "server.log"
+    log.write_text("start\n")
+    router.extra_args = ["--log-file", str(log)]
+    before = slot_state.server_state(_endpoint(router))["identity"]
+    log.write_text("start\na request\n")
+    os.utime(log, ns=(log.stat().st_atime_ns, log.stat().st_mtime_ns + 10**9))
+
+    assert slot_state.server_state(_endpoint(router))["identity"] == before
+
+
+def test_a_server_that_does_not_state_its_slot_count_is_left_alone(router):
+    """Newer llama.cpp starts several slots when --parallel is missing: unknown is not one."""
+    router.parallel = None
+
+    assert slot_state.after_turn(_endpoint(router), "chat-1|echo", 3012) == {}
+    assert router.posts("save") == []
+
+
+def test_the_occasional_clean_up_also_looks_in_the_servers_own_folder(router):
+    """With no record left, the clean-up from calls never found the folder, so orphans stayed."""
+    orphan = router.folder / "echospeak-0123456789abcdef01234567.bin"
+    orphan.write_bytes(b"x")
+    old = time.time() - 8 * 86400
+    os.utime(orphan, (old, old))
+    slot_state._last_clean = 0.0
+
+    slot_state.before_call(_endpoint(router), "chat-2|echo")
+
+    assert not orphan.exists()
+
+
+def test_a_call_without_a_conversation_stops_the_next_save_and_brings_the_state_back(router):
+    """Note on finding 1: a swarm worker's call uses slot 0 too; the lead must not save its tokens as its own."""
+    endpoint = _endpoint(router)
+    _, state_file, _ = _saved(router, "lead|echo")
+    slot_state.before_call(endpoint, "lead|echo")
+    slot_state.before_call(endpoint, "")  # a worker's call
+    saves = len(router.posts("save"))
+
+    assert slot_state.after_turn(endpoint, "lead|echo", 3012) == {}
+    assert len(router.posts("save")) == saves
+    assert slot_state.before_call(endpoint, "lead|echo")["restored"] is True
+
