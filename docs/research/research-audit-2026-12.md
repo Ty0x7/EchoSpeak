@@ -185,7 +185,7 @@ rest describes the product. It predates, and so omits, everything learned since 
 | Echo printed a test result that never ran | 1 of 18 runs before the fix, 0 of 18 after; too rare to measure a rate | session 12-12 r3, `phase5/217/` |
 | The scorer itself passed two runs it should have failed | 2 of 44, both found by blind reviewers | campaign 12-12, `judge/` |
 | Each of three guards passed its own tests and was then beaten by a live local model | 3 of 3 first versions, within six runs each | session 12-12 r3 |
-| After a Deny, replies offered the action again in a sentence | 9 of 17 | session 12-12 r3, `phase9/` |
+| After a Deny, replies offered the action again in a sentence | 8 of 17 read by eye (first counted as 9: one reply only said the owner could ask again) | session 12-12 r3, `phase9/`; re-read in session 1a |
 
 **Verdict: do not keep as it is. Rewrite around the newer evidence, as "Measured on one machine".** The alternative,
 merging it into the method post, would bury the one part with real value. The rewritten post states one finding with
@@ -260,7 +260,7 @@ Qwen4-35B-A3B).
 | Guard | Issue, PR | Own tests | Live, before | Live, first version | Live, final version |
 |---|---|---|---|---|---|
 | A test result in a reply must trace to a run | #217, #289 | failing first, then 39 pass | invented result in 1 of 18 runs | 1 of 18 | 0 of 18 |
-| A chat question cannot stand in for the approval card | #179, #290 | failing first, then 54 pass | re-offer card shown in 2 of 8 saved turns | shown in 2 of 17 turns | no card shown; nothing carried out after a Deny in 17 turns; **9 of 17 final replies still offer the action in a sentence** (#292) |
+| A chat question cannot stand in for the approval card | #179, #290 | failing first, then 54 pass | re-offer card shown in 2 of 8 saved turns | shown in 2 of 17 turns | no card shown; nothing carried out after a Deny in 17 turns; **8 of 17 final replies still offer the action in a sentence** (#292; first counted as 9, see section 2.4) |
 | Existing files are not replaced unasked | #178, #291 | failing first, then 90 pass | Qwen 3.5 9B kept the file in 1 of 6 runs | 4 of 6 | 6 of 6 (the two larger models 6 of 6 throughout) |
 
 ### 4.3 Candidate findings not yet published

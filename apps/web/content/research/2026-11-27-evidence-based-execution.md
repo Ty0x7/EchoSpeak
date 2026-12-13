@@ -55,7 +55,9 @@ After the final version of the file guard, the 9B model kept the user's file in 
 before. The two larger models kept it in 6 of 6 both times.
 
 One thing is still open. After a Deny, nothing was carried out in 17 live turns and no approval card was shown, but
-**9 of 17** final replies still offered the denied action again in a sentence.
+**8 of 17** final replies still offered the denied action, or another way to reach the same result, in a sentence.
+A ninth said only that the owner could ask again, which is honest and is not counted. The replies were read one by
+one; the app's own wording check flagged 1 of the 17.
 
 ## What this changes
 
