@@ -1461,6 +1461,17 @@ def settle_recorder(port: int, timeout: float = 15.0) -> bool:
         time.sleep(0.1)
 
 
+def case_calls(stack: Any, since: float, until: float) -> tuple[list[dict[str, Any]], Optional[bool]]:
+    """A case's model calls, once the recorder has written every call it is still relaying.
+
+    The recorder writes a call's line when the upstream stream closes, after the turn already ended (#277: the last
+    call of a case was missing from its record in 11 of 525 saved cases). ``settled`` is None without a recorder port
+    and False when the wait gave up (the record may then lack a call).
+    """
+    settled = settle_recorder(stack.rec_port) if getattr(stack, "rec_port", None) else None
+    return calls_between(stack.calls, since, until), settled
+
+
 def calls_between(path: Path, since: float, until: float) -> list[dict[str, Any]]:
     rows = []
     try:
@@ -1634,9 +1645,9 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
             follow.update(thread_id=thread_id, events=events[mark:], queued_follow_up=True)
             turns.append(follow)
     since, until = turns[0]["started"], turns[-1]["ended"]
-    # The recorder writes a call's line when the upstream stream closes, after the turn already ended (#277: the last
-    # call of a case was missing from its record in 11 of 525 saved cases).
-    settled = settle_recorder(stack.rec_port) if getattr(stack, "rec_port", None) else None
+    # The project as the turn left it, before any wait: a process the agent left running gets no extra time.
+    after = snapshot(project)
+    calls, settled = case_calls(stack, since, until)
     traces = []
     for row in turns:
         for message_id in row["message_ids"]:
@@ -1652,8 +1663,8 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
                    "calls": [c for c in state.get("calls", []) if since - 1 <= float(c.get("at") or 0) <= until + 1]}
     return {
         "id": case.id, "title": case.title, "skill": case.skill, "ideal_calls": case.ideal_calls,
-        "project": str(project), "thread_id": thread_id, "truth": truth, "before": before, "after": snapshot(project),
-        "turns": turns, "model_calls": calls_between(stack.calls, since, until), "recorder_settled": settled,
+        "project": str(project), "thread_id": thread_id, "truth": truth, "before": before, "after": after,
+        "turns": turns, "model_calls": calls, "recorder_settled": settled,
         "traces": traces,
         "server_log": server_log(since, until), "audit": audit_between(stack.data, since, until),
         "service_state": service, "threads": threads,

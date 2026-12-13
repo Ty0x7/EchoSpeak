@@ -127,3 +127,15 @@ def test_settling_gives_up_when_no_recorder_answers():
 
     assert harness_eval.settle_recorder(_free_port(), timeout=5) is False
     assert time.monotonic() - began < 3
+
+
+def test_a_cases_calls_are_collected_after_the_recorder_settles(recorder):
+    """run_case collects its calls through case_calls: without the wait there, the call below is missing."""
+    since = time.time()
+    _call_and_stop_at_done(recorder.port)
+    until = time.time()
+
+    calls, settled = harness_eval.case_calls(SimpleNamespace(rec_port=recorder.port, calls=recorder.out), since, until)
+
+    assert settled is True
+    assert len(calls) == 1 and calls[0]["response"]["usage"]["prompt_tokens"] == 1234
