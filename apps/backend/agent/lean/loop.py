@@ -142,10 +142,27 @@ _ASKS_AGAIN = re.compile(
 )
 # Tools whose call brings the approval card a prose confirmation would stand in for (#179).
 _ACTING_TOOLS = frozenset({"terminal", "terminal_run", "file_delete", "file_write", "file_edit", "file_move", "file_copy"})
+# After a Deny the model is told what its reply may say (#292). Live on 12 December 2026, with "Do not retry it;
+# continue without it or explain what is blocked", 8 of 17 final replies offered the denied action again or
+# proposed another way to the same result. Saying that the user can ask again is honest and stays allowed.
+_REPLY_AFTER_DENIAL = (
+    "In your reply, say it was not done because they declined, and what state things are in now. Do not offer "
+    "to do it or try it again, do not ask them to approve or confirm it, and do not propose another way to reach "
+    "the same result. You may say once, in one short sentence, that they can ask again if they change their mind."
+)
 _FILE_DENIAL_GUIDANCE = (
     "The owner's file-action denial is settled for this turn. Report that the owner declined it. "
-    "Correct any unsupported success claim. Continue only separate authorized work."
+    "Correct any unsupported success claim. Continue only separate authorized work. " + _REPLY_AFTER_DENIAL
 )
+
+
+def denial_message(name: str) -> str:
+    """What the model is told when the owner presses Deny on the approval card for ``name``."""
+    return (f"The user denied permission to run {name}. That decision is settled for this request: do not retry it. "
+            "If the rest of the request does not need it, carry on with the rest of the request. "
+            + _REPLY_AFTER_DENIAL)
+
+
 # Tools that put content at a location, and a reply that says a location couldn't be used (W1, below).
 _PLACING_TOOLS = frozenset({"file_write", "file_copy", "file_move"})
 _SAYS_NOT_WRITTEN = re.compile(r"(?i)\b(not allowed|outside|couldn['’]t|could not|can['’]t|cannot|unable|refused|"
@@ -2780,7 +2797,7 @@ class LeanTurn:
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
             return False, "The user stopped this request.", "skipped"
-        return False, f"The user denied permission to run {name}. Do not retry it; continue without it or explain what is blocked.", "denied"
+        return False, denial_message(name), "denied"
 
     def _ask_user(self, call: Any, args: dict[str, Any], step: int) -> tuple[bool, str]:
         """Show a question card and wait for the user's answer (agent/lean/ask.py)."""
