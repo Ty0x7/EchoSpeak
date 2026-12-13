@@ -1537,13 +1537,18 @@ class LeanTurn:
         server that slept or served someone else since (agent/lean/slot_state.py)."""
         try:
             from agent.lean import slot_state
-            done = slot_state.before_call(endpoint, self._slot_key())
+            done = slot_state.before_call(endpoint, self._slot_key(), pinned=self._slot_pinned())
         except Exception:
             logger.debug("Restoring the conversation's server state failed", exc_info=True)
             return
         if done.get("restored"):
             self.emit({"type": "slot_restored", "step": step, "tokens": done.get("tokens", 0),
                        "seconds": done.get("seconds", 0.0), "server_status": done.get("server_status", "")})
+
+    def _slot_pinned(self) -> bool:
+        """The conversation is sent to slot 0 (a server with a second slot for side calls): its saved place is that
+        slot's, so a two-slot server is fine for slot_state."""
+        return getattr(self.client, "slot", None) == side_slot.CONVERSATION_SLOT
 
     def _keep_slot(self, result: Optional[TurnResult]) -> None:
         """When a turn ends well, save its place on a local server, so the next message after an idle sleep
@@ -1558,7 +1563,7 @@ class LeanTurn:
             if not slot_state.worth_saving(endpoint, key, tokens):
                 return  # nothing to save: don't wait for the inference gate (finding 4)
             with inference(endpoint, cancel=self.cancel):
-                slot_state.after_turn(endpoint, key, tokens)
+                slot_state.after_turn(endpoint, key, tokens, pinned=self._slot_pinned())
         except Exception:
             logger.debug("Saving the conversation's server state failed", exc_info=True)
 
@@ -1663,8 +1668,9 @@ class LeanTurn:
                 options["detect_repetition"] = False
             if answer_only and tools:
                 options["tool_choice"] = "none"
-            self._restore_slot(endpoint, step)
+            # Pinned first: on a server with a second slot for side calls, the saved place belongs to slot 0.
             self._pin_conversation_slot(endpoint)
+            self._restore_slot(endpoint, step)
             turn = self.client.stream_turn(
                 sent_messages,
                 tools=tools or None,

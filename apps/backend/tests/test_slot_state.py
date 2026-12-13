@@ -605,3 +605,43 @@ def test_a_call_without_a_conversation_stops_the_next_save_and_brings_the_state_
     assert len(router.posts("save")) == saves
     assert slot_state.before_call(endpoint, "lead|echo")["restored"] is True
 
+
+
+# ── with the Phase 4 side slot ─────────────────────────────────────────────
+
+
+def test_a_two_slot_server_keeps_the_place_of_the_conversation_pinned_to_slot_0(router, monkeypatch):
+    """Phase 4 sends the conversation to slot 0 on a server with a second slot for side calls: saving and restoring
+    that slot is right there, although the server has two (slot_state's ``pinned``)."""
+    from agent.lean import side_slot
+
+    class Pinnable(ScriptedClient):
+        slot = None
+
+    router.extra_args = ["--parallel", "2"]
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: True)
+    endpoint = _endpoint(router)
+    usage = {"prompt": 3012, "completion": 20, "total": 3032}
+    first = Pinnable(endpoint, [ModelTurn(content="One.", usage=usage)])
+    _turn(first, []).run("first")
+    assert first.slot == side_slot.CONVERSATION_SLOT and len(router.posts("save")) == 1
+
+    router.status = "sleeping"
+    later: list[dict[str, Any]] = []
+    _turn(Pinnable(endpoint, [ModelTurn(content="Two.", usage=usage)]), later).run("second")
+
+    assert len(router.posts("restore")) == 1 and [e for e in later if e["type"] == "slot_restored"]
+
+
+def test_a_two_slot_server_is_left_alone_when_the_conversation_is_not_pinned(router, monkeypatch):
+    from agent.lean import side_slot
+
+    class Pinnable(ScriptedClient):
+        slot = None
+
+    router.extra_args = ["--parallel", "2"]
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: False)
+    usage = {"prompt": 3012, "completion": 20, "total": 3032}
+    _turn(Pinnable(_endpoint(router), [ModelTurn(content="One.", usage=usage)]), []).run("first")
+
+    assert router.posts("save") == []
