@@ -1,8 +1,8 @@
 # Changes
 
-## v11.18.3 — A default folder that isn't your whole home, and a Deny that stays denied
+## v11.18.3 — A default folder that isn't your whole home, a Deny that stays denied, and builds in Chat that don't stall
 
-With no Documents folder, Chat's default folder is `~/EchoSpeak` and no longer the whole home folder; a reply credits a connection only for work it ran (#207). After a Deny, the reply says it was declined and does not offer the action again (#292). The test suite no longer unloads running model servers (#298). Publishing rules, release gates for 12.0.0 and the charter are added; the November research posts are corrected. [Local milestone notes](docs/releases/v11.18.3.md)
+With no Documents folder, Chat's default folder is `~/EchoSpeak` and no longer the whole home folder; a reply credits a connection only for work it ran (#207). After a Deny, the reply says it was declined and does not offer the action again (#292). The test suite no longer unloads running model servers (#298). A build or coding request in Chat moves to a project folder after one approval, and the folder card can create a new folder (#307, #308). A tool call cut off by the output limit is made again instead of being reported as an outage (#305). The last call after a step limit keeps the prompt's start, so it no longer re-reads the conversation (#306). After a denied read, a question card can't offer the same read again (#302). Raw evidence is kept in two places (#304). Publishing rules, release gates for 12.0.0 and the charter are added; the November research posts are corrected. [Local milestone notes](docs/releases/v11.18.3.md)
 
 ## v11.18.2 — Results you can trace, files that stay yours
 
