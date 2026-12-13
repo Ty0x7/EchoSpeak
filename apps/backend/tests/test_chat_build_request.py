@@ -177,13 +177,12 @@ def test_a_reply_that_only_says_it_cannot_write_here_is_sent_back_once(tmp_path,
     folder = tmp_path / "projects" / "starfall"
     offer = ToolCall("c1", project_offer.NAME, json.dumps({"path": str(folder), "why": "build the game"}))
     client, events, turn, attached = _loop(tmp_path, monkeypatch, [
-        ModelTurn(content=CANT), ModelTurn(content="", tool_calls=[offer]),
-        ModelTurn(content="You approved the folder. The work continues there next.")], build=True)
+        ModelTurn(content=CANT), ModelTurn(content="", tool_calls=[offer])], build=True)
     result = turn.run(BUILD_REQUEST)
     assert [e["type"] for e in events if e["type"] in {"build_offer_nudge", "approval_request"}] == ["build_offer_nudge",
                                                                                                     "approval_request"]
     assert folder.is_dir() and attached == [str(folder)]
-    assert "side panel" not in result.text and "continues there" in result.text
+    assert "side panel" not in result.text and "continuing the work there" in result.text
     assert project_offer.NAME in client.calls[1][-1]["content"]          # what the model was told after the first reply
     project_offer._pending.pop("s-build", None)
 
@@ -225,11 +224,68 @@ def test_only_the_first_call_of_the_turn_is_lowered_and_the_setting_is_put_back(
             seen.append(self.reasoning_effort)
             return super().stream_turn(messages, **kw)
 
-    folder = tmp_path / "projects" / "starfall"
-    offer = ToolCall("c1", project_offer.NAME, json.dumps({"path": str(folder), "why": "build the game"}))
+    vague = ToolCall("c1", project_offer.NAME, json.dumps({"path": "starfall", "why": "build the game"}))   # refused: no full path
     _client, events, turn, _attached = _loop(tmp_path, monkeypatch, [], build=True)
-    turn.client = Client([ModelTurn(content="", tool_calls=[offer]), ModelTurn(content="The work continues there.")])
+    turn.client = Client([ModelTurn(content="", tool_calls=[vague]), ModelTurn(content="Where should the folder go?")])
     turn.first_step_effort = "low"
     turn.run(BUILD_REQUEST)
     assert seen == ["low", "high"] and turn.client.reasoning_effort == "high"
+    project_offer._pending.pop("s-build", None)
+
+
+# ── after the folder is approved, "I'll continue there" is the right reply, not an empty promise ───────────────────
+
+def test_an_approved_folder_ends_the_turn_at_once_with_echospeaks_own_line(tmp_path, monkeypatch):
+    """Live, 13 December 2026, Qwen4. First pass (and baseline runs 2 and 3 on main): the folder was approved, the
+    model said it would continue there as the tool's result asks, and the promise rule answered "you made no tool
+    call". Third pass: the model did not stop at all, searched for write tools three times and ended at the step limit
+    with "the tools here are read-only... attach the folder in the desktop app", while the work was about to continue
+    by itself. The hand-over is a fact the harness knows, so the harness says it and ends the turn."""
+    folder = tmp_path / "projects" / "starfall"
+    offer = ToolCall("c1", project_offer.NAME, json.dumps({"path": str(folder), "why": "build the game"}))
+    client, events, turn, attached = _loop(tmp_path, monkeypatch, [
+        ModelTurn(content="", tool_calls=[offer]),
+        ModelTurn(content="", tool_calls=[ToolCall("c2", "find_tools", json.dumps({"query": "write file terminal"}))]),
+        ModelTurn(content="The tools here are read-only.")], build=True)
+    turn.promise_guard = True
+    result = turn.run(BUILD_REQUEST)
+    assert attached == [str(folder)] and folder.is_dir()
+    assert len(client.calls) == 1                               # no model call after the hand-over
+    assert not [e for e in events if e.get("type") == "promise_nudge"]
+    assert result.success and result.stop_reason == "deterministic_reply"
+    assert str(folder) in result.text and "created" in result.text and "continu" in result.text
+    project_offer._pending.pop("s-build", None)
+
+
+def test_an_existing_folder_is_not_called_created(tmp_path, monkeypatch):
+    folder = tmp_path / "projects" / "starfall"
+    folder.mkdir(parents=True)
+    offer = ToolCall("c1", project_offer.NAME, json.dumps({"path": str(folder), "why": "build the game"}))
+    client, _events, turn, _attached = _loop(tmp_path, monkeypatch, [ModelTurn(content="", tool_calls=[offer])], build=True)
+    result = turn.run(BUILD_REQUEST)
+    assert len(client.calls) == 1 and str(folder) in result.text and "created" not in result.text
+    project_offer._pending.pop("s-build", None)
+
+
+def test_a_declined_folder_does_not_end_the_turn_that_way(tmp_path, monkeypatch):
+    folder = tmp_path / "projects" / "starfall"
+    offer = ToolCall("c1", project_offer.NAME, json.dumps({"path": str(folder), "why": "build the game"}))
+    client, events, turn, attached = _loop(tmp_path, monkeypatch, [
+        ModelTurn(content="", tool_calls=[offer]), ModelTurn(content="You declined, so nothing was created.")], build=True)
+    turn.emit = lambda event: (events.append(event), event.get("type") == "approval_request" and threading.Thread(
+        target=lambda: get_approval_broker().resolve(event["id"], "deny"), daemon=True).start())
+    result = turn.run(BUILD_REQUEST)
+    assert not attached and not folder.exists() and len(client.calls) == 2
+    assert result.stop_reason != "deterministic_reply" and "declined" in result.text
+
+
+def test_a_bare_promise_with_no_folder_handed_over_is_still_sent_back(tmp_path, monkeypatch):
+    client, events, turn, _attached = _loop(tmp_path, monkeypatch, [
+        ModelTurn(content="Sure, I'll set that up for you now."),
+        ModelTurn(content="", tool_calls=[ToolCall("c1", project_offer.NAME, json.dumps(
+            {"path": str(tmp_path / "projects" / "starfall"), "why": "build"}))]),
+        ModelTurn(content="I'll continue in that folder.")], build=False)
+    turn.promise_guard = True
+    turn.run(BUILD_REQUEST)
+    assert [e for e in events if e.get("type") == "promise_nudge"]
     project_offer._pending.pop("s-build", None)

@@ -1308,7 +1308,20 @@ class LeanTurn:
 
             self._mark_interim(step)
             outcomes_before = len(self._outcomes)
+            offers_folder = any(call.name == "use_project_folder" for call in calls)
+            if offers_folder:
+                from agent.lean import project_offer
+                handover_before = project_offer.pending(self.session_id)
             self._run_tools(calls, messages, step, call_counts)
+            if offers_folder and project_offer.pending(self.session_id) not in (None, handover_before):
+                if handed := project_offer.handover_line(self.session_id):   # approved in this very step
+                    # The owner approved the folder: this turn is over and the next one, which has the file and
+                    # terminal tools, starts by itself. No further model call here.
+                    final_text = handed
+                    self._append_text("text", step, final_text)
+                    self.emit({"type": "agent_token", "step": step, "data": final_text})
+                    stop_reason = "deterministic_reply"
+                    break
             if empty_retries and any(self._outcomes[outcomes_before:]):
                 empty_retries = 0
             file_claim = (unbacked_file_claim(content, self._written,

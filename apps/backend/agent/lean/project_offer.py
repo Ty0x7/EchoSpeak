@@ -137,13 +137,27 @@ def tool(session_id: str, goal: str) -> Any:
 
         project = get_project_manager().attach_folder(str(path), trust_state="trusted")
         with _lock:
-            _pending[str(session_id)] = {"project_id": project.id, "path": str(path), "goal": str(goal or "").strip()}
+            _pending[str(session_id)] = {"project_id": project.id, "path": str(path), "goal": str(goal or "").strip(),
+                                         "created": bool(made)}
         return (f"The owner approved: {made}{path} is now this conversation's trusted project. Your file and terminal "
                 "tools start in the next turn, which begins automatically and continues the request. Reply now in one "
                 "short sentence that you'll continue in that folder. Don't write code or create artifacts in this "
                 "reply.")
 
     return NativeTool(name=NAME, description=DESCRIPTION, parameters=PARAMETERS, func=run, check=problem_before_asking)
+
+
+def handover_line(session_id: str) -> str:
+    """What the owner is told once a folder is approved and the work is about to continue there, or "".
+
+    Written by EchoSpeak, not the model: the hand-over is a fact the harness knows. Left to the model, the turn went on
+    looking for write tools it gets only in the next turn, and ended "the tools here are read-only" (session 1b).
+    """
+    row = pending(session_id)
+    if not row:
+        return ""
+    made = " didn't exist, so I created it (empty)" if row.get("created") else " is approved"
+    return f"{row['path']}{made}. I'm continuing the work there now."
 
 
 def pending(session_id: str) -> Optional[dict[str, Any]]:
