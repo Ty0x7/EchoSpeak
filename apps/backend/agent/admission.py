@@ -67,6 +67,20 @@ class Admission:
 
 GATE = Admission(slots=4)
 LOCAL_GATE = Admission(slots=1)
+# A side call pinned to a local server's second slot (agent/lean/side_slot.py) goes to a model that is already
+# loaded and has its own slot there: it needs no GPU of its own, so it does not wait for the conversation's call.
+SIDE_GATE = Admission(slots=1)
+_SIDE = contextvars.ContextVar("echo_inference_side_slot", default=False)
+
+
+@contextmanager
+def side_slot():
+    """Calls made inside are side calls pinned to a second slot of the server the conversation is using."""
+    token = _SIDE.set(True)
+    try:
+        yield
+    finally:
+        _SIDE.reset(token)
 
 
 @contextmanager
@@ -76,7 +90,7 @@ def inference(endpoint=None, *, cancel=None, wait=True):
     local = bool(getattr(endpoint, "local", False)) or any(host in url for host in ("localhost", "127.0.0.1", "[::1]"))
     # Acquire the scarce local slot first so waiting GPU jobs do not consume
     # all cloud slots. Both gates are reentrant on the executing thread.
-    with LOCAL_GATE.enter(cancel=cancel, wait=wait) if local else nullcontext():
+    with (SIDE_GATE if _SIDE.get() else LOCAL_GATE).enter(cancel=cancel, wait=wait) if local else nullcontext():
         with GATE.enter(cancel=cancel, wait=wait):
             yield
 

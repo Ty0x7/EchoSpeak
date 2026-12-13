@@ -634,6 +634,8 @@ class ChatClient:
         # "none" turns thinking off (LM Studio honors it for Gemma/Qwen);
         # low/medium/high set its depth. Dropped automatically if rejected.
         self.reasoning_effort = reasoning_effort
+        # A llama.cpp server slot to pin the request to (agent/lean/side_slot.py); None lets the server choose.
+        self.slot: Optional[int] = None
         self._live = None
         self.on_audio = None
         timeout = settings.request_timeout_seconds()
@@ -750,6 +752,8 @@ class ChatClient:
             body["tools"] = tools
             # "none": the list stays in the prompt, where the server has already read it, and no tool may be called.
             body["tool_choice"] = "none" if tool_choice == "none" else "auto"
+        if getattr(self, "slot", None) is not None and self.endpoint.local:
+            body["id_slot"] = int(self.slot)
         if self.reasoning_effort:
             if self.endpoint.local and profile.get("thinking_control") == "chat_template":
                 body["chat_template_kwargs"] = {"enable_thinking": self.reasoning_effort != "none"}
