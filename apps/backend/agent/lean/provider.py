@@ -678,6 +678,7 @@ class ChatClient:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         detect_repetition: bool = True,
+        tool_choice: Optional[str] = None,
     ) -> ModelTurn:
         from agent.lean.observations import hydrate
         has_visual = any(message.get("observations") for message in messages)
@@ -747,7 +748,8 @@ class ChatClient:
             body["temperature"] = temperature
         if tools:
             body["tools"] = tools
-            body["tool_choice"] = "auto"
+            # "none": the list stays in the prompt, where the server has already read it, and no tool may be called.
+            body["tool_choice"] = "none" if tool_choice == "none" else "auto"
         if self.reasoning_effort:
             if self.endpoint.local and profile.get("thinking_control") == "chat_template":
                 body["chat_template_kwargs"] = {"enable_thinking": self.reasoning_effort != "none"}
