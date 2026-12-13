@@ -3,9 +3,9 @@ slug: same-model-better-harness
 title: "Same model, better harness: what software changed"
 date: 2026-11-27
 summary: With the model held fixed, changes to the surrounding software raised our judge's score from 7.94 to 8.95 and overall execution success from 48% to 83%.
-status: verified
+status: measured
 tags: [harness, evaluation, reliability]
-evidence: [docs/research/harness-evaluation.md, docs/research/environment-access.md, docs/research/context-strategy.md, docs/research/check-integrity-experiment.md]
+evidence: [docs/research/harness-evaluation.md, docs/research/environment-access.md, docs/research/context-strategy.md, docs/research/check-integrity-experiment.md, docs/research/research-audit-2026-12.md]
 ---
 
 An agent is a model inside a loop: something has to choose tools, run them, read results, keep context and decide
@@ -37,20 +37,30 @@ The largest gains came from the harness knowing what really happened in each ste
 
 ## More of the same pattern
 
+Three smaller experiments, each with its own tasks:
+
 - **Reading files outside a project:** clearer grants and refusals raised that task group from 6.69 to **9.25**
-  (3 of 15 tasks succeeded before, 14 of 15 after).
+  (five tasks run three times each at a 16K window: 3 of 15 succeeded before, 14 of 15 after).
 - **Memory:** a check at the end of each turn (did the agent actually save what you asked it to?) took a memory suite
-  from 51 of 56 to **60 of 60**. The fix is in the harness; the model alone still forgets.
+  from 51 of 56 trials (that run was cut short) to **60 of 60**. The fix is in the harness; the model alone still
+  forgets.
 - **Speed:** keeping things that change every turn (the time, recalled memories) out of the start of the prompt let the
-  server reuse its work. A follow-up turn's preparation dropped from **5.73 s to 0.31 s**.
+  server reuse its work. In one measured pair of turns at 13K tokens, a follow-up turn's preparation dropped from
+  **5.73 s to 0.31 s**.
 
 ## A negative result
 
-We also tried teaching a 9B model a written procedure (a "skill") it could open when relevant. Across 182 requests it
-**never opened it**. We kept nothing from that experiment.
+We also tried teaching a 9B model a written procedure (a "skill") it could open when relevant. This was a different
+9B model from the one above, a community variant of Qwen 3.5. Across 182 requests it **never opened it**. We kept
+nothing from that experiment.
 
 ## Limits
 
-The result covers this model, workstation and task set. Two final runs still had unsupported completion claims,
-which the harness marked unverified. The planned comparison with Hermes will look at how EchoSpeak performs with
-the same weights and equivalent tasks.
+- **One model, one machine.** One 9B model on one workstation, 14 tasks run three times each.
+- **Not everything was fixed.** Two final runs still had unsupported completion claims, which the harness marked
+  unverified.
+- **These runs can't be re-scored.** The recorded runs behind these numbers are no longer on the research machine.
+- **No outside comparison.** We have not run EchoSpeak against other agent software on the same weights.
+
+*Corrected 12 December 2026: relabelled from "Verified finding" to "Measured on one machine", task counts added to the
+three side results, the model of the skill experiment named, and a promised comparison that was never run removed.*

@@ -38,7 +38,7 @@ function VramBudget() {
     { label: "Model weights", mib: 5440, cls: "r-seg-w" },
     { label: "4-bit context cache", mib: 576, cls: "r-seg-kv" },
     { label: "Recurrent state", mib: 150, cls: "r-seg-rs" },
-    { label: "Compute buffers", mib: 184, cls: "r-seg-cb" },
+    { label: "Compute buffer", mib: 92, cls: "r-seg-cb" },
   ];
   const used = parts.reduce((sum, part) => sum + part.mib, 0);
   const budget = [...parts, { label: "Headroom", mib: total - used, cls: "r-seg-free" }];
@@ -50,7 +50,7 @@ function VramBudget() {
       <ul className="r-chart-budget">
         {budget.map(({ label, mib, cls }) => <li key={label}><i className={cls} aria-hidden="true" />{label} · {mib.toLocaleString()} MiB</li>)}
       </ul>
-      <figcaption>8,192 MiB card, Bonsai 2.5 27B at 32K. Headroom varies with desktop memory use.</figcaption>
+      <figcaption>8,192 MiB card, Bonsai 2.5 27B at 32K. Headroom also holds the CUDA context (not shown) and varies with desktop memory use.</figcaption>
     </figure>
   );
 }

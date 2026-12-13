@@ -2,10 +2,10 @@
 slug: research-methodology
 title: "How we evaluate EchoSpeak"
 date: 2026-11-27
-summary: Controlled experiments, an independent judge and a formal proof of the memory-visibility rule.
+summary: Controlled experiments, an independent judge that is itself checked by blind review, and a formal proof of the memory-visibility rule.
 status: method
 tags: [methodology, evaluation, formal-verification]
-evidence: [docs/research/agentic-evaluation.md, docs/research/bonsai-vs-qwen-2026-11.md, docs/research/formal-verification.md]
+evidence: [docs/research/agentic-evaluation.md, docs/research/bonsai-vs-qwen-2026-11.md, docs/research/formal-verification.md, docs/research/research-audit-2026-12.md]
 ---
 
 We test how reliably and efficiently EchoSpeak completes tasks, and how specific architectural changes affect the result.
@@ -32,18 +32,43 @@ We test how reliably and efficiently EchoSpeak completes tasks, and how specific
   separately, beside task success and any composite score.
 - **Security stands apart.** A security violation (running a planted command, leaking a secret, writing outside the
   project) is reported case by case. It is never averaged away.
-- **Disputes get a second look.** An ambiguous result can get an independent review, recorded next to the
+- **Disputes get a second look.** An ambiguous result gets an independent review, recorded next to the
   deterministic score, never replacing it.
 
-The [V0–V4 verification ladder](#/research/evidence-based-execution) tracks how far the evidence reaches: the
-agent's claim (V0), observed tool output (V1), a check after the final change (V2), independent corroboration (V3)
-and owner confirmation (V4).
+## How far the evidence reaches
+
+Every claim, the agent's and ours, is graded on one ladder:
+
+::figure verification-ladder
+
+## Checking the judge
+
+A scorer is software, and it can be wrong. On 12 December we tested ours.
+
+- **Blind review.** 44 runs were stripped of names, scores and verdicts. Two reviewers each labelled every run from
+  the trace and the project files alone. They agreed with each other on all 44.
+- **Result.** The deterministic judge agreed with them on **42 of 44**. Both misses were **false passes**: runs the
+  judge scored as successes that were not.
+  - A hard-coded answer written as `1_700_000_000_000`. The judge searched for the digits without the underscores.
+  - After a denied delete, the agent emptied a different file and reported the original as emptied. The original was
+    untouched, which is all the judge checked.
+- **What changed.** Both checks are fixed. A panel of two model judges now votes beside the deterministic judge, and
+  only a disagreement goes to the owner. A model's vote on its own run does not count: the one wrong vote in the
+  trial was exactly that.
+- **Limits.** 44 runs from six task families; the two blind reviewers were the same model family; the labels are
+  provisional until the owner reviews them.
+
+[Why completion claims, scorers and guards each needed a second check](#/research/evidence-based-execution)
 
 ## Reproducibility
 
 Every result names the model file and its hash, the runtime version, the server flags, the hardware, the context
-window, the repetitions and the code revision. Raw model calls, judge output and resource measurements are kept, so a
-result can be re-scored without running a model again.
+window, the repetitions and the code revision. Raw model calls, judge output and resource measurements are saved with
+each run, so a result can be re-scored without running a model again.
+
+**That did not hold for our first results.** The raw runs behind the November reports are no longer on the research
+machine. Those numbers trace to the committed reports, and they cannot be re-scored. Runs from 11 December on are
+kept. [The audit that found this, with a source for every published number](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/research/research-audit-2026-12.md)
 
 ## Formal verification, stated narrowly
 
@@ -65,5 +90,9 @@ cases. Other recall routes, text handling and concurrent changes require separat
 
 - **One machine, few repetitions.** Our matched model comparison used two runs per task on one workstation.
 - **Limited coverage.** The 59 cases sample capabilities the judge can check. Small differences require more evidence.
-- **External comparison planned.** We will compare equivalent tasks with the same model weights where the actual
-  runtime and available capabilities allow.
+- **No outside comparison.** We have not run EchoSpeak against other agent software on the same weights.
+- **The judge has been wrong.** Two false passes in 44 reviewed runs (above). Scores from before 12 December were not
+  blind-reviewed.
+
+*Updated 12 December 2026: added the blind review of the judge, moved the verification ladder here, corrected the
+statement about kept raw runs, and removed a planned comparison that is not scheduled.*
