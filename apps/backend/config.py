@@ -1067,6 +1067,8 @@ class Config:
         # Quarantined reader (agent/lean/quarantine.py): "off", "messages" (email, Discord,
         # connected apps) or "all" (also web pages and documents). One extra model call per result.
         self.lean_quarantine_reader = os.getenv("LEAN_QUARANTINE_READER", "messages").strip().lower() or "messages"
+        # Also documents read from disk (.md, .txt, .html, ...): off by default; code and configuration stay exact.
+        self.lean_quarantine_files = os.getenv("LEAN_QUARANTINE_FILES", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.lean_context_tokens = int(os.getenv("LEAN_CONTEXT_TOKENS", "0") or 0)
         # OpenTelemetry collector for per-turn traces (agent/lean/tracing.py), OTLP/HTTP JSON,
         # e.g. http://localhost:4318/v1/traces. Empty: traces stay on this PC only.

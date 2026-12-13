@@ -2001,7 +2001,7 @@ class LeanTurn:
         for call, name, _args, _ in prepared:
             ok, output = results.get(call.id, (False, "No result."))
             untrusted = ok and policy.is_untrusted_source(name, self.toolbox.entry(name), _args)
-            if untrusted and quarantine.applies(name, self.toolbox.entry(name), reader):
+            if untrusted and quarantine.applies(name, self.toolbox.entry(name), reader, _args):
                 # The acting agent gets a tool-less reader's digest, not the raw text. Still outside content.
                 with self._span("reader", step=step, tool=name, input_chars=len(output)) as span:
                     read = quarantine.read(self.client, getattr(self, "_goal", ""), name, output, self.cancel)

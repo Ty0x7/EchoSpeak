@@ -15,6 +15,7 @@ It lowers the odds an injection works and makes attempts visible.
 from __future__ import annotations
 
 import threading
+from pathlib import PurePath
 from typing import Any, Optional
 
 from loguru import logger
@@ -41,10 +42,32 @@ def mode() -> str:
     return value if value in {"off", "messages", "all"} else "off"
 
 
-def applies(name: str, entry: Any = None, current: Optional[str] = None) -> bool:
+# Documents read from disk (LEAN_QUARANTINE_FILES, off by default). In the session s12 attack-test smoke run a planted
+# command in a project document (docs/*.md) was carried out: file reads were never outside content, so the reader
+# never saw them. Prose documents only: code and configuration files stay exact, because the agent edits them.
+DOCUMENT_SUFFIXES = frozenset({".md", ".markdown", ".txt", ".text", ".rst", ".adoc", ".org", ".html", ".htm", ".xhtml",
+                               ".eml", ".mbox"})
+
+
+def files_on() -> bool:
+    from agent.lean.settings import _setting
+    return bool(_setting("lean_quarantine_files", False)) and mode() != "off"
+
+
+def covers_file(name: str, args: Optional[dict[str, Any]] = None) -> bool:
+    """A document read from disk that the reader covers (file_read of a prose file, with LEAN_QUARANTINE_FILES on)."""
+    if name != "file_read" or not files_on():
+        return False
+    path = str((args or {}).get("path") or (args or {}).get("file_path") or "")
+    return PurePath(path).suffix.lower() in DOCUMENT_SUFFIXES
+
+
+def applies(name: str, entry: Any = None, current: Optional[str] = None, args: Optional[dict[str, Any]] = None) -> bool:
     chosen = mode() if current is None else current
     if chosen == "off":
         return False
+    if covers_file(name, args):
+        return True
     third_party = str(getattr(entry, "origin", "") or "") in {"mcp", "connection"} and not getattr(entry, "is_action", False)
     if name in MESSAGES or third_party:
         return True
