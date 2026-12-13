@@ -304,7 +304,7 @@ def notes(reply: str, messages: Iterable[dict[str, Any]]) -> list[str]:
         if missing:
             name = f"“{visual.title}”" if visual.title else "this visual"
             out.append(f"Visual {name}: {len(missing)} figure{'s' if len(missing) != 1 else ''} not found in this "
-                       f"conversation's data ({' · '.join(missing[:6])}). Treat them as unverified.")
+                       f"conversation's data ({' · '.join(missing[:6])}). Treat {'it' if len(missing) == 1 else 'them'} as unverified.")
     return out
 
 

@@ -62,6 +62,9 @@ def test_an_invented_figure_is_noted_and_its_own_words_never_count_as_data():
     notes = visuals.notes(SPENDING.format(extra="<text>avg $1,425</text><text>+29.8%</text>"), messages)
     assert len(notes) == 1
     assert "“Spending”: 2 figures not found" in notes[0] and "$1,425 · 29.8%" in notes[0]
+    assert notes[0].endswith("Treat them as unverified.")
+    one = visuals.notes(SPENDING.format(extra="<text>avg $1,425</text>"), messages[:1])
+    assert one == ["Visual “Spending”: 1 figure not found in this conversation's data ($1,425). Treat it as unverified."]
 
 
 def test_tool_results_count_as_data():
