@@ -228,3 +228,78 @@ def test_no_review_after_stop():
     cancel.set()
     turn._review_with_team(2)
     assert _notes(events) == [] and turn.team_review is None and len(model.calls) == 0
+
+
+# ── review of 565ef40 (approve with notes): N1–N4 ───────────────────────
+@pytest.mark.parametrize("placeholder", ["none", "N/A", "nothing", "[]", "-", "None.", "no issues", ["none"], ["n/a", ""]])
+def test_placeholders_are_not_shown_as_problems(placeholder):
+    """N1: "unsupported": "none" under a correct answer showed “none” as a claim not in the findings."""
+    report = team_review.parse(json.dumps({"verdict": "supported", "unsupported": placeholder, "missed": placeholder}))
+    assert report["verdict"] == "supported" and report["unsupported"] == [] and report["missed"] == []
+    kept = team_review.parse(json.dumps({"verdict": "issues", "unsupported": ["none of the quotes are dated"]}))
+    assert kept["unsupported"] == ["none of the quotes are dated"]
+
+
+def test_a_short_report_is_kept_whole_and_the_long_one_gets_the_rest():
+    """N2: equal shares left half the limit unused (500 + 30,000 characters used 12,502 of 24,000)."""
+    short, long = "S" * 500, "L" * 30_000
+    body, cut = team_review.fit_findings([short, long])
+    assert cut and short + "\n\n" in body and len(body) >= team_review.FINDINGS_LIMIT - 50
+    assert len(body) <= team_review.FINDINGS_LIMIT
+    body3, _ = team_review.fit_findings(["a" * 30_000, "b" * 100, "c" * 30_000])
+    import re
+    runs = {k: max(len(m) for m in re.findall(k + "+", body3)) for k in "abc"}  # longest run: "cut" has a c too
+    assert runs["b"] == 100 and abs(runs["a"] - runs["c"]) <= 1
+
+
+def test_the_rule_names_the_marker_the_reviewer_will_see():
+    """N3: the rule said "if the findings say they were cut", but the marker is "[cut for the reviewer]"."""
+    assert team_review.CUT.strip() in team_review.RULES
+
+
+def test_a_cut_answer_is_said_in_the_note():
+    model = Model([ModelTurn(content=json.dumps({"verdict": "supported", "unsupported": [], "missed": []}))])
+    report, _usage = team_review.review(model, "q", FINDINGS, "x" * (team_review.ANSWER_LIMIT + 10))
+    assert report["answer_cut"] and "answer was cut to fit" in team_review.note(report)
+
+
+def _bare_turn(model: Model, cancel: threading.Event, events: list) -> LeanTurn:
+    box = Toolbox(toolsets=["none"], session_id="t")
+    turn = LeanTurn(client=model, persona=AgentPersona(id="echo", name="Echo"), system_prompt="s", history=[], toolbox=box,
+                    session_id="t", request_id="r", execution_id="e", emit=events.append, cancel=cancel,
+                    persist_tool_runs=False, goal="q")
+    turn._worker_reports.append(FINDINGS)
+    return turn
+
+
+def test_stop_pressed_while_the_reviewer_runs_shows_no_note():
+    """N4: Stop after the review started; the report that comes back is dropped."""
+    cancel, events = threading.Event(), []
+
+    class Stopped(Model):
+        def stream_turn(self, messages, **kwargs):
+            cancel.set()
+            return super().stream_turn(messages, **kwargs)
+    turn = _bare_turn(Stopped([ModelTurn(content=ISSUES)]), cancel, events)
+    turn._review_with_team(2)
+    assert _notes(events) == []
+
+
+def test_the_trace_span_records_the_outcome(monkeypatch):
+    """N4: a failed review and an "issues" one are told apart on the trace."""
+    from contextlib import contextmanager
+    seen: list[dict] = []
+
+    class Span:
+        def set(self, **attrs):
+            seen.append(attrs)
+
+    @contextmanager
+    def span(name, **attrs):
+        yield Span()
+    for reply, outcome in ((ModelTurn(content=ISSUES), "issues"), (RuntimeError("down"), "failed or off-format")):
+        seen.clear()
+        turn = _bare_turn(Model([reply]), threading.Event(), [])
+        monkeypatch.setattr(turn, "_span", span)
+        turn._review_with_team(2)
+        assert seen == [{"outcome": outcome}]
