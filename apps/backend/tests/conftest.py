@@ -31,6 +31,13 @@ os.environ.setdefault("LEAN_QUARANTINE_READER", "off")
 # Echo's check-in notices (agent/checkins.py) run on every scheduler tick and read state other
 # tests leave behind; tests/test_checkins.py turns them on with its own isolated store.
 os.environ.setdefault("CHECKIN_MODE", "off")
+# Local runtimes on one machine share a GPU, and the handoff (agent/lean/gpu_handoff.py) asks the others to unload
+# before a local call. A scripted model on loopback counts as a local call, so without this a full run sent real
+# unload requests to the developer's llama-server routers (8080, 8081) and Ollama, and on 12 December 2026 cut off
+# a reply in the owner's installed app. Set, not defaulted: a shell that has the handoff on must not turn it on
+# here. Its own tests (test_gpu_handoff.py) turn it on with stand-in servers.
+os.environ["LOCAL_GPU_HANDOFF"] = "0"
+os.environ["LOCAL_GPU_PEERS"] = ""
 
 
 import pytest  # noqa: E402
