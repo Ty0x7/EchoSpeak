@@ -114,6 +114,41 @@ Open an issue only when there is a plan to work it: who, roughly when, and what 
 - Deleting a branch that holds unmerged work still needs the owner's approval naming the scope, as [Preservation and retirement](#preservation-and-retirement) requires. Record the full branch name and tip SHA before any deletion so it can be restored.
 - Remove the local worktree with its branch.
 
+## Publishing
+
+These rules decide what goes on the website. The full text, with the checklist to fill in before proposing a post,
+is in [publishing.md](publishing.md). Publishing anything needs the owner's approval; an engineering agent proposes
+it in a PR.
+
+### The Echo Research bar
+
+A finding is published in Echo Research (the research section of the website) only if it passes all four:
+
+| Test | It passes when |
+|---|---|
+| **New** | It isn't already well known. |
+| **Useful** | Someone building or running local models could act on it. |
+| **Measured** | It has numbers, a method, and enough runs for the claim it makes. |
+| **Honest** | It states what was not tested. |
+
+A negative result qualifies when it changes what people should do. Discovering something is not by itself a reason
+to publish it.
+
+### Four kinds of content, kept separate
+
+| Kind | Where it goes |
+|---|---|
+| A small update | A few lines in the changelog (`CHANGES.md`) and its release note. |
+| A major release, such as 12.0.0 | Its own visual launch page, with the download at the bottom. |
+| A model release | Its own page. Never merged with a harness release. |
+| Research | Echo Research, only when it passes the bar. |
+
+A release is not automatically research.
+
+### One rule across all four
+
+Every number on any page links to its evidence: a committed report, or a file in it, that contains that number.
+
 ## Preservation and retirement
 
 - Routine retirement applies only to the named effort's temporary resources. Check the exact branch SHA against remote main (or prove patch equivalence for a squash/cherry-pick), clean index and working tree, untracked **and ignored** files, outstanding stashes, linked sessions and runtime/build dependencies. Preserve unique changes, test outputs and recovery information first. Record the checks and scope in the PR. A clean porcelain status alone misses ignored data.
