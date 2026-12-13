@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.2 — Results you can trace, files that stay yours
+
+A test result in a reply must trace to a run (#217). A question in chat can't stand in for the approval card, and after a Deny a card or list that offers the denied action again isn't shown (#179). An existing file isn't emptied or replaced unless the request asked for it (#178). Secret files stay hidden inside compound commands (#249). The long-file map is on by default (#248). [Local milestone notes](docs/releases/v11.18.2.md)
+
 ## v11.18.1 — Carried reads, Qwen4 config and a faster Bonsai default
 
 A "continue" turn starts from the current lines of the files the last turn read, and a re-read of unchanged lines points to them instead of repeating them; nothing is carried if the principal, project, privacy mode or permissions changed (#280). Bonsai's default effort sends `medium` (owner decision). Qwen4-35B-A3B's documented configuration is unsloth UD-IQ2_XXS with llama.cpp b13171 (#278). The eval sandbox runs pytest (#279) and a judge panel routes disagreements to the owner (#282). [Local milestone notes](docs/releases/v11.18.1.md)
