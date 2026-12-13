@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Optional
 
+from agent.lean import visuals
+
 # Every tool Chat may use. New tools are denied until listed here.
 ALLOWED = frozenset({
     # Answering and asking
@@ -318,6 +320,7 @@ def build_prompt(
         ("about", identity_section(persona, model, provider, short=compact)),
         ("rules", rules(compact)),
         ("format", "" if compact else CHAT_FORMAT),
+        ("visuals", "" if compact else visuals.guide()),
         ("capabilities", capability_section(tool_names or set(), has_external)),
         ("environment", environment),
         ("skills", skills.strip()),

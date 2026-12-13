@@ -1,0 +1,280 @@
+{
+ "_doc": "Inputs and expected verdicts for the visual content policy (pad: that many spaces inside the root, before its closing tag). Both implementations must agree: apps/backend/agent/lean/visuals.py (tests/test_visuals.py) and apps/web/src/widgets/visualPolicy.ts (apps/desktop/scripts/check-visual-frame-browser.cjs, in a real browser).",
+ "cases": [
+  {
+   "name": "plain bar chart",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"200\" height=\"30\" fill=\"var(--c1)\"/><text x=\"10\" y=\"60\" fill=\"var(--fg)\">Phone A 21</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Phone A 21"
+  },
+  {
+   "name": "gradient by local reference",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"var(--c1)\"/></linearGradient></defs><rect width=\"10\" height=\"10\" fill=\"url(#g)\" style=\"fill:url(#g)\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "use of a local symbol",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><symbol id=\"dot\"><circle r=\"3\"/></symbol></defs><use href=\"#dot\" x=\"5\" y=\"5\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "xml prolog and doctype are tolerated",
+   "body": "<?xml version=\"1.0\"?>\n<!DOCTYPE svg>\n<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>Total 1,240</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Total 1,240"
+  },
+  {
+   "name": "html card with a table",
+   "body": "<div class=\"card\"><h3>Plans</h3><table><tr><th>Plan</th><th>Price</th></tr><tr><td>Basic</td><td>$12</td></tr></table></div>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Plans Plan Price Basic $12"
+  },
+  {
+   "name": "title and desc are not drawn text",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><title>Hidden 999</title><desc>also 888</desc><text>Shown 42</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Shown 42"
+  },
+  {
+   "name": "script element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>Hi</text><script>fetch(\"http://127.0.0.1:9/x\")</script></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:script"
+   ],
+   "text": "Hi"
+  },
+  {
+   "name": "uppercase script",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>Hi</text><SCRIPT>alert(1)</SCRIPT></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:script"
+   ],
+   "text": "Hi"
+  },
+  {
+   "name": "event handler",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" onclick=\"alert(1)\" onmouseover=\"x()\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:onclick",
+    "attribute:onmouseover"
+   ],
+   "text": ""
+  },
+  {
+   "name": "javascript link is unwrapped",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><a href=\"javascript:alert(1)\"><text>Click 7%</text></a></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:a"
+   ],
+   "text": "Click 7%"
+  },
+  {
+   "name": "remote svg image",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><image href=\"http://127.0.0.1:9/pixel.png\" width=\"5\" height=\"5\"/><text>ok</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:image"
+   ],
+   "text": "ok"
+  },
+  {
+   "name": "remote html image",
+   "body": "<div><img src=\"http://127.0.0.1:9/pixel.png\">Card</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:img"
+   ],
+   "text": "Card"
+  },
+  {
+   "name": "css url in a style attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" style=\"fill:red;background:url(http://127.0.0.1:9/x)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": ""
+  },
+  {
+   "name": "css import in a style element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>@import url(\"http://127.0.0.1:9/x.css\"); text{fill:red}</style><text>T</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import",
+    "css:url"
+   ],
+   "text": "T"
+  },
+  {
+   "name": "css escape",
+   "body": "<div style=\"background:u\\72l(http://127.0.0.1:9/x)\">x</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:escape"
+   ],
+   "text": "x"
+  },
+  {
+   "name": "font face",
+   "body": "<style>@font-face{font-family:x;src:local(Arial)}</style><p>x</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:font-face"
+   ],
+   "text": "x"
+  },
+  {
+   "name": "remote use",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><use href=\"http://127.0.0.1:9/sprite.svg#a\"/><text>u</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:href"
+   ],
+   "text": "u"
+  },
+  {
+   "name": "xlink remote use",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"http://127.0.0.1:9/s.svg#a\"/><text>u</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:xlink:href"
+   ],
+   "text": "u"
+  },
+  {
+   "name": "fill with a remote url",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" fill=\"url(http://127.0.0.1:9/x#g)\"/><text>f</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:fill"
+   ],
+   "text": "f"
+  },
+  {
+   "name": "data url in an attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" mask=\"data:image/svg+xml,abc\"/><text>d</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:mask"
+   ],
+   "text": "d"
+  },
+  {
+   "name": "foreignObject with an iframe",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><foreignObject width=\"100\" height=\"100\"><iframe src=\"http://127.0.0.1:9/f\"></iframe></foreignObject><text>fo</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:foreignobject"
+   ],
+   "text": "fo"
+  },
+  {
+   "name": "meta refresh",
+   "body": "<meta http-equiv=\"refresh\" content=\"0;url=http://127.0.0.1:9/r\"><p>m</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:meta"
+   ],
+   "text": "m"
+  },
+  {
+   "name": "prefetch link",
+   "body": "<link rel=\"prefetch\" href=\"http://127.0.0.1:9/p\"><p>l</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:link"
+   ],
+   "text": "l"
+  },
+  {
+   "name": "form",
+   "body": "<form action=\"http://127.0.0.1:9/f\"><input name=\"q\"><button>Go</button></form><p>f</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:form"
+   ],
+   "text": "f"
+  },
+  {
+   "name": "nested iframe",
+   "body": "<iframe src=\"http://127.0.0.1:9/i\"></iframe><p>i</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:iframe"
+   ],
+   "text": "i"
+  },
+  {
+   "name": "object and embed",
+   "body": "<object data=\"http://127.0.0.1:9/o\"></object><embed src=\"http://127.0.0.1:9/e\"><p>o</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:embed",
+    "element:object"
+   ],
+   "text": "o"
+  },
+  {
+   "name": "animation",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\"><animate attributeName=\"x\" to=\"9\" dur=\"1s\"/><set attributeName=\"fill\" to=\"red\"/></rect><text>a</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:animate",
+    "element:set"
+   ],
+   "text": "a"
+  },
+  {
+   "name": "storage and parent access need scripts",
+   "body": "<div onload=\"localStorage.x=1;parent.document.title=1\">s</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:onload"
+   ],
+   "text": "s"
+  },
+  {
+   "name": "entity declaration",
+   "body": "<!DOCTYPE svg [<!ENTITY a \"aaaaaaaa\">]><svg><text>&a;</text></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "only text",
+   "body": "Here is a chart of 12 things",
+   "outcome": "rejected",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "everything removed",
+   "body": "<script>alert(1)</script>",
+   "outcome": "rejected",
+   "removed": [
+    "element:script"
+   ],
+   "text": ""
+  },
+  {
+   "name": "too large",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>x</text></svg>",
+   "pad": 24100,
+   "outcome": "rejected",
+   "removed": [],
+   "text": ""
+  }
+ ]
+}
