@@ -496,6 +496,10 @@ class LeanTurn:
         self.prefetch: Optional[Callable[[], list[tuple[str, dict[str, Any]]]]] = None
         self.prefetch_reply: Optional[Callable[[list[dict[str, Any]]], Optional[str]]] = None
         self.final_check: Optional[Callable[[str], str]] = None
+        # Test-runner results tool calls returned in this turn, and whether any tool output spoke of passing: what a
+        # reported test result must trace to (#217). Kept here because results are trimmed from the messages later.
+        self._test_backing: list[str] = []
+        self._tool_mentions_pass = False
         # Measures engineering work against its objective (agent/lean/verification.py): sees every finished
         # call, adds structured feedback to check results, and states completion under the answer.
         self.verifier: Optional[Any] = None
@@ -580,6 +584,27 @@ class LeanTurn:
         for note in notes:
             self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
             self.emit({"type": "answer_note", "step": step, "note": note})
+
+    def _unbacked_test_report(self, content: str, messages: list[dict[str, Any]]) -> tuple[list[str], str]:
+        """(runner result lines, tests-pass sentence) in the reply that nothing shown in this conversation backs.
+
+        Backing is a tool result of this turn, or any user or tool message still in the conversation (an earlier
+        turn's run, output the user pasted). EchoSpeak's own notes are left out: a correction quotes the line back.
+        """
+        shown = [_FORGED_NOTE.sub("", str(m.get("content") or "")) for m in messages
+                 if m.get("role") not in {"assistant", "system"}]
+        backing = self._test_backing + shown
+        lines = evidence.unseen_test_output(content, backing, getattr(self, "_goal", "") or "")
+        if lines:
+            return lines, ""
+        measured = bool(self.verifier is not None and getattr(self.verifier, "checks", None))
+        # Earlier tool results, and earlier answers (each was held to this check when it was given): a wrap-up that
+        # repeats "the tests pass" after the run two turns ago is not a new, unbacked report.
+        earlier = any(evidence.mentions_passing(str(m.get("content") or "")) for m in self.history
+                      if m.get("role") in {"tool", "assistant"})
+        if measured or self._tool_mentions_pass or earlier or any(evidence.test_results(text) for text in backing):
+            return [], ""
+        return [], evidence.tests_pass_claim(content)
 
     def _retract_text(self, step: int) -> None:
         """Take back text streamed in this step (a claim that turned out to be untrue)."""
@@ -791,6 +816,7 @@ class LeanTurn:
         location_nudges = 0
         menus = 0
         quote_nudges = 0
+        test_output_nudges = 0
         forged_nudges = 0
         final_text = ""
         error = ""
@@ -1079,6 +1105,41 @@ class LeanTurn:
                         self.emit({"type": "quote_unverified", "step": step, "lines": len(invented)})
                         self._retract_text(step)
                         continue
+                    fake_lines, fake_claim = (self._unbacked_test_report(content, messages) if not stop_reason
+                                              else ([], ""))
+                    if fake_lines or fake_claim:
+                        # A test result nobody produced (#217: "9 passed in 0.03s" with the terminal off). Back once
+                        # with the fact; if it comes back again, it is removed and the answer says so.
+                        shown = fake_lines[0] if fake_lines else fake_claim
+                        if test_output_nudges < 1 and has_next_step:
+                            test_output_nudges += 1
+                            can_run = any(name in self.toolbox.names for name in CHECK_TOOLS)
+                            add_note(messages, (
+                                f"Your reply reports a test result (“{shown[:160]}”), but no tool in this conversation "
+                                "ran any tests, so that result is invented. "
+                                + ("Run the tests with the terminal tool and report what it returns, or reply again "
+                                   "without the result."
+                                   if can_run else
+                                   "You have no terminal tool in this conversation, so you cannot run tests or any "
+                                   "other command here. Reply again without any test output or pass/fail result, "
+                                   "predicted or expected ones included: say plainly that the tests were not run, "
+                                   "why, and how the user can run them.")
+                                + " That reply was withdrawn and the user has not seen it, so write the whole reply "
+                                  "again, with any code or explanation you want them to have."))
+                            self.emit({"type": "test_output_unverified", "step": step, "lines": len(fake_lines),
+                                       "claim": shown[:200]})
+                            self._retract_text(step)
+                            continue
+                        content = evidence.strike_test_output(content, fake_lines)
+                        for item in self.timeline:
+                            if item.get("kind") == "text" and item.get("step") == step:
+                                item["text"] = evidence.strike_test_output(item["text"], fake_lines)
+                        self.emit({"type": "text_replace", "step": step, "text": content})
+                        stop_reason = "unverified_claim"
+                        note = f"Not verified: no test run in this conversation produced this result (“{shown[:160]}”)."
+                        self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+                        self.emit({"type": "claim_unverified", "step": step, "claim": shown[:200], "note": note,
+                                   "check": "test_output"})
                     menu = (ask.menu_in_text(content) if self.interactive and ask.ASK_USER in self.toolbox.names
                             and menus < 2 and not stop_reason else None)
                     if menu:
@@ -2849,6 +2910,11 @@ class LeanTurn:
 
         # Execution evidence (agent/lean/evidence.py): the outcome is set where it's known, not read back from text.
         outcome = outcome or ("ok" if ok else "failed")
+        if output and evidence.ran(outcome):
+            found = evidence.test_results(output)
+            if found:
+                self._test_backing.append("\n".join(found))
+            self._tool_mentions_pass = self._tool_mentions_pass or evidence.mentions_passing(output)
         if self.tool_observer is not None:
             try:
                 self.tool_observer(name, args, ok, output, step, duration_ms, meta)
