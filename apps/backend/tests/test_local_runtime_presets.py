@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import configparser
 import os
+import shutil
+import subprocess
 import string
 from pathlib import Path
 
@@ -45,3 +47,12 @@ def test_each_template_renders_without_leftover_variables(name):
     rendered = string.Template((RUNTIMES / name).read_text(encoding="utf-8")).substitute(HOME="/home/someone")
     assert "${" not in rendered
     assert render(name).sections(), f"{name} has no model section"
+
+
+@pytest.mark.skipif(shutil.which("envsubst") is None, reason="envsubst (gettext) is not installed")
+@pytest.mark.parametrize("name", ["qwen4-preset.ini.in", "bonsai-preset.ini.in"])
+def test_the_real_envsubst_renders_what_these_tests_read(name):
+    """The header's own command, not a stand-in (review note on the first version of these tests)."""
+    real = subprocess.run(["envsubst"], input=(RUNTIMES / name).read_text(encoding="utf-8"), capture_output=True,
+                          text=True, env={**os.environ, "HOME": "/home/someone"}, check=True).stdout
+    assert real == string.Template((RUNTIMES / name).read_text(encoding="utf-8")).substitute(HOME="/home/someone")
