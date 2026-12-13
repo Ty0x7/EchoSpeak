@@ -414,3 +414,43 @@ def rule(width: int, title: str, caps: Caps, style: str = "class:rule", title_st
         return [(style, ch * width)]
     title = truncate(title, max(5, min(width // 2, width - 8)))
     return [(style, ch * max(1, width - width_of(title) - 3)), (title_style, f" {title} "), (style, ch)]
+
+
+# ── the context bar under the input ─────────────────────────────────
+CONTEXT_WARN = 75   # amber from here: the next compaction is close
+CONTEXT_FULL = 90   # red from here
+_EIGHTHS = " ▏▎▍▌▋▊▉█"
+
+
+def _bar(pct: float, cells: int, caps: Caps) -> tuple[str, str]:
+    """(filled part, empty part) of a bar ``cells`` wide, with eighth-cell steps when Unicode is on."""
+    cells = max(1, cells)
+    if caps.ascii:
+        full = round(cells * pct / 100)
+        return "#" * full, "-" * (cells - full)
+    eighths = round(cells * 8 * pct / 100)
+    full, part = divmod(eighths, 8)
+    filled = "█" * full + (_EIGHTHS[part] if part and full < cells else "")
+    return filled, "░" * max(0, cells - width_of(filled))
+
+
+def context_bar(prompt: int, limit: int, width: int, caps: Caps) -> Fragments:
+    """`  context ████████▍░░░░░░░░░░░░░░ 36% · 11.8K of 32.8K tokens`, shortened step by step as the terminal narrows.
+
+    The prompt the model was last sent against its window, updated after every model call of a run (token_usage
+    events), so the owner sees the conversation fill up and drop back after a summary, not only a footer number.
+    """
+    if not limit or width <= 0:
+        return []
+    pct = max(0.0, min(100.0, 100 * prompt / limit))
+    shown = round(pct)
+    style = "class:error" if shown >= CONTEXT_FULL else "class:attention" if shown >= CONTEXT_WARN else "class:accent"
+    used, window = fmt_tokens(prompt), fmt_tokens(limit)
+    indent = "  " if width >= 24 else ""
+    forms = [("context ", 24, f" {shown}% · {used} of {window} tokens"), ("context ", 16, f" {shown}% · {used}/{window}"),
+             ("", 12, f" {shown}% · {used}/{window}"), ("", 8, f" {shown}%"), ("", 4, f" {shown}%")]
+    for label, cells, tail in forms:
+        if width_of(indent + label) + cells + width_of(tail) <= width:
+            filled, empty = _bar(pct, cells, caps)
+            return [("class:dim", indent + label), (style, filled), ("class:dim", empty), ("class:dim", tail)]
+    return [("class:dim", truncate(f"{shown}%", width))]

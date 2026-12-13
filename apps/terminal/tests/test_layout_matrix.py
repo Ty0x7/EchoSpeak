@@ -176,10 +176,20 @@ STATES: dict[str, Callable[[A.EchoTUI], None]] = {
                                               time.monotonic() + 60)),
     "running": _running,
     "running-many": lambda t: _running(t, tools=6, pending=6),
+    # s12 Phase 8: a running command with output lines under it, and the context bar under the input.
+    "running-output": lambda t: _running_output(t),
+    "idle-context": lambda t: setattr(t, "context", (29_800, 32_768)),
     "approval-diff": _approval,
     "approval-command": lambda t: _approval(t, diff=False),
     "question": _question,
 }
+
+
+def _running_output(tui: A.EchoTUI) -> None:
+    _running(tui, tools=2, pending=1)
+    for tool in tui.run.tools.values():
+        tool.tail = [f"tests/test_dates.py::test_week_{i} PASSED" for i in range(6)]
+    tui.context = (21_400, 32_768)
 
 
 def render_live(tui: A.EchoTUI, out: SizedOutput, width: int, height: int) -> tuple[list[str], int]:
@@ -207,7 +217,7 @@ def fragment_overflow(tui: A.EchoTUI, width: int) -> list[str]:
     bad = []
     for name in ("_top_rule", "_bottom_rule", "_tail_text", "_steps_text", "_status_text", "_pending_text",
                  "_menu_text", "_shortcuts_text", "_footer_text", "_dialog_footer", "_dialog_text", "_diff_pane_text",
-                 "_browser_text"):
+                 "_browser_text", "_ctxbar_text"):
         frags = getattr(tui, name)()
         text = "".join(t for _s, t in frags)
         for line in text.split("\n"):
