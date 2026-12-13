@@ -58,6 +58,7 @@ def test_backends_started_by_terminal_tests_never_ask_real_runtimes_to_unload(tm
 def test_real_model_labs_keep_the_handoff_they_need(tmp_path, monkeypatch):
     """rootlab, envprobe and mcplab call the real model servers: there the handoff makes room on the card."""
     monkeypatch.delenv("LOCAL_GPU_HANDOFF", raising=False)
+    monkeypatch.delenv("LOCAL_GPU_PEERS", raising=False)
     dirs = {name: tmp_path / name for name in ("data", "logs", "home", "rt")}
     env = lab.backend_env(dirs, "http://127.0.0.1:8080/v1", "k", "m", handoff=True)
     assert "LOCAL_GPU_HANDOFF" not in env and "LOCAL_GPU_PEERS" not in env
