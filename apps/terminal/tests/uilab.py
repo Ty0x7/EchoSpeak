@@ -100,6 +100,12 @@ SCRIPTS = [
          "text": "I'll clear the old build and run the tests."},
         {"text": "The run did not happen, so I can't say whether the tests pass."},
     ]),
+    # s12 Phase 8: a command that prints for a few seconds (the running block) and a context bar to watch.
+    ("run the week tests slowly", [
+        {"tools": [{"name": "terminal", "args": {"command": "for i in 1 2 3 4 5 6 7 8; do echo \"tests/test_weeks.py::test_week_$i PASSED\"; sleep 0.9; done"}}],
+         "text": "I'll run the week tests."},
+        {"text": "All eight week tests passed, including 2026-W53."},
+    ]),
     ("tell jarvis", [
         {"tools": [{"name": "message_agent", "args": {"agent": "Jarvis", "message": "Compare isoweek and pendulum for week 53."}}],
          "text": "I'll ask Jarvis."},
@@ -167,6 +173,10 @@ class Lab:
         self.size = size
         launcher = self.tui_root / "apps" / "terminal" / "echospeak"
         py = lab.ROOT / "apps" / "terminal" / ".venv" / "bin" / "python"
+        rt = env.get("ECHOSPEAK_RUNTIME_DIR")
+        if not rt:
+            raise RuntimeError("lab not isolated: no ECHOSPEAK_RUNTIME_DIR")
+        lab.assert_isolated(env, Path(rt).parent)
         cmd = " ".join(f"{k}={v}" for k, v in env.items()) + f" {py} {launcher} {args}".rstrip()
         lab.tmux("kill-server", check=False)
         lab.tmux("new-session", "-d", "-s", "lab", "-x", str(size[0]), "-y", str(size[1]), "-c", str(cwd), f"env {cmd}")
@@ -174,8 +184,8 @@ class Lab:
             lab.tmux("set", "-g", *option)
 
     def stop(self) -> None:
-        for _ in range(2):
-            lab.keys("C-c")
+        for _ in range(2):   # the first ctrl+c may already end the TUI and with it the tmux server
+            lab.tmux("send-keys", "-t", "lab", "C-c", check=False)
             time.sleep(0.4)
         time.sleep(0.6)
         lab.tmux("kill-server", check=False)
@@ -447,6 +457,19 @@ def scene_sizes(L: Lab) -> None:
     L.shot("21-back-110x32", "back at 110×32 after resizes", history=True)
 
 
+def scene_phase8(L: Lab) -> None:
+    """s12 Phase 8: the context bar under the input and a running command's output, small and large."""
+    for (w, h), tag in (((120, 36), "large"), ((70, 20), "small")):
+        L.resize(w, h)
+        time.sleep(0.8)
+        L.send("run the week tests slowly")
+        time.sleep(4.5)
+        L.shot(f"p8-{tag}-{w}x{h}-running", f"a command printing output, {w}×{h}")
+        L.idle()
+        time.sleep(0.6)
+        L.shot(f"p8-{tag}-{w}x{h}-done", f"after it finished, {w}×{h}")
+
+
 def scene_fresh(L: Lab, root: Path, env: dict) -> None:
     """`echospeak` in a folder that is not a project yet: the folder question, then a clean start."""
     folder = root / "notes"
@@ -492,7 +515,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(Path(os.environ.get("CLAUDE_JOB_DIR", tempfile.gettempdir())) / "uilab"))
     ap.add_argument("--only", default="", help="comma list of scenes: startup,composer,menus,sessions,resume,"
-                                               "conversation,attention,sizes,fresh")
+                                               "conversation,attention,sizes,phase8,fresh")
     ap.add_argument("--palette", default="owner", choices=["owner", "standard"])
     ap.add_argument("--no-png", action="store_true")
     ap.add_argument("--tui-root", default="", help="run the TUI from this checkout (the backend stays this one)")
@@ -526,10 +549,11 @@ def main() -> int:
                 shutil.copy(theme, dest / "colors.toml")
             project = seed(client, dirs)
             env = {"ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "ECHOSPEAK_STATE_DIR": str(dirs["state"] / "ui"),
+                   "ECHOSPEAK_DATA_DIR": str(dirs["data"]),
                    "TERM": "tmux-256color", "COLORTERM": "truecolor", "LANG": "C.UTF-8", "HOME": str(dirs["home"]),
                    **({"ECHO_REDUCED_MOTION": "1"} if args.motion == "off" else {})}
             main_scenes = [s for s in ("startup", "composer", "menus", "sessions", "resume", "conversation",
-                                       "attention", "sizes") if want(s)]
+                                       "attention", "sizes", "phase8") if want(s)]
             if main_scenes:
                 if "startup" in main_scenes:
                     scene_startup(L, project, env)

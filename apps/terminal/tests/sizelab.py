@@ -42,8 +42,33 @@ REPLY = ("## Week 53\n\nThe parser treats **ISO week 53** as the previous year. 
          "That keeps every caller unchanged.")
 
 
+# Variables the TUI under test must never inherit from the caller's environment: XDG_DATA_HOME outranks HOME
+# when the TUI decides which data folder it belongs to (discovery.data_dir), so a caller's XDG_DATA_HOME made it
+# reject the lab backend and start one of its own on the owner's real folder (s12, 13:46; see
+# evidence phase8/INCIDENT-lab-backend-on-owner-data.md).
+LEAKY = ("ECHOSPEAK_", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMUX")
+
+
+def lab_environ() -> dict[str, str]:
+    """The environment the private tmux server (and so every TUI it runs) starts from."""
+    return {k: v for k, v in os.environ.items() if not k.startswith(LEAKY)}
+
+
+def assert_isolated(env: dict, root: Path) -> None:
+    """Refuse to start the TUI unless its data and runtime folders are inside the lab's temporary folder."""
+    sys.path.insert(0, str(ROOT / "apps" / "terminal"))
+    from echospeak_cli import discovery
+
+    merged = {**lab_environ(), **{k: str(v) for k, v in env.items()}}
+    base = Path(root).resolve()
+    for path in (discovery.data_dir(merged), *discovery.runtime_dirs(merged)):
+        if not Path(path).resolve().is_relative_to(base):
+            raise RuntimeError(f"lab not isolated: the TUI would use {path}, outside {base}")
+
+
 def tmux(*args: str, check: bool = True) -> str:
-    r = subprocess.run(["tmux", "-L", SOCK, "-f", "/dev/null", *args], capture_output=True, text=True, check=False)
+    r = subprocess.run(["tmux", "-L", SOCK, "-f", "/dev/null", *args], capture_output=True, text=True, check=False,
+                       env=lab_environ())
     if check and r.returncode != 0:
         raise RuntimeError(f"tmux {' '.join(args)}: {r.stderr}")
     return r.stdout
@@ -144,7 +169,9 @@ def run_lab(out: Path, sizes: list[tuple[int, int]], tmp: Path) -> list[dict]:
 def scenario(out: Path, dirs: dict, w: int, h: int) -> dict:
     tag = f"{w}x{h}"
     env = {"ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "ECHOSPEAK_STATE_DIR": str(dirs["state"] / tag),
+           "ECHOSPEAK_DATA_DIR": str(dirs["data"]),
            "TERM": "tmux-256color", "LANG": "C.UTF-8", "ECHO_REDUCED_MOTION": "1", "HOME": str(dirs["home"])}
+    assert_isolated(env, dirs["rt"].parent)
     launcher = ROOT / "apps" / "terminal" / "echospeak"
     py = ROOT / "apps" / "terminal" / ".venv" / "bin" / "python"
     cmd = " ".join(f"{k}={v}" for k, v in env.items()) + f" {py} {launcher} new"

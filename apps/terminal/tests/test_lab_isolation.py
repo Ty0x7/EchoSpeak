@@ -1,0 +1,43 @@
+"""The screenshot labs never let the TUI under test reach the owner's real folders (s12 Phase 8 incident).
+
+XDG_DATA_HOME outranks HOME when the TUI picks its data folder, so a caller's XDG_DATA_HOME once made the TUI in
+uilab reject the lab backend and start a backend of its own on the owner's real data folder.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import sizelab as lab
+
+
+def lab_env(tmp: Path) -> dict:
+    return {"ECHOSPEAK_RUNTIME_DIR": str(tmp / "rt"), "ECHOSPEAK_DATA_DIR": str(tmp / "data"), "HOME": str(tmp / "home")}
+
+
+def test_the_tmux_server_never_inherits_the_callers_data_folders(monkeypatch):
+    for name, value in (("XDG_DATA_HOME", "/home/someone/.local/share"), ("XDG_STATE_HOME", "/x"),
+                        ("XDG_CONFIG_HOME", "/x"), ("XDG_CACHE_HOME", "/x"), ("ECHOSPEAK_DATA_DIR", "/x"),
+                        ("TMUX", "/tmp/tmux-1000/default,1,0")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = lab.lab_environ()
+    assert not [k for k in env if k.startswith(lab.LEAKY)] and env["PATH"] == "/usr/bin"
+
+
+def test_a_lab_environment_passes_the_guard(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", "/home/someone/.local/share")
+    lab.assert_isolated(lab_env(tmp_path), tmp_path)
+
+
+def test_the_guard_refuses_a_data_folder_outside_the_lab(tmp_path):
+    env = {**lab_env(tmp_path), "ECHOSPEAK_DATA_DIR": ""}
+    env["XDG_DATA_HOME"] = "/home/someone/.local/share"   # what the incident's TUI saw
+    with pytest.raises(RuntimeError, match="not isolated"):
+        lab.assert_isolated(env, tmp_path)
+
+
+def test_the_guard_refuses_a_runtime_folder_outside_the_lab(tmp_path):
+    with pytest.raises(RuntimeError, match="not isolated"):
+        lab.assert_isolated({**lab_env(tmp_path), "ECHOSPEAK_RUNTIME_DIR": "/run/user/1000/echospeak"}, tmp_path)
