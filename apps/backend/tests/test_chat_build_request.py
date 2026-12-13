@@ -1,0 +1,202 @@
+"""A build or coding job asked in a conversation without a project moves to project work, or asks (session 1b).
+
+Qwen4 in Chat, December 2026: a request to make a folder and build something in it ran in Chat's six-step answer
+budget, where nothing can be written. The tool that asks to work in a folder was not in the list the model was sent
+(it waited behind find_tools), so the turn spent its steps finding it and ended at the step limit. Reproduced on a
+quiet machine with the request below (evidence/session-2026-12-12-1b/phase3): the first reply was "I can't create
+folders or write files directly in this chat", after 8,192 tokens of thinking.
+"""
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent import state, threads
+from agent.lean import project_offer, rooms
+from agent.lean import runtime as lean_runtime
+from agent.lean.approvals import get_approval_broker
+from agent.lean.loop import LeanTurn
+from agent.lean.personas import AgentPersona, PersonaStore
+from agent.lean.provider import ModelTurn, ToolCall
+from agent.lean.toolbox import Toolbox
+from config import config
+
+BUILD_REQUEST = ("Create a new folder called starfall in ~/projects and build a small browser game in it: the player "
+                 "moves a ship left and right with the arrow keys and dodges falling rocks. Use three files: index.html, "
+                 "style.css and game.js. When the files are written, check them and tell me how to play.")
+
+
+# ── which requests are build or coding jobs (fixed rules, no model call) ──────────────────────────────────────────
+
+@pytest.mark.parametrize("message", [
+    BUILD_REQUEST,
+    "build me a snake game in python",
+    "make a todo app with React and save it in ~/Work/todo",
+    "can you build me a small website for my band?",
+    "Please create a command-line tool that renames my photos by date",
+    "write a python script that backs up my notes and put it in ~/bin/backup.py",
+    "fix the failing tests in ~/Work/pong",
+    "continue development on pong and use tests",
+    "add a dark mode to my project in ~/Work/site",
+    "refactor game.js so the rocks are their own class",
+    "I want a browser game: create index.html, style.css and game.js for it",
+])
+def test_build_and_coding_jobs_are_recognised(message):
+    from agent.lean import build_request
+    assert build_request.is_build_job(message), message
+
+
+@pytest.mark.parametrize("message", [
+    "how do I build a website?",
+    "what is the best app for taking notes?",
+    "explain how a game loop works",
+    "write a function that reverses a string",
+    "write a python script that prints the first ten primes",
+    "what does index.html usually contain?",
+    "make a table comparing note-taking apps",
+    "create an image of a space game",
+    "write an essay about game development",
+    "build a workout plan for me",
+    "create a reminder to call the dentist tomorrow",
+    "create a project plan for the kitchen renovation",
+    "fix this sentence: their going to the store",
+    "can you check the weather in Edmonton?",
+    "what was the score of the game last night?",
+    "continue",
+    "",
+])
+def test_questions_snippets_and_everyday_requests_are_not(message):
+    from agent.lean import build_request
+    assert not build_request.is_build_job(message), message
+
+
+# ── the turn Chat builds for such a request ────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    chats = threads.ThreadManager(tmp_path / "threads.json")
+    monkeypatch.setattr(threads, "get_thread_manager", lambda: chats)
+    room_store = rooms.RoomStore(tmp_path / "rooms.json")
+    monkeypatch.setattr(rooms, "get_room_store", lambda: room_store)
+    store = state.StateStore(tmp_path / "state")
+    monkeypatch.setattr(state, "_state_store", store)
+    people = PersonaStore(tmp_path / "agents.json")
+    from agent.lean import personas
+    monkeypatch.setattr(personas, "get_persona_store", lambda: people)
+    monkeypatch.setattr(lean_runtime, "get_persona_store", lambda: people)
+    import agent.projects
+    manager = agent.projects.ProjectManager(tmp_path / "projects")
+    monkeypatch.setattr(agent.projects, "get_project_manager", lambda: manager)
+    monkeypatch.setattr(config, "assistant_mode", "unified", raising=False)
+    return SimpleNamespace(chats=chats)
+
+
+def _chat_turn(env, monkeypatch, message: str, model: str = "Qwen4-35B-A3B") -> LeanTurn:
+    chat = env.chats.create_thread(title="Talk", source="web")
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    session = lean_runtime.LeanSession(
+        agent=SimpleNamespace(memory=None, llm_provider=SimpleNamespace(value="ollama"),
+                              model_runtime=SimpleNamespace(model_id=model)),
+        session_id=chat.thread_id, request_id="req-build", emit=lambda _event: None, cancel=threading.Event(),
+        source="web", room=rooms.get_room_store().by_thread(chat.thread_id))
+    return session._build_turn(session._chat_persona(), message, history=[], depth=0)
+
+
+def _listed(turn: LeanTurn) -> set[str]:
+    return {schema["function"]["name"] for schema in turn.toolbox.schemas()}
+
+
+def test_a_build_request_in_chat_is_sent_the_tool_that_asks_for_a_folder(env, monkeypatch):
+    """Before: a local model's list held 17 tools and not this one; it had to know to look for it."""
+    turn = _chat_turn(env, monkeypatch, BUILD_REQUEST)
+    assert {project_offer.NAME, "ask_user"} <= _listed(turn)
+    note = turn.request_note
+    assert "build or coding job" in note and project_offer.NAME in note and "ask_user" in note
+    assert "doesn't exist yet" in note                       # a new folder is fine: it is created on approval
+    assert turn.build_offer
+
+
+def test_an_everyday_question_is_not_given_the_build_note(env, monkeypatch):
+    turn = _chat_turn(env, monkeypatch, "what is the best app for taking notes?")
+    assert "build or coding job" not in turn.request_note and not turn.build_offer
+
+
+# ── the loop: a build request never ends on "I can't write files here" ─────────────────────────────────────────────
+
+class _Client:
+    def __init__(self, turns):
+        self.turns, self.calls = list(turns), []
+
+    def stream_turn(self, messages, **kw):
+        self.calls.append([dict(m) for m in messages])
+        turn = self.turns.pop(0)
+        if turn.content and kw.get("on_content"):
+            kw["on_content"](turn.content)
+        return turn
+
+
+def _loop(tmp_path, monkeypatch, turns, *, build: bool) -> tuple[_Client, list, LeanTurn, list]:
+    attached: list = []
+
+    class PM:
+        def attach_folder(self, p, trust_state="trusted"):
+            attached.append(p)
+            return SimpleNamespace(id="proj-1")
+
+    import agent.projects
+    monkeypatch.setattr(agent.projects, "get_project_manager", lambda: PM())
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    box = Toolbox(toolsets=["none"], session_id="s-build")
+    tool = project_offer.tool("s-build", BUILD_REQUEST)
+    box.native = {tool.name: tool}
+    events: list = []
+
+    def emit(event):
+        events.append(event)
+        if event.get("type") == "approval_request":
+            threading.Thread(target=lambda: get_approval_broker().resolve(event["id"], "allow"), daemon=True).start()
+
+    client = _Client(turns)
+    turn = LeanTurn(client=client, persona=AgentPersona(id="echo", name="Echo"), system_prompt="s", history=[], toolbox=box,
+                    session_id="s-build", request_id="r", execution_id="e", emit=emit, cancel=threading.Event(),
+                    persist_tool_runs=False)
+    turn.promise_guard = False
+    turn.build_offer = build
+    return client, events, turn, attached
+
+
+CANT = ("I can't create folders or write files directly in this chat. What I can do is put the three files in the side "
+        "panel so you can download them.")
+
+
+def test_a_reply_that_only_says_it_cannot_write_here_is_sent_back_once(tmp_path, monkeypatch):
+    folder = tmp_path / "projects" / "starfall"
+    offer = ToolCall("c1", project_offer.NAME, json.dumps({"path": str(folder), "why": "build the game"}))
+    client, events, turn, attached = _loop(tmp_path, monkeypatch, [
+        ModelTurn(content=CANT), ModelTurn(content="", tool_calls=[offer]),
+        ModelTurn(content="You approved the folder. The work continues there next.")], build=True)
+    result = turn.run(BUILD_REQUEST)
+    assert [e["type"] for e in events if e["type"] in {"build_offer_nudge", "approval_request"}] == ["build_offer_nudge",
+                                                                                                    "approval_request"]
+    assert folder.is_dir() and attached == [str(folder)]
+    assert "side panel" not in result.text and "continues there" in result.text
+    assert project_offer.NAME in client.calls[1][-1]["content"]          # what the model was told after the first reply
+    project_offer._pending.pop("s-build", None)
+
+
+def test_the_nudge_is_given_once_and_a_second_plain_reply_is_shown(tmp_path, monkeypatch):
+    client, events, turn, attached = _loop(tmp_path, monkeypatch, [
+        ModelTurn(content=CANT), ModelTurn(content="Where should I put it? I need a folder from you.")], build=True)
+    result = turn.run(BUILD_REQUEST)
+    assert sum(e["type"] == "build_offer_nudge" for e in events) == 1 and not attached
+    assert result.text == "Where should I put it? I need a folder from you."
+
+
+def test_a_turn_that_is_not_a_build_request_is_left_alone(tmp_path, monkeypatch):
+    client, events, turn, _attached = _loop(tmp_path, monkeypatch, [ModelTurn(content=CANT)], build=False)
+    assert turn.run("what is a game loop?").text == CANT
+    assert not any(e["type"] == "build_offer_nudge" for e in events)

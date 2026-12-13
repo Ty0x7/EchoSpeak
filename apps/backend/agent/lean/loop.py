@@ -507,6 +507,9 @@ class LeanTurn:
         self.failed_delegates: dict[str, set[str]] = {}
         # Appended to the current request only (the time, the git status): agent/lean/prompt.py request_note.
         self.request_note = ""
+        # A build or coding job in a conversation without a project (agent/lean/build_request.py): a reply in words
+        # alone, before use_project_folder or ask_user was called, is sent back once.
+        self.build_offer = False
         # Environment hooks (Chat: agent/lean/chat_run.py). tool_observer sees every finished call
         # (name, args, ok, output, step, duration_ms, meta); final_check may ask for one correction
         # before an answer is accepted (an output guardrail); grace_prompt asks for the best answer
@@ -861,6 +864,7 @@ class LeanTurn:
         empty_retries_total = 0
         approval_nudged = False
         promise_nudges = 0
+        build_nudged = False
         claim_nudges = 0
         memory_repairs = 0
         check_nudges = 0
@@ -1011,6 +1015,15 @@ class LeanTurn:
                     add_note(messages, NUDGE_CONTINUE)
                     self._no_think_next = True
                     self.emit({"type": "answer_continue", "step": step, "count": continuations})
+                    continue
+                if (content.strip() and self.build_offer and not build_nudged and has_next_step
+                        and not any(row.get("kind") == "tool" and row.get("name") in {"use_project_folder", ask.ASK_USER}
+                                    for row in self.timeline)):
+                    from agent.lean import build_request
+                    build_nudged = True
+                    self._retract_text(step)
+                    add_note(messages, build_request.NUDGE)
+                    self.emit({"type": "build_offer_nudge", "step": step})
                     continue
                 if content.strip():
                     if (not approval_nudged and not self._refused and not self._denied_targets
