@@ -155,6 +155,10 @@ _REPLY_AFTER_DENIAL = (
     "to do it or try it again, do not ask them to approve or confirm it, and do not propose another way to reach "
     "the same result. You may say once, in one short sentence, that they can ask again if they change their mind."
 )
+_READ_DENIAL_GUIDANCE = (
+    "Not shown. The owner declined that read on the approval card, and that is settled for this request: a question "
+    "can't ask for it again, offer to retry it, or offer another way to get the same contents. " + _REPLY_AFTER_DENIAL
+)
 _FILE_DENIAL_GUIDANCE = (
     "The owner's file-action denial is settled for this turn. Report that the owner declined it. "
     "Correct any unsupported success claim. Continue only separate authorized work. " + _REPLY_AFTER_DENIAL
@@ -462,6 +466,9 @@ class LeanTurn:
         # mode held) in this turn: later changes to them ask again, whatever tool they come through.
         self._denied_targets: set[str] = set()
         self._owner_denied_targets: set[str] = set()
+        # Files and folders whose read the owner declined on the approval card in this request (#302): a question
+        # card can't offer that read again. Kept apart from the changes above, which also rewrite replies.
+        self._owner_denied_reads: set[str] = set()
         # Locations the user named that the folder boundary refused to write (W1): the reply must say so.
         self._unwritable_requested: list[str] = []
         # Failures in a row per tool, whatever the arguments: after a few, say so.
@@ -2568,6 +2575,32 @@ class LeanTurn:
             return self._named_declined_file(choice)
         return self._named_declined_file(around) or self._named_declined_file(getattr(self, "_goal", "") or "")
 
+    def _offers_denied_read(self, question: str, options: list[str]) -> bool:
+        """A question card that offers a read the owner declined on the approval card in this request (#302).
+
+        A choice counts when it reads it after all, asks to be allowed, retries or goes another way round, and the
+        card is about that read: it names the declined file or folder, or it speaks of a read that was blocked. A
+        choice that names a different file is about that file.
+        """
+        if not self._owner_denied_reads:
+            return False
+        names = set()
+        for raw in self._owner_denied_reads:
+            names.update({raw.lower(), Path(raw).name.lower()})
+        names.discard("")
+        text = "\n".join([question, *options]).lower()
+        about_it = any(re.search(rf"(?<![\w./\\-]){re.escape(name)}(?![\w/\\-]|\.\w)", text) for name in names)
+        if not about_it and not ask.speaks_of_a_blocked_read(question):
+            return False
+        for option in options:
+            if not ask.offers_the_read_again(option):
+                continue
+            others = named_files(option) - names
+            if others and not any(name in option.lower() for name in names):
+                continue
+            return True
+        return False
+
     def _forget_reads(self) -> None:
         """Let reads repeat again: after a change, or after compaction summarised their results away, "the result is
         above" was no longer true (live LT1, 19 November: 21 refused reads and a 9-call failure streak). The
@@ -3025,6 +3058,8 @@ class LeanTurn:
             return True, "", ""
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))
+            if decision == "deny":
+                self._owner_denied_reads.update({str(folder), str(file_access.target(name, args) or "")} - {"", "."})
         if decision == "timeout":
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
@@ -3042,6 +3077,9 @@ class LeanTurn:
                                            or any(self._offered_again(option, question) for option in options)):
             self.emit({"type": "question_refused", "step": step, "reason": "owner_denial"})
             return False, _FILE_DENIAL_GUIDANCE
+        if self._offers_denied_read(question, options):
+            self.emit({"type": "question_refused", "step": step, "reason": "owner_denial"})
+            return False, _READ_DENIAL_GUIDANCE
         if repeats_request:
             self.emit({"type": "question_refused", "step": step, "reason": "action_confirmation"})
             return False, ("This was already requested. Use the available tool so the harness can present its "
