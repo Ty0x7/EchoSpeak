@@ -1499,8 +1499,12 @@ class LeanTurn:
         )
 
     def _slot_key(self) -> str:
-        # One saved state per conversation and agent: a teammate's prompt never overwrites the lead's.
-        return f"{self.session_id}|{self.persona.id}" if self.session_id else ""
+        # One saved state per conversation and agent: a teammate's prompt never overwrites the lead's. Swarm workers
+        # (the only non-interactive turns) share their lead's persona and session and are short-lived: they neither
+        # save nor restore, or each would write its state over the lead's file (review of 627fc53, finding 3).
+        if not self.interactive or not self.session_id:
+            return ""
+        return f"{self.session_id}|{self.persona.id}"
 
     def _restore_slot(self, endpoint: Any, step: int) -> None:
         """Before a model call, inside the inference gate: bring back this conversation's saved place on a local
@@ -1521,11 +1525,14 @@ class LeanTurn:
         if result is None or not result.success or result.error or self.cancel.is_set():
             return
         endpoint = getattr(self.client, "endpoint", None)
+        key, tokens = self._slot_key(), int(self._last_prompt or 0)
         try:
             from agent.admission import inference
             from agent.lean import slot_state
+            if not slot_state.worth_saving(endpoint, key, tokens):
+                return  # nothing to save: don't wait for the inference gate (finding 4)
             with inference(endpoint, cancel=self.cancel):
-                slot_state.after_turn(endpoint, self._slot_key(), int(self._last_prompt or 0))
+                slot_state.after_turn(endpoint, key, tokens)
         except Exception:
             logger.debug("Saving the conversation's server state failed", exc_info=True)
 

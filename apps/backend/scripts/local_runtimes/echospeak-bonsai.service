@@ -20,6 +20,8 @@ After=network.target
 Type=simple
 # The slot folder of the preset (slot-save-path); the server doesn't create it.
 ExecStartPre=/usr/bin/mkdir -p %h/.cache/echospeak/slots/bonsai
+# Saved conversation states: readable by the owner only.
+ExecStartPre=/usr/bin/chmod 700 %h/.cache/echospeak/slots/bonsai
 Environment=LD_LIBRARY_PATH=%h/models/bonsai/runtime/prism-b12232-cuda12.4:%h/models/bonsai/runtime/cuda12-libs
 Environment=LLAMA_ATTN_ROT_DISABLE=1
 ExecStart=%h/models/bonsai/runtime/prism-b12232-cuda12.4/llama-server \

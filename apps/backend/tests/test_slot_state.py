@@ -34,6 +34,7 @@ class FakeRouter:
     def __init__(self, folder: Path, model_file: Path) -> None:
         self.folder, self.model_file = folder, model_file
         self.status = "loaded"
+        self.program = "llama"  # args[0] as the router reports it (a real router gives the absolute path)
         self.extra_args: list[str] = []
         self.slot_path = True
         self.requests: list[tuple[str, str, dict]] = []
@@ -53,7 +54,7 @@ class FakeRouter:
 
             def do_GET(self) -> None:
                 router.requests.append(("GET", self.path, {}))
-                args = ["llama", "serve", "--host", "127.0.0.1", "--port", "0", "--ctx-size", "32768",
+                args = [router.program, "serve", "--host", "127.0.0.1", "--port", "0", "--ctx-size", "32768",
                         "--model", str(router.model_file), "--sleep-idle-seconds", "600", *router.extra_args]
                 if router.slot_path:
                     args += ["--slot-save-path", str(router.folder)]
@@ -295,3 +296,203 @@ def test_the_newest_state_is_kept_even_when_it_alone_is_over_the_size_limit(rout
 
     assert [p.stem for p in router.folder.glob("echospeak-*.bin")] == [newer]
     assert older != newer
+
+
+# ── review of 627fc53 (session s12): the cases an independent reviewer found uncovered ──────────────────────────
+
+def test_a_save_is_skipped_when_another_conversations_call_went_to_the_server_since(router):
+    """Finding 1: A's last call, then B's call, then A's turn-end save would store B's tokens under A's name."""
+    endpoint = _endpoint(router)
+    slot_state.before_call(endpoint, "chat-A|echo")
+    slot_state.before_call(endpoint, "chat-B|echo")
+
+    assert slot_state.after_turn(endpoint, "chat-A|echo", 3012) == {}
+    assert router.posts("save") == []
+
+
+def test_a_save_is_skipped_when_the_slot_holds_a_much_shorter_prompt(router, monkeypatch):
+    """A direct call (a title, a summary) that used slot 0 after the turn's last call leaves a short prompt there."""
+    endpoint = _endpoint(router)
+    monkeypatch.setattr(slot_state, "_slot_tokens", lambda endpoint: 400)
+
+    assert slot_state.after_turn(endpoint, "chat-1|echo", 3012) == {}
+    assert router.posts("save") == []
+
+
+@pytest.mark.parametrize("change", ["program", "library", "split part", "extra file"])
+def test_the_state_belongs_to_the_server_program_its_libraries_and_every_file_it_reads(router, tmp_path, change):
+    """Finding 2: a llama.cpp upgrade keeps the arguments, and a state from the old build would be read without an
+    error when the cache shape matches. So would a changed second model part or a changed KV bias file."""
+    program = tmp_path / "bin" / "llama"
+    program.parent.mkdir()
+    program.write_bytes(b"build 1")
+    library = program.parent / "libggml-cuda.so"
+    library.write_bytes(b"cuda 1")
+    parts = [tmp_path / f"q4-0000{i}-of-00002.gguf" for i in (1, 2)]
+    for part in parts:
+        part.write_bytes(b"weights")
+    bias = tmp_path / "kv-bias.gguf"
+    bias.write_bytes(b"bias 1")
+    router.program, router.model_file = str(program), parts[0]
+    router.extra_args = ["--kv-mean-center", str(bias)]
+    endpoint = _endpoint(router)
+    record = slot_state.after_turn(endpoint, "chat-1|echo", 3012)
+    assert record
+    target = {"program": program, "library": library, "split part": parts[1], "extra file": bias}[change]
+    time.sleep(0.01)
+    target.write_bytes(b"changed!")
+    router.status = "sleeping"
+
+    done = slot_state.before_call(endpoint, "chat-1|echo")
+
+    assert done["restored"] is False and "another model or other settings" in done["reason"]
+    assert router.posts("restore") == []
+    assert not (router.folder / f"{record['conversation']}.bin").exists()
+
+
+def test_nothing_is_saved_when_the_model_file_cannot_be_read(router):
+    router.model_file.unlink()
+
+    assert slot_state.after_turn(_endpoint(router), "chat-1|echo", 3012) == {}
+    assert router.posts("save") == []
+
+
+def test_a_server_with_more_than_one_slot_is_left_alone_unless_the_conversation_is_pinned(router):
+    """Note 7: with several slots, slot 0 may hold another conversation."""
+    router.extra_args = ["--parallel", "2"]
+    endpoint = _endpoint(router)
+
+    assert slot_state.after_turn(endpoint, "chat-1|echo", 3012) == {}
+    assert slot_state.after_turn(endpoint, "chat-1|echo", 3012, pinned=True)
+
+
+def test_a_saved_state_is_readable_by_its_owner_only(router):
+    """Note 9: a conversation's state on disk."""
+    record = slot_state.after_turn(_endpoint(router), "chat-1|echo", 3012)
+
+    assert (router.folder / f"{record['conversation']}.bin").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_state_whose_record_cannot_be_written_is_removed(router, monkeypatch, tmp_path):
+    """Finding 5: a state file without a record would never be cleaned up."""
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    monkeypatch.setattr(slot_state, "_records_dir", lambda: blocker / "slot_state")
+
+    assert slot_state.after_turn(_endpoint(router), "chat-1|echo", 3012) == {}
+    assert list(router.folder.glob("echospeak-*.bin")) == []
+
+
+def test_clean_up_also_runs_when_nothing_is_saved_and_removes_old_unrecorded_states(router, monkeypatch):
+    """Finding 5: the age limit is applied by a call, not only by the next save; a state this module named but has
+    no record for is removed once it is older than the limit."""
+    endpoint = _endpoint(router)
+    old = slot_state.after_turn(endpoint, "chat-1|echo", 3012)
+    orphan = router.folder / ("echospeak-" + "a" * 24 + ".bin")
+    orphan.write_bytes(b"x")
+    week_ago = time.time() - 8 * 86400
+    import os
+    os.utime(orphan, (week_ago, week_ago))
+    record = slot_state._record_path("chat-1|echo")
+    data = json.loads(record.read_text())
+    data["saved_at"] = week_ago
+    record.write_text(json.dumps(data))
+    slot_state.reset()  # as after a restart: the throttle lets the first call clean up
+
+    slot_state.before_call(endpoint, "chat-2|echo")
+
+    assert not orphan.exists()
+    assert not (router.folder / f"{old['conversation']}.bin").exists() and not record.exists()
+
+
+def test_a_refused_restore_removes_the_file_so_it_is_not_tried_again(router):
+    """Note 6: a truncated or foreign file was retried on every trigger."""
+    endpoint = _endpoint(router)
+    record = slot_state.after_turn(endpoint, "chat-1|echo", 3012)
+    (router.folder / f"{record['conversation']}.bin").write_bytes(b"")  # truncated: the fake refuses only missing
+    (router.folder / f"{record['conversation']}.bin").unlink()
+    router.status = "sleeping"
+
+    slot_state.before_call(endpoint, "chat-1|echo")
+
+    assert not slot_state._record_path("chat-1|echo").exists()
+    assert slot_state.before_call(endpoint, "chat-1|echo") == {}  # nothing left to try
+
+
+def test_forget_takes_the_file_name_from_the_record_file_not_its_contents(router):
+    """Note 9: a record's contents name a folder; the file name always comes from the record's own name."""
+    endpoint = _endpoint(router)
+    record = slot_state.after_turn(endpoint, "chat-1|echo", 3012)
+    path = slot_state._record_path("chat-1|echo")
+    data = json.loads(path.read_text())
+    bystander = router.folder / "echospeak-bystander.bin"
+    bystander.write_bytes(b"keep")
+    data["conversation"] = "echospeak-bystander"
+    path.write_text(json.dumps(data))
+
+    assert slot_state.forget_session("chat-1") == 1
+    assert bystander.exists() and not (router.folder / f"{record['conversation']}.bin").exists()
+
+
+def _worker(client: ScriptedClient, events: list[dict[str, Any]]) -> LeanTurn:
+    return LeanTurn(client=client, persona=AgentPersona(id="echo", name="Echo"), system_prompt="system", history=[],  # type: ignore[arg-type]
+                    toolbox=Toolbox(toolsets=["none"], session_id="chat-1"), session_id="chat-1", request_id="r",
+                    execution_id="e", emit=events.append, cancel=threading.Event(), persist_tool_runs=False,
+                    interactive=False)
+
+
+def test_a_swarm_worker_neither_saves_nor_restores(router):
+    """Finding 3: workers share their lead's session and persona, so each would overwrite the lead's file."""
+    endpoint = _endpoint(router)
+    usage = {"prompt": 3012, "completion": 20, "total": 3032}
+    _turn(ScriptedClient(endpoint, [ModelTurn(content="Lead.", usage=usage)]), []).run("first")
+    router.status = "sleeping"
+
+    _worker(ScriptedClient(endpoint, [ModelTurn(content="Worker.", usage=usage)]), []).run("research this")
+
+    assert len(router.posts("save")) == 1 and router.posts("restore") == []
+
+
+def test_a_turn_with_nothing_to_save_does_not_wait_for_the_inference_gate(router, monkeypatch):
+    """Finding 4: a cloud turn, or a short local one, took the gate at its end to do nothing."""
+    import agent.admission as admission
+    usage = {"prompt": 500, "completion": 20, "total": 520}
+    cloud = _turn(ScriptedClient(_endpoint(router, provider="anthropic", local=False), [ModelTurn(content="Hi.", usage=usage)]), [])
+    short = _turn(ScriptedClient(_endpoint(router), [ModelTurn(content="Hi.", usage=usage)]), [])
+    cloud.run("hi")
+    short.run("hi")
+    entered: list[Any] = []
+    monkeypatch.setattr(admission, "inference", lambda endpoint, **kwargs: entered.append(endpoint))  # must not run
+
+    for turn in (cloud, short):
+        turn._keep_slot(SimpleNamespace(success=True, error=""))
+
+    assert entered == [] and router.posts("save") == []
+
+
+def test_the_restore_happens_inside_the_gate_and_before_the_model_call(router):
+    """Note 8: the loop test only counted restores; this checks their place."""
+    import agent.admission as admission
+    endpoint = _endpoint(router)
+    usage = {"prompt": 3012, "completion": 20, "total": 3032}
+    _turn(ScriptedClient(endpoint, [ModelTurn(content="One.", usage=usage)]), []).run("first")
+    router.status = "sleeping"
+    order: list[str] = []
+    real_before = slot_state.before_call
+
+    def before(endpoint, conversation, *args, **kwargs):
+        order.append("restore:" + ("in gate" if getattr(admission.LOCAL_GATE.local, "inside", False) else "outside"))
+        return real_before(endpoint, conversation, *args, **kwargs)
+
+    class Watching(ScriptedClient):
+        def stream_turn(self, *args, **kwargs):
+            order.append("model call")
+            return super().stream_turn(*args, **kwargs)
+
+    slot_state.before_call = before
+    try:
+        _turn(Watching(endpoint, [ModelTurn(content="Two.", usage=usage)]), []).run("second")
+    finally:
+        slot_state.before_call = real_before
+
+    assert order[:2] == ["restore:in gate", "model call"]
