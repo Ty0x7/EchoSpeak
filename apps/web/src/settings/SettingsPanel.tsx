@@ -557,6 +557,11 @@ function AgentBehavior({ s, save }: { s: SettingsMap; save: Save }) {
           <Toggle checked={asBool(s.lean_swarm_one_at_a_time)} onChange={(v) => save({ lean_swarm_one_at_a_time: v })} label="Workers one at a time" />
         </Row>
       ) : null}
+      {asBool(s.lean_research_swarm) ? (
+        <Row label="Reviewer" help="After workers ran, a second pass by the same model checks the answer against what they found and notes anything unsupported or left out under the answer. It has no tools and never changes the answer. One more model call.">
+          <Toggle checked={s.lean_team_reviewer === undefined ? true : asBool(s.lean_team_reviewer)} onChange={(v) => save({ lean_team_reviewer: v })} label="Reviewer" />
+        </Row>
+      ) : null}
       <Row label="Step budget" help="Most model steps an agent may take on one message before it wraps up. Higher lets it finish bigger jobs.">
         <Select
           value={String(s.lean_max_iterations || 60)}

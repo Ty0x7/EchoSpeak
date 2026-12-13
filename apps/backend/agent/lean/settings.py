@@ -145,6 +145,11 @@ def research_swarm() -> bool:
     return _as_bool(_setting("lean_research_swarm", False))
 
 
+def team_reviewer() -> bool:
+    """After workers ran, a tool-less second pass checks the answer against their findings (agent/lean/team_review.py)."""
+    return _as_bool(_setting("lean_team_reviewer", True))
+
+
 def _int(name: str, default: int, low: int, high: int) -> int:
     try:
         return max(low, min(high, int(_setting(name, default))))

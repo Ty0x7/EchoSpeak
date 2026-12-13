@@ -1064,6 +1064,8 @@ class Config:
         self.lean_swarm_local_parallel = int(os.getenv("LEAN_SWARM_LOCAL_PARALLEL", "6") or 6)
         self.lean_swarm_cloud_parallel = int(os.getenv("LEAN_SWARM_CLOUD_PARALLEL", "6") or 6)
         self.lean_swarm_one_at_a_time = os.getenv("LEAN_SWARM_ONE_AT_A_TIME", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # After workers ran, a tool-less reviewer checks the answer against their findings (agent/lean/team_review.py).
+        self.lean_team_reviewer = os.getenv("LEAN_TEAM_REVIEWER", "true").strip().lower() in {"1", "true", "yes", "on"}
         # Quarantined reader (agent/lean/quarantine.py): "off", "messages" (email, Discord,
         # connected apps) or "all" (also web pages and documents). One extra model call per result.
         self.lean_quarantine_reader = os.getenv("LEAN_QUARANTINE_READER", "messages").strip().lower() or "messages"
@@ -1675,6 +1677,7 @@ class Config:
             "lean_swarm_local_parallel",
             "lean_swarm_cloud_parallel",
             "lean_swarm_one_at_a_time",
+            "lean_team_reviewer",
             "lean_quarantine_reader",
             "trace_export_url",
             "computer_native_tools",

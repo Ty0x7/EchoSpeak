@@ -484,6 +484,8 @@ class LeanTurn:
         self.completed_summary: Optional[str] = None
         # Tools that worked in this turn: what a reply's "I've saved it" must be backed by.
         self.succeeded: set[str] = set()
+        self._worker_reports: list[str] = []      # what spawn_workers returned this turn, for the team's reviewer
+        self.team_review: Optional[dict[str, Any]] = None
         # Connections (MCP servers) whose own tools returned a result in this turn: the only backing for
         # "the … server read it" (#207).
         self._connections_ran: set[str] = set()
@@ -632,6 +634,25 @@ class LeanTurn:
         for note in notes:
             self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
             self.emit({"type": "answer_note", "step": step, "note": note})
+
+    def _review_with_team(self, step: int) -> None:
+        """The team's reviewer (agent/lean/team_review.py): one tool-less call that checks the answer against the
+        workers' findings and reports a note under it. It never rewrites the answer; a failed call shows nothing."""
+        from agent.lean import settings, team_review
+
+        if not settings.team_reviewer():
+            return
+        with self._span("team.review", reports=len(self._worker_reports)):
+            report, usage = team_review.review(self.client, getattr(self, "_goal", "") or "",
+                                               "\n\n".join(self._worker_reports), self._answer_text(), cancel=self.cancel)
+        self._account_side(usage, "team_review")
+        self.team_review = report
+        if report is None:
+            return
+        note = team_review.note(report)
+        self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+        self.emit({"type": "answer_note", "step": step, "note": note, "check": "team_review",
+                   "verdict": report["verdict"]})
 
     def _unbacked_test_report(self, content: str, messages: list[dict[str, Any]]) -> tuple[list[str], str]:
         """(runner result lines, tests-pass sentence) in the reply that nothing shown in this conversation backs.
@@ -1421,6 +1442,8 @@ class LeanTurn:
                     self.emit({"type": "answer_note", "step": step, "note": note, "check": "code"})
             except Exception:
                 logger.debug("Code check failed", exc_info=True)
+        if success and not error and self._worker_reports and self._visible_text():
+            self._review_with_team(step)
         verification = self.verifier.completion() if self.verifier is not None and self.verifier.active() else {}
         if verification and error != "cancelled":
             note = self.verifier.summary_note()
@@ -3306,6 +3329,8 @@ class LeanTurn:
         if outcome == "ok":
             # A call that ran but changed nothing visible (no_effect) backs no "it worked".
             self.succeeded.add(name)
+            if name == "spawn_workers" and output:
+                self._worker_reports.append(str(output))
             if self._connection_of(name):
                 self._connections_ran.add(self._connection_of(name))
             if name in CHECK_TOOLS and re.search(r"(?i)\bmcp\b|model[ _-]?context[ _-]?protocol",
