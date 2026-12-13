@@ -73,6 +73,14 @@ def test_tool_results_count_as_data():
     assert visuals.notes(SPENDING.format(extra="<text>$1,425</text>"), messages) == []
 
 
+def test_data_that_steps_evenly_is_not_an_axis():
+    """1610 → 1425 → 1240 steps by 185: data, not ticks. Found by the singular-note test: $1,425 was dropped."""
+    assert [r for r, _ in visuals.figures("$1,610 avg $1,425 then $1,240")] == ["$1,610", "$1,425", "$1,240"]
+    assert [r for r, _ in visuals.figures("100 75 50 25 0 Phone A 21")] == ["21"]
+    assert [r for r, _ in visuals.figures("0 0.5 1.0 1.5 rate 0.82")] == ["0.82"]
+    assert [r for r, _ in visuals.figures("Weeks 12 15 14 18 20")] == ["12", "15", "14", "18", "20"]
+
+
 def test_years_single_digits_and_axis_ticks_are_not_figures():
     raw = [r for r, _ in visuals.figures("2026 0 250 500 750 1000 step 3 of 5, total 1,234.5 and 12%")]
     assert raw == ["1,234.5", "12%"]

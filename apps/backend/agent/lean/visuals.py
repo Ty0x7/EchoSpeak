@@ -20,6 +20,7 @@ the tools returned in this conversation, so a chart of invented data is labelled
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -236,19 +237,29 @@ def _digits(match: re.Match) -> str:
     return match.group(2).replace(",", "") + (match.group(3) or "")
 
 
+def _round_step(step: float) -> bool:
+    """1, 2, 2.5 or 5 times a power of ten: the steps axes use."""
+    if step <= 0:
+        return False
+    scale = 10 ** math.floor(math.log10(step))
+    return any(abs(step - m * scale) < 1e-9 * max(1.0, step) for m in (1, 2, 2.5, 5, 10))
+
+
 def _ticks(values: list[tuple[int, str]]) -> set[int]:
-    """Indexes of numbers that are axis ticks: three or more in a row (in reading order) with an equal step."""
+    """Indexes of numbers that are axis ticks: three or more in a row (in reading order) with an equal, round step,
+    each a multiple of it (0 500 1000 1500; 100 75 50 25). Data that merely steps evenly (1610 1425 1240) is not."""
     out: set[int] = set()
     numbers = [(i, float(d)) for i, d in values if re.fullmatch(r"\d+(\.\d+)?", d)]
     for start in range(len(numbers) - 2):
         step = numbers[start + 1][1] - numbers[start][1]
-        if step == 0:
+        if step == 0 or not _round_step(abs(step)):
             continue
         end = start + 1
         while end + 1 < len(numbers) and abs((numbers[end + 1][1] - numbers[end][1]) - step) < 1e-9:
             end += 1
-        if end - start >= 2:
-            out.update(i for i, _ in numbers[start:end + 1])
+        run = numbers[start:end + 1]
+        if end - start >= 2 and all(abs(v / abs(step) - round(v / abs(step))) < 1e-9 for _, v in run):
+            out.update(i for i, _ in run)
     return out
 
 
@@ -286,7 +297,8 @@ def unfound_figures(visual: Visual, messages: Iterable[dict[str, Any]], drawn: s
     """The visual's figures (its drawn text and its text: line) that appear nowhere in the conversation's data."""
     haystack = _haystack(messages)
     out: list[str] = []
-    for raw, digits in figures(f"{drawn or review(visual).text}\n{visual.text}"):
+    # Each text on its own: an axis is a run inside the drawing, never across the drawing and the text line.
+    for raw, digits in figures(drawn or review(visual).text) + figures(visual.text):
         if re.search(rf"(?<![\d.]){re.escape(digits)}(?![\d])", haystack) is None and raw not in out:
             out.append(raw)
     return out
