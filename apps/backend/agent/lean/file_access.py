@@ -277,5 +277,14 @@ def is_refusal(output: str) -> bool:
     return text.startswith(_REFUSALS)
 
 
+def system_folder(folder: Path | str) -> bool:
+    """Whether a folder is one of the system's own (SYSTEM_PLACES) or inside one: /etc, /usr, /var, …"""
+    path = Path(folder)
+    return any(path == Path(place) or Path(place) in path.parents for place in SYSTEM_PLACES)
+
+
 def describe_grant(folder: Path | str) -> str:
-    return f"Read files in {folder} (read-only)"
+    # Session 1b, left open: a read under /etc looked like any other outside folder. Reading stays possible; the card
+    # says what kind of place it is.
+    kind = ", a system folder" if system_folder(folder) else ""
+    return f"Read files in {folder}{kind} (read-only)"

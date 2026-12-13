@@ -273,6 +273,26 @@ _NO_DESKTOP = re.compile(
     r"unable to open display|no display|missing x server or \$display|could not connect to wayland|wayland_display")
 
 
+# A path under /tmp that a command writes: a redirect, an output option, or a command that creates or copies files.
+_TMP_WRITE = re.compile(
+    r"""(?x)(?:>{1,2}\s*["']?/tmp/|(?:^|[\s;|&(])(?:-o|--output|--out|--outdir|--out-dir|-d|--directory|--target-directory)"""
+    r"""[\s=]+["']?/tmp\b|(?:^|[\s;|&(])(?:cp|mv|touch|mkdir|tee|install|ln|rsync|tar|unzip|curl|wget|git\s+clone)\b"""
+    r"""[^;|&]*\s["']?/tmp\b)""")
+
+
+def tmp_note(command: str, where: str) -> str:
+    """For a sandboxed command that writes under /tmp: that folder is the sandbox's own and is emptied afterwards.
+
+    Session 1b, left open: `echo x > /tmp/a` "succeeded" in the sandbox and the file was gone afterwards, since each
+    command gets a fresh, private /tmp (agent/lean/linux_sandbox.py, agent/sandbox.py: --tmpfs /tmp).
+    """
+    if where == "host" or not _TMP_WRITE.search(command or "") or "/tmp/es-proc-" in (command or ""):
+        return ""
+    return ("Note: /tmp in the sandbox belongs to this one command and is emptied when it ends, so files written "
+            "there are already gone. To keep a file, write it inside the project folder (for example ./tmp/) and "
+            "use it from there.")
+
+
 def launcher_note(command: str, code: int, out: str, err: str, where: str) -> str:
     """For a command that opens something on the desktop: whether it did. '' for any other command.
 
@@ -1385,7 +1405,8 @@ class Terminal:
             body = (body + "\n" if body else "") + "[stderr]\n" + _clip(launch.err.strip(), 6000)
         hint = (failure_hint(launch.code, launch.out + "\n" + launch.err, where, command, self.shell_for(args, where),
                              cwd=str(cwd))
-                if launch.code != 0 else launcher_note(command, launch.code, launch.out, launch.err, where))
+                if launch.code != 0 else (launcher_note(command, launch.code, launch.out, launch.err, where)
+                                          or tmp_note(command, where)))
         return f"[{status} · {elapsed:.1f}s · {label} · {cwd}]\n{body}" + (f"\n{hint}" if hint else "")
 
     def process_start(self, args: dict[str, Any]) -> str:

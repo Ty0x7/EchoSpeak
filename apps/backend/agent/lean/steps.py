@@ -117,11 +117,45 @@ def _page_text(output: str) -> str:
     return "\n".join(kept)
 
 
+# The page reader's refusals (agent/safe_web_retrieval.py), in the words the user sees on the step. Session 1b, left
+# open: a blocked local address showed only "Failed: execution_status=error" while the model was told why.
+_FETCH_ERROR = re.compile(r"(?m)^\s*safe_fetch_error=([a-z_]+):\s*(.+?)\s*$")
+_FETCH_REASONS = {
+    "destination_not_public": "this PC and local network addresses are never read by the web reader",
+    "port_not_allowed": "the web reader opens only standard web ports (80 and 443)",
+    "scheme_not_allowed": "the web reader opens only http and https links",
+    "dns_failed": "that address doesn't exist or has no public server",
+}
+
+
+def _local_url(url: str) -> bool:
+    """Whether a link points at this PC or the local network (by its host as written)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(url).hostname or "").strip("[]").lower()
+    except ValueError:
+        return False
+    if host in {"localhost", ""} or host.endswith((".local", ".localhost", ".internal", ".lan", ".home.arpa")):
+        return bool(host)
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified
+
+
 def summarize(name: str, args: dict[str, Any], ok: bool, output: str, meta: dict[str, Any] | None = None) -> str:
     """One short line about what the step produced, or why it failed."""
     output = str(output or "")
     meta = meta or {}
     if not ok:
+        refused = _FETCH_ERROR.search(output)
+        if refused:
+            code = refused.group(1)
+            if code in {"port_not_allowed", "invalid_url"} and _local_url(str(args.get("url") or "")):
+                code = "destination_not_public"   # 127.0.0.1:8099 fails the port rule first; "local" is the reason
+            return f"Failed: {_FETCH_REASONS.get(code) or _first_line(refused.group(2), 80)}"
         reason = _first_line(output.removeprefix("Error:").strip(), 80)
         return f"Failed: {reason}" if reason else "Failed"
     if name == "ask_user":
