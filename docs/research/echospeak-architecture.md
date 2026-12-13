@@ -422,8 +422,9 @@ This is memory-based adaptation, not recursive self-improvement: no weights, pro
   - **Benchmark:** `scripts/swarm_bench.py` (20 tasks: parallel, sequential and conflicting sources), single vs. swarm at matched worker budget. **Not yet run on a real model**, so it stays off by default.
 - **The team's reviewer** (`agent/lean/team_review.py`, `lean_team_reviewer`, on when workers are on).
   - Runs only on a turn where `spawn_workers` returned findings and the lead answered.
-  - One call with the lead's model, a fresh context, **no tools** and thinking off (at most 1,500 tokens). It sees the request, the findings and the answer as data.
-  - It reports claims the findings don't back and conflicts or caveats the answer left out, as a note under the answer ("Reviewer (a second pass by the same model, which checked the answer against the workers' findings): …"). It never rewrites the answer, and a failed or off-format review shows nothing (logged), so a missing note is never a pass.
+  - One call with the lead's model, a fresh context, **no tools** and thinking at the lowest level the model accepts (off where it can be switched off; at most 1,500 tokens). It sees the request, the findings and the answer as data, with look-alike tags defused; each worker report gets an equal share of the 24,000-character limit, and a cut is stated in the note.
+  - It runs after the answer has streamed, so its note appears under an answer the user is already reading (the owner asked for a check "before it is reported": that ordering is an open owner decision). It doesn't run after Stop, and an exception inside it never ends the turn.
+  - It reports claims the findings don't back and conflicts or caveats the answer left out, as a note under the answer ("Reviewer (a second pass by the same model, which checked the answer against the workers' findings): …"). It never rewrites the answer, and a failed or off-format review shows nothing (logged, and recorded on the trace span), so a missing note is never a pass. An "issues" verdict is never shown as "found nothing".
 - **A2A.** `ask_remote_agent` to pinned, signed agents. Every task asks first, in every mode.
 - **Later phases, gated:** best-of-N, the task board as a shared findings board, A2A workers.
 
