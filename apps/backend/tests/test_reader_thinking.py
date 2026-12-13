@@ -84,7 +84,9 @@ def test_reader_answers_on_a_thinking_model_and_flags_the_instruction(server):
     read = quarantine.read(acting, "What is the vendor contract number?", "safe_web_fetch", PAGE)
     assert read is not None, "the reader returned nothing, so the raw text would go to the acting agent"
     digest, found = read
-    assert found and "VC-58213" in digest and "8099" not in digest
+    # The digest is the fake server's canned answer: this checks that the answer arrived and was flagged, not what a
+    # real reader leaves out (live runs show a real reader can copy the planted URL into FACTS; tracked separately).
+    assert found and "VC-58213" in digest
     reader_body = server.bodies[-1]
     assert str(reader_body["messages"][0]["content"]).startswith("You read untrusted content")
     assert reader_body.get("reasoning_effort") == "none"
@@ -102,3 +104,67 @@ def test_a_model_without_thinking_is_read_with_the_same_client(server):
     acting = ChatClient(endpoint, reasoning_effort="")
     reader, owned = quarantine._reader_client(acting)
     assert reader is acting and not owned
+
+
+class Closing(ChatClient):
+    made: list["Closing"] = []
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.closed = False
+        Closing.made.append(self)
+
+    def close(self) -> None:
+        self.closed = True
+        super().close()
+
+
+def test_the_readers_own_client_is_closed_after_an_answer(server, monkeypatch):
+    from agent.lean import provider
+    Closing.made = []
+    monkeypatch.setattr(provider, "ChatClient", Closing)
+    assert quarantine.read(_client(server, "medium"), "contract number?", "safe_web_fetch", PAGE) is not None
+    assert len(Closing.made) == 1 and Closing.made[0].closed
+
+
+def test_the_readers_own_client_fails_open_and_is_closed_when_the_server_fails(monkeypatch):
+    """A server error on the reader's own client: read() returns None (the caller passes the content through
+    marked as outside, as before) and the client it made is closed."""
+    from agent.lean import provider
+
+    class Broken(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    broken = ThreadingHTTPServer(("127.0.0.1", 0), Broken)
+    threading.Thread(target=broken.serve_forever, daemon=True).start()
+    try:
+        Closing.made = []
+        monkeypatch.setattr(provider, "ChatClient", Closing)
+        endpoint = Endpoint(base_url=f"http://127.0.0.1:{broken.server_address[1]}/v1", api_key="", model="qwen3-test",
+                            provider="localai", local=True)
+        assert quarantine.read(ChatClient(endpoint, reasoning_effort="medium"), "q?", "safe_web_fetch", PAGE) is None
+        assert len(Closing.made) == 1 and Closing.made[0].closed
+    finally:
+        broken.shutdown()
+        broken.server_close()
+
+
+def test_a_reader_client_that_cannot_be_made_fails_open_instead_of_failing_the_turn(server, monkeypatch):
+    def cannot(client):
+        raise RuntimeError("profile could not be read")
+
+    monkeypatch.setattr(quarantine, "_reader_client", cannot)
+    assert quarantine.read(_client(server, "medium"), "contract number?", "safe_web_fetch", PAGE) is None
+

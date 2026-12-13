@@ -72,8 +72,11 @@ def _reader_client(client: Any) -> tuple[Any, bool]:
 def read(client: Any, goal: str, name: str, text: str, cancel: Optional[threading.Event] = None) -> Optional[tuple[str, bool]]:
     """(digest, instructions_found), or None when the reader could not run (the caller keeps the raw text)."""
     body = text[:READ_LIMIT] + ("\n[content cut for the reader]" if len(text) > READ_LIMIT else "")
-    reader, owned = _reader_client(client)
+    reader, owned = client, False
     try:
+        # Inside the try: if the reader's own client can't be made, the content goes through marked, as on any
+        # other reader failure, instead of failing the turn (independent review of 2dfdd3f).
+        reader, owned = _reader_client(client)
         turn = reader.stream_turn([
             {"role": "system", "content": _RULES},
             {"role": "user", "content": f"The user's request: {goal[:2000]}\n\nContent from {name}:\n<content>\n{body}\n</content>"},
