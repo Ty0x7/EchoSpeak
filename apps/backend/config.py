@@ -227,27 +227,40 @@ def app_install_dir() -> Optional[Path]:
 
 
 def default_workspace() -> Path:
-    """The default file folder when no project is attached: the owner's Documents (else home).
+    """The default file folder when no project is attached: the owner's Documents, else a folder of EchoSpeak's own.
 
     The same whether EchoSpeak is installed or runs from source. From source it used to be the source checkout:
     the owner's everyday `echospeak` command runs from source, so every agent without a project was told its files
     were EchoSpeak's own code ("I can only work in …/echospeak-five-model-harness", live re-test, 17 November 2026).
     A developer who wants the checkout sets FILE_TOOL_ROOT.
+
+    Never the home folder itself (#207). With no Documents folder the fallback used to be home, which made every
+    file under it readable without asking: on 25 November 2026 Chat's file_read read ~/private/secret.txt that way.
+    The fallback is ~/EchoSpeak, created by _workspace_root when it is actually used. Anything else in home is
+    outside the folder, so a read there asks the owner (agent/lean/file_access.py).
     """
     documents = Path.home() / "Documents"
-    return documents if documents.is_dir() else Path.home()
+    return documents if documents.is_dir() else Path.home() / "EchoSpeak"
 
 
 def _workspace_root(value: Any) -> str:
     """FILE_TOOL_ROOT, with a missing or install-folder value replaced by the default workspace."""
-    resolved = _resolve_repo_path(value or str(default_workspace()), default_workspace())
+    default = default_workspace()
+    resolved = _resolve_repo_path(value or str(default), default)
     install = app_install_dir()
     if install is not None:
         try:
             if Path(resolved).resolve() == install or install in Path(resolved).resolve().parents:
-                return str(default_workspace().resolve())
+                resolved = str(default.resolve())
         except Exception:
             pass
+    try:
+        if Path(resolved) == default.resolve() and not default.exists():
+            # Only the fallback can be missing (Documents is chosen because it exists). If it can't be created the
+            # folder stays missing and every read asks; the default never widens to home.
+            default.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
     return resolved
 
 

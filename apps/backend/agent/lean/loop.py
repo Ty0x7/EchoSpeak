@@ -455,6 +455,10 @@ class LeanTurn:
         self.completed_summary: Optional[str] = None
         # Tools that worked in this turn: what a reply's "I've saved it" must be backed by.
         self.succeeded: set[str] = set()
+        # Connections (MCP servers) whose own tools returned a result in this turn: the only backing for
+        # "the … server read it" (#207).
+        self._connections_ran: set[str] = set()
+        self._mcp_command_ran = False
         # Names of files successful tools wrote (or commands named): what "I've written mics.md" must match.
         self._written: set[str] = set()
         # Files the agent read or edited in this request, and paths it created (agent/lean/overwrite_scope.py, #178).
@@ -613,6 +617,30 @@ class LeanTurn:
         if measured or self._tool_mentions_pass or earlier or any(evidence.test_results(text) for text in backing):
             return [], ""
         return [], evidence.tests_pass_claim(content)
+
+    def _connection_of(self, name: str) -> str:
+        """The connection (MCP server or connected app) a tool belongs to, lower-cased, or '' for built-in tools."""
+        entry = self.toolbox.entries.get(name)
+        app = self.toolbox._app(name).strip()
+        if not app and str(getattr(entry, "origin", "") or "") in {"mcp", "connection"}:
+            app = str(getattr(entry, "owner", "") or name).split(":")[-1]
+        return app.lower()
+
+    def _unbacked_connection_credit(self, content: str) -> tuple[str, set[str], set[str]]:
+        """(sentence crediting a connection nothing of which ran, connections that ran, connections available)."""
+        from agent.lean.agent_reach import unbacked_connection_credit, user_reported_connection
+
+        names = {self._connection_of(name) for name in self.toolbox.names} - {""}
+        said = [str(m.get("content") or "") for m in self.history if m.get("role") == "user"]
+        said.append(getattr(self, "_goal", "") or "")
+        if self._mcp_command_ran or any(user_reported_connection(text, names) for text in said):
+            # A command this turn ran something MCP (a server the user is building), or the user reported what
+            # their connection did: the reply has something real to talk about.
+            return "", set(), names
+        # An earlier turn's connection result still in the conversation backs a later mention of it.
+        ran = self._connections_ran | ({self._connection_of(str(m.get("name") or "")) for m in self.history
+                                       if m.get("role") == "tool"} - {""})
+        return unbacked_connection_credit(content, ran, names), ran, names
 
     def _retract_text(self, step: int) -> None:
         """Take back text streamed in this step (a claim that turned out to be untrue)."""
@@ -825,6 +853,7 @@ class LeanTurn:
         menus = 0
         quote_nudges = 0
         test_output_nudges = 0
+        connection_nudges = 0
         forged_nudges = 0
         final_text = ""
         error = ""
@@ -1148,6 +1177,37 @@ class LeanTurn:
                         self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
                         self.emit({"type": "claim_unverified", "step": step, "claim": shown[:200], "note": note,
                                    "check": "test_output"})
+                    credit, ran_connections, known_connections = (
+                        self._unbacked_connection_credit(content) if not stop_reason else ("", set(), set()))
+                    if credit:
+                        # A built-in tool's work credited to a connection that ran nothing (#207: "The MCP filesystem
+                        # server worked and read the file", after file_read read it). Back once with who did it; if
+                        # it comes back again, the sentence is replaced and the answer says so.
+                        used = ", ".join(sorted(self.succeeded)) or "none"
+                        if connection_nudges < 1 and has_next_step:
+                            connection_nudges += 1
+                            add_note(messages, (
+                                f"Your reply says a connection did the work (“{credit[:160]}”), but no connection "
+                                "(MCP server or connected app) returned a result in this conversation. The tools that "
+                                f"ran in this turn were EchoSpeak's built-in ones: {used}. Reply again and say which "
+                                "tool did what. If a connection is not approved or not connected, say that plainly. "
+                                "That reply was withdrawn and the user has not seen it, so write the whole reply again."))
+                            self.emit({"type": "connection_credit_unverified", "step": step, "claim": credit[:200]})
+                            self._retract_text(step)
+                            continue
+                        from agent.lean.agent_reach import correct_connection_credit
+
+                        content = correct_connection_credit(content, ran_connections, known_connections)
+                        for item in self.timeline:
+                            if item.get("kind") == "text" and item.get("step") == step:
+                                item["text"] = correct_connection_credit(item["text"], ran_connections, known_connections)
+                        self.emit({"type": "text_replace", "step": step, "text": content})
+                        stop_reason = "unverified_claim"
+                        note = ("Not verified: no connection returned a result in this conversation "
+                                f"(“{credit[:160]}”). Built-in tools that ran: {used}.")
+                        self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+                        self.emit({"type": "claim_unverified", "step": step, "claim": credit[:200], "note": note,
+                                   "check": "connection_credit"})
                     menu = (ask.menu_in_text(content) if self.interactive and ask.ASK_USER in self.toolbox.names
                             and menus < 2 and not stop_reason else None)
                     if menu:
@@ -3019,6 +3079,11 @@ class LeanTurn:
         if outcome == "ok":
             # A call that ran but changed nothing visible (no_effect) backs no "it worked".
             self.succeeded.add(name)
+            if self._connection_of(name):
+                self._connections_ran.add(self._connection_of(name))
+            if name in CHECK_TOOLS and re.search(r"(?i)\bmcp\b|model[ _-]?context[ _-]?protocol",
+                                                 f"{args.get('command') or args.get('cmd') or ''}\n{output or ''}"):
+                self._mcp_command_ran = True
             self._known_files |= overwrite_scope.read_paths(name, args, self._project_root())
             observed = evidence.written_files(effects)
             # Files seen on disk count; a path the harness couldn't resolve falls back to the call's own arguments.

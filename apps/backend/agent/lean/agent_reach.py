@@ -106,6 +106,86 @@ def correct_delegation_attribution(reply: str, unavailable: tuple[str, ...]) -> 
     return "".join(parts)
 
 
+# ── who ran it: a connection is credited only for what its own tool returned (#207) ─────────────────────────────
+_MCP = r"(?:MCP|Model\s+Context\s+Protocol)"
+_CONNECTION_KIND = r"(?:server|connection|connector|integration)s?"
+_CREDIT_VERB = (r"(?:worked|working|read|returned|retrieved|fetched|listed|wrote|created|saved|ran|responded|"
+                r"found|gave|provided|confirmed|accessed|opened|succeeded)")
+_CREDIT_OBJECT = re.compile(r"(?i)\b(?:read|retrieved|fetched|listed|got|returned|wrote|created|saved|ran|accessed|"
+                            r"results?|output|contents?)\b")
+# Sentences that plan, ask, explain a limit or look back report nothing this reply did.
+_NO_CREDIT = re.compile(
+    r"(?i)\b(?:if|once|when|whether|until|unless|should|would|could|can|cannot|might|may|must|will|not|never|"
+    r"didn'?t|couldn'?t|haven'?t|hasn'?t|wasn'?t|isn'?t|aren'?t|can'?t|won'?t|don'?t|doesn'?t|unable|"
+    r"waiting|approv(?:e|ed|al)|suggest(?:ed)?|propos(?:e|ed)|set\s+up|"
+    r"earlier|before|yesterday|previously|last\s+time)\b|\?")
+# The user telling us what their connection did ("my MCP server returned an error"): theirs to report, ours to discuss.
+_USER_REPORT_TAIL = (r"\s+(?:(?:has|had|just|is|was|did|does|didn'?t|doesn'?t|not|never|only|keeps?|kept|still)\s+){0,3}"
+                     r"(?:return\w*|reads?|respond\w*|fail\w*|gave|gives?|list\w*|work\w*|error\w*|fetch\w*|show\w*|"
+                     r"said|says|wrote|crash\w*|timed|times)\b")
+
+
+def user_reported_connection(text: str, names: Iterable[str] = ()) -> bool:
+    """True when the user's own text says what a connection did, so a reply about it needs no tool result."""
+    named = "|".join(re.escape(name) for name in names if name)
+    subject = rf"\b{_MCP}(?:\s+[\w-]+){{0,3}}?\s+{_CONNECTION_KIND}\b"
+    if named:
+        subject = rf"(?:{subject}|\b(?:{named})\s+(?:{_MCP}\s+)?{_CONNECTION_KIND}\b)"
+    return bool(re.search(rf"(?i){subject}{_USER_REPORT_TAIL}", str(text or "")))
+
+
+CONNECTION_CREDIT_STRUCK = "No connection ran in this reply; EchoSpeak's built-in tools did the work shown here."
+
+
+def _credited_connection(sentence: str, names: Iterable[str]) -> str:
+    """The connection a sentence credits with doing something ("MCP filesystem server"), or ''."""
+    plain = sentence.replace("**", "").replace("`", "").replace("__", "")
+    if not plain.strip() or _NO_CREDIT.search(plain):
+        return ""
+    named = "|".join(re.escape(name) for name in names if name)
+    subject = rf"\b{_MCP}(?:\s+[\w-]+){{0,3}}?\s+{_CONNECTION_KIND}\b"
+    if named:
+        subject = rf"(?:{subject}|\b(?:{named})\s+(?:{_MCP}\s+)?{_CONNECTION_KIND}\b)"
+    did = re.search(rf"(?i)({subject})\s+(?:(?:has|have|had|just|also|now|successfully|is|was)\s+)*{_CREDIT_VERB}\b", plain)
+    if did:
+        return did.group(1)
+    through = re.search(rf"(?i)\b(?:via|through|using|from|by|with)\s+(?:the\s+|your\s+|an?\s+)?({subject})", plain)
+    if through and _CREDIT_OBJECT.search(plain):
+        return through.group(1)
+    return ""
+
+
+def unbacked_connection_credit(reply: str, ran: Iterable[str], names: Iterable[str] = ()) -> str:
+    """The sentence crediting a connection (an MCP server) with work that no tool of that connection returned, or ''.
+
+    ``ran`` holds the connections whose tools succeeded in this conversation; ``names`` the connections this
+    conversation can use. A sentence that names one of them needs that connection in ``ran``; one that only says
+    "the MCP server" needs any. On 25 November 2026 the built-in file_read read a file and the reply said "The MCP
+    filesystem server worked and read the file", while that connection was still waiting for approval (#207).
+    """
+    ran = {str(name).strip().lower() for name in ran if str(name).strip()}
+    known = [str(name).strip() for name in names if str(name).strip()]
+    for sentence in re.split(r"(?<=[.!?:])\s+|\n+", str(reply or "")):
+        credited = _credited_connection(sentence, known)
+        if not credited:
+            continue
+        named = {name.lower() for name in known if re.search(rf"(?i)\b{re.escape(name)}\b", credited)}
+        if (named and not named & ran) or (not named and not ran):
+            return sentence.strip()
+    return ""
+
+
+def correct_connection_credit(reply: str, ran: Iterable[str], names: Iterable[str] = ()) -> str:
+    """The reply with each unbacked credit sentence replaced by the plain fact. Everything else stays."""
+    text = str(reply or "")
+    for _ in range(8):
+        sentence = unbacked_connection_credit(text, ran, names)
+        if not sentence or sentence not in text:
+            break
+        text = text.replace(sentence, CONNECTION_CREDIT_STRUCK, 1)
+    return text
+
+
 _REVIEW_LABEL = r"(?:reviewed|approved|signed off)[ \t]+by"
 _BYLINE_SEPARATOR = r"(?:[ \t]*:[ \t]*|[ \t]+)"
 _REVIEW_BYLINE = re.compile(
