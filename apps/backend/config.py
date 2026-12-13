@@ -1068,6 +1068,8 @@ class Config:
         # connected apps) or "all" (also web pages and documents). One extra model call per result.
         self.lean_quarantine_reader = os.getenv("LEAN_QUARANTINE_READER", "messages").strip().lower() or "messages"
         self.lean_context_tokens = int(os.getenv("LEAN_CONTEXT_TOKENS", "0") or 0)
+        # Per-turn thinking decision for local models (agent/lean/thinking_auto.py): off by default.
+        self.lean_thinking_auto = os.getenv("LEAN_THINKING_AUTO", "false").strip().lower() in {"1", "true", "yes", "on"}
         # OpenTelemetry collector for per-turn traces (agent/lean/tracing.py), OTLP/HTTP JSON,
         # e.g. http://localhost:4318/v1/traces. Empty: traces stay on this PC only.
         self.trace_export_url = os.getenv("TRACE_EXPORT_URL", "").strip()

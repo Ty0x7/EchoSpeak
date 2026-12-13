@@ -355,6 +355,7 @@ class LeanSession:
             # Plain chat gets a work record on its first state-changing tool call (LeanTurn.ensure_work),
             # not from words in the message: questions stay out of Activity (review R4).
             self._ensure_work(persona, message)
+        thinking = self._decide_thinking(persona, message)
         try:
             with work_scope(self.work_context), inference_priority(self.source in INTERACTIVE_SOURCES):
                 result = self._run_execution(message, persona_id=persona.id)
@@ -404,7 +405,37 @@ class LeanSession:
                 queue_result(str(result.get("response", "")), ["chat"], label=persona.name, agent_id=persona.id,
                     session_id=self.session_id, key=work["id"], work_id=work["id"])
             self.emit({"type": "work_state", "work": work})
+        self._remember_thinking(thinking, result)
         return result
+
+    def _decide_thinking(self, persona: AgentPersona, message: str) -> Optional[dict[str, Any]]:
+        """LEAN_THINKING_AUTO: this turn's thinking level for a local model, decided once before its first call
+        (agent/lean/thinking_auto.py). None when the rule is off or doesn't apply."""
+        from agent.lean import thinking_auto
+        if not thinking_auto.enabled() or not self.thinking_enabled:
+            return None
+        try:
+            if not getattr(self._endpoint_for(persona), "local", False):
+                return None
+        except Exception:
+            return None
+        from agent.lean.swarm import wants_workers
+        requested = str(self.reasoning_effort or "medium")
+        kept = thinking_auto.load(self.session_id)
+        effort, reason = thinking_auto.decide(requested, message, research=wants_workers(message, requested), state=kept)
+        self.reasoning_effort = effort
+        self.emit({"type": "thinking_decision", "effort": effort, "requested": requested, "reason": reason})
+        return {"effort": effort, "requested": requested, "kept": kept}
+
+    def _remember_thinking(self, thinking: Optional[dict[str, Any]], result: dict[str, Any]) -> None:
+        if thinking is None:
+            return
+        from agent.lean import thinking_auto
+        stops = [str(getattr(r, "stop_reason", "") or "") for r in self.results]
+        # Raised: this turn ran at the owner's level above the lowest; from now on every turn does (rule 3).
+        raised = bool(thinking["kept"].get("raised")) or (thinking["effort"] == thinking["requested"]
+                                                          and thinking["effort"] not in {"minimal", "low"})
+        thinking_auto.save(self.session_id, {"raised": raised, "last_succeeded": thinking_auto.succeeded(result, stops)})
 
     def _ensure_work(self, persona, objective: str = "", tools=None):
         if self.work_context:
