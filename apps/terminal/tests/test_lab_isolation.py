@@ -41,3 +41,13 @@ def test_the_guard_refuses_a_data_folder_outside_the_lab(tmp_path):
 def test_the_guard_refuses_a_runtime_folder_outside_the_lab(tmp_path):
     with pytest.raises(RuntimeError, match="not isolated"):
         lab.assert_isolated({**lab_env(tmp_path), "ECHOSPEAK_RUNTIME_DIR": "/run/user/1000/echospeak"}, tmp_path)
+
+
+def test_backends_started_by_terminal_tests_never_ask_real_runtimes_to_unload(tmp_path, monkeypatch):
+    """A lab or integration backend calls a scripted model on loopback; with the GPU handoff on it would ask the
+    machine's llama-servers (8080, 8081) and Ollama (11434) to unload. Off, with no peers, whatever extra_env says."""
+    monkeypatch.setenv("LOCAL_GPU_HANDOFF", "1")
+    monkeypatch.setenv("LOCAL_GPU_PEERS", "http://127.0.0.1:8080,http://127.0.0.1:8081")
+    dirs = {name: tmp_path / name for name in ("data", "logs", "home", "rt")}
+    env = lab.backend_env(dirs, "http://127.0.0.1:9/v1", "k", "m", {"LOCAL_GPU_HANDOFF": "1"})
+    assert env["LOCAL_GPU_HANDOFF"] == "0" and env["LOCAL_GPU_PEERS"] == ""

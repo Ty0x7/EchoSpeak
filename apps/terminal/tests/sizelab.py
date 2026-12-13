@@ -111,6 +111,31 @@ def ghosts(full: str, footer_mark: str) -> dict:
     }
 
 
+# A backend started by a terminal test or a lab calls a scripted model on loopback, which the GPU handoff
+# (agent/lean/gpu_handoff.py) takes as "a local model is about to run" and so asks the machine's other runtimes
+# (llama-server on 8080/8081, Ollama on 11434) to unload: on the owner's workstation that would unload the model the
+# installed app is using. The backend suite turns it off in its conftest (PR #299); these backends did not (s12).
+NO_GPU_HANDOFF = {"LOCAL_GPU_HANDOFF": "0", "LOCAL_GPU_PEERS": ""}
+
+
+def backend_env(dirs: dict, model_url: str, key: str, model: str, extra_env: Optional[dict] = None) -> dict[str, str]:
+    """The environment of a backend a terminal test or lab starts: private folders, a scripted model, and never a
+    request to the machine's real model servers (applied last, so no extra_env can turn it back on)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ECHOSPEAK_", "API_", "XDG_RUNTIME", "TMUX"))}
+    env.update({
+        "ECHOSPEAK_DATA_DIR": str(dirs["data"]), "ECHOSPEAK_LOGS_DIR": str(dirs["logs"]),
+        "ECHOSPEAK_HOME": str(dirs["home"]), "SOUL_PATH": str(dirs["data"] / "SOUL.md"),
+        "ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "ECHOSPEAK_RUNTIME_KIND": "desktop",
+        "API_AUTH_ENABLED": "true", "API_AUTH_LOCALHOST_BYPASS": "false", "API_AUTH_KEY": key,
+        "USE_LOCAL_MODELS": "true", "LOCAL_MODEL_PROVIDER": "vllm", "LOCAL_MODEL_URL": model_url,
+        "LOCAL_MODEL_NAME": model, "ECHOSPEAK_DISABLE_WARMUP": "1", "LEARNING_ENABLED": "0",
+        "CHECKIN_MODE": "off", "LEAN_QUARANTINE_READER": "off", "PYTHONUNBUFFERED": "1",
+    })
+    env.update(extra_env or {})
+    env.update(NO_GPU_HANDOFF)
+    return env
+
+
 def start_backend(tmp: Path, model_url: str, extra_env: Optional[dict] = None) -> tuple[subprocess.Popen, dict, Client]:
     dirs = {name: tmp / name for name in ("data", "logs", "home", "rt", "state", "cwd")}
     for d in dirs.values():
@@ -120,17 +145,7 @@ def start_backend(tmp: Path, model_url: str, extra_env: Optional[dict] = None) -
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ECHOSPEAK_", "API_", "XDG_RUNTIME", "TMUX"))}
-    env.update({
-        "ECHOSPEAK_DATA_DIR": str(dirs["data"]), "ECHOSPEAK_LOGS_DIR": str(dirs["logs"]),
-        "ECHOSPEAK_HOME": str(dirs["home"]), "SOUL_PATH": str(dirs["data"] / "SOUL.md"),
-        "ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "ECHOSPEAK_RUNTIME_KIND": "desktop",
-        "API_AUTH_ENABLED": "true", "API_AUTH_LOCALHOST_BYPASS": "false", "API_AUTH_KEY": KEY,
-        "USE_LOCAL_MODELS": "true", "LOCAL_MODEL_PROVIDER": "vllm", "LOCAL_MODEL_URL": model_url,
-        "LOCAL_MODEL_NAME": MODEL, "ECHOSPEAK_DISABLE_WARMUP": "1", "LEARNING_ENABLED": "0",
-        "CHECKIN_MODE": "off", "LEAN_QUARANTINE_READER": "off", "PYTHONUNBUFFERED": "1",
-    })
-    env.update(extra_env or {})
+    env = backend_env(dirs, model_url, KEY, MODEL, extra_env)
     py = ROOT / "apps" / "backend" / ".venv" / "bin" / "python"
     log = open(tmp / "backend.log", "wb")  # noqa: SIM115 - stays open for the backend's lifetime (the child writes it)
     proc = subprocess.Popen([str(py), "app.py", "--mode", "api", "--host", "127.0.0.1", "--port", str(port)],

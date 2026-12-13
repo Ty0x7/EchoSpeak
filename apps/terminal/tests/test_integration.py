@@ -20,6 +20,7 @@ from echospeak_cli.client import AuthError, Client, ConnectError, new_request_id
 from echospeak_cli.render import Renderer
 from echospeak_cli.repl import App, Out
 from fake_model import MODEL, FakeModel
+import sizelab as lab
 
 ROOT = Path(__file__).resolve().parents[3]
 BACKEND = ROOT / "apps" / "backend"
@@ -47,16 +48,7 @@ def backend(tmp_path_factory):
         d.mkdir(mode=0o700)
     port = _free_port()
     with FakeModel(REPLY) as model:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("ECHOSPEAK_", "API_", "XDG_RUNTIME"))}
-        env.update({
-            "ECHOSPEAK_DATA_DIR": str(dirs["data"]), "ECHOSPEAK_LOGS_DIR": str(dirs["logs"]),
-            "ECHOSPEAK_HOME": str(dirs["home"]), "SOUL_PATH": str(dirs["data"] / "SOUL.md"),
-            "ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "ECHOSPEAK_RUNTIME_KIND": "desktop",
-            "API_AUTH_ENABLED": "true", "API_AUTH_LOCALHOST_BYPASS": "false", "API_AUTH_KEY": KEY,
-            "USE_LOCAL_MODELS": "true", "LOCAL_MODEL_PROVIDER": "vllm", "LOCAL_MODEL_URL": model.url,
-            "LOCAL_MODEL_NAME": MODEL, "ECHOSPEAK_DISABLE_WARMUP": "1", "LEARNING_ENABLED": "0",
-            "CHECKIN_MODE": "off", "LEAN_QUARANTINE_READER": "off", "PYTHONUNBUFFERED": "1",
-        })
+        env = lab.backend_env(dirs, model.url, KEY, MODEL)   # includes the GPU handoff off (sizelab.NO_GPU_HANDOFF)
         log = open(tmp / "backend.log", "wb")
         proc = subprocess.Popen([sys.executable, "app.py", "--mode", "api", "--host", "127.0.0.1", "--port", str(port)],
                                 cwd=str(BACKEND), env=env, stdout=log, stderr=subprocess.STDOUT)
