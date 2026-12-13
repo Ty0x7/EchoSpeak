@@ -96,6 +96,7 @@ Before the final report, check each open issue against current `main`:
 2. Update its status label and the note the label requires.
 3. Where an issue looks fixed or stale, write the evidence in a comment and **propose** closure. The owner closes issues; an engineering agent never closes one unasked.
 4. List the proposed closures and every status change in the session's final report.
+5. Check the evidence: for every number the session reported, both copies of its raw evidence exist and match ([Raw evidence is kept in two places](#raw-evidence-is-kept-in-two-places)). List anything with one copy, or none, in the final report.
 
 ### Every session pays down debt
 
@@ -150,6 +151,16 @@ A release is not automatically research.
 Every number on any page links to its evidence: a committed report, or a file in it, that contains that number.
 
 ## Preservation and retirement
+
+### Raw evidence is kept in two places
+
+Raw evidence is what a reported number was counted from: run records, transcripts, traces, server logs, judge outputs. The only copy of the November 2026 raw runs was lost, most likely in a disk clean-up, and the research posts built on them could no longer be re-scored ([research audit](research/research-audit-2026-12.md)).
+
+- **Two copies.** The raw evidence behind any reported number exists in two places before the number is reported: the working copy under the evidence folder, and a second copy on a different disk. A number whose evidence has one copy is reported as "single copy" until the second exists.
+- **No deletion without a receipt.** Nothing under an evidence folder is deleted, moved or overwritten without a receipt written first: what is being removed, why, who approved it, and where its other copy is. The receipt stays in the evidence folder's `DELETIONS.md`. This applies to the owner's clean-ups as well as to an agent's; an agent asks before deleting anything there.
+- **The sweep checks both.** The session-end sweep compares the two copies (file list and checksums) for the session's own evidence and records the result. A missing or different copy is reported, not repaired silently.
+
+Raw evidence stays local and private; the second copy is on the owner's machine, not in a repository or a cloud service.
 
 - Routine retirement applies only to the named effort's temporary resources. Check the exact branch SHA against remote main (or prove patch equivalence for a squash/cherry-pick), clean index and working tree, untracked **and ignored** files, outstanding stashes, linked sessions and runtime/build dependencies. Preserve unique changes, test outputs and recovery information first. Record the checks and scope in the PR. A clean porcelain status alone misses ignored data.
 - For `installed_verified` in a closeout receipt, include `installed_revision` and `release_record`. The controller checks that the installed revision includes the accepted merge and is reachable from main.

@@ -27,6 +27,7 @@ on this computer.
 | The 12 December morning session already met this | its phase 4 receipt: "11 of the 14 runs … no longer have transcripts (the November test folders were deleted)" |
 | I found no copy | searched `/home` and `/mnt/storage` for the folder, its file names and any run record dated 26 to 27 November. The trash is empty. I cannot read system snapshots (`/.snapshots` needs root) |
 | What caused it | **not established.** I found no delete or move command for it in the Claude or Codex session logs I searched. I did not remove it |
+| What the owner says (12 December 2026) | "I don't know. I deleted about 60 old folders for disk space around then, so it may have been one of them. I have no backup that I know of." So the likeliest cause is that clean-up; it stays unconfirmed, and no copy is known |
 
 What survives from the Bonsai comparison: the committed report; the Obsidian note; the session log, which quotes the
 scorer's and recorder's output; the 59 × 5 disposable project folders as each run left them
