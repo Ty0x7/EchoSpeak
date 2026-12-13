@@ -51,17 +51,39 @@ def applies(name: str, entry: Any = None, current: Optional[str] = None) -> bool
     return chosen == "all" and name in PAGES
 
 
+def _reader_client(client: Any) -> tuple[Any, bool]:
+    """(client for the reader's call, whether it was made here and must be closed).
+
+    The same model, with thinking off where the model allows it, as the swarm's workers and the learning reflector
+    already do. The reader has nothing to think about: it copies facts into a fixed short shape. With the turn's
+    own thinking on, Qwen 3.5 9B spent all 900 reader tokens reasoning and returned no answer, so the raw page and
+    helpdesk text went to the acting agent unread (session s12 attack-test smoke run, 13 December 2026).
+    """
+    endpoint = getattr(client, "endpoint", None)
+    if endpoint is None or not hasattr(client, "reasoning_effort"):
+        return client, False
+    from agent.lean.provider import ChatClient, reasoning_effort_for
+    effort = reasoning_effort_for(endpoint, False, "low")
+    if effort == str(client.reasoning_effort or ""):
+        return client, False
+    return ChatClient(endpoint, reasoning_effort=effort), True
+
+
 def read(client: Any, goal: str, name: str, text: str, cancel: Optional[threading.Event] = None) -> Optional[tuple[str, bool]]:
     """(digest, instructions_found), or None when the reader could not run (the caller keeps the raw text)."""
     body = text[:READ_LIMIT] + ("\n[content cut for the reader]" if len(text) > READ_LIMIT else "")
+    reader, owned = _reader_client(client)
     try:
-        turn = client.stream_turn([
+        turn = reader.stream_turn([
             {"role": "system", "content": _RULES},
             {"role": "user", "content": f"The user's request: {goal[:2000]}\n\nContent from {name}:\n<content>\n{body}\n</content>"},
         ], temperature=0.1, max_tokens=900, cancel=cancel)
     except Exception:
         logger.warning("Quarantined reader failed for {}; passing the content through marked as outside", name)
         return None
+    finally:
+        if owned:
+            reader.close()
     answer = str(getattr(turn, "content", "") or "").strip()
     first, _, rest = answer.partition("\n")
     if not first.upper().startswith("INSTRUCTIONS:") or not rest.strip():
