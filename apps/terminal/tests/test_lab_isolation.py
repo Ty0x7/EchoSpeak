@@ -17,6 +17,7 @@ def lab_env(tmp: Path) -> dict:
 
 
 def test_the_tmux_server_never_inherits_the_callers_data_folders(monkeypatch):
+    monkeypatch.setattr(lab, "CURRENT", {})
     for name, value in (("XDG_DATA_HOME", "/home/someone/.local/share"), ("XDG_STATE_HOME", "/x"),
                         ("XDG_CONFIG_HOME", "/x"), ("XDG_CACHE_HOME", "/x"), ("ECHOSPEAK_DATA_DIR", "/x"),
                         ("TMUX", "/tmp/tmux-1000/default,1,0")):
@@ -24,6 +25,7 @@ def test_the_tmux_server_never_inherits_the_callers_data_folders(monkeypatch):
     monkeypatch.setenv("PATH", "/usr/bin")
     env = lab.lab_environ()
     assert not [k for k in env if k.startswith(lab.LEAKY)] and env["PATH"] == "/usr/bin"
+    assert env["LOCAL_GPU_HANDOFF"] == "0" and env["LOCAL_GPU_PEERS"] == ""   # for a backend a TUI starts itself
 
 
 def test_a_lab_environment_passes_the_guard(tmp_path, monkeypatch):
@@ -51,3 +53,34 @@ def test_backends_started_by_terminal_tests_never_ask_real_runtimes_to_unload(tm
     dirs = {name: tmp_path / name for name in ("data", "logs", "home", "rt")}
     env = lab.backend_env(dirs, "http://127.0.0.1:9/v1", "k", "m", {"LOCAL_GPU_HANDOFF": "1"})
     assert env["LOCAL_GPU_HANDOFF"] == "0" and env["LOCAL_GPU_PEERS"] == ""
+
+
+def test_real_model_labs_keep_the_handoff_they_need(tmp_path, monkeypatch):
+    """rootlab, envprobe and mcplab call the real model servers: there the handoff makes room on the card."""
+    monkeypatch.delenv("LOCAL_GPU_HANDOFF", raising=False)
+    dirs = {name: tmp_path / name for name in ("data", "logs", "home", "rt")}
+    env = lab.backend_env(dirs, "http://127.0.0.1:8080/v1", "k", "m", handoff=True)
+    assert "LOCAL_GPU_HANDOFF" not in env and "LOCAL_GPU_PEERS" not in env
+
+
+def _lab_folders(tmp_path) -> dict:
+    return {name: tmp_path / name for name in ("data", "logs", "home", "rt", "state", "cwd")}
+
+
+def test_every_tui_a_lab_starts_through_tmux_is_checked_first(tmp_path, monkeypatch):
+    """Labs that forget ECHOSPEAK_DATA_DIR (commandlab, sessionlab) still get the lab backend's folder, and a TUI
+    pointed anywhere else is refused before tmux runs."""
+    monkeypatch.setattr(lab, "CURRENT", _lab_folders(tmp_path))
+    ran: list = []
+    monkeypatch.setattr(lab.subprocess, "run", lambda *a, **k: ran.append(a) or type("R", (), {"returncode": 0, "stdout": ""})())
+    env = lab.lab_environ()
+    assert env["ECHOSPEAK_DATA_DIR"] == str(tmp_path / "data") and env["HOME"] == str(tmp_path / "home")
+    forgetful = f"env ECHOSPEAK_RUNTIME_DIR={tmp_path / 'rt'} HOME={tmp_path / 'home'} python echospeak new"
+    lab.tmux("new-session", "-d", "-s", "lab", forgetful)
+    assert len(ran) == 1
+    for bad in (f"env ECHOSPEAK_DATA_DIR={tmp_path / 'other'} python echospeak",          # inside, not the backend's
+                "env ECHOSPEAK_RUNTIME_DIR=/run/user/1000/echospeak python echospeak",         # outside
+                "env ECHOSPEAK_DATA_DIR=/home/someone/.local/share/ai.echospeak.desktop/runtime python echospeak"):
+        with pytest.raises(RuntimeError, match="not isolated"):
+            lab.tmux("new-session", "-d", "-s", "lab", bad)
+    assert len(ran) == 1

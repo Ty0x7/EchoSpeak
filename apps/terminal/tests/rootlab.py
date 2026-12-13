@@ -121,7 +121,7 @@ def one_run(key: str, scenarios: set) -> dict:
                "ASSISTANT_MODE": "unified", "PYTHON_DOTENV_DISABLED": "1", "ECHOSPEAK_CREDENTIAL_KEYFILE": "1"}
         if profiles:
             env["MODEL_CAPABILITY_PROFILES"] = json.dumps(profiles)
-        proc, _dirs, client = lab.start_backend(Path(tmp), url, env)
+        proc, _dirs, client = lab.start_backend(Path(tmp), url, env, handoff=True)  # real models
         client.timeout, client.stream_idle = 900, 600
         try:
             out["documents_folder"] = (home / "Documents").exists()

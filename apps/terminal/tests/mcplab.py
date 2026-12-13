@@ -97,7 +97,7 @@ def _backend(tmp: str, model: str):
     env = {"HOME": str(Path(tmp) / "home"), "LOCAL_MODEL_PROVIDER": "ollama",
            "LOCAL_MODEL_URL": "http://127.0.0.1:11434", "LOCAL_MODEL_NAME": model,
            "LEAN_APPROVAL_MODE": "smart", "ASSISTANT_MODE": "unified"}
-    proc, _dirs, client = lab.start_backend(Path(tmp), "http://127.0.0.1:11434", env)
+    proc, _dirs, client = lab.start_backend(Path(tmp), "http://127.0.0.1:11434", env, handoff=True)  # real models
     client.timeout = 900
     client.stream_idle = 600
     return proc, client, notes

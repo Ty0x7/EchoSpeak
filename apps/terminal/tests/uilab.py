@@ -176,7 +176,7 @@ class Lab:
         rt = env.get("ECHOSPEAK_RUNTIME_DIR")
         if not rt:
             raise RuntimeError("lab not isolated: no ECHOSPEAK_RUNTIME_DIR")
-        lab.assert_isolated(env, Path(rt).parent)
+        lab.assert_isolated(env, Path(rt).parent, data=lab.CURRENT.get("data"))
         cmd = " ".join(f"{k}={v}" for k, v in env.items()) + f" {py} {launcher} {args}".rstrip()
         lab.tmux("kill-server", check=False)
         lab.tmux("new-session", "-d", "-s", "lab", "-x", str(size[0]), "-y", str(size[1]), "-c", str(cwd), f"env {cmd}")
