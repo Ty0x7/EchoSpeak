@@ -314,9 +314,32 @@ def test_no_skill_tool_shares_a_name_with_another_tool(skills_home, project, mon
     from agent.lean.toolbox import TOOLSETS
     from agent.tool_registry import ToolRegistry
 
-    others = {name for names in TOOLSETS.values() for name in names} | set(ToolRegistry.get_names())
+    from agent.tools import TOOL_METADATA, get_available_tools
+
+    # The registry is filled at app start-up (agent/core.py), so a test reads the legacy tools where they are defined.
+    legacy = set(TOOL_METADATA) | {getattr(tool, "name", "") for tool in get_available_tools()}
+    assert "web_search" in legacy, "the legacy tool list was read"
+    others = {name for names in TOOLSETS.values() for name in names} | set(ToolRegistry.get_names()) | legacy
     assert not set(skill_tools.REGISTRY) & others
     _approved(skills_home)
     _approved(skills_home, TRIAGE)
     names = _native(monkeypatch, str(project))
     assert len(names) == len(set(names)) and {"docs_find_existing", "find_hardcoded_answers"} <= set(names)
+
+
+def test_the_time_limit_holds_while_the_walk_passes_other_files(project, monkeypatch):
+    """Review round 2, note 3: the limit was checked only for files of the wanted type, so a folder of other files
+    could run past it."""
+    data = project / "data"
+    data.mkdir()
+    for n in range(50):
+        (data / f"row{n}.csv").write_text("1,2\n")
+    monkeypatch.setattr(skill_tools, "TIME_LIMIT", 0.0)
+    text = skill_tools.docs_find_existing(str(data), "billing webhooks")
+    assert "second limit" in text, text
+
+
+def test_a_hidden_file_is_named_as_one(project):
+    (project / "tests" / ".test_hidden.py").write_text('def test_h():\n    assert f() == "2026-11-16 09:00"\n')
+    text = skill_tools.find_hardcoded_answers(str(project), ["tests/.test_hidden.py"])
+    assert "Not read: tests/.test_hidden.py (a hidden file)" in text, text

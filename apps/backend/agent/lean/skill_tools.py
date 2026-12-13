@@ -102,7 +102,11 @@ def _blocked(path: Path, base: Path) -> str:
         return "outside the project folder"
     if is_secret_path(str(path)):
         return "a secrets file"
-    if any(part.startswith(".") or part in SKIP_DIRS for part in rel.parts):
+    if any(part.startswith(".") or part in SKIP_DIRS for part in rel.parts[:-1]):
+        return "a hidden or dependency folder"
+    if rel.parts and rel.parts[-1].startswith("."):
+        return "a hidden file" if path.is_file() else "a hidden or dependency folder"
+    if rel.parts and rel.parts[-1] in SKIP_DIRS and not path.is_file():
         return "a hidden or dependency folder"
     if sensitive(path, [base]):
         return "a place EchoSpeak never reads"
@@ -123,14 +127,16 @@ def _walk(root: Path, suffixes: set[str], scan: Optional[_Scan] = None, base: Op
     base = Path(base).resolve() if base else root
     for folder, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS)
+        if scan.halted():   # checked for every folder and file, whatever its type (a huge data folder too)
+            return
         for name in sorted(files):
+            if scan.halted():
+                return
             path = Path(folder) / name
             if path.suffix.lower() not in suffixes or _blocked(path, base):
                 continue
             if scan.files >= MAX_FILES:
                 scan.file_cut = True
-                return
-            if scan.halted():
                 return
             scan.files += 1
             yield path
