@@ -547,6 +547,14 @@ def _file_access_refusal(path: str) -> str:
     return explain(str(path or "."), roots)
 
 
+def _file_change_refusal(path: str, verb: str) -> str:
+    """Why a change was refused and what would allow it (agent/lean/file_access.py explain_change). The first words
+    stay "Path not allowed." so nothing that already reads them changes."""
+    from agent.lean.file_access import explain_change
+
+    return "Path not allowed. " + explain_change(str(path or "."), _file_tool_roots(), verb)
+
+
 def _run_wmic(args: list[str]) -> list[str]:
     try:
         output = subprocess.check_output(
@@ -1042,6 +1050,14 @@ def file_write(path: str, content: str, append: bool = False) -> str:
     if target is None:
         # The old "Prefer Desktop/<project>" read as an instruction to relocate the user's own project (GTA_CLONE
         # evaluation, 26 November 2026): a new project may start there, an existing one may not move there.
+        from agent.lean.file_access import explain_change, sensitive, system_protected
+        try:
+            special = sensitive(Path(path).expanduser(), _file_tool_roots()) or system_protected(Path(path).expanduser())
+        except Exception:
+            special = False
+        if special and Path(str(path)).expanduser().is_absolute():
+            # Credentials and system-protected places have their own one line: attaching a project is not the route.
+            return "Path not allowed. " + explain_change(str(path), _file_tool_roots(), "written")
         return (f"Path not allowed. Allowed roots: {_format_file_tool_roots()}. If this is the user's existing project "
                 "or a place they named, don't write a copy anywhere else: tell them it is outside the folders EchoSpeak "
                 "may change (attaching it as a project allows it). Only a new project with no location given may go "
@@ -1129,7 +1145,7 @@ def file_move(src: str, dst: str, overwrite: bool = False) -> str:
     src_p = _safe_file_path(src)
     dst_p = _safe_file_path(dst)
     if src_p is None or dst_p is None:
-        return "Path not allowed."
+        return _file_change_refusal(src if src_p is None else dst, "moved")
     if not src_p.exists():
         return "Source path not found."
     if denial := _mutation_precondition_denial("file_move"):
@@ -1162,7 +1178,7 @@ def file_copy(src: str, dst: str, overwrite: bool = False) -> str:
     src_p = _safe_file_path(src)
     dst_p = _safe_file_path(dst)
     if src_p is None or dst_p is None:
-        return "Path not allowed."
+        return _file_change_refusal(src if src_p is None else dst, "copied")
     if not src_p.exists():
         return "Source path not found."
     if denial := _mutation_precondition_denial("file_copy"):
@@ -1213,7 +1229,7 @@ def file_delete(path: str, recursive: bool = False) -> str:
         return "File operations are disabled. To enable: set ENABLE_SYSTEM_ACTIONS=true and ALLOW_FILE_WRITE=true, then restart the API."
     target = _safe_file_path(path)
     if target is None:
-        return "Path not allowed."
+        return _file_change_refusal(path, "deleted")
     if not target.exists():
         return "Path not found."
     if denial := _mutation_precondition_denial("file_delete"):
@@ -1248,7 +1264,7 @@ def file_mkdir(path: str, parents: bool = True, exist_ok: bool = True) -> str:
         return "File operations are disabled. To enable: set ENABLE_SYSTEM_ACTIONS=true and ALLOW_FILE_WRITE=true, then restart the API."
     target = _safe_file_path(path)
     if target is None:
-        return f"Path not allowed. Allowed roots: {_format_file_tool_roots()}"
+        return _file_change_refusal(path, "created")
     if denial := _mutation_precondition_denial("file_mkdir"):
         return denial
     try:

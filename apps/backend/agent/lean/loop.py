@@ -1867,7 +1867,8 @@ class LeanTurn:
                 self._tool_finished(call, name, args, step, ok, output, 0, outcome="ok" if ok else "skipped")
                 continue
             check = getattr((getattr(self.toolbox, "native", None) or {}).get(name), "check", None)
-            if check is not None and (cannot := str(check(args) or "")):
+            cannot = self._unreachable_change(name, args)
+            if cannot or (check is not None and (cannot := str(check(args) or ""))):
                 # Said before the card, never after it: the owner isn't asked to approve what can't be done.
                 results[call.id] = (False, cannot)
                 self._tool_finished(call, name, args, step, False, cannot, 0, outcome="refused")
@@ -2634,6 +2635,36 @@ class LeanTurn:
         self.emit({"type": "model_retry", "step": step, "attempt": attempt + 1, "reason": reason, "detail": str(exc)[:300],
                    "pause_s": pause})
         return not self.cancel.wait(pause)  # Stop during the pause ends the turn instead
+
+    # File tools that change something, by the arguments that name where and the word for what was not done.
+    _CHANGE_PATHS = {"file_delete": (("path",), "deleted"), "file_move": (("src", "dst"), "moved"),
+                     "file_copy": (("src", "dst"), "copied"), "file_mkdir": (("path",), "created")}
+
+    def _unreachable_change(self, name: str, args: dict[str, Any]) -> str:
+        """The refusal for a delete, move, copy or new folder outside the folders this conversation may change, or "".
+
+        Decided before the approval card. With approvals on, the card "this can delete or overwrite work" was shown
+        for a file the tool then refused to touch (session 1b grid). The tool makes the same check again itself.
+        """
+        keys, verb = self._CHANGE_PATHS.get(name, ((), ""))
+        if not keys or name not in getattr(self.toolbox, "entries", {}):
+            return ""
+        try:
+            from agent.tools import _file_change_refusal, _safe_file_path, _tool_execution_context
+        except Exception:
+            return ""
+        # Under this conversation's own tool context (its attached project and folders), exactly as the tool runs.
+        token = _tool_execution_context.set(self.toolbox.tool_context())
+        try:
+            for key in keys:
+                raw = str(args.get(key) or "")
+                if raw and _safe_file_path(raw) is None:
+                    return _file_change_refusal(raw, verb)
+        except Exception:
+            return ""
+        finally:
+            _tool_execution_context.reset(token)
+        return ""
 
     def _in_declined_folder(self, name: str, args: dict[str, Any]) -> str:
         """The declined folder this call would read or touch (a file tool's path, a command's paths), or ""."""

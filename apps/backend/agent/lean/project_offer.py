@@ -18,7 +18,6 @@ under a running turn.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import uuid
 from dataclasses import dataclass
@@ -31,10 +30,6 @@ NAME = "use_project_folder"
 REASON = "this lets Echo change files and run commands in that folder from now on in this conversation"
 REASON_NEW = ("this creates the folder, which doesn't exist yet, and lets Echo change files and run commands in it "
               "from now on in this conversation")
-# Places only an administrator changes. A new folder is never offered there, writable or not: EchoSpeak does not
-# use administrator rights, and a project doesn't belong among the system's own files.
-_SYSTEM_PLACES = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/dev", "/proc", "/sys", "/root",
-                  "/run", "/var", "/opt", "/srv", "/snap", "/nix")
 _lock = threading.Lock()
 _pending: dict[str, dict[str, Any]] = {}
 
@@ -59,10 +54,9 @@ class Offer:
 
 
 def _allowed_instead(name: str) -> Path:
-    """Where a folder of this name can be made without asking for more than the owner's own files."""
-    import config
+    from agent.lean import file_access
 
-    return Path(config.default_workspace()) / (name or "project")
+    return file_access.allowed_instead(name)
 
 
 def offer(raw: str) -> Offer:
@@ -98,9 +92,7 @@ def offer(raw: str) -> Offer:
         parent = parent.parent
     if not parent.is_dir():
         return Offer(problem=f"{text} can't be created: {parent} is a file, not a folder.")
-    system = parent == Path(parent.anchor) or any(parent == Path(place) or Path(place) in parent.parents
-                                                   for place in _SYSTEM_PLACES)
-    if system or not os.access(parent, os.W_OK | os.X_OK):
+    if file_access.system_protected(resolved):
         instead = _allowed_instead(resolved.name)
         return Offer(problem=(f"{resolved} is in a system-protected place ({parent} can only be changed with administrator "
                               f"rights, which EchoSpeak never uses), so it was not created. It can be created at {instead} "

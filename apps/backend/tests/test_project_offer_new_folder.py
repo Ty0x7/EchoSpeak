@@ -117,7 +117,9 @@ def _run(home, monkeypatch, path: str, decision: str) -> tuple[list, list, list]
     turn.promise_guard = False
     turn.run("Create a new folder and build a small game in it.")
     project_offer.pending("s-new-folder") and project_offer._pending.pop("s-new-folder", None)
-    return events, [m.get("content") or "" for m in client.calls[-1] if m.get("role") == "tool"], attached
+    # What the tool answered, from the turn's own record of the call (a later model call is not required to exist).
+    texts = [str(e.get("output") or e.get("summary") or "") for e in events if e.get("type") == "tool_end"]
+    return events, texts, attached
 
 
 def test_approving_a_new_folder_creates_it_and_attaches_it(home, monkeypatch):
