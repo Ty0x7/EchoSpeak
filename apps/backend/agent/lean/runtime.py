@@ -1362,7 +1362,7 @@ class LeanSession:
                 caller_note=caller_note(self.source, self.caller_role, _owner_name()),
                 past_chats=[],
                 project_brief=project_brief,
-                skills=agent_skills.prompt_section(compact=compact_chat) if not guest and "read_skill" in toolbox.names else "",
+                skills=agent_skills.prompt_section(compact=compact_chat, offered=set(toolbox.names)) if not guest and "read_skill" in toolbox.names else "",
                 assistant_soul=self._unified_soul() if not guest else "",
                 instructions=home.instructions_section(self.project_root) if not guest and self._unified() else "",
                 tool_names=set(toolbox.names),
@@ -1410,7 +1410,7 @@ class LeanSession:
                 project_evidence=project_evidence,
                 playbook=learned.section,
                 environment="code" if self.code_first else "",
-                skills=agent_skills.prompt_section() if not guest and "read_skill" in toolbox.names else "",
+                skills=agent_skills.prompt_section(offered=set(toolbox.names)) if not guest and "read_skill" in toolbox.names else "",
                 instructions="" if guest else home.instructions_section(self.project_root),
                 # Guests get no description of the owner's settings.
                 capabilities="" if guest else capabilities.report(toolbox),
@@ -1782,7 +1782,7 @@ class LeanSession:
             # Approved skills' own narrow tools (frontmatter `tools:`): read-only, bound to this conversation's project.
             from agent.lean import skill_tools
 
-            tools.extend(skill_tools.tools_for(agent_skills.approved(), self.project_root))
+            tools.extend(skill_tools.tools_for(agent_skills.approved(), self.project_root, getattr(self, "cancel", None)))
         # Drafting a skill: only the owner's agent in a chat they're in. It waits for their review either way.
         if self.caller_role == "owner" and self.source in INTERACTIVE_SOURCES and depth == 0:
             tools.append(agent_skills.propose_skill_tool())

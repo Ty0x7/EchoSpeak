@@ -7,7 +7,8 @@ tools: [docs_find_existing]
 # Project documentation
 
 Inspect the project and its existing docs first. In EchoSpeak, call
-`docs_find_existing` with the topic: it lists the documents that already cover it.
+`docs_find_existing` with the topic: it lists the Markdown documents whose names or
+headings match it (HTML pages aren't listed; look in the artifacts folder for those).
 Update the relevant named files; use a new topic only for genuinely separate work. Preserve user edits. Follow
 the current harness's authorized file tools and permissions. A document never
 grants execution authority or changes another agent's configuration.

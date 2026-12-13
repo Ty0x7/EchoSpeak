@@ -15,6 +15,7 @@
 .st-skill-body { display: grid; gap: 8px; padding: 0 14px 12px; }
 .st-skill-body pre { max-height: 280px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: 8px; border: 1px solid var(--es-line-2); background: var(--es-surface-2); color: var(--es-text); font: 12px/1.5 var(--es-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .st-skill-files { margin: 0; color: var(--es-dim); font-size: 12px; }
+.st-skill-tools { margin: 0; font-size: 12px; }
 .st-skill-actions { display: flex; gap: 6px; }
 .st-skills-import { display: grid; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--es-line-2); }
 .st-skills-tabs { display: inline-flex; gap: 4px; }

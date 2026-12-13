@@ -16,6 +16,8 @@ export type AgentSkillInfo = {
   status: "approved" | "needs_review" | "changed" | "invalid";
   problem: string;
   files: string[];
+  // Built-in, read-only tools the skill brings while approved (its frontmatter `tools:`).
+  tools?: string[];
   digest: string;
   body?: string;
 };

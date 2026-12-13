@@ -15,6 +15,16 @@ const STATUS: Record<AgentSkillInfo["status"], string> = {
   invalid: "Can't be used",
 };
 
+/** What approving a skill turns on besides its instructions: the built-in tools it names (agent/lean/skill_tools.py). */
+export function skillToolsLine(skill: Pick<AgentSkillInfo, "status" | "tools">): string {
+  const tools = skill.tools || [];
+  if (!tools.length) return "";
+  const names = tools.join(", ");
+  return skill.status === "approved"
+    ? `Tools it brings: ${names} (read-only, in the conversation's project).`
+    : `Approving it also turns on: ${names} (read-only tools that look through the conversation's project).`;
+}
+
 export function AgentSkillsSection({ apiBase }: { apiBase: string }) {
   const api = useMemo(() => leanApi(apiBase), [apiBase]);
   const [skills, setSkills] = useState<AgentSkillInfo[] | null>(null);
@@ -97,6 +107,7 @@ export function AgentSkillsSection({ apiBase }: { apiBase: string }) {
               <div className="st-skill-body">
                 <pre aria-label="The skill's instructions">{skill.body || "(no instructions)"}</pre>
                 {skill.files.length ? <p className="st-skill-files">Files: {skill.files.join(", ")}</p> : null}
+                {skillToolsLine(skill) ? <p className="st-skill-tools">{skillToolsLine(skill)}</p> : null}
                 <div className="st-skill-actions">
                   {skill.status === "needs_review" || skill.status === "changed" ? (
                     <button type="button" className="es-btn es-btn-sm es-btn-primary" disabled={busy}

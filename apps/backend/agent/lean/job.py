@@ -114,6 +114,8 @@ READ_ONLY_TOOLS = {
     # Research workers only look things up: their findings back no "I've written…" claim.
     "spawn_workers", "read_image", "read_output", "find_tools", "document_search", "research_notebook", "list_reminders",
     "agent_sessions", "read_skill",
+    # Skills' own tools (agent/lean/skill_tools.py REGISTRY; a test keeps the two in step): they only look.
+    "docs_find_existing", "find_hardcoded_answers",
 }
 
 # "mics.md", "notes/plan.txt": a file named in a claim must be one a tool actually wrote.

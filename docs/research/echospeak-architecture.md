@@ -438,9 +438,12 @@ This is memory-based adaptation, not recursive self-improvement: no weights, pro
 - **Skills.** `propose_skill` (owner, interactive) drafts a SKILL.md that waits for review. Settings › Skills offers bundled skills (`resources/agent-skills`, including `desktop-apps-and-games`) and ones in `~/.echospeak/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`.
 - **Skills with their own tools** (`agent/lean/skill_tools.py`).
   - A SKILL.md's frontmatter may list `tools:` from a small built-in registry: `docs_find_existing` (project-documentation) and `find_hardcoded_answers` (the failing-test-triage variant in `docs/experiments/2026-11-16-check-integrity/failing-test-triage-tools`).
-  - A skill can't define code: unknown names are dropped with a warning.
-  - The tools join the toolbox only while the skill is approved and a project is attached. They stay listed under a small model's focus (`always`), are read-only, stay inside the project, and skip hidden and dependency folders and secrets files.
-  - The Skills section of the prompt names them beside the skill.
+  - A skill can't define code: anything that isn't a registry name (a list, or one string separated by commas, any case) is dropped with a warning, logged once.
+  - The tools join the toolbox only while the skill is approved and a project is attached, and each call checks the approval again, so revoking a skill stops them at once. They ride with `file_read`: a persona without file tools doesn't get them, and the Chat profile's allowlist leaves them out. Under a small model's focus they stay listed (`focus_keep`).
+  - They only look: they're in `job.READ_ONLY_TOOLS` (a test keeps the registry and that set in step), so they back no "I've fixed…" claim, don't renew the work deadline and don't count as changes for learning.
+  - Every file they read, found by the walk or named by the model in `paths`, passes the same checks: inside the project, no hidden or dependency folders, no secrets files, none of the places EchoSpeak never reads, no symlinks, nothing over 400 KB. Each call has a file limit (4,000), a time limit (20 s) and a value limit, ends when the user presses Stop, and says when any of these cut it short.
+  - `find_hardcoded_answers` lists the values written in the fewest source files first; values written in more than three are summarised as likely constants. `docs_find_existing` lists Markdown only and ignores comment lines inside code blocks.
+  - The Skills section of the prompt names a skill's tools only when this turn offers them. Settings › Skills shows which tools approving a skill turns on.
   - Why: session 1a saw a 9B model never call `read_skill` in 182 requests, while models do call the tools they see.
 - **`~/.echospeak`** (`agent/home.py`): your `AGENTS.md` and `skills/`, like `~/.codex` and `~/.claude`. The attached project's `AGENTS.md` (else `CLAUDE.md`) is read too, up to 32 KiB together.
 - **This PC terminal.** Lists installed programs, PowerShell equivalents for bash habits, and runs Git Bash with `shell="bash"` when it's installed.

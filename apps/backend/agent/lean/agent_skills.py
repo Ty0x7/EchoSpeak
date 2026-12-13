@@ -437,7 +437,10 @@ def matching_skill(goal: str, skills: list[AgentSkill]) -> str:
     return scores[0][1] if scores and (len(scores) == 1 or scores[0][0] > scores[1][0]) else ""
 
 
-def prompt_section(skills: Optional[list[AgentSkill]] = None, *, compact: bool = False) -> str:
+def prompt_section(skills: Optional[list[AgentSkill]] = None, *, compact: bool = False,
+                   offered: Optional[set[str]] = None) -> str:
+    """The Skills section of the prompt. ``offered``: this turn's tool names; a skill's own tools are named only when
+    they are among them (no project, the Chat profile or a persona without file tools leaves them out)."""
     skills = approved() if skills is None else skills
     if not skills:
         return ""
@@ -448,9 +451,10 @@ def prompt_section(skills: Optional[list[AgentSkill]] = None, *, compact: bool =
     ]
     for skill in skills[:40]:
         line = f"- {skill.name}: {skill.description[:160] if compact else skill.description}"
-        if skill.tools:
-            # Its own tools (agent/lean/skill_tools.py) are in the tool list; naming them here ties them to the skill.
-            line += f" Its tools: {', '.join(skill.tools)}."
+        tools = [name for name in skill.tools if offered is None or name in offered]
+        if tools:
+            # Its own tools (agent/lean/skill_tools.py), when this turn offers them: naming them ties them to the skill.
+            line += f" Its tools: {', '.join(tools)}."
         lines.append(line)
     return "\n".join(lines)
 

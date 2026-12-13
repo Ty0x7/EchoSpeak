@@ -314,6 +314,9 @@ class NativeTool:
     # Coordination tools (handoff, task board, completion) the runtime offers only
     # when they apply: kept whatever toolsets the persona has.
     always: bool = False
+    # Kept listed when a small model's tools are focused (it still joins only with its toolset): a skill's own tools
+    # (agent/lean/skill_tools.py), which exist so a small model sees them.
+    focus_keep: bool = False
     # Callable by name but never sent as a schema: Claude's computer toolset members,
     # which the Anthropic adapter declares as one native toolset instead.
     hidden: bool = False
@@ -518,7 +521,8 @@ class Toolbox:
         keep = set(keep) | (self.named_app_tools(named_in) if named_in else set())
         held = {name for name in self.entries if name not in keep}
         held |= {name for name, tool in self.native.items()
-                 if name not in keep and name != "find_tools" and not tool.always and not tool.hidden}
+                 if name not in keep and name != "find_tools" and not tool.always and not getattr(tool, "focus_keep", False)
+                 and not tool.hidden}
         if not held:
             return
         # Connected apps newly held here are named, or a model asked to use "the accounts service" sees six
