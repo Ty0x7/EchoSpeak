@@ -16,10 +16,14 @@ and the measurement) and in apps/web/src/widgets/visualPolicy.ts (what is drawn)
 visual-cases.json pins both to the same outcomes. The TUI shows the title and the ``text:`` fallback instead.
 
 The figures check notes, under the answer, the numbers a visual shows that appear nowhere in what the user wrote or
-the tools returned in this conversation, so a chart of invented data is labelled instead of looking authoritative.
+the tools returned in this conversation, so a chart of invented data is labelled instead of looking authoritative. It
+reads at least everything a browser draws (its title: and text: lines, and the markup's text, removed parts included),
+and both sides find visuals by one fence grammar (visual_fences here, visualFenceLines on the desktop), so the desktop
+draws nothing the check did not read. Numbers drawn without text (bar lengths) are beyond any text check.
 """
 from __future__ import annotations
 
+import html
 import math
 import re
 from dataclasses import dataclass, field
@@ -29,6 +33,7 @@ from typing import Any, Iterable, Optional
 MAX_BYTES = 24_000
 MAX_ELEMENTS = 2_000
 MAX_PER_REPLY = 3
+MAX_COPIES = 20_000                 # elements drawn again by <use>, in all (s12 phase9/cost: 10^5 flat copies 166 ms)
 TITLE_LIMIT = 80
 TEXT_LIMIT = 600
 
@@ -46,30 +51,57 @@ ALLOWED = SVG_ELEMENTS | HTML_ELEMENTS
 UNWRAP = frozenset({"a"})                         # the link goes, its words stay
 VOID = frozenset({"br", "hr", "img", "input", "meta", "link", "base", "source", "track", "embed", "wbr", "col", "area",
                   "param"})
-NOT_RENDERED = frozenset({"style", "title", "desc"})   # their text is never drawn
+NOT_RENDERED = frozenset({"style", "title", "desc"})   # their text is never drawn (title and desc: inside <svg> only)
+SVG_ONLY = frozenset({"title", "desc"})        # outside <svg> a browser draws them (desc as an unknown element)
+DOCUMENT = frozenset({"html", "head", "body"})  # inside the frame's <body> a browser ignores these tags
 URL_ATTRS = frozenset({"src", "srcset", "action", "formaction", "ping", "poster", "background", "lowsrc", "dynsrc",
                        "xml:base", "codebase", "data", "manifest"})
+NUMBERING_ATTRS = frozenset({"start", "value"})   # <ol start> and <li value> draw numbers the figures check can't read
+# url(#id) points inside the visual (a gradient, a clip path, a marker). It stays only where it is never loaded as an
+# image: Chromium fetched the page's own address for background: url(#x) and cursor="url(#x)", and for none of these
+# (s12 evidence phase9/cost/local-ref-chromium-r1.json).
+URL_REFERENCE = frozenset({"fill", "stroke", "clip-path", "mask", "marker", "marker-start", "marker-mid", "marker-end"})
 
+# Checked against the CSS as written, nothing removed first: a comment can open inside a string ("/*") and hide what
+# follows from a checker that strips comments, so no comment is allowed at all.
 _CSS_BANNED = (
+    ("comment", re.compile(r"/\*")),
     ("import", re.compile(r"@import", re.I)),
     ("font-face", re.compile(r"@font-face", re.I)),
-    ("url", re.compile(r"url\s*\(\s*(?![\"']?\s*#)", re.I)),
+    ("url", None),                               # _url_problem
     ("url", re.compile(r"image-set\s*\(", re.I)),
     ("expression", re.compile(r"expression\s*\(", re.I)),
     ("binding", re.compile(r"-moz-binding", re.I)),
     ("behavior", re.compile(r"behavior\s*:", re.I)),
     ("javascript", re.compile(r"javascript\s*:", re.I)),
     ("escape", re.compile(r"\\")),               # CSS escapes can spell any of the above
+    # Text that CSS draws (content:, counters, list markers) is invisible to the figures check.
+    ("generated text", re.compile(r"(?<![\w-])(?:content|counter-reset|counter-increment|counter-set)\s*:|@counter-style"
+                                  r"|(?<![\w-])attr\s*\(|(?<![\w-])symbols\s*\(|(?<![\w-])list-style(?:-type)?\s*:[^;}]*[\"']",
+                                  re.I)),
 )
+_URL = re.compile(r"url\s*\(", re.I)
+_LOCAL_URL = re.compile(r"url\s*\(\s*[\"']?\s*#", re.I)
 _PROLOG = re.compile(r"^\s*(?:<\?xml[^>]*\?>\s*|<!DOCTYPE[^>\[]*>\s*|<!--.*?-->\s*)*", re.I | re.S)
-_FENCE = re.compile(r"^```visual[^\S\n]*\n(.*?)^```[^\S\n]*$", re.S | re.M)
 _HEADER = re.compile(r"^\s*(title|text|source)\s*:\s*(.*)$", re.I)
 
 
+def _url_problem(css: str) -> bool:
+    """A url() that may load something: not a #reference, or a #reference on a property that loads images."""
+    for match in _URL.finditer(css):
+        if not _LOCAL_URL.match(css, match.start()):
+            return True
+        declaration = re.fullmatch(r"\s*([\w-]+)\s*:\s*", re.split(r"[;{}]", css[:match.start()])[-1])
+        if not declaration or declaration.group(1).lower() not in URL_REFERENCE:
+            return True
+    return False
+
+
 def css_problems(css: str) -> list[str]:
-    """Why this CSS may not be used (empty: allowed). Comments are removed first, so they can't hide anything."""
-    text = re.sub(r"/\*.*?\*/", "", css or "", flags=re.S)
-    return list(dict.fromkeys(name for name, pattern in _CSS_BANNED if pattern.search(text)))
+    """Why this CSS may not be used (empty: allowed), in a fixed order (visualPolicy.ts uses the same)."""
+    text = css or ""
+    found = [name for name, pattern in _CSS_BANNED if (_url_problem(text) if pattern is None else pattern.search(text))]
+    return list(dict.fromkeys(found))
 
 
 def _squash(value: str) -> str:
@@ -85,14 +117,14 @@ def attribute_problem(element: str, name: str, value: str) -> str:
     squashed = _squash(value)
     if name in {"href", "xlink:href"}:
         return "" if element == "use" and squashed.startswith("#") else f"attribute:{name}"
-    if name in URL_ATTRS or name.startswith("xmlns:") and name != "xmlns:xlink":
+    if name in URL_ATTRS or name in NUMBERING_ATTRS or name.startswith("xmlns:") and name != "xmlns:xlink":
         return f"attribute:{name}"
     if name == "style":
         problems = css_problems(value)
         return f"css:{problems[0]}" if problems else ""
     if any(scheme in squashed for scheme in ("javascript:", "vbscript:", "data:")):
         return f"attribute:{name}"
-    if re.search(r"url\((?!['\"]?#)", squashed):
+    if "url(" in squashed and (re.search(r"url\((?!['\"]?#)", squashed) or name not in URL_REFERENCE):
         return f"attribute:{name}"
     return ""
 
@@ -114,6 +146,7 @@ class Review:
     reason: str = ""                # why it was rejected
     text: str = ""                  # what the visual draws as text (rendered text nodes only)
     elements: int = 0
+    figure_text: str = ""           # what the figures check reads: at least everything drawn (see _Walker)
 
 
 def parse_block(source: str) -> Visual:
@@ -135,13 +168,66 @@ def parse_block(source: str) -> Visual:
                   source=headers.get("source", ""), body=body, kind=kind, headers=set(headers))
 
 
+_OPEN_FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+_CLOSE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+
+
+def visual_fences(reply: str) -> list[tuple[int, str]]:
+    """(line index, body) of each visual block, by the one grammar the desktop also draws by (visualPolicy.ts
+    visualFenceLines): a fence of three or more backticks or tildes at the start of a line (at most three spaces in),
+    whose info string's first word is "visual" in any case, closed by a fence of the same character at least as long,
+    or by the end of the reply. Fences inside other fenced blocks are code, not visuals. A block inside a list item
+    or a quote ("> ```visual") is not drawn by the desktop and not read here.
+    """
+    lines = (reply or "").replace("\r\n", "\n").split("\n")
+    out: list[tuple[int, str]] = []
+    i = 0
+    while i < len(lines):
+        opening = _OPEN_FENCE.match(lines[i])
+        if not opening or (opening.group(2)[0] == "`" and "`" in opening.group(3)):
+            i += 1
+            continue
+        indent, fence, info = len(opening.group(1)), opening.group(2), opening.group(3)
+        body: list[str] = []
+        j = i + 1
+        while j < len(lines):
+            closing = _CLOSE_FENCE.match(lines[j])
+            if closing and closing.group(1)[0] == fence[0] and len(closing.group(1)) >= len(fence):
+                break
+            line = lines[j]
+            body.append(line[min(indent, len(line) - len(line.lstrip(" "))):])
+            j += 1
+        if (info.split() or [""])[0].lower() == "visual":
+            out.append((i, "\n".join(body)))
+        i = j + 1
+    return out
+
+
 def find_visuals(reply: str) -> list[Visual]:
-    """The reply's ```visual blocks, in order (all of them; the client draws the first MAX_PER_REPLY)."""
-    return [parse_block(m.group(1)) for m in _FENCE.finditer(reply or "")]
+    """The reply's visual blocks, in order (all of them; the client draws the first MAX_PER_REPLY)."""
+    return [parse_block(body) for _line, body in visual_fences(reply)]
+
+
+def has_visual(reply: str) -> bool:
+    return "visual" in (reply or "").lower() and bool(visual_fences(reply))
+
+
+INLINE = frozenset({"tspan", "span", "strong", "em", "b", "i", "small", "sub", "sup", "a"})   # no break in drawn text
+
+
+def _reference(value: str) -> str:
+    """The id a <use> href points at, as a browser resolves "#id" (whitespace and control characters dropped)."""
+    target = re.sub(r"[\x00-\x20\x7f]+", "", value or "")
+    return target[1:] if target.startswith("#") else ""
 
 
 class _Walker(HTMLParser):
-    """Walks the markup as the browser's HTML parser would see the tags, recording what the policy removes."""
+    """Walks the markup as the browser's HTML parser would see the tags, recording what the policy removes.
+
+    It also collects ``figure_text`` for the figures check, which must read at least everything a browser draws. So it
+    keeps the text of removed elements too (more is checked, never less), joins text inside one line of drawn text
+    without a break (``<tspan>4</tspan><tspan>8</tspan>`` draws "48"), and reads CDATA sections as text.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -151,29 +237,80 @@ class _Walker(HTMLParser):
         self.skipping: list[str] = []          # the dropped element we are inside (and nested copies of it)
         self.context: list[str] = []           # open kept elements, for NOT_RENDERED text
         self.texts: list[str] = []
+        self.segments: list[str] = []          # figure text, one entry per unbroken run of drawn text
+        self.joined = False                    # the next text continues the last segment
+        self.records: list[dict[str, Any]] = []   # open kept elements (parallel to context), for <use> sizes
+        self.sizes: dict[str, tuple[int, bool]] = {}   # first element with each id: (elements, holds a <use>)
+        self.uses: list[str] = []              # each kept <use>'s target id
+
+    def _in_svg(self) -> bool:
+        return "svg" in self.context
+
+    def _boundary(self, tag: str) -> None:
+        if tag not in INLINE:
+            self.joined = False
+
+    def _figure(self, data: str) -> None:
+        if self.joined and self.segments:
+            self.segments[-1] += data
+        else:
+            self.segments.append(data)
+        self.joined = True
+
+    def _close(self, record: dict[str, Any]) -> None:
+        if record["tag"] == "style":
+            # Checked whole, once it ends. Inside <svg> a browser decodes character references in a <style>
+            # (@&#105;mport) and reads tags in it as elements: any markup there (CDATA aside) and the <style> goes.
+            css = record["css"].replace("<![CDATA[", "").replace("]]>", "")
+            problems = list(dict.fromkeys(css_problems(css) + css_problems(html.unescape(css))))
+            if "<" in css:
+                problems.append("markup")
+            if problems:                       # the whole <style> goes: reported by its reasons
+                self.removed.extend(f"css:{problem}" for problem in problems)
+                self.kept -= 1
+        if record["id"] and record["id"] not in self.sizes:
+            self.sizes[record["id"]] = (self.kept - record["start"], record["use"])
 
     def _start(self, tag: str, attrs: list[tuple[str, Optional[str]]], closed: bool) -> None:
         tag = tag.lower()
+        if tag in DOCUMENT:
+            return
+        self._boundary(tag)
         self.elements += 1
+        if tag == "image" and not self._in_svg():
+            tag = "img"                        # what a browser's parser makes of <image> outside <svg>
+        void = tag in VOID
         if self.skipping:
-            if tag == self.skipping[0] and not closed and tag not in VOID:
+            if tag == self.skipping[0] and not closed and not void:
                 self.skipping.append(tag)
             return
         if tag in UNWRAP:
             self.removed.append(f"element:{tag}")
             return
-        if tag not in ALLOWED:
+        if tag not in ALLOWED or (tag in SVG_ONLY and not self._in_svg()):
             self.removed.append(f"element:{tag}")
-            if not closed and tag not in VOID:
+            if not closed and not void:
                 self.skipping.append(tag)
             return
         self.kept += 1
+        values = {}
         for name, value in attrs:
             problem = attribute_problem(tag, name, value or "")
             if problem:
                 self.removed.append(problem)
+            elif name.lower() not in values:
+                values[name.lower()] = value or ""
+        if tag == "use":
+            href = values.get("href", values.get("xlink:href", ""))
+            self.uses.append(_reference(href))
+            for record in self.records:
+                record["use"] = True
+        record = {"tag": tag, "id": values.get("id", ""), "start": self.kept - 1, "use": tag == "use", "css": ""}
         if not closed and tag not in VOID:
             self.context.append(tag)
+            self.records.append(record)
+        else:
+            self._close(record)
 
     def handle_starttag(self, tag, attrs):
         self._start(tag, attrs, closed=False)
@@ -183,26 +320,63 @@ class _Walker(HTMLParser):
 
     def handle_endtag(self, tag):
         tag = tag.lower()
+        if tag in DOCUMENT:
+            return
+        self._boundary(tag)
         if self.skipping:
             if tag == self.skipping[0]:
                 self.skipping.pop()
-            return
+                return
+            if tag not in self.context:
+                return
+            # The end tag of an open ancestor closes the dropped element as well (</div> after an unclosed <video>,
+            # </svg> after an unclosed <animate>): what follows is drawn again.
+            self.skipping.clear()
         if tag in self.context:
             while self.context:
+                self._close(self.records.pop())
                 if self.context.pop() == tag:
                     break
 
+    def close(self):
+        super().close()
+        while self.records:
+            self._close(self.records.pop())
+            self.context.pop()
+
+    def unknown_decl(self, data):
+        if data.startswith("CDATA["):           # inside <svg> a browser draws a CDATA section's text
+            content = data[len("CDATA["):]
+            if self.skipping or not self._in_svg():
+                if content.strip():
+                    self._figure(content)
+            else:
+                self.handle_data(content)
+
     def handle_data(self, data):
         if self.skipping:
+            if self.skipping[0] not in {"script", "style"} and data.strip():
+                self._figure(data)             # not drawn, but read: the browser may disagree about where it ends
             return
         if self.context and self.context[-1] == "style":
-            problems = css_problems(data)
-            if problems:                       # the whole <style> goes: reported by its reasons
-                self.removed.extend(f"css:{problem}" for problem in problems)
-                self.kept -= 1
+            self.records[-1]["css"] += data
             return
-        if not (set(self.context) & NOT_RENDERED) and data.strip():
+        hidden = "style" in self.context or (self._in_svg() and set(self.context) & SVG_ONLY)
+        if not hidden and data.strip():
             self.texts.append(data)
+        if not hidden:
+            self._figure(data)
+
+
+def _use_problem(walker: _Walker) -> bool:
+    """A <use> of something that holds a <use> (copies of copies, or a loop), or more than MAX_COPIES in all."""
+    copies = 0
+    for target in walker.uses:
+        size, nested = walker.sizes.get(target, (0, False))
+        if nested:
+            return True
+        copies += size
+    return copies > MAX_COPIES
 
 
 def review(visual: Visual) -> Review:
@@ -220,17 +394,31 @@ def review(visual: Visual) -> Review:
         walker.close()
     except Exception:  # noqa: BLE001 - html.parser is lenient; anything it can't take is not drawn
         return Review("rejected", [], reason="unreadable markup")
+    figure_text = " ".join(" ".join(walker.segments).split())
     if walker.elements > MAX_ELEMENTS:
-        return Review("rejected", [], reason="too many elements", elements=walker.elements)
+        return Review("rejected", [], reason="too many elements", elements=walker.elements, figure_text=figure_text)
     removed = sorted(set(walker.removed))
     text = " ".join(" ".join(walker.texts).split())
+    if _use_problem(walker):
+        return Review("rejected", removed, reason="too many copies", elements=walker.elements, figure_text=figure_text)
     if not walker.kept:
-        return Review("rejected", removed, reason="nothing drawable", text=text, elements=walker.elements)
-    return Review("cleaned" if removed else "ok", removed, text=text, elements=walker.elements)
+        return Review("rejected", removed, reason="nothing drawable", text=text, elements=walker.elements,
+                      figure_text=figure_text)
+    return Review("cleaned" if removed else "ok", removed, text=text, elements=walker.elements, figure_text=figure_text)
 
 
 # ── the figures check ───────────────────────────────────────────────────
-_NUMBER = re.compile(r"(?<![\w.])([$€£¥]\s?)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(\s?%|\s?[kKmMbB]\b)?")
+_SCALE = r"(?:[kKMB]|bn)\b"                    # 12k, $1.2M, 3B, 4bn ("m" alone is metres or minutes too often)
+# A scale letter touches its number: "$100 B $200" is two figures and a label, not $100 billion.
+_NUMBER = re.compile(rf"(?<![\d.,])([$€£¥]\s?)?(\d{{1,3}}(?:,\d{{3}})+|\d+)(\.\d+)?(\s?%|{_SCALE})?")
+SCALES = {"k": 1e3, "m": 1e6, "b": 1e9, "bn": 1e9}
+# Where the data states its unit once ("Revenue ($M)", "in millions"), 1,240 in it may be drawn as $1,240M.
+_UNITS = {
+    "k": re.compile(r"(?i:\bthousands?\b)|\(\s*[$€£¥]?\s*[kK]\s*\)|[$€£¥][kK]\b"),
+    "m": re.compile(r"(?i:\bmillions?\b|\bmn\b|\bmm\b)|\(\s*[$€£¥]?\s*M\s*\)|[$€£¥]M\b"),
+    "b": re.compile(r"(?i:\bbillions?\b|\bbn\b)|\(\s*[$€£¥]?\s*B\s*\)|[$€£¥]B\b"),
+}
+_UNITS["bn"] = _UNITS["b"]
 
 
 def _digits(match: re.Match) -> str:
@@ -246,8 +434,9 @@ def _round_step(step: float) -> bool:
 
 
 def _ticks(values: list[tuple[int, str]]) -> set[int]:
-    """Indexes of numbers that are axis ticks: three or more in a row (in reading order) with an equal, round step,
-    each a multiple of it (0 500 1000 1500; 100 75 50 25). Data that merely steps evenly (1610 1425 1240) is not."""
+    """Indexes of numbers that are axis ticks: a run in reading order with an equal, round step, each a multiple of it,
+    and either four or more long or starting from zero (0 500 1000; 100 75 50 25). Data that merely steps evenly
+    (1610 1425 1240) is not, and neither are three round values alone ($100 $200 $300 could be invented bars)."""
     out: set[int] = set()
     numbers = [(i, float(d)) for i, d in values if re.fullmatch(r"\d+(\.\d+)?", d)]
     for start in range(len(numbers) - 2):
@@ -258,23 +447,29 @@ def _ticks(values: list[tuple[int, str]]) -> set[int]:
         while end + 1 < len(numbers) and abs((numbers[end + 1][1] - numbers[end][1]) - step) < 1e-9:
             end += 1
         run = numbers[start:end + 1]
-        if end - start >= 2 and all(abs(v / abs(step) - round(v / abs(step))) < 1e-9 for _, v in run):
+        if (end - start >= 2 and all(abs(v / abs(step) - round(v / abs(step))) < 1e-9 for _, v in run)
+                and (len(run) >= 4 or any(v == 0 for _, v in run))):
             out.update(i for i, _ in run)
     return out
 
 
 def figures(text: str) -> list[tuple[str, str]]:
     """(as written, digits) for each number a reader would take as data: not years, not single digits, not ticks."""
-    found = [(m.group(0).strip(), _digits(m)) for m in _NUMBER.finditer(text or "")]
+    text = text or ""
+    found: list[tuple[str, str]] = []
+    for m in _NUMBER.finditer(text):
+        before = text[m.start() - 1] if m.start() else ""
+        if (before.isalpha() or before == "_") and not m.group(1) and len(m.group(2)) <= 2 and not m.group(3):
+            continue                                 # part of a word: Q3, x86, H2O (USD4875000 is a figure)
+        found.append((m.group(0).strip(), _digits(m)))
     ticks = _ticks([(i, d) for i, (_raw, d) in enumerate(found)])
     out: list[tuple[str, str]] = []
     for i, (raw, digits) in enumerate(found):
         if i in ticks:
             continue
-        scaled = bool(re.search(r"[$€£¥%kKmMbB]", raw))
-        if not scaled and re.fullmatch(r"(19|20)\d\d", digits):
-            continue                                 # a year
-        if not scaled and re.fullmatch(r"\d", digits):
+        if re.fullmatch(r"(19|20)\d\d", raw):
+            continue                                 # a year, written as one (1,950 and $2,048 are figures)
+        if re.fullmatch(r"\d", raw):
             continue                                 # a single digit: counts, list numbers
         out.append((raw, digits))
     return out
@@ -293,28 +488,72 @@ def _haystack(messages: Iterable[dict[str, Any]]) -> str:
     return re.sub(r"(?<=\d),(?=\d{3})", "", "\n".join(parts))
 
 
-def unfound_figures(visual: Visual, messages: Iterable[dict[str, Any]], drawn: str = "") -> list[str]:
-    """The visual's figures (its drawn text and its text: line) that appear nowhere in the conversation's data."""
-    haystack = _haystack(messages)
+def _key(value: float) -> str:
+    return f"{value:.10g}"
+
+
+class DataIndex:
+    """Every number in the conversation's data, read once: a figure is then a set lookup, not a search of the whole
+    conversation (1 MB of tool output and 4,000 drawn numbers took 47 s before)."""
+
+    def __init__(self, messages: Iterable[dict[str, Any]]) -> None:
+        haystack = _haystack(messages)
+        self.digits: set[str] = set()
+        self.values: set[str] = set()
+        self.scaled: set[tuple[str, str]] = set()
+        for m in re.finditer(rf"(?<![\d.])(\d+)(\.\d+)?({_SCALE})?", haystack):
+            whole, number = m.group(1), m.group(1) + (m.group(2) or "")
+            self.digits.update({whole, number})      # 1240 is in 1240.5, as a search would have found it
+            self.values.add(_key(float(number)))
+            suffix = (m.group(3) or "").strip().lower()
+            if suffix in SCALES:
+                self.scaled.add((number, suffix))
+                self.values.add(_key(float(number) * SCALES[suffix]))
+        self.units = {suffix for suffix, pattern in _UNITS.items() if pattern.search(haystack)}
+
+    def has(self, raw: str, digits: str) -> bool:
+        suffix = re.search(rf"\d({_SCALE})$", raw)
+        value = float(digits)
+        if suffix:
+            unit = suffix.group(1).lower()
+            # $1,240M is in the data as 1240M, as 1240000000 or 1.24B, or as 1240 where the data says "millions".
+            return ((digits, unit) in self.scaled or _key(value * SCALES[unit]) in self.values
+                    or (digits in self.digits and unit in self.units))
+        if raw.endswith("%"):
+            return digits in self.digits or _key(value) in self.values or _key(value / 100) in self.values
+        return digits in self.digits or _key(value) in self.values
+
+
+def unfound_figures(visual: Visual, messages: Iterable[dict[str, Any]], drawn: str = "",
+                    index: Optional[DataIndex] = None) -> list[str]:
+    """The visual's figures (its title: line, its drawn text and its text: line) that appear nowhere in the
+    conversation's data."""
+    index = index or DataIndex(messages)
     out: list[str] = []
     # Each text on its own: an axis is a run inside the drawing, never across the drawing and the text line.
-    for raw, digits in figures(drawn or review(visual).text) + figures(visual.text):
-        if re.search(rf"(?<![\d.]){re.escape(digits)}(?![\d])", haystack) is None and raw not in out:
+    for raw, digits in figures(visual.title) + figures(drawn or review(visual).figure_text) + figures(visual.text):
+        if not index.has(raw, digits) and raw not in out:
             out.append(raw)
     return out
 
 
 def notes(reply: str, messages: Iterable[dict[str, Any]]) -> list[str]:
-    """Notes under the answer for visuals whose figures this conversation's data doesn't contain."""
+    """Notes under the answer: figures a visual shows that this conversation's data doesn't contain, and visuals whose
+    figures could not be checked. No note means every figure the check could read was found."""
     messages = list(messages)
+    index: Optional[DataIndex] = None
     out: list[str] = []
     for visual in find_visuals(reply)[:MAX_PER_REPLY]:
+        name = f"“{visual.title}”" if visual.title else "this visual"
         verdict = review(visual)
-        if verdict.outcome == "rejected":
-            continue
-        missing = unfound_figures(visual, messages, verdict.text)
+        # A refused visual is still checked: the desktop shows its title and text: line instead, and its markup's
+        # text where this parser read it (the desktop's may draw what this one refused).
+        if verdict.reason == "unreadable markup":
+            out.append(f"Visual {name}: its drawing could not be read here, so its figures were not checked. Treat its "
+                       "numbers as unverified.")
+        index = index or DataIndex(messages)
+        missing = unfound_figures(visual, messages, verdict.figure_text or " ", index)
         if missing:
-            name = f"“{visual.title}”" if visual.title else "this visual"
             out.append(f"Visual {name}: {len(missing)} figure{'s' if len(missing) != 1 else ''} not found in this "
                        f"conversation's data ({' · '.join(missing[:6])}). Treat {'it' if len(missing) == 1 else 'them'} as unverified.")
     return out
@@ -335,7 +574,7 @@ source: your message
 - Start with title:, text: (one or two sentences that say what the picture shows, for readers who can't see it) and source: (where the figures came from: "your message", a tool or a file).
 - Figures only from the user's messages or this conversation's tool results. Never invent example data; without data, explain in words or ask.
 - One <svg> (viewBox 640 wide, at most 400 tall) or a small HTML fragment. Colours only var(--fg), var(--muted), var(--accent), var(--grid), var(--c1) to var(--c5); text 12 to 16 px; label axes and units.
-- No scripts, links, images, external fonts or animation: they are removed. Also write the answer in text; a visual never replaces it."""
+- No scripts, links, images, external fonts, animation, CSS comments or text drawn by CSS (content:): they are removed. Also write the answer in text; a visual never replaces it."""
 
 
 def guide() -> str:

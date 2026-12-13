@@ -11,7 +11,7 @@ import { ResearchLink } from "./env";
 import { SafeImage } from "./SafeImage";
 import { MermaidDiagram } from "./Mermaid";
 import { VisualFrame } from "./VisualFrame";
-import { MAX_PER_REPLY } from "./visualPolicy";
+import { MAX_PER_REPLY, visualFenceLines } from "./visualPolicy";
 import { parseInlineComposition } from "./inlineComposition";
 import { endsInOpenFence, hasClosingFence, normalizeMathDelimiters } from "./markdownPrep";
 import { FENCED_WIDGETS, widgetFromFence } from "./validate";
@@ -70,9 +70,11 @@ export const RichMarkdown = React.memo(function RichMarkdown({ text, streaming =
       const writing = openTail && atTail;
       if (lang === "mermaid") return <MermaidDiagram code={source} streaming={writing} />;
       if (lang === "visual") {
+        // Drawn only by the grammar the backend's figures check reads (visualFenceLines), so nothing is drawn unchecked.
         const start = node?.position?.start.offset ?? end;
-        const before = (current.slice(0, start).match(/^[ \t]*(?:`{3,}|~{3,})[ \t]*visual\b/gim) || []).length;
-        return <VisualFrame source={source} streaming={writing} beyondLimit={before >= MAX_PER_REPLY} />;
+        const line = current.lastIndexOf("\n", start - 1) + 1;
+        const index = visualFenceLines(current).indexOf(line);
+        return <VisualFrame source={source} streaming={writing} beyondLimit={index >= MAX_PER_REPLY} nested={index < 0} />;
       }
       if (lang === "inline-ui") {
         const closed = hasClosingFence(current, node?.position?.start.offset ?? end, end);

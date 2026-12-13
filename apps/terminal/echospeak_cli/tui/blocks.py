@@ -369,7 +369,9 @@ def hard_breaks(text: str) -> str:
     return "\n".join(out)
 
 
-_VISUAL_OPEN = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*visual\s*$", re.IGNORECASE)
+# The grammar the desktop draws by and the backend checks (apps/backend/agent/lean/visuals.py visual_fences): the info
+# string's first word is "visual", in any case.
+_VISUAL_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*visual(?:[ \t][^`\n]*)?$", re.IGNORECASE)
 _VISUAL_HEADER = re.compile(r"^\s*(title|text|source)\s*:\s*(.*)$", re.IGNORECASE)
 _MD_SPECIAL = re.compile(r"([\\`*_\[\]<>#|~])")
 
@@ -381,7 +383,7 @@ def _md_escape(text: str) -> str:
 def visual_fallbacks(text: str, caps: Caps) -> str:
     """A ```visual block (SVG/HTML drawn in a sealed frame on the desktop) as text: its title, its text fallback
     and its source. The markup itself is never printed; while the block is still being written, a placeholder."""
-    if "visual" not in text:
+    if "visual" not in text.lower():
         return text
     icon = "[visual]" if caps.ascii else "▣"
     lines, out, i, other = text.split("\n"), [], 0, ""
@@ -421,7 +423,7 @@ def visual_fallbacks(text: str, caps: Caps) -> str:
         rows = [f"{icon} **Visual** {caps.glyphs.sep} {title}"]
         if head.get("text"):
             rows.append(_md_escape(head["text"][:600]))
-        rows.append(f"*{'source: ' + source + f' {caps.glyphs.sep} ' if source else ''}{where}*")
+        rows.append(f"*{'stated source: ' + source + f' {caps.glyphs.sep} ' if source else ''}{where}*")
         out += ["  \n".join(rows)]
     return "\n".join(out)
 

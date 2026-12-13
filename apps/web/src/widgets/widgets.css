@@ -492,7 +492,9 @@ body.rp-resizing iframe { pointer-events: none; }
 
 /* ```visual: a sealed frame (VisualFrame.tsx). The frame has no scripts, so its size comes from here. */
 .vf { margin: 10px 0; max-width: 720px; }
-.vf-frame { display: block; width: 100%; border: 0; border-radius: 10px; background: transparent; }
+/* No pointer input: a link the policy missed can't be followed, nothing inside can pose as the app's controls. The
+   edge marks where the visual's own text ends and the answer's begins. */
+.vf-frame { display: block; width: 100%; border: 1px solid var(--wg-line-2, rgba(var(--es-edge-rgb), calc(0.14 * var(--es-edge-k)))); border-radius: 10px; background: transparent; pointer-events: none; }
 .vf-meta { display: block; margin-top: 4px; font-size: 11.5px; color: rgba(var(--es-ink-rgb), 0.5); }
 .vf-title { font-weight: 600; color: rgba(var(--es-ink-rgb), 0.72); }
 .vf-alt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

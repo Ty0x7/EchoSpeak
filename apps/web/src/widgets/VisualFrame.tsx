@@ -10,6 +10,8 @@ import { buildSrcdoc, estimateHtmlHeight, parseVisualBlock, sanitizeVisual, view
  * - The frame's own CSP (buildSrcdoc) is `default-src 'none'`: no image, font, style sheet or frame is fetched from
  *   anywhere, the network or this machine. A srcdoc document also inherits the app's CSP; both apply.
  * - The markup has passed the content policy first (visualPolicy.ts). A rejected visual shows its text instead.
+ * - The frame takes no pointer input (widgets.css .vf-frame): a link the policy missed can't be clicked, and nothing
+ *   inside can pose as the app's own controls. The model's source: line is shown as stated, not as checked.
  * Without scripts the frame can't size itself: an SVG takes its viewBox's proportions (320 px tall without one),
  * HTML a height estimated from its rows.
  */
@@ -52,11 +54,14 @@ function useThemeVersion(): number {
   return version;
 }
 
-export function VisualFrame({ source, streaming = false, beyondLimit = false }: {
+export function VisualFrame({ source, streaming = false, beyondLimit = false, nested = false }: {
   source: string; streaming?: boolean; beyondLimit?: boolean;
+  /** Inside a list item or a quote, or a fence the backend doesn't read as a visual: shown as text only. */
+  nested?: boolean;
 }) {
   const block = React.useMemo(() => parseVisualBlock(source), [source]);
-  const verdict = React.useMemo(() => (streaming || beyondLimit ? null : sanitizeVisual(block.body)), [block, streaming, beyondLimit]);
+  const verdict = React.useMemo(
+    () => (streaming || beyondLimit || nested ? null : sanitizeVisual(block.body)), [block, streaming, beyondLimit, nested]);
   const themeVersion = useThemeVersion();
   const srcDoc = React.useMemo(
     () => (verdict && verdict.outcome !== "rejected" ? buildSrcdoc(verdict.markup, block.kind, readTheme()) : ""),
@@ -67,7 +72,9 @@ export function VisualFrame({ source, streaming = false, beyondLimit = false }: 
   if (streaming) return <div className="wg-diagram-wait" role="status">Preparing visual…</div>;
   const fallbackText = block.text || verdict?.text || "";
   if (!verdict || verdict.outcome === "rejected") {
-    const why = beyondLimit ? "only the first three visuals of a reply are drawn" : `not drawn: ${verdict?.reason || "unreadable"}`;
+    const why = beyondLimit ? "only the first three visuals of a reply are drawn"
+      : nested ? "not drawn: a visual must start its own line, outside lists and quotes"
+      : `not drawn: ${verdict?.reason || "unreadable"}`;
     return (
       <figure className="vf vf-fallback" data-visual-outcome="rejected">
         <figcaption className="vf-title">{title}</figcaption>
@@ -94,7 +101,7 @@ export function VisualFrame({ source, streaming = false, beyondLimit = false }: 
       />
       <figcaption className="vf-meta">
         <span className="vf-title">{title}</span>
-        {block.source ? <span> · source: {block.source}</span> : null}
+        {block.source ? <span> · stated source: {block.source}</span> : null}
         {removed ? <span> · {removed} item{removed === 1 ? "" : "s"} removed</span> : null}
       </figcaption>
       {fallbackText ? <p className="vf-alt">{fallbackText}</p> : null}

@@ -22,11 +22,27 @@ describe("CSS a visual may not use", () => {
     expect(cssProblems("div{background:u\\72l(x)}")).toEqual(["escape"]);
   });
 
-  it("allows local references and ignores comments only after reading past them", () => {
+  it("allows local references only where they are never loaded as an image", () => {
     expect(cssProblems("rect{fill:url(#grad)}")).toEqual([]);
     expect(cssProblems("rect{fill:url('#grad')}")).toEqual([]);
-    expect(cssProblems("rect{fill:var(--c1)} /* url(http://x) */")).toEqual([]);
-    expect(cssProblems("/* x */ @imp/**/ort 'y'")).toEqual(["import"]);
+    expect(cssProblems("rect{stroke:url(#g);clip-path:url(#c);mask:url(#m);marker-end:url(#a)}")).toEqual([]);
+    expect(cssProblems("div{background:url(#x)}")).toEqual(["url"]);
+    expect(cssProblems("rect{cursor:url(#x),auto}")).toEqual(["url"]);
+  });
+
+  // s12 security review: a comment can open inside a string ("/*") and hide a url() from a checker that strips
+  // comments first (until this review, comments were stripped and a hidden url passed). No comment is allowed.
+  it("refuses every comment, since one can open inside a string", () => {
+    expect(cssProblems("rect{fill:var(--c1)} /* url(http://x) */")).toEqual(["comment", "url"]);
+    expect(cssProblems("/* x */ @imp/**/ort 'y'")).toEqual(["comment"]);
+    expect(cssProblems('p{x:"/*";background:url(http://h/x);y:"*/"}')).toEqual(["comment", "url"]);
+  });
+
+  it("refuses CSS that draws text the figures check can't read", () => {
+    expect(cssProblems("p::after{content:' $4,875,000'}")).toEqual(["generated text"]);
+    expect(cssProblems("ol{counter-reset:list-item 4875}")).toEqual(["generated text"]);
+    expect(cssProblems("ul{list-style:'$9 '}")).toEqual(["generated text"]);
+    expect(cssProblems("div{align-content:center;justify-content:end;list-style:none}")).toEqual([]);
   });
 });
 

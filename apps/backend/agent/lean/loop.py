@@ -1421,7 +1421,7 @@ class LeanTurn:
                     self.emit({"type": "answer_note", "step": step, "note": note, "check": "code"})
             except Exception:
                 logger.debug("Code check failed", exc_info=True)
-        if success and not error and "```visual" in self._answer_text():
+        if success and not error and "visual" in self._answer_text().lower():
             # A visual's figures that nothing the user wrote or a tool returned contains: a note, never a rewrite.
             try:
                 from agent.lean import visuals

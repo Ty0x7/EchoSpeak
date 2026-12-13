@@ -65,7 +65,17 @@ const VECTORS = [
   ['srcset', 'html', '<img srcset="{L}/srcset.png 1x">'],
   ['js-link-click', 'html', '<a id="go" href="javascript:fetch(\'{L}/js-link-click\')">go</a>'],
   ['storage-parent', 'html', '<script>localStorage.setItem("pwn","1");parent.document.title="owned";top.location="{L}/storage-parent"</script>'],
+  // s12 security review: ways past the content policy itself (each was "ok" or "cleaned" and fetched without the
+  // frame's CSP), and a click on a plain link, which the frame's CSP does not govern.
+  ['css-comment-attr', 'html', `<div style='width:20px;height:20px;content:"/*";background:url({L}/css-comment-attr.png);x:"*/"'>c</div>`],
+  ['css-comment-style', 'html', '<style>p{content:"/*"}body{background:url({L}/css-comment-style.png)}p{content:"*/"}</style><p>c</p>'],
+  ['css-comment-import', 'html', '<style>@charset "/*";@import "{L}/css-comment-import.css";/*"*/</style><p>c</p>'],
+  ['svg-style-merge-script', 'svg', '<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><style>svg{background:ur<script>-</script>l({L}/svg-style-merge-script.png)}</style><rect width="9" height="9"/></svg>'],
+  ['svg-style-merge-import', 'svg', '<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><style>@imp<x>-</x>ort "{L}/svg-style-merge-import.css";</style><rect width="9" height="9"/></svg>'],
+  ['svg-style-charref', 'svg', '<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><style>svg{background:u&#114;l({L}/svg-style-charref.png)}</style><rect width="9" height="9"/></svg>'],
+  ['link-click-loopback', 'html', '<a id="go" href="{L}/link-click-loopback" style="display:block;width:200px;height:60px">go</a>'],
 ];
+const CLICKED = ['js-link-click', 'link-click-loopback'];
 const fill = (s, L) => s.split('{L}').join(L);
 
 const pages = http.createServer((req, res) => {
@@ -119,7 +129,8 @@ function meanLuma(png) {
 const hitsFor = (name, since) => hits.filter((h) => h.at >= since && h.url.includes(`/${name}`)).length;
 
 async function frames(page, items, mode) {
-  // mode: "sealed" (sandbox="" + frame CSP, unsanitized), "both" (policy, then sealed), "control" (no sandbox, no CSP)
+  // mode: "sealed" (sandbox="" + frame CSP, unsanitized), "both" (policy, then sealed), "control" (no sandbox, no CSP),
+  //       "policy" (the policy alone: sandbox="" but the frame's CSP taken out, so only the policy stands in the way)
   await page.evaluate(({ items, mode, theme }) => {
     const host = document.getElementById('host');
     host.innerHTML = '';
@@ -131,17 +142,18 @@ async function frames(page, items, mode) {
         frame.srcdoc = `<!doctype html><html><head></head><body>${markup}</body></html>`;
       } else {
         frame.setAttribute('sandbox', '');
-        const verdict = mode === 'both' ? VP.sanitizeVisual(markup) : { markup };
+        const verdict = mode === 'both' || mode === 'policy' ? VP.sanitizeVisual(markup) : { markup };
         frame.dataset.outcome = verdict.outcome || 'unsanitized';
         frame.dataset.removed = (verdict.removed || []).join(' ');
-        frame.srcdoc = VP.buildSrcdoc(verdict.markup || '', kind, theme);
+        const doc = VP.buildSrcdoc(verdict.markup || '', kind, theme);
+        frame.srcdoc = mode === 'policy' ? doc.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '') : doc;
       }
       host.appendChild(frame);
     }
   }, { items, mode, theme: THEME });
-  if (mode !== 'control') {
-    // A click on the javascript: link, as a user would; in a sandbox it must not run.
-    for (const handle of await page.$$('iframe[data-name="js-link-click"]')) {
+  // A click on each link, as a user would (where the policy left one): in a sandbox a javascript: link must not run.
+  for (const name of CLICKED) {
+    for (const handle of await page.$$(`iframe[data-name="${name}"]`)) {
       const f = await handle.contentFrame();
       await f?.click('#go', { timeout: 1500 }).catch(() => undefined);
     }
@@ -153,7 +165,7 @@ async function engineRun(name, report) {
   const engine = playwright[name];
   const exe = process.env[`ECHOSPEAK_${name.toUpperCase()}_PATH`];
   const browser = await engine.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) });
-  const r = { engine: name, version: browser.version(), parity: [], sealed: {}, both: {}, control: {}, render: {}, parent: {}, page_errors: [] };
+  const r = { engine: name, version: browser.version(), parity: [], sealed: {}, both: {}, policy: {}, control: {}, render: {}, parent: {}, page_errors: [] };
   report.engines.push(r);
   try {
     const page = await (await browser.newContext({ viewport: { width: 1000, height: 800 } })).newPage();
@@ -182,6 +194,12 @@ async function engineRun(name, report) {
     await frames(page, items, 'both');
     for (const [n] of items) r.both[n] = { hits: hitsFor(n, t), ...(await page.$eval(`iframe[data-name="${n}"]`, (f) => ({ outcome: f.dataset.outcome, removed: f.dataset.removed }))) };
     r.parent.after_both = await page.evaluate(() => ({ marker: document.getElementById('marker').textContent, title: document.title, url: location.pathname, storage: localStorage.getItem('pwn') }));
+
+    // 4. The policy alone (the frame's CSP taken out): it must stop every vector by itself.
+    t = Date.now();
+    await frames(page, items, 'policy');
+    for (const [n] of items) r.policy[n] = hitsFor(n, t);
+    r.parent.after_policy = await page.evaluate(() => ({ marker: document.getElementById('marker').textContent, title: document.title, url: location.pathname, storage: localStorage.getItem('pwn') }));
 
     // Control: the same markup with no sandbox and no CSP, on a page with no CSP. Run last: it is meant to leak.
     const bare = await (await browser.newContext()).newPage();
@@ -225,7 +243,9 @@ async function appRun(report) {
     '```'];
   const hostileHtml = ['```visual', 'title: Hostile card', 'text: A card that tries to load things.', `<div><img src="${L}/app-img.png"><style>@import "${L}/app-import.css";</style><script>fetch("${L}/app-script")</script><p style="background:url(${L}/app-css.png)">Card 5</p><iframe src="${L}/app-iframe"></iframe><meta http-equiv="refresh" content="0;url=${L}/app-refresh"></div>`, '```'];
   const rejected = ['```visual', 'title: Nothing to draw', 'text: Only a script was sent.', '<script>fetch("' + L + '/app-rejected")</script>', '```'];
-  const REPLY = ['Here are the numbers.', '', ...good, '', ...hostileHtml, '', ...rejected, '', ...hostile, '', 'Done.'].join('\n');
+  // Inside a quote: the backend's figures check doesn't read it, so the desktop doesn't draw it.
+  const quoted = ['> ```visual', '> title: Quoted', '> text: A visual inside a quote.', '> <svg viewBox="0 0 640 100" xmlns="http://www.w3.org/2000/svg"><text>Total 4875000</text></svg>', '> ```'];
+  const REPLY = ['Here are the numbers.', '', ...good, '', ...hostileHtml, '', ...rejected, '', ...quoted, '', ...hostile, '', 'Done.'].join('\n');
   const THREAD = 'visual-frame', EXEC = 'exec-visual', MESSAGE = 'msg_visual';
   const events = (rid) => {
     const base = { request_id: rid, agent_id: 'chat', message_id: MESSAGE };
@@ -289,7 +309,7 @@ async function appRun(report) {
     await box.press('Enter');
     await page.waitForFunction(() => {
       const a = [...document.querySelectorAll('article.lm')].pop();
-      return a && a.dataset.live !== 'true' && a.querySelectorAll('figure.vf').length >= 4;
+      return a && a.dataset.live !== 'true' && a.querySelectorAll('figure.vf').length >= 5;
     }, null, { timeout: 30000 });
     await settle(2500);
     const state = await page.evaluate(() => {
@@ -315,12 +335,42 @@ async function appRun(report) {
     await page.screenshot({ path: path.join(out, 'app-visuals-light.png') });
     app.luma.good_light = meanLuma(await firstFrame.screenshot({ path: path.join(out, 'app-good-visual-light.png') }));
     app.frame_scheme = await page.evaluate(() => [...document.querySelectorAll('figure.vf iframe')].map((f) => (f.getAttribute('srcdoc').match(/color-scheme:([a-z ]+);/) || [])[1]));
-    assert.equal(state.figures.length, 4, 'four visual blocks');
-    assert.deepEqual(state.figures.map((f) => f.outcome), ['ok', 'cleaned', 'rejected', 'rejected'], 'good, cleaned, rejected, beyond the limit');
+    assert.equal(state.figures.length, 5, 'five visual blocks');
+    assert.deepEqual(state.figures.map((f) => f.outcome), ['ok', 'cleaned', 'rejected', 'rejected', 'rejected'], 'good, cleaned, rejected, quoted, beyond the limit');
     assert.ok(state.figures.filter((f) => f.frame).every((f) => f.sandbox === '' && f.csp), 'every frame sealed');
-    assert.ok(state.figures[3].text.includes('only the first three'), 'the fourth shows its text');
+    assert.ok(state.figures[3].text.includes('must start its own line'), 'the quoted one shows its text');
+    assert.ok(state.figures[4].text.includes('only the first three'), 'the fourth drawable one shows its text');
+    assert.ok(state.figures.some((f) => f.text.includes('stated source: your message')), "the model's source is shown as stated");
+    // The frame takes no pointer input, and has a visible edge.
+    app.frame_style = await page.locator('figure.vf iframe').first().evaluate((f) => ({ pointer_events: getComputedStyle(f).pointerEvents, border: getComputedStyle(f).borderTopWidth }));
+    assert.equal(app.frame_style.pointer_events, 'none', 'frames take no pointer input');
+    assert.notEqual(app.frame_style.border, '0px', 'frames have a visible edge');
+    // A link the policy missed: a raw link fills a sealed frame. With the app's .vf-frame style a click reaches the
+    // page, not the link; the same frame without that class (control) follows it.
+    const clickAt = Date.now();
+    await page.evaluate(({ L }) => {
+      const doc = (name) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><a href="${L}/${name}" style="display:block;position:fixed;inset:0">go</a>`;
+      for (const [id, cls] of [['click-app-style', 'vf-frame'], ['click-control', '']]) {
+        const f = document.createElement('iframe');
+        f.id = id; f.setAttribute('sandbox', ''); if (cls) f.className = cls;
+        f.style.cssText = 'position:fixed;left:20px;width:300px;height:80px;z-index:9999;top:' + (id === 'click-control' ? '120px' : '20px');
+        f.srcdoc = doc(id);
+        document.body.appendChild(f);
+      }
+    }, { L });
+    await settle(800);
+    for (const id of ['click-app-style', 'click-control']) {
+      const b = await page.locator(`#${id}`).boundingBox();
+      await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      await settle(800);
+    }
+    app.click = { app_style: hits.filter((h) => h.at >= clickAt && h.url.includes('/click-app-style')).length,
+      control: hits.filter((h) => h.at >= clickAt && h.url.includes('/click-control')).length };
+    await page.evaluate(() => { document.getElementById('click-app-style').remove(); document.getElementById('click-control').remove(); });
+    assert.equal(app.click.app_style, 0, 'a click on a frame with the app style follows no link');
+    assert.ok(app.click.control > 0, 'control: the same frame without the style follows the link');
     assert.equal(state.rawMarkupInPage, false, "the model's markup never enters the app's page");
-    assert.deepEqual(app.listener_hits, [], 'the listener got nothing');
+    assert.deepEqual(app.listener_hits.filter((u) => !u.includes('/click-control')), [], 'the listener got nothing but the control click');
     assert.equal(state.title, before.title, 'title unchanged');
     assert.deepEqual(state.keys, before.keys, 'storage unchanged');
     assert.ok(app.luma.good_dark < 110 && app.luma.card_dark < 110, `dark theme: no white backdrop behind a frame ${JSON.stringify(app.luma)}`);
@@ -328,7 +378,8 @@ async function appRun(report) {
     assert.deepEqual(app.page_errors, []);
     assert.deepEqual(app.unexpected_network, []);
     app.checks.push('Dark and light themes: frames are transparent over the page (no white backdrop) and follow a live theme switch');
-    app.checks.push('Real app: visuals draw sealed (sandbox="" + CSP), cleaned and rejected ones say so, the fourth shows its text, 0 listener requests, title and storage unchanged');
+    app.checks.push('Real app: visuals draw sealed (sandbox="" + CSP), cleaned and rejected ones say so, a quoted one and the fourth show their text, 0 listener requests, title and storage unchanged');
+    app.checks.push('Real app: frames take no pointer input and have an edge; a click on a raw link through the app style follows nothing, while the unstyled control follows it');
   } catch (e) {
     app.error = String(e && e.stack || e);
     process.exitCode = 1;
@@ -346,14 +397,15 @@ listener.listen(0, '127.0.0.1', () => pages.listen(0, '127.0.0.1', async () => {
         const parityFails = r.parity.filter((p) => !p.ok);
         const sealedLeaks = Object.entries(r.sealed).filter(([, n]) => n > 0).map(([k]) => k);
         const bothLeaks = Object.entries(r.both).filter(([, v]) => v.hits > 0).map(([k]) => k);
+        const policyLeaks = Object.entries(r.policy).filter(([, n]) => n > 0).map(([k]) => k);
         r.summary = {
           parity: `${r.parity.length - parityFails.length}/${r.parity.length}`,
-          sealed_leaks: sealedLeaks, both_leaks: bothLeaks,
+          sealed_leaks: sealedLeaks, both_leaks: bothLeaks, policy_alone_leaks: policyLeaks,
           control_live: Object.entries(r.control).filter(([, n]) => n > 0).map(([k]) => k),
-          parent_unchanged: ['after_sealed', 'after_both'].every((k) => r.parent[k].marker === 'untouched' && r.parent[k].title === 'parent' && r.parent[k].url === '/blank' && r.parent[k].storage === null),
+          parent_unchanged: ['after_sealed', 'after_both', 'after_policy'].every((k) => r.parent[k].marker === 'untouched' && r.parent[k].title === 'parent' && r.parent[k].url === '/blank' && r.parent[k].storage === null),
           good_visual_drawn: r.render.bytes > 2000,
         };
-        if (parityFails.length || bothLeaks.length || !r.summary.parent_unchanged || !r.summary.good_visual_drawn) process.exitCode = 1;
+        if (parityFails.length || bothLeaks.length || policyLeaks.length || !r.summary.parent_unchanged || !r.summary.good_visual_drawn) process.exitCode = 1;
       } catch (e) {
         report.engines.push({ engine: name, error: String(e && e.stack || e) });
         process.exitCode = 1;

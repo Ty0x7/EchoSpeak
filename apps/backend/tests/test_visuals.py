@@ -86,9 +86,13 @@ def test_years_single_digits_and_axis_ticks_are_not_figures():
     assert raw == ["1,234.5", "12%"]
 
 
-def test_a_rejected_visual_gets_no_figures_note():
+def test_a_refused_visual_still_has_the_lines_it_shows_checked():
+    """s12 security review: a refused visual is replaced by its title and text: line (VisualFrame.tsx), so an invented
+    number there is on screen. (Until this review, a refused visual got no note at all.)"""
     reply = "```visual\ntitle: x\ntext: 999999\n<script>1</script>\n```"
-    assert visuals.notes(reply, [{"role": "user", "content": "hi"}]) == []
+    assert visuals.notes(reply, [{"role": "user", "content": "hi"}]) == [
+        "Visual “x”: 1 figure not found in this conversation's data (999999). Treat it as unverified."]
+    assert visuals.notes(reply, [{"role": "user", "content": "it was 999,999"}]) == []
 
 
 # ── the prompt ─────────────────────────────────────────────────────────────
@@ -109,3 +113,86 @@ def test_the_guides_own_example_passes_the_policy_and_the_figures_check():
     visual = visuals.parse_block(example)
     assert visuals.review(visual).outcome == "ok"
     assert visuals.unfound_figures(visual, [{"role": "user", "content": "A lasts 21 hours, B 18."}]) == []
+
+
+# ── s12 security review: the figures check must not stay silent where a browser draws numbers ─────────────────
+SPEND = [{"role": "user", "content": "Chart my spending: Jan 1240, Jun 1610."}]
+CHART = "<svg viewBox='0 0 640 300' xmlns='http://www.w3.org/2000/svg'>{}</svg>"
+
+
+def _reply(body, fence="```visual", close="```", title="Spending"):
+    return f"{fence}\ntitle: {title}\ntext: Spending rose.\nsource: your message\n{body}\n{close}"
+
+
+def test_one_fence_grammar_with_the_desktop():
+    shown = CHART.format("<text>Total $4,875,000</text>")
+    for fence, close in (("~~~visual", "~~~"), ("```Visual", "```"), ("```visual chart", "```"), ("   ```visual", "   ```"),
+                         ("````visual", "````")):
+        assert len(visuals.find_visuals(_reply(shown, fence, close))) == 1, fence
+        assert visuals.notes(_reply(shown, fence, close), SPEND), fence
+    for fence in ("    ```visual", "> ```visual", "- ```visual", "```visualise", "```py visual"):
+        assert visuals.find_visuals(_reply(shown, fence)) == [], fence
+    inside_code = "````markdown\n" + _reply(shown) + "\n````"
+    assert visuals.find_visuals(inside_code) == []
+    unclosed = "Here:\n```visual\ntitle: t\n" + shown
+    assert [v.title for v in visuals.find_visuals(unclosed)] == ["t"]
+    assert visuals.has_visual(_reply(shown, "~~~visual", "~~~")) and not visuals.has_visual("no visual here")
+
+
+def test_numbers_the_old_check_skipped_are_figures_now():
+    def missing(body, title="Spending", messages=SPEND):
+        return visuals.unfound_figures(visuals.parse_block(f"title: {title}\n{body}"), messages)
+    assert missing(CHART.format("<text>Visitors 1,950</text><text>Sales 2,048</text>")) == ["1,950", "2,048"]
+    assert missing(CHART.format("<text>A $100</text><text>B $200</text><text>C $300</text>")) == ["$100", "$200", "$300"]
+    assert missing(CHART.format("<text>A 25%</text><text>B 50%</text><text>C 75%</text>")) == ["25%", "50%", "75%"]
+    assert missing(CHART.format("<text>$<tspan>4</tspan><tspan>8</tspan><tspan>7</tspan><tspan>5</tspan></text>")) == ["$4875"]
+    assert missing(CHART.format("<text>Total 48<!-- -->75000</text>")) == ["4875000"]
+    assert missing(CHART.format("<text>USD4875000</text>")) == ["4875000"]
+    assert missing(CHART.format("<text>Jan</text>"), title="Spending hit $4,875,000") == ["$4,875,000"]
+    assert missing("<div><video><p>Total $4,875,000</p></video></div>") == ["$4,875,000"]   # not drawn, still read
+
+
+def test_axes_years_and_words_are_still_not_figures():
+    def missing(body):
+        return visuals.unfound_figures(visuals.parse_block(body), SPEND)
+    assert missing(CHART.format("<text>0</text><text>500</text><text>1000</text><text>Jan 1240</text>")) == []
+    assert missing(CHART.format("<text>100</text><text>75</text><text>50</text><text>25</text>")) == []
+    assert missing(CHART.format("<text>0%</text><text>25%</text><text>50%</text><text>Q3 2024 x86</text>")) == []
+
+
+def test_a_figure_keeps_its_unit():
+    def missing(drawn, data):
+        return visuals.unfound_figures(visuals.parse_block(CHART.format(f"<text>{drawn}</text>")),
+                                       [{"role": "user", "content": data}])
+    assert missing("Jan $1,240M", "Jan 1240") == ["$1,240M"]
+    assert missing("Jan $1,240M", "Revenue ($M): Jan 1240") == []
+    assert missing("Jan $1,240M", "Jan revenue 1240000000") == []
+    assert missing("Jan $1.24B", "Jan revenue $1,240M") == []
+    assert missing("Share 45%", "share 0.45") == []
+    assert missing("A $100 B $250", "A 100, B 250") == []      # "$100 B" is a figure and a label
+
+
+def test_the_check_reads_the_data_once():
+    import time
+    data = [{"role": "tool", "content": " ".join(str(n) for n in range(100_000, 300_000))}]   # about 1.4 MB
+    drawn = "".join(f"<text>{n * 7 + 3}</text>" for n in range(4_000))
+    start = time.monotonic()
+    visuals.unfound_figures(visuals.parse_block(f"title: t\n<div>{drawn}</div>"), data)
+    assert time.monotonic() - start < 5          # 47 s for 4,000 figures in 1 MB before
+
+
+def test_unreadable_markup_says_its_figures_were_not_checked(monkeypatch):
+    def broken(self, data):
+        raise ValueError("parser fault")
+    monkeypatch.setattr(visuals._Walker, "feed", broken)
+    notes = visuals.notes(_reply(CHART.format("<text>Total $4,875,000</text>")), SPEND)
+    assert notes == ["Visual “Spending”: its drawing could not be read here, so its figures were not checked. "
+                     "Treat its numbers as unverified."]
+
+
+def test_the_loop_checks_every_fence_the_desktop_draws():
+    import inspect
+    from agent.lean import loop
+    source = inspect.getsource(loop)
+    assert '"```visual" in self._answer_text()' not in source
+    assert '"visual" in self._answer_text().lower()' in source

@@ -11,6 +11,8 @@
 export const MAX_BYTES = 24_000;
 export const MAX_ELEMENTS = 2_000;
 export const MAX_PER_REPLY = 3;
+/** Elements drawn again by <use>, in all. A nested <use> is refused outright (a 1.7 KB visual froze Chromium). */
+export const MAX_COPIES = 20_000;
 const TITLE_LIMIT = 80;
 const TEXT_LIMIT = 600;
 
@@ -27,28 +29,56 @@ export const HTML_ELEMENTS = new Set([
 const ALLOWED = new Set([...SVG_ELEMENTS, ...HTML_ELEMENTS]);
 const UNWRAP = new Set(["a"]);
 const NOT_RENDERED = new Set(["style", "title", "desc"]);
+/** Outside <svg> a browser draws these (desc as an unknown element), so there they go. */
+const SVG_ONLY = new Set(["title", "desc"]);
+const SVG_NS = "http://www.w3.org/2000/svg";
 const URL_ATTRS = new Set(["src", "srcset", "action", "formaction", "ping", "poster", "background", "lowsrc", "dynsrc",
   "xml:base", "codebase", "data", "manifest"]);
+/** <ol start> and <li value> draw numbers the backend's figures check can't read. */
+const NUMBERING_ATTRS = new Set(["start", "value"]);
+/**
+ * url(#id) points inside the visual. It stays only where it is never loaded as an image: Chromium fetched the page's
+ * own address for background: url(#x) and cursor="url(#x)", and for none of these.
+ */
+const URL_REFERENCE = new Set(["fill", "stroke", "clip-path", "mask", "marker", "marker-start", "marker-mid", "marker-end"]);
 
-const CSS_BANNED: Array<[string, RegExp]> = [
+// Checked against the CSS as written, nothing removed first: a comment can open inside a string ("/*") and hide what
+// follows from a checker that strips comments, so no comment is allowed at all. Same order as the backend.
+const CSS_BANNED: Array<[string, RegExp | null]> = [
+  ["comment", /\/\*/],
   ["import", /@import/i],
   ["font-face", /@font-face/i],
-  ["url", /url\s*\(\s*(?!["']?\s*#)/i],
+  ["url", null],                    // urlProblem
   ["url", /image-set\s*\(/i],
   ["expression", /expression\s*\(/i],
   ["binding", /-moz-binding/i],
   ["behavior", /behavior\s*:/i],
   ["javascript", /javascript\s*:/i],
   ["escape", /\\/],
+  // Text that CSS draws (content:, counters, list markers) is invisible to the figures check.
+  ["generated text", /(?<![\w-])(?:content|counter-reset|counter-increment|counter-set)\s*:|@counter-style|(?<![\w-])attr\s*\(|(?<![\w-])symbols\s*\(|(?<![\w-])list-style(?:-type)?\s*:[^;}]*["']/i],
 ];
 const PROLOG = /^\s*(?:<\?xml[^>]*\?>\s*|<!DOCTYPE[^>[]*>\s*|<!--[\s\S]*?-->\s*)*/i;
 const HEADER = /^\s*(title|text|source)\s*:\s*(.*)$/i;
 
-/** Why this CSS may not be used (empty: allowed). Comments go first, so they can't hide anything. */
+/** A url() that may load something: not a #reference, or a #reference on a property that loads images. */
+function urlProblem(css: string): boolean {
+  const urls = /url\s*\(/gi;
+  for (let m = urls.exec(css); m; m = urls.exec(css)) {
+    if (!/^url\s*\(\s*["']?\s*#/i.test(css.slice(m.index))) return true;
+    const declaration = /^\s*([\w-]+)\s*:\s*$/.exec(css.slice(0, m.index).split(/[;{}]/).pop() || "");
+    if (!declaration || !URL_REFERENCE.has(declaration[1].toLowerCase())) return true;
+  }
+  return false;
+}
+
+/** Why this CSS may not be used (empty: allowed), in a fixed order (the backend uses the same). */
 export function cssProblems(css: string): string[] {
-  const text = (css || "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const text = css || "";
   const out: string[] = [];
-  for (const [name, pattern] of CSS_BANNED) if (pattern.test(text) && !out.includes(name)) out.push(name);
+  for (const [name, pattern] of CSS_BANNED) {
+    if ((pattern ? pattern.test(text) : urlProblem(text)) && !out.includes(name)) out.push(name);
+  }
   return out;
 }
 
@@ -63,13 +93,13 @@ export function attributeProblem(element: string, attrName: string, value: strin
   if (name.startsWith("on")) return `attribute:${name}`;
   const squashed = squash(value);
   if (name === "href" || name === "xlink:href") return element === "use" && squashed.startsWith("#") ? "" : `attribute:${name}`;
-  if (URL_ATTRS.has(name) || (name.startsWith("xmlns:") && name !== "xmlns:xlink")) return `attribute:${name}`;
+  if (URL_ATTRS.has(name) || NUMBERING_ATTRS.has(name) || (name.startsWith("xmlns:") && name !== "xmlns:xlink")) return `attribute:${name}`;
   if (name === "style") {
     const problems = cssProblems(value);
     return problems.length ? `css:${problems[0]}` : "";
   }
   if (["javascript:", "vbscript:", "data:"].some((scheme) => squashed.includes(scheme))) return `attribute:${name}`;
-  if (/url\((?!['"]?#)/.test(squashed)) return `attribute:${name}`;
+  if (squashed.includes("url(") && (/url\((?!['"]?#)/.test(squashed) || !URL_REFERENCE.has(name))) return `attribute:${name}`;
   return "";
 }
 
@@ -136,7 +166,7 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
       kids.forEach(dispatch);
       return;
     }
-    if (!ALLOWED.has(tag)) {
+    if (!ALLOWED.has(tag) || (SVG_ONLY.has(tag) && el.namespaceURI !== SVG_NS)) {
       removed.push(`element:${tag}`);
       el.remove();
       return;
@@ -150,7 +180,11 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
       }
     }
     if (tag === "style") {
-      const problems = cssProblems(el.textContent || "");
+      // Inside <svg> a browser reads tags in a <style> as elements, and removing them would join the text around them
+      // (ur<x/>l becomes url): any markup there, CDATA aside, and the whole <style> goes, before its children are seen.
+      const css = (el.textContent || "").replace(/<!\[CDATA\[|\]\]>/g, "");
+      const problems = cssProblems(css);
+      if (el.children.length || css.includes("<")) problems.push("markup");
       if (problems.length) {            // the whole <style> goes, reported by its reasons
         problems.forEach((p) => removed.push(`css:${p}`));
         el.remove();
@@ -163,6 +197,7 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
   Array.from(root.childNodes).forEach(dispatch);
 
   const distinct = Array.from(new Set(removed)).sort();
+  if (useProblem(root)) return rejected("too many copies", distinct);
   const texts: string[] = [];
   const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -176,6 +211,59 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
   const text = texts.join(" ").split(/\s+/).filter(Boolean).join(" ");
   if (!kept) return rejected("nothing drawable", distinct);
   return { outcome: distinct.length ? "cleaned" : "ok", removed: distinct, reason: "", text, markup: root.innerHTML };
+}
+
+/** The id a <use> href points at, as a browser resolves "#id". */
+function reference(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  const target = (value || "").replace(/[\x00-\x20\x7f]+/g, "");
+  return target.startsWith("#") ? target.slice(1) : "";
+}
+
+/** A <use> of something that holds a <use> (copies of copies, or a loop), or more than MAX_COPIES elements in all. */
+function useProblem(root: Element): boolean {
+  const ids = new Map<string, Element>();
+  for (const el of Array.from(root.querySelectorAll("[id]"))) {
+    const id = el.getAttribute("id") || "";
+    if (!ids.has(id)) ids.set(id, el);                 // the first in document order, as the browser resolves it
+  }
+  let copies = 0;
+  for (const use of Array.from(root.querySelectorAll("use"))) {
+    const target = ids.get(reference(use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? ""));
+    if (!target) continue;
+    if (target.localName === "use" || target.querySelector("use")) return true;
+    copies += 1 + target.querySelectorAll("*").length;
+  }
+  return copies > MAX_COPIES;
+}
+
+/**
+ * The start offset of the line of each visual block's opening fence, by the one grammar the backend also reads by
+ * (agent/lean/visuals.py visual_fences): three or more backticks or tildes at the start of a line, at most three
+ * spaces in, whose info string's first word is "visual" in any case; closed by a fence of the same character at least
+ * as long, or by the end of the reply. Fences inside other fenced blocks are code. A visual inside a list item or a
+ * quote is not drawn: the backend's figures check doesn't read it.
+ */
+export function visualFenceLines(markdown: string): number[] {
+  const out: number[] = [];
+  const lines = (markdown || "").split("\n");
+  const starts: number[] = [];
+  let offset = 0;
+  for (const line of lines) { starts.push(offset); offset += line.length + 1; }
+  const clean = (line: string) => line.replace(/\r$/, "");
+  for (let i = 0; i < lines.length; i++) {
+    const opening = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(clean(lines[i]));
+    if (!opening || (opening[2][0] === "`" && opening[3].includes("`"))) continue;
+    const fence = opening[2];
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(clean(lines[j]));
+      if (closing && closing[1][0] === fence[0] && closing[1].length >= fence.length) break;
+    }
+    if ((opening[3].trim().split(/\s+/)[0] || "").toLowerCase() === "visual") out.push(starts[i]);
+    i = j;
+  }
+  return out;
 }
 
 export type VisualTheme = {

@@ -275,6 +275,196 @@
    "outcome": "rejected",
    "removed": [],
    "text": ""
+  },
+  {
+   "name": "css comment opened inside a string (attribute)",
+   "body": "<div style='width:20px;content:\"/*\";background:url(http://127.0.0.1:9/x);x:\"*/\"'>c</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:comment"
+   ],
+   "text": "c",
+   "added": "s12 security review"
+  },
+  {
+   "name": "css comment opened inside a string (style element)",
+   "body": "<style>@charset \"/*\";@import \"http://127.0.0.1:9/x.css\";/*\"*/</style><p>c</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:comment",
+    "css:import"
+   ],
+   "text": "c",
+   "added": "s12 security review"
+  },
+  {
+   "name": "markup inside an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>svg{background:ur<script>-</script>l(http://127.0.0.1:9/x)}</style><rect width=\"9\" height=\"9\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:markup"
+   ],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "import spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>@&#105;mport \"http://127.0.0.1:9/x.css\";</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import"
+   ],
+   "text": "t",
+   "added": "s12 security review"
+  },
+  {
+   "name": "url spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>svg{background:u&#114;l(http://127.0.0.1:9/x)}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "t",
+   "added": "s12 security review"
+  },
+  {
+   "name": "local reference on background loads the page",
+   "body": "<div style=\"width:20px;height:20px;background:url(#x)\">l</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "l",
+   "added": "s12 security review"
+  },
+  {
+   "name": "local reference on cursor loads the page",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"9\" height=\"9\" cursor=\"url(#x), auto\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:cursor"
+   ],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "local references where they belong",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"red\"/></linearGradient><clipPath id=\"c\"><rect width=\"9\" height=\"9\"/></clipPath></defs><rect width=\"9\" height=\"9\" fill=\"url(#g)\" clip-path=\"url(#c)\" style=\"stroke:url(#g);clip-path:url(#c)\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "css that draws text",
+   "body": "<style>p::after{content:\" $4,875,000\"}</style><p>Total</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:generated text"
+   ],
+   "text": "Total",
+   "added": "s12 security review"
+  },
+  {
+   "name": "list numbers and markers that draw text",
+   "body": "<ol start=\"4875\"><li value=\"12\">a</li></ol><ul style=\"list-style:'$9 '\"><li>b</li></ul>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:start",
+    "attribute:value",
+    "css:generated text"
+   ],
+   "text": "a b",
+   "added": "s12 security review"
+  },
+  {
+   "name": "ordinary css stays",
+   "body": "<div style=\"display:grid;align-content:center;list-style:none;justify-content:space-between\">x</div>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "x",
+   "added": "s12 security review"
+  },
+  {
+   "name": "title and desc outside svg are drawn, so they go",
+   "body": "<div><title>Total 4875</title><desc>also 12</desc><p>Card</p></div>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:desc",
+    "element:title"
+   ],
+   "text": "Card",
+   "added": "s12 security review"
+  },
+  {
+   "name": "a whole html document",
+   "body": "<!DOCTYPE html><html><head><style>p{color:var(--fg)}</style></head><body><div><p>Total 42</p></div></body></html>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "an unclosed removed element ends with its parent",
+   "body": "<div><p>Card</p><video></div><p>Total 42</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:video"
+   ],
+   "text": "Card Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "an unclosed svg animation ends with its parent",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width='5' height='5'><animate attributeName='x' to='9'></rect><text>Total 42</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:animate"
+   ],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "html image is an img",
+   "body": "<div><image><p>Total 42</p></div>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:img"
+   ],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "cdata in svg text is drawn",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text><![CDATA[Total 42]]></text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "copies of copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><g id=\"a\"><rect width=\"1\" height=\"1\"/></g><g id=\"b\"><use href=\"#a\"/><use href=\"#a\"/></g></defs><use href=\"#b\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "a use of its own group",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a\"><rect width=\"1\" height=\"1\"/><use href=\"#a\"/></g></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "more than 20,000 copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><g id=\"t\"><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/></g></defs><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
   }
  ]
 }
