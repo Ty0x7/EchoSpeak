@@ -8,7 +8,7 @@
 # - Needs llama.cpp b13171+ at %h/.llama-app/llama (build 13004 was 20-40% slower). With unsloth UD-IQ2_XXS and
 #   n-cpu-moe 30: experts of 30 layers in host memory (mmap), the rest on the GPU (7.1 GB VRAM peak), the 11.5 GB
 #   n-gram table read on demand from the SSD. ~37 tok/s generation, ~1,350 tok/s prompt reading warm.
-# - Router mode: loads on its first request (~9-14 s with b13171 and UD-IQ2_XXS), unloads on request, sleeps after 120 s idle.
+# - Router mode: loads on its first request (~9-14 s with b13171 and UD-IQ2_XXS), unloads on request, sleeps after 600 s idle (preset).
 [Unit]
 Description=Qwen4-35B-A3B (upstream llama.cpp router, experts in host memory) for EchoSpeak
 After=network.target

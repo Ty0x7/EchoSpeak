@@ -26,6 +26,9 @@ temp = 1.0
 top-k = 20
 top-p = 0.95
 min-p = 0
-sleep-idle-seconds = 120
+# 13 Dec 2026, owner's decision: unload after 600 s idle (was 120 s; each wake cost 52-56 s re-reading a
+# 7,400-token conversation), and cap the host-memory prompt cache at 2 GB (default 8 GB filled swap on 16 GB RAM).
+sleep-idle-seconds = 600
+cache-ram = 2048
 # load-mode stays at its default (mmap). `load-mode = none` was 15-25% faster but pins ~6.9 GB of host memory and left
 # under 1 GB available beside a desktop on 16 GB; use it only with 32 GB of RAM.
