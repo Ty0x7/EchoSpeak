@@ -10,6 +10,10 @@ receive, and what did it send back? Every /v1/chat/completions call is forwarded
 Everything else (/api/ps, /v1/models, ...) is passed through unrecorded. The proxy never
 changes a request or a response, so a run through it is the same run without it.
 
+A call's line is written when the upstream stream closes, which can be half a second after the client already has
+its answer (#277). ``GET /__recorder/inflight`` (answered here, never forwarded) says how many calls are still being
+recorded, so the harness can wait for them before it copies a case's calls or stops the recorder.
+
     python scripts/model_recorder.py --upstream http://127.0.0.1:11434 --port 11500 --out calls.jsonl
 
 Standard library only. Loopback only.
@@ -28,6 +32,7 @@ from typing import Any
 
 _lock = threading.Lock()
 _seq = 0
+_inflight = 0  # recorded calls not yet written
 
 
 def summarize_stream(raw: bytes) -> dict[str, Any]:
@@ -81,10 +86,31 @@ class Recorder(BaseHTTPRequestHandler):
         return
 
     def _forward(self, method: str) -> None:
+        global _inflight
+        if method == "GET" and self.path == "/__recorder/inflight":
+            with _lock:
+                data = json.dumps({"inflight": _inflight}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        record = self.path.rstrip("/").endswith("/chat/completions") and method == "POST"
+        if record:
+            with _lock:
+                _inflight += 1
+        try:
+            self._relay(method, record)
+        finally:
+            if record:
+                with _lock:
+                    _inflight -= 1
+
+    def _relay(self, method: str, record: bool) -> None:
         global _seq
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        record = self.path.rstrip("/").endswith("/chat/completions") and method == "POST"
         started = time.time()
         conn = http.client.HTTPConnection(self.upstream.hostname, self.upstream.port or 80, timeout=1800)
         headers = {k: v for k, v in self.headers.items() if k.lower() not in {"host", "content-length", "connection"}}

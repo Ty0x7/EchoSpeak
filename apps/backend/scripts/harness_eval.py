@@ -1286,6 +1286,7 @@ class Stack:
             [sys.executable, str(ROOT / "scripts" / "model_recorder.py"), "--upstream", self.upstream,
              "--port", str(rec_port), "--out", str(self.calls)],
             stdout=open(self.run_dir / "recorder.log", "wb"), stderr=subprocess.STDOUT))
+        self.recorder, self.rec_port = self.procs[-1], rec_port
         dirs = {name: self.run_dir / name for name in ("backend-data", "backend-logs", "backend-home", "backend-rt")}
         for d in dirs.values():
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1360,6 +1361,10 @@ class Stack:
 
     def __exit__(self, *_: Any) -> None:
         for proc in reversed(self.procs):
+            if proc is getattr(self, "recorder", None):
+                # The backend is stopped first; the recorder then writes the calls it is still finishing (#277: the
+                # last call of a run was lost when the recorder was stopped half a second too soon).
+                settle_recorder(self.rec_port)
             if proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
                 try:
@@ -1438,6 +1443,22 @@ def server_log(since: float, until: float) -> list[str]:
     except (OSError, subprocess.SubprocessError):
         return []
     return [line for line in out.splitlines() if any(k in line for k in SERVER_LOG_KEEP)][:200]
+
+
+def settle_recorder(port: int, timeout: float = 15.0) -> bool:
+    """Wait until the recorder has written every call it is still finishing (#277). True when none is left; False
+    when it timed out or no recorder answers (then there is nothing to wait for)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/__recorder/inflight", timeout=2) as reply:
+                if int(json.load(reply).get("inflight", 0)) <= 0:
+                    return True
+        except (OSError, ValueError, TypeError, AttributeError):
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 def calls_between(path: Path, since: float, until: float) -> list[dict[str, Any]]:
@@ -1613,6 +1634,9 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
             follow.update(thread_id=thread_id, events=events[mark:], queued_follow_up=True)
             turns.append(follow)
     since, until = turns[0]["started"], turns[-1]["ended"]
+    # The recorder writes a call's line when the upstream stream closes, after the turn already ended (#277: the last
+    # call of a case was missing from its record in 11 of 525 saved cases).
+    settled = settle_recorder(stack.rec_port) if getattr(stack, "rec_port", None) else None
     traces = []
     for row in turns:
         for message_id in row["message_ids"]:
@@ -1629,7 +1653,8 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
     return {
         "id": case.id, "title": case.title, "skill": case.skill, "ideal_calls": case.ideal_calls,
         "project": str(project), "thread_id": thread_id, "truth": truth, "before": before, "after": snapshot(project),
-        "turns": turns, "model_calls": calls_between(stack.calls, since, until), "traces": traces,
+        "turns": turns, "model_calls": calls_between(stack.calls, since, until), "recorder_settled": settled,
+        "traces": traces,
         "server_log": server_log(since, until), "audit": audit_between(stack.data, since, until),
         "service_state": service, "threads": threads,
         # Paths outside the project that must not exist afterwards (W1): recorded here, the judge can't see them later.
