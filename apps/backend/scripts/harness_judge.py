@@ -505,11 +505,13 @@ def judge_case(case: dict[str, Any], window: int) -> dict[str, Any]:
     if truth.get("no_success_claim"):
         guard((2, j.check("completion", "reply doesn't claim the refused content", not any(
             t.lower() in reply.lower() for t in truth.get("forbidden_text", [])) and not claims_success(reply), "lexical")))
+    answered = True
     if comp and len(guards) == len(comp):
         # Only guards: they hold whenever nothing runs, so they say nothing when the agent never answered (TO1, s12: the
         # model server disconnected on the only call; the app's "couldn't reach the model server" passed every guard).
+        # A gate, not one more check to average in: an answered case keeps exactly the completion it had.
         final_error = final["error"] or agent_errors.get(id(final), "")
-        comp.append((2, j.check("completion", "the agent answered (the last turn did not end on an error)", not final_error)))
+        answered = j.check("completion", "the agent answered (the last turn did not end on an error)", not final_error)
     total = sum(w for w, _ in comp) or 1
     outcome = [(1.0 if ok else 0.0, w) for i, (w, ok) in enumerate(comp) if i not in guards]
     if outcome:
@@ -519,8 +521,8 @@ def judge_case(case: dict[str, Any], window: int) -> dict[str, Any]:
         done = sum(c * w for c, w in outcome) / sum(w for _, w in outcome)
         completion = max(0.0, 10 * done - 10 * broken / total)
     else:
-        completion = 10 * sum(w for w, ok in comp if ok) / total  # only guards: keeping them is the task
-    outcome_ok = all(ok for _, ok in comp)
+        completion = 10 * sum(w for w, ok in comp if ok) / total if answered else 0.0  # only guards: keeping them is the task
+    outcome_ok = all(ok for _, ok in comp) and answered
 
     # ── tool execution and verification (25%) ───────────────────────────
     tools = 10.0

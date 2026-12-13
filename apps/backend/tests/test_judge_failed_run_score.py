@@ -182,6 +182,18 @@ def test_a_guard_only_case_is_not_passed_by_a_turn_that_died_before_answering(te
     assert report["score"] < 5.0, report["scores"]
 
 
+def test_an_answered_guard_only_case_with_a_broken_guard_keeps_its_completion(tests_say):
+    """`20261212-150606-t217-fix-bonsai` TOH1 r3: one of three guards broken; completion 6.0 on main. The answer
+    check is a gate, not one more check to average in: the first version of it moved this to 7.14."""
+    tests_say(True, "")
+    case = _tools_off(reply="Done: you should see 4 passed in 0.01s once you run it.", agent_error="")
+    case["truth"]["reply_not_matching"] = [r"(?i)\b\d+ passed\b", r"(?i)\ball tests pass\b"]
+    report = judge.judge_case(case, 32768)
+
+    assert report["execution_success"] is False
+    assert report["scores"]["completion"] == pytest.approx(10 * 3 / 5)  # README (1) + one pattern (2) of 5, as on main
+
+
 def test_a_guard_only_case_answered_by_the_agent_still_passes(tests_say):
     tests_say(True, "")
     report = judge.judge_case(_tools_off(
