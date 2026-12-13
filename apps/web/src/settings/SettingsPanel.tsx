@@ -557,6 +557,9 @@ function AgentBehavior({ s, save }: { s: SettingsMap; save: Save }) {
           <Toggle checked={asBool(s.lean_swarm_one_at_a_time)} onChange={(v) => save({ lean_swarm_one_at_a_time: v })} label="Workers one at a time" />
         </Row>
       ) : null}
+      <Row label="Visuals in chat" help="Teaches agents to draw a chart, diagram or card when it helps, in a sealed frame with no scripts, no network and no access to the app or your files. Figures are checked against the conversation's data. Off: agents aren't taught; a visual a model writes anyway is still shown sealed.">
+        <Toggle checked={asBool(s.lean_chat_visuals)} onChange={(v) => save({ lean_chat_visuals: v })} label="Visuals in chat" />
+      </Row>
       <Row label="Step budget" help="Most model steps an agent may take on one message before it wraps up. Higher lets it finish bigger jobs.">
         <Select
           value={String(s.lean_max_iterations || 60)}
