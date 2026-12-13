@@ -640,14 +640,22 @@ class LeanTurn:
         workers' findings and reports a note under it. It never rewrites the answer; a failed call shows nothing."""
         from agent.lean import settings, team_review
 
-        if not settings.team_reviewer():
+        if not settings.team_reviewer() or self.cancel.is_set():
             return
-        with self._span("team.review", reports=len(self._worker_reports)):
-            report, usage = team_review.review(self.client, getattr(self, "_goal", "") or "",
-                                               "\n\n".join(self._worker_reports), self._answer_text(), cancel=self.cancel)
+        try:
+            with self._span("team.review", reports=len(self._worker_reports)) as span:
+                report, usage = team_review.review(self.client, getattr(self, "_goal", "") or "",
+                                                   list(self._worker_reports), self._answer_text(), cancel=self.cancel)
+                outcome = "failed or off-format" if report is None else report["verdict"]
+                if span is not None and hasattr(span, "set"):
+                    span.set(outcome=outcome)
+        except Exception as exc:  # noqa: BLE001 - the answer has already streamed; a broken review must not end the turn
+            logger.warning("Team reviewer hook failed: {}", exc)
+            return
+        logger.info("Team reviewer: {}", outcome)
         self._account_side(usage, "team_review")
         self.team_review = report
-        if report is None:
+        if report is None or self.cancel.is_set():
             return
         note = team_review.note(report)
         self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
