@@ -40,7 +40,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from loguru import logger
 
@@ -273,24 +273,110 @@ _NO_DESKTOP = re.compile(
     r"unable to open display|no display|missing x server or \$display|could not connect to wayland|wayland_display")
 
 
-# A path under /tmp that a command writes: a redirect, an output option, or a command that creates or copies files.
-_TMP_WRITE = re.compile(
-    r"""(?x)(?:>{1,2}\s*["']?/tmp/|(?:^|[\s;|&(])(?:-o|--output|--out|--outdir|--out-dir|-d|--directory|--target-directory)"""
-    r"""[\s=]+["']?/tmp\b|(?:^|[\s;|&(])(?:cp|mv|touch|mkdir|tee|install|ln|rsync|tar|unzip|curl|wget|git\s+clone)\b"""
-    r"""[^;|&]*\s["']?/tmp\b)""")
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?^\s*\2\s*$", re.S | re.M)
+_SEPARATORS = {";", ";;", "&&", "||", "|", "&", "|&"}
 
 
-def tmp_note(command: str, where: str) -> str:
-    """For a sandboxed command that writes under /tmp: that folder is the sandbox's own and is emptied afterwards.
+def _tmp_destinations(command: str) -> list[str]:
+    """Paths a command writes to, as the shell reads it: redirect targets, the last argument of cp/mv/install/ln/rsync
+    and git clone, what touch/mkdir/tee/mktemp create, and the output of curl -o, wget -O/-P, unzip -d, tar -x -C and
+    tar -c -f. Quoted text, heredoc bodies, comments, sources (cp /tmp/a ./b) and patterns (grep -o "/tmp/…") are not
+    destinations. After `cd /tmp…`, a relative destination is under that folder."""
+    import posixpath
+    import shlex
 
-    Session 1b, left open: `echo x > /tmp/a` "succeeded" in the sandbox and the file was gone afterwards, since each
-    command gets a fresh, private /tmp (agent/lean/linux_sandbox.py, agent/sandbox.py: --tmpfs /tmp).
+    text = _HEREDOC.sub(lambda m: m.group(0).split("\n", 1)[0], command or "")
+    found: list[str] = []
+    here = ""
+    for line in text.split("\n"):
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        segments: list[list[str]] = [[]]
+        for token in tokens:
+            if token in _SEPARATORS:
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        for segment in segments:
+            words, targets, i = [], [], 0
+            while i < len(segment):
+                token = segment[i]
+                if ">" in token and set(token) <= set("<>&|"):
+                    target = segment[i + 1] if i + 1 < len(segment) else ""
+                    if target and not target.isdigit() and not target.startswith(("&", "$", "-")) \
+                            and target != "/dev/null" and not token.startswith("<"):
+                        targets.append(target)
+                    i += 2
+                    continue
+                if token.isdigit() and i + 1 < len(segment) and ">" in segment[i + 1]:
+                    i += 1                                 # the 2 of 2>file
+                    continue
+                words.append(token)
+                i += 1
+            while words and re.match(r"^[A-Za-z_]\w*=", words[0]):
+                words.pop(0)                               # VAR=value prefixes
+            if words:
+                name, args = posixpath.basename(words[0]), words[1:]
+                plain = [a for a in args if not a.startswith("-")]
+                if name == "cd":
+                    here = (plain[0] if plain[0].startswith("/") else posixpath.join(here, plain[0]) if here else "") \
+                        if plain else ""
+                elif name in {"cp", "mv", "install", "ln", "rsync"} and len(plain) >= 2:
+                    targets.append(plain[-1])
+                elif name in {"touch", "mkdir", "tee", "mktemp"}:
+                    targets += plain
+                elif name == "git" and args[:1] == ["clone"] and len(plain) >= 3:
+                    targets.append(plain[-1])
+                options = {"curl": {"-o", "--output"}, "wget": {"-O", "--output-document", "-P", "--directory-prefix"},
+                           "unzip": {"-d"}}.get(name, set())
+                if name == "tar" and args:
+                    mode = args[0].lstrip("-")
+                    options = {"-C", "--directory"} if "x" in mode else set()
+                    if "c" in mode and "f" in mode and len(args) > 1:
+                        targets.append(args[1])            # tar -cf /tmp/a.tar …
+                for j, arg in enumerate(args):
+                    option, _, value = arg.partition("=")
+                    if option in options:
+                        if value:
+                            targets.append(value)
+                        elif j + 1 < len(args):
+                            targets.append(args[j + 1])
+            for target in targets:
+                if here and not target.startswith(("/", "~", "$")):
+                    target = posixpath.join(here, target)
+                if target and target not in found:
+                    found.append(target)
+    return found
+
+
+def tmp_note(command: str, where: str, keep: Iterable[Path] = ()) -> str:
+    """For a command in the Linux sandbox that wrote under /tmp: that /tmp is the command's own and is emptied when it
+    ends (agent/lean/linux_sandbox.py mounts a fresh tmpfs there for each command).
+
+    Session 1b, left open: `echo x > /tmp/a` "succeeded" in the sandbox and the file was gone afterwards. Only bwrap:
+    the Docker sandbox is one long-lived container whose /tmp keeps files between commands, and on this PC /tmp is the
+    real one. A project folder under /tmp is mounted on top, so paths inside ``keep`` stay.
     """
-    if where == "host" or not _TMP_WRITE.search(command or "") or "/tmp/es-proc-" in (command or ""):
+    if where != "bwrap":
         return ""
-    return ("Note: /tmp in the sandbox belongs to this one command and is emptied when it ends, so files written "
-            "there are already gone. To keep a file, write it inside the project folder (for example ./tmp/) and "
-            "use it from there.")
+    gone: list[str] = []
+    for target in _tmp_destinations(command):
+        path = Path(os.path.normpath(target))
+        if not (path == Path("/tmp") or Path("/tmp") in path.parents):
+            continue
+        if any(path == root or root in path.parents for root in keep):
+            continue
+        gone.append(str(path))
+    if not gone:
+        return ""
+    return (f"Hint: {', '.join(gone[:3])} {'is' if len(gone) == 1 else 'are'} already gone: in the sandbox, /tmp belongs "
+            "to this one command and is emptied when it ends. To keep a file, write it inside the project folder (for "
+            "example ./tmp/) and use it from there.")
 
 
 def launcher_note(command: str, code: int, out: str, err: str, where: str) -> str:
@@ -1406,7 +1492,7 @@ class Terminal:
         hint = (failure_hint(launch.code, launch.out + "\n" + launch.err, where, command, self.shell_for(args, where),
                              cwd=str(cwd))
                 if launch.code != 0 else (launcher_note(command, launch.code, launch.out, launch.err, where)
-                                          or tmp_note(command, where)))
+                                          or tmp_note(command, where, workspace_roots(self.project_root))))
         return f"[{status} · {elapsed:.1f}s · {label} · {cwd}]\n{body}" + (f"\n{hint}" if hint else "")
 
     def process_start(self, args: dict[str, Any]) -> str:

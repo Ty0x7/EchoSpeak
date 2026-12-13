@@ -8,7 +8,15 @@
 from agent.lean import file_access, steps, terminal
 
 
-def test_a_system_folder_is_named_on_the_read_card():
+def test_a_system_folder_is_named_on_the_read_card(monkeypatch):
+    from pathlib import Path
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/var/home/me")))
+    assert file_access.describe_grant("/") == "Read files anywhere on this computer (read-only)"
+    assert file_access.describe_grant("/var/home/me/Documents") == "Read files in /var/home/me/Documents (read-only)"
+    assert file_access.describe_grant("/var/home/other") == "Read files in /var/home/other (read-only)"
+    assert file_access.describe_grant("/run/media/me/USB") == "Read files in /run/media/me/USB (read-only)"
+    assert file_access.describe_grant("/mnt/data") == "Read files in /mnt/data (read-only)"
+    assert file_access.describe_grant("/var/log") == "Read files in /var/log, a system folder (read-only)"
     assert file_access.describe_grant("/etc") == "Read files in /etc, a system folder (read-only)"
     assert file_access.describe_grant("/usr/share/doc") == "Read files in /usr/share/doc, a system folder (read-only)"
     assert file_access.describe_grant("/home/me/Documents") == "Read files in /home/me/Documents (read-only)"
@@ -38,6 +46,19 @@ def test_a_refused_page_fetch_says_why():
     other = REFUSED.format(code="privacy", text="Private mode is on: nothing leaves this PC")
     assert steps.summarize("safe_web_fetch", {}, False, other) == "Failed: Private mode is on: nothing leaves this PC"
     assert "execution_status" not in steps.summarize("safe_web_fetch", {}, False, local)
+    offline = REFUSED.format(code="dns_failed", text="Name or service not known")
+    assert steps.summarize("safe_web_fetch", {"url": "https://en.wikipedia.org/"}, False, offline) == \
+        "Failed: that address couldn't be looked up (it may not exist, or this PC may be offline)"
+    fault = REFUSED.format(code="TimeoutError", text="timed out after 20s")
+    assert steps.summarize("safe_web_fetch", {}, False, fault) == "Failed: timed out after 20s"
+    assert steps.summarize("safe_web_fetch", {}, False, "execution_status=error\nresult_state=x\nno code here") == \
+        "Failed: no code here"
+
+
+def test_only_the_web_reader_maps_its_refusals():
+    text = REFUSED.format(code="dns_failed", text="Name or service not known")
+    assert steps.summarize("terminal", {}, False, text) == "Failed: execution_status=error"
+    assert steps.summarize("file_read", {}, False, text) == "Failed: execution_status=error"
 
 
 def test_other_failures_keep_their_first_line():
@@ -45,14 +66,37 @@ def test_other_failures_keep_their_first_line():
 
 
 def test_a_sandboxed_write_under_tmp_is_explained():
-    for command in ("echo hi > /tmp/a.txt", "python make.py >> /tmp/log", "curl -o /tmp/f.zip https://x",
-                    "cp build/app /tmp/", "mkdir -p /tmp/out && cd /tmp/out", "tar -xf a.tar -C /tmp/x",
-                    "pytest --output=/tmp/report", "touch /tmp/marker"):
-        assert terminal.tmp_note(command, "sandbox").startswith("Note: /tmp in the sandbox belongs to this one command"), command
+    for command, path in (("echo hi > /tmp/a.txt", "/tmp/a.txt"), ("python make.py >> /tmp/log", "/tmp/log"),
+                          ("curl -o /tmp/f.zip https://x", "/tmp/f.zip"), ("cp build/app /tmp/", "/tmp"),
+                          ("mkdir -p /tmp/out && ls", "/tmp/out"), ("tar -xf a.tar -C /tmp/x", "/tmp/x"),
+                          ("touch /tmp/marker", "/tmp/marker"), ("cd /tmp && echo hi > x", "/tmp/x"),
+                          ("echo hi &> /tmp/both", "/tmp/both"), ("tar -czf /tmp/a.tgz src", "/tmp/a.tgz"),
+                          ("make 2> /tmp/err.log", "/tmp/err.log"), ("echo hi >| /tmp/f", "/tmp/f"),
+                          ("cd /tmp\necho hi > x", "/tmp/x")):
+        note = terminal.tmp_note(command, "bwrap")
+        assert note.startswith(f"Hint: {path} is already gone: in the sandbox, /tmp belongs to this one command"), command
 
 
-def test_reading_tmp_or_running_on_this_pc_gets_no_note():
-    for command in ("cat /tmp/a.txt", "ls /tmp", "grep x /tmp/log", "echo /tmp", "python -c 'print(1)'",
-                    "cat /tmp/es-proc-ab12.exit"):
-        assert terminal.tmp_note(command, "sandbox") == "", command
+def test_no_note_where_nothing_is_lost():
+    """Reading /tmp, /tmp as a source, quoted text, heredoc bodies and comments: nothing written there."""
+    for command in ("cat /tmp/a.txt", "ls /tmp", "ls -d /tmp", "grep -o '/tmp/[a-z]*' build.log", "echo '> /tmp/x'",
+                    'echo "> /tmp/x"', "cp /tmp/a ./b", "mv /tmp/build ./out", "rsync -a /tmp/src/ ./dst/",
+                    "unzip /tmp/a.zip -d ./x", "tar -xf /tmp/a.tar -C ./x", "ln -s /tmp/x ./link",
+                    "git clone https://h/r ./r # see /tmp", "echo hi 2>/dev/null", "cat /tmpfoo", "tar -cf x.tar -C /tmp/src .",
+                    "cat > README.md <<EOF\nmake > /tmp/log\nEOF", "python run.py 2>&1 | tee out.log", "echo x >&2"):
+        assert terminal.tmp_note(command, "bwrap") == "", command
+
+
+def test_only_the_linux_sandbox_empties_tmp():
+    """The Docker sandbox is one long-lived container whose /tmp keeps files; on this PC /tmp is the real one; a project
+    folder under /tmp is mounted on top of the sandbox's /tmp."""
+    from pathlib import Path
+    assert terminal.tmp_note("echo hi > /tmp/a.txt", "docker") == ""
     assert terminal.tmp_note("echo hi > /tmp/a.txt", "host") == ""
+    assert terminal.tmp_note("cp a /tmp/demo/b", "bwrap", [Path("/tmp/demo")]) == ""
+    assert terminal.tmp_note("cp a /tmp/other/b", "bwrap", [Path("/tmp/demo")]).startswith("Hint: /tmp/other/b")
+
+
+def test_the_step_line_keeps_the_commands_output():
+    output = "[ok · 0.0s · sandbox · /p]\nkept\n" + terminal.tmp_note("echo kept > /tmp/a", "bwrap")
+    assert steps.summarize("terminal", {"command": "echo kept > /tmp/a"}, True, output) == "kept"   # as on main
