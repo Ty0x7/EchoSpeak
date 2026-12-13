@@ -891,6 +891,11 @@ class ChatClient:
         turn.content = "".join(content_parts)
         turn.reasoning = "".join(reasoning_parts)
         turn.incomplete = bool(turn.stream_error) or not turn.finish_reason
+        if partial_calls and turn.finish_reason == "length":
+            # The model reached its output limit inside a tool call. The server is fine and the stream ended normally;
+            # reporting it as an outage (HTTP 502, "overloaded") sent the owner to wait for a provider that was never
+            # down (Qwen4, 13 December 2026). Nothing is run from half a call; the loop asks for the call again.
+            raise ToolCallCutOff([str(partial_calls[index]["name"]).strip() or "a tool" for index in sorted(partial_calls)])
         if partial_calls and turn.finish_reason not in {"tool_calls", "stop", "cancelled"}:
             raise ProviderError(502, "Tool-call stream did not finish completely; no tool calls from this turn were executed.", self.endpoint.provider)
         for index in sorted(partial_calls):
@@ -932,3 +937,19 @@ class ProviderError(RuntimeError):
     def context_overflow(self) -> bool:
         text = self.detail.lower()
         return any(marker in text for marker in ("context length", "n_ctx", "context window", "too many tokens", "maximum context"))
+
+
+class ToolCallCutOff(ProviderError):
+    """The reply reached its output limit (finish_reason "length") while a tool call was still being written.
+
+    Still a ProviderError, so a caller that knows nothing of it treats the turn as failed and runs no half call, as
+    before. But it is not an outage and its text says so: the loop asks for the call again (agent/lean/loop.py).
+    """
+
+    def __init__(self, tools: list[str]) -> None:
+        self.tools = list(tools) or ["a tool"]
+        detail = (f"The reply reached the output limit inside a tool call ({', '.join(self.tools)}); no tool calls from "
+                  "this turn were executed. The model server is working.")
+        RuntimeError.__init__(self, detail)
+        self.status = 502
+        self.detail = detail

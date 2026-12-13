@@ -42,7 +42,7 @@ from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_cod
                             unbacked_screen_claim, written_names)
 from agent.lean.recall import REMIND_EVERY, reminder
 from agent.lean.personas import AgentPersona
-from agent.lean.provider import ChatClient, ModelTurn, ProviderError, ToolCall, extract_text_tool_calls
+from agent.lean.provider import ChatClient, ModelTurn, ProviderError, ToolCall, ToolCallCutOff, extract_text_tool_calls
 from agent.lean.toolbox import Toolbox, ToolResult, call_target, describe_call, safe_args_preview
 
 Emit = Callable[[dict[str, Any]], None]
@@ -85,6 +85,11 @@ NUDGE_INCOMPLETE = ("Your last reply didn't come through complete: if it contain
 NUDGE_WINDOW_SPENT = ("Your reasoning filled the model's context window before you wrote the answer. Write the answer "
                       "now, directly and concisely, from what you already worked out. Don't deliberate again.")
 CONTINUATIONS = 2
+# A tool call cut off by the output limit is asked for again this many times before the turn says so and stops.
+CUT_CALL_RETRIES = 2
+NUDGE_CUT_CALL = ("Your {tool} call was cut off by the output limit before its arguments were complete, so it did not run "
+                  "and nothing was saved. Make the call again now. Keep it small enough to finish: one file per call, "
+                  "and a long file in parts. Don't explain first.")
 # A model call that failed for a passing reason (rate limit, server error, dropped connection, a local runner
 # that crashed and reloads) is retried this many times per turn, after these pauses, before the turn ends with
 # the error. One hiccup used to end a long task outright. Only calls that streamed nothing visible are retried,
@@ -864,6 +869,7 @@ class LeanTurn:
         claim_nudges = 0
         memory_repairs = 0
         check_nudges = 0
+        cut_retries = 0
         present_nudges = 0
         verify_nudges = 0
         location_nudges = 0
@@ -922,6 +928,32 @@ class LeanTurn:
             except _RetryStep:
                 step -= 1  # the same step again, now that the call can be made properly (bounded: detected once)
                 continue
+            except ToolCallCutOff as exc:
+                # The output limit ended the reply inside a tool call. The words before it led into a call that never
+                # ran, so they are taken back, and the call is asked for again with thinking off so the output goes
+                # to the call. It is not a step of work and not an outage.
+                cut = exc.tools[0]
+                self._discard_step(step)
+                if self.cancel.is_set():
+                    step -= 1
+                    continue                                    # the owner pressed Stop: the loop ends the turn as stopped
+                again = cut_retries < CUT_CALL_RETRIES
+                self.emit({"type": "tool_call_cut_off", "step": step, "tool": cut, "retry": again})
+                if again:
+                    cut_retries += 1
+                    add_note(messages, NUDGE_CUT_CALL.format(tool=cut))
+                    self._no_think_next = True
+                    step -= 1
+                    continue
+                stop_reason = "output_limit"
+                success = False
+                error = (f"The model's {cut} call was cut off by the output limit {cut_retries + 1} times in a row, so it "
+                         "never ran. The model server is working; the call was too long to finish.")
+                final_text = (f"I couldn’t finish this turn: my `{cut}` call kept running past the output limit before it "
+                              "was complete, so it never ran. Nothing from it was saved.")
+                self._append_text("text", step, final_text)
+                self.emit({"type": "agent_token", "step": step, "data": final_text})
+                break
             except ProviderError as exc:
                 if exc.context_overflow and overflow_retries < 2:
                     overflow_retries += 1
