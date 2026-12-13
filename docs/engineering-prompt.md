@@ -187,6 +187,25 @@ Record the release and installation state separately. A passing baseline starts 
 
 **Hill climbing, in one line:** define the target, measure a baseline, try an improvement, verify it, keep the best result, and stop when the target is met or progress stops. It is a disciplined way to measure progress and know when to stop or ask. It doesn't promise the optimum, and it isn't "repeat until it works".
 
+### One heavy job at a time
+
+The workstation has 16 GB of memory. On 13 December 2026 these ran side by side:
+- a local model run;
+- a full backend test suite;
+- two reviewer agents.
+
+Three short evaluation stacks had run in the minutes just before. systemd-oomd killed the session's whole terminal scope (464 processes), and every background job in it was lost.
+
+- **One heavy job at a time.** Heavy means:
+  - a local model run (a lab model server and the evaluation that drives it);
+  - a full test suite;
+  - a browser lab.
+
+  Never run two at once, and no suite while a model chain runs.
+- **Check memory before each one starts.** Run `free -m`, record its output in the job's log, and confirm that no other heavy job of yours is running. If available memory is low or swap is already heavily used, stop your own idle jobs or wait.
+- **Light work can go alongside:** reading, editing, targeted tests, Git and GitHub.
+- **Stop your own lab servers when their run ends.** An idle server still holds memory.
+
 ## What goes where
 
 | Layer | Put here | Don't put here | In this repo |
