@@ -128,9 +128,12 @@ TOOL_ALIASES: dict[str, tuple[str, dict[str, Any]]] = {
     **{name: ("memory_search", {}) for name in ("recall", "search_memory")},
 }
 
-# Argument names from the same harnesses, per target tool: renamed, never overriding.
+# Argument names from the same harnesses, per target tool: renamed, never overriding a value given. An empty or null
+# value counts as not given: the native file_read opens `path or file`, so {"path": "", "file": ".env"} read .env
+# while the secret mask, which reads path, saw nothing (#324).
 ARG_ALIASES: dict[str, dict[str, str]] = {
-    "file_read": {"file_path": "path", "filename": "path"},
+    # "file" and "filepath": file_read opens `file` too, and the secret mask reads only path (#324).
+    "file_read": {"file_path": "path", "filename": "path", "file": "path", "filepath": "path"},
     "file_write": {"file_path": "path", "filename": "path", "contents": "content", "text": "content"},
     "file_edit": {"file_path": "path", "old_string": "old_text", "new_string": "new_text", "old_str": "old_text",
                   "new_str": "new_text"},
@@ -141,6 +144,11 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "safe_web_fetch": {"link": "url"},
     "web_search": {"q": "query"},
 }
+
+def _given(args: dict[str, Any], key: str) -> bool:
+    """The call gave this argument a value: present, and not null or an empty string."""
+    return key in args and args[key] is not None and args[key] != ""
+
 
 # Tools that take paths on this PC (sandbox /work/... paths are mapped back for them).
 FILE_PATH_TOOLS = {"file_read", "file_write", "file_edit", "file_list", "file_find", "file_search", "file_copy",
@@ -796,6 +804,18 @@ class Toolbox:
             return alias[0]
         return name
 
+    def _schema_aliases(self, name: str) -> list[tuple[str, tuple[str, ...]]]:
+        """Per field of a registry tool's argument schema: (the name it accepts first, the other names it accepts),
+        in the order pydantic tries them."""
+        schema = getattr(getattr(self.entries.get(name), "func", None), "args_schema", None)
+        found: list[tuple[str, tuple[str, ...]]] = []
+        for field in (getattr(schema, "model_fields", None) or {}).values():
+            names = [c for c in (getattr(getattr(field, "validation_alias", None), "choices", None) or [])
+                     if isinstance(c, str)]
+            if len(names) > 1:
+                found.append((names[0], tuple(names[1:])))
+        return found
+
     def normalize_call(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """The tool and arguments to actually run: spelling, other harnesses' names, their argument names."""
         resolved = self.resolve_name(name)
@@ -805,8 +825,19 @@ class Toolbox:
             for key, value in alias[1].items():
                 args.setdefault(key, value)
         for old, new in ARG_ALIASES.get(resolved, {}).items():
-            if old in args and new not in args:
+            if old in args and not _given(args, new):
                 args[new] = args.pop(old)
+        if resolved in FILE_PATH_TOOLS and resolved not in self.native:
+            # Every other name the file tool's own schema accepts becomes the name it accepts first, which is what the
+            # overwrite and removal guards, the approval card's preview and the secret mask read. file_write {"file":
+            # …}, file_delete {"dir": …} and file_copy {"to": …} acted on files those checks never saw (#324). The
+            # first other name with a value wins; the tool then reads the same value the checks read.
+            for first, others in self._schema_aliases(resolved):
+                if not _given(args, first):
+                    for other in others:
+                        if _given(args, other):
+                            args[first] = args.pop(other)
+                            break
         if resolved in FILE_PATH_TOOLS:
             # A sandbox path from the terminal (/work/Desktop/...) means the same folder on this PC.
             from agent.lean.terminal import to_host_path

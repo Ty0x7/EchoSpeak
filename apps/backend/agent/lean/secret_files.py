@@ -193,14 +193,30 @@ def _own_refusal(name: str, path: str, output: str) -> bool:
     return named in asked
 
 
+_TARGET_KEYS = ("path", "file_path", "file", "filepath", "filename")
+
+
+def _named_paths(args: dict[str, Any]) -> list[str]:
+    """Every path a read call names, and the one coding.file_read opens, worked out as it does.
+
+    The mask hides values when any of them is a secrets file, so it never depends on which name the tool picked:
+    file_read opens `path or file`, and {"path": false, "file": ".env"} (or 0, [] or {}) read .env while the mask,
+    which read path, saw nothing (#324). Hiding the values of an odd call that also names an ordinary file is the
+    safe side.
+    """
+    found = [str(args.get(key) or "") for key in _TARGET_KEYS]
+    found.append(str(args.get("path") or args.get("file") or ""))
+    return [path for path in dict.fromkeys(found) if path.strip()]
+
+
 def guard_output(name: str, args: dict[str, Any], output: str) -> str:
     """Hide secret values in what a tool returns, when the call read a secrets file."""
     if not output:
         return output
     if name in _READ_TOOLS:
-        path = str(args.get("path") or args.get("file_path") or "")
-        if path and is_secret_path(path):
-            if _own_refusal(name, path, output):
+        secrets = [path for path in _named_paths(args or {}) if is_secret_path(path)]
+        if secrets:
+            if any(_own_refusal(name, path, output) for path in secrets):
                 # Nothing was read: this is EchoSpeak's one-line refusal. Masked, "Error: Not readable: ~/.ssh/id …
                 # holds credentials" became "Error: [hidden: secret value]" and explained nothing (session 1b).
                 return output
