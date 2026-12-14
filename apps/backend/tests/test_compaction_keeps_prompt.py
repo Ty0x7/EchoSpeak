@@ -291,13 +291,14 @@ def test_other_providers_and_remote_servers_are_never_asked(monkeypatch):
 # ── written in the background ────────────────────────────────────────────────────────────────────────────────────
 
 class SideClient:
-    def __init__(self, reply: ModelTurn | Exception, gate: threading.Event | None = None) -> None:
+    def __init__(self, reply: ModelTurn | Exception, gate: threading.Event | None = None, hold: float = 5) -> None:
         self.reply, self.gate, self.slot, self.calls, self.closed = reply, gate, None, [], False
+        self.hold = hold                                         # the longest the gate holds the call
 
     def stream_turn(self, messages, **kw):
         self.calls.append((self.slot, messages[0]["content"]))
         if self.gate is not None:
-            self.gate.wait(5)
+            self.gate.wait(self.hold)
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
@@ -447,7 +448,7 @@ def test_stop_is_heard_while_the_turn_waits_for_a_background_summary(monkeypatch
     client = Client()
     turn = _turn(monkeypatch, client, events)
     gate = threading.Event()
-    turn._side_client = lambda: SideClient(ModelTurn(content="late summary"), gate)
+    turn._side_client = lambda: SideClient(ModelTurn(content="late summary"), gate, hold=60)   # released in finally
     messages = _start()
     started = _grow_until_prepared(turn, messages)
     asked = len(client.calls)
@@ -469,7 +470,7 @@ def test_the_wait_for_a_background_summary_has_a_limit(monkeypatch):
     events: list[dict[str, Any]] = []
     turn = _turn(monkeypatch, Client([ModelTurn(content="Goal: build. Foreground summary.")]), events)
     gate = threading.Event()
-    turn._side_client = lambda: SideClient(ModelTurn(content="late summary"), gate)
+    turn._side_client = lambda: SideClient(ModelTurn(content="late summary"), gate, hold=60)   # released in finally
     messages = _start()
     started = _grow_until_prepared(turn, messages)
     try:

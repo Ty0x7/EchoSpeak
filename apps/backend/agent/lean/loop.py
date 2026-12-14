@@ -3538,7 +3538,9 @@ class LeanTurn:
         leaves room for a few steps), then, if needed, one written now."""
         applied = self._apply_prepared(messages)
         if self.cancel.is_set():
-            return applied  # stopped: no summary is written now; the trims after this still fit the context
+            # Stopped: no summary is written now. The context may stay over budget, but nothing more is sent: the next
+            # model call's admission is cancelled by the same Stop.
+            return applied
         if size(messages, tools) <= (enough if applied else target):
             return applied
         cut = self._plan_cut(messages, tools, size, target, keep_steps)
