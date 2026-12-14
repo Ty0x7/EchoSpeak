@@ -550,6 +550,10 @@ def _calls(not_run: Any) -> str:
     return "those calls" if isinstance(not_run, (dict, list)) and len(set(not_run)) > 1 else "that call"
 
 
+def _it(not_run: Any) -> str:
+    return "they" if _calls(not_run) == "those calls" else "it"
+
+
 def denial_claim_nudge(claim: str, not_run: Any) -> str:
     """The claim nudge after the owner's approval stopped a call: correct the claim, never ask for that call again
     (#351: the generic claim_nudge said "do it now with the right tool")."""
@@ -557,7 +561,7 @@ def denial_claim_nudge(claim: str, not_run: Any) -> str:
         f"You wrote \"{claim[:200]}\", but no tool call in this turn did that, so it isn't true. {_not_run_text(not_run)[0].upper()}"
         f"{_not_run_text(not_run)[1:]} did not run, and that is settled for this request: do not make {_calls(not_run)} "
         "again or try another way to get the same result. Rewrite your reply so it says only what actually happened, "
-        f"including that it did not run and why. Work that doesn't need {_calls(not_run)} may still go ahead."
+        f"including that {_it(not_run)} did not run and why. Work that doesn't need {_calls(not_run)} may still go ahead."
     )
 
 
@@ -565,8 +569,8 @@ def denial_promise_nudge(not_run: Any) -> str:
     """The promise nudge after the owner's approval stopped a call (#330, #351): never ask for that call again."""
     return (
         f"{_not_run_text(not_run)[0].upper()}{_not_run_text(not_run)[1:]} did not run, and that is settled for this "
-        f"request: do not make {_calls(not_run)} again or try another way to get the same result. Say plainly that it did not "
-        "run and why. Make a tool call only for separate work the request still needs; if there is none, give your "
+        f"request: do not make {_calls(not_run)} again or try another way to get the same result. Say plainly that "
+        f"{_it(not_run)} did not run and why. Make a tool call only for separate work the request still needs; if there is none, give your "
         "final reply now."
     )
 
