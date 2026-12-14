@@ -277,5 +277,38 @@ def is_refusal(output: str) -> bool:
     return text.startswith(_REFUSALS)
 
 
+# Under SYSTEM_PLACES but the user's own: Fedora Atomic keeps home folders in /var/home, and removable drives are
+# mounted under /run/media, /media or /mnt.
+# /var/mnt: on Fedora Atomic /mnt is a link to it, and folders are resolved before they are labelled.
+USER_PLACES = ("/var/home", "/run/media", "/media", "/mnt", "/var/mnt")
+
+
+def whole_computer(folder: Path | str) -> bool:
+    path = Path(folder)
+    return path == Path(path.anchor)
+
+
+def system_folder(folder: Path | str) -> bool:
+    """Whether a folder is the top of the drive, or one of the system's own (SYSTEM_PLACES) or inside one: /etc, /usr,
+    /var, … The user's own places (home, USER_PLACES) are not, wherever they are."""
+    path = Path(folder)
+    if whole_computer(path):
+        return True
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    if home is not None and home != Path(home.anchor) and (path == home or home in path.parents):
+        return False  # (a home of / would otherwise make no folder a system one)
+    if any(path == Path(place) or Path(place) in path.parents for place in USER_PLACES):
+        return False
+    return any(path == Path(place) or Path(place) in path.parents for place in SYSTEM_PLACES)
+
+
 def describe_grant(folder: Path | str) -> str:
-    return f"Read files in {folder} (read-only)"
+    # Session 1b, left open: a read under /etc looked like any other outside folder. Reading stays possible; the card
+    # says what kind of place it is.
+    if whole_computer(folder):
+        return "Read files anywhere on this computer (read-only)"
+    kind = ", a system folder" if system_folder(folder) else ""
+    return f"Read files in {folder}{kind} (read-only)"

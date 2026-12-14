@@ -3044,8 +3044,12 @@ class LeanTurn:
         via = f" through the link {access.link}" if access.link else ""
         self._read_folders[call.id] = access.folder
         self._policy_rules[call.id] = "read_outside"
-        self._policy_reasons[call.id] = (f"{access.folder}{via} is outside the folders this conversation can read. "
-                                         "Allowing it lets Echo read files there, not change them")
+        system = (" It is the top folder of this computer, so this covers every folder on it, the system's own included."
+                  if file_access.whole_computer(access.folder) else
+                  " It is one of the system's own folders (settings and programs for the whole computer), not one "
+                  "of your files." if file_access.system_folder(access.folder) else "")
+        self._policy_reasons[call.id] = (f"{access.folder}{via} is outside the folders this conversation can read."
+                                         f"{system} Allowing it lets Echo read files there, not change them")
 
     def _may_run_unasked_in_parallel(self, call: Any, name: str, args: dict[str, Any]) -> bool:
         """A read-only call nothing would ask about: no policy ask and no approval rule (lost-work checks
