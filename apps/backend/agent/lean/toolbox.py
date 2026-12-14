@@ -898,7 +898,9 @@ class Toolbox:
             result.outcome = "refused"
         # A project's secrets files are shown without their values (agent/lean/secret_files.py).
         from agent.lean.secret_files import guard_output
-        result.output = guard_output(name, args, result.output)
+        # In the tool's context, so the mask resolves a path as the tool did (a link to .env, #325).
+        output = result.output
+        result.output = self._in_tool_context(lambda: guard_output(name, args, output))
         if snap is not None and result.ok:
             self._attach_file_change(snap, result)
         return result
