@@ -2068,8 +2068,10 @@ class LeanTurn:
                     self._not_run.setdefault(name, "not answered by the owner")
                 elif "exact-action approval" in denial:
                     self._not_run.setdefault(name, "waiting for the owner's approval in EchoSpeak")
-                else:  # any other refusal (a source that can't ask, a policy block): never ask for it again (#353 r2)
-                    self._not_run.setdefault(name, "refused here")
+                elif "can only be given in the EchoSpeak app" in denial:
+                    self._not_run.setdefault(name, "its approval can only be given in the EchoSpeak app")
+                # Not recorded: a refusal the model can fix (arguments over 64 KiB: split the call) and a cancelled
+                # request (the turn ends). Safety-policy blocks stop before _approve (#353 review r3).
                 if denied_as in {"denied", "held"}:
                     self._denied_targets |= self._touched(name, args)
                 results[call.id] = (False, denial)

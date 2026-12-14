@@ -541,7 +541,13 @@ def _not_run_text(not_run: Any) -> str:
         parts = [f"the {name} call ({why})" for name, why in not_run.items()]
     else:  # a list of declined tool names
         parts = [f"the {name} call (declined by the owner)" for name in dict.fromkeys(not_run)]
+    if len(parts) > 2:
+        return ", ".join(parts[:-1]) + " and " + parts[-1]
     return " and ".join(parts) or "that call"
+
+
+def _calls(not_run: Any) -> str:
+    return "those calls" if isinstance(not_run, (dict, list)) and len(set(not_run)) > 1 else "that call"
 
 
 def denial_claim_nudge(claim: str, not_run: Any) -> str:
@@ -549,9 +555,9 @@ def denial_claim_nudge(claim: str, not_run: Any) -> str:
     (#351: the generic claim_nudge said "do it now with the right tool")."""
     return (
         f"You wrote \"{claim[:200]}\", but no tool call in this turn did that, so it isn't true. {_not_run_text(not_run)[0].upper()}"
-        f"{_not_run_text(not_run)[1:]} did not run, and that is settled for this request: do not make that call again "
-        "or try another way to get the same result. Rewrite your reply so it says only what actually happened, "
-        "including that it did not run and why. Work that doesn't need that call may still go ahead."
+        f"{_not_run_text(not_run)[1:]} did not run, and that is settled for this request: do not make {_calls(not_run)} "
+        "again or try another way to get the same result. Rewrite your reply so it says only what actually happened, "
+        f"including that it did not run and why. Work that doesn't need {_calls(not_run)} may still go ahead."
     )
 
 
@@ -559,7 +565,7 @@ def denial_promise_nudge(not_run: Any) -> str:
     """The promise nudge after the owner's approval stopped a call (#330, #351): never ask for that call again."""
     return (
         f"{_not_run_text(not_run)[0].upper()}{_not_run_text(not_run)[1:]} did not run, and that is settled for this "
-        "request: do not make that call again or try another way to get the same result. Say plainly that it did not "
+        f"request: do not make {_calls(not_run)} again or try another way to get the same result. Say plainly that it did not "
         "run and why. Make a tool call only for separate work the request still needs; if there is none, give your "
         "final reply now."
     )

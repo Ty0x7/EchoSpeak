@@ -837,7 +837,7 @@ _REFUSALS = {
     # PR #353 review r2 (Opus): two more refusals _approve gives, worded as in production.
     "waiting for the owner's approval in EchoSpeak": (
         "Not run: waiting for an exact-action approval in EchoSpeak. Resume the work after review.", "held"),
-    "refused here": ("terminal needs the user's approval, which can only be given in the EchoSpeak app. "
+    "its approval can only be given in the EchoSpeak app": ("terminal needs the user's approval, which can only be given in the EchoSpeak app. "
                      "It was not run. Tell the user to ask for it from the app.", "refused"),
 }
 
@@ -862,3 +862,30 @@ def test_a_call_not_answered_or_held_is_not_asked_for_again(tmp_path, monkeypatc
     note = client.calls[-1][-1]["content"]
     assert any(e["type"] in {"claim_nudge", "promise_nudge"} for e in events)
     assert "do it now" not in note.lower() and f"terminal call ({why})" in note
+
+
+def test_a_refusal_the_model_can_fix_is_not_settled(tmp_path, monkeypatch):
+    # PR #353 review r3 (Opus): arguments over 64 KiB are refused so they can be sent in smaller calls; recording that
+    # as settled told the model "do not ... try another way". Only the owner's approval settles a call.
+    from agent.lean.loop import LeanTurn
+    monkeypatch.setattr(LeanTurn, "_approve", lambda self, call, name, args, step: (
+        False, f"{name} has more than 64 KiB of arguments and cannot be shown safely for approval.", "skipped"))
+    box, _ran = _project(tmp_path)
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(content="I've downloaded notes.md into the project."),
+        ModelTurn(content="The download did not run."),
+    ])
+    events: list[dict[str, Any]] = []
+    _turn(box, client, [], events).run("Download notes.md from example.com into the project.")
+    note = client.calls[-1][-1]["content"]
+    assert any(e["type"] == "claim_nudge" for e in events) and "settled" not in note and "do it now" in note.lower()
+
+
+def test_several_stopped_calls_read_as_a_list():
+    from agent.lean.job import denial_promise_nudge
+    note = denial_promise_nudge({"terminal": "declined by the owner", "email_send": "held for the owner's approval",
+                                 "file_read": "not answered by the owner"})
+    assert "(declined by the owner), the email_send call" in note and "do not make those calls again" in note
+    assert "do not make that call again" in denial_promise_nudge({"terminal": "declined by the owner"})
+
