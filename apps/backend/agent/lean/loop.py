@@ -317,6 +317,13 @@ _CLAIMS_DONE = re.compile(
     r"works\s+(?:now|correctly|as\s+expected)|looks\s+good)")
 
 REFUSAL_STOP = 10
+# A2.0 (owner's 11.18.4 zombie game, 14 December 2026): 546 lines written, then about 25 reads of the same unchanged
+# file over 24 minutes, each followed by "Earlier steps summarized to fit the context window", ending in "Work
+# budget exhausted". Compaction forgot the earlier reads each time, so no guard counted them. A read whose every line
+# was already shown twice since the file last changed is answered with what was read and what the file still lacks
+# (once after a compaction is how an edit finds its text, PR #349 review r1); the third such read ends the turn.
+REREAD_VIEWS = 2
+REREAD_STOP = 4
 # Screen work that isn't moving. A 4B model on Minecraft's menu took a screenshot seven times
 # in ten minutes and never clicked: every look "worked", and the animated menu made each image
 # slightly different, so neither the repeat check nor the fail streak ever fired.
@@ -440,6 +447,9 @@ class LeanTurn:
         self._path_reads: dict[str, tuple[int, tuple[int, int, int, int, int]]] = {}
         self._range_reads: dict[str, dict[int, tuple[int, int]]] = {}
         self._warned_ranges: set[str] = set()
+        # Ranges read since each file last changed, by path: kept through compaction, unlike the counts above.
+        self._since_write: dict[str, dict[str, Any]] = {}
+        self._reread_stop = ""
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
         # What this request has displayed, so an unchanged re-read isn't displayed again (#248, append-only).
@@ -885,6 +895,7 @@ class LeanTurn:
             self._ledger.register(carried["path"], carried["stamp"], carried["numbered"], "carried")
             self._ledger.attach("carried", request_message, "the current contents carried at the start of this request")
         self._read_shapes, self._rereads = {}, 0
+        self._since_write, self._reread_stop = {}, ""
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -1402,6 +1413,13 @@ class LeanTurn:
                 messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + guidance
                 self._retract_text(step)
                 self.emit({"type": "claim_nudge", "step": step, "claim": file_claim[:200]})
+            if self._reread_stop:
+                # A2.0: the same unchanged lines read again and again; looping would only spend the budget.
+                stop_reason = "repeat_reads"
+                note = self._reread_stop
+                self._append_text("text", step, note)
+                self.emit({"type": "agent_token", "step": step, "data": note})
+                break
             if self._refusals >= REFUSAL_STOP:
                 # Circuit breaker: hand back to the user instead of probing for a way around "no".
                 stop_reason = "refusals"
@@ -2148,6 +2166,8 @@ class LeanTurn:
             shown_view = None
             if ok and not untrusted and not refused:
                 text, shown_view, _whole = self._not_again(call.id, name, _args, output, text, step, messages)
+                if name == "file_read" and not _whole and (again := self._read_since_write(output, step, text)):
+                    text, shown_view = again, None
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
@@ -2393,6 +2413,62 @@ class LeanTurn:
         return (f"Repair checkpoint. Latest check: {current['last']}. Repeated reads returned unchanged lines. "
                 "Use the evidence to make a small, authorized repair and rerun the check. If a cause is still "
                 "uncertain, choose a targeted check that can distinguish it, or report the remaining blocker.")
+
+    def _read_since_write(self, output: str, step: int, shown: str = "") -> str:
+        """A2.0: a read whose every shown line was already shown REREAD_VIEWS times since the file last changed (its
+        stamp) is answered with what was read and what the file still lacks instead of the lines. Counted per line,
+        so a shifted window counts too, and only for lines actually shown: lines the ledger pointed to (still on
+        display) were not shown again (PR #349 reviews r1, r2)."""
+        parsed = read_outline.parse(output)
+        if parsed is None:
+            return ""
+        path, total, numbered = parsed
+        displayed = read_outline.parse(shown) if shown else parsed
+        numbered_shown = displayed[2] if displayed else []
+        if not numbered_shown:
+            return ""
+        stamp = read_ledger.stamp_of(path)
+        if stamp is None:
+            return ""
+        from agent.lean.coding import _read_text
+
+        text, error = _read_text(Path(path))
+        if error or text is None:
+            return ""
+        lines = text.splitlines()  # as file_read reads it: its decoding and its line breaks (review r2)
+        record = self._since_write.get(path)
+        if any(n > len(lines) or lines[n - 1] != line for n, line in numbered):
+            # The file changed after this read ran (a write in the same step): its stamp isn't this text's.
+            self._since_write.pop(path, None)
+            return ""
+        if record is None or record["stamp"] != stamp:
+            record = self._since_write[path] = {"stamp": stamp, "views": {}, "blocked": 0}
+        views = record["views"]
+        if any(views.get(n, 0) < REREAD_VIEWS for n, _ in numbered_shown):
+            for n, _ in numbered_shown:
+                views[n] = views.get(n, 0) + 1
+            return ""
+        record["blocked"] += 1
+        self._rereads += 1
+        name = Path(path).name
+        first, last = numbered_shown[0][0], numbered_shown[-1][0]
+        lacks = read_outline.still_lacks(path, text)
+        shape = read_outline.outline(list(enumerate(lines, 1)), path, limit=16)
+        missing = (f"Checked from its text: it still lacks {'; '.join(lacks)}." if lacks else "")
+        self.emit({"type": "reread_blocked", "step": step, "path": path[-200:], "lines": f"{first}–{last}",
+                   "count": record["blocked"], "lacks": lacks[:6]})
+        if record["blocked"] >= REREAD_STOP:
+            self._reread_stop = (
+                f"I stopped here: I kept reading the same lines of {name} ({total} lines) without changing it, and "
+                f"going on would only repeat that. {missing} Say \"continue\" to go on from here; a larger context "
+                "window would let the whole file and the request fit at once.").replace("  ", " ")
+        tail = "\n".join(f"{n:>6}| {line[:200]}" for n, line in list(enumerate(lines, 1))[-12:])
+        return (f"[EchoSpeak: lines {first}–{last} of {name} were already shown to you twice since it last changed, "
+                "and it has not changed, so they are not shown a third time.]\n"
+                f"{name}: {total} lines." + (" Outline: " + " · ".join(shape) + "." if shape else "") + "\n"
+                + (missing + "\n" if missing else "") + f"Its last lines:\n{tail}\n"
+                "To change a part, find its exact text with file_search, then edit it. Otherwise go on with the "
+                "work from what you know, or answer the user.")
 
     def _forget_read_coverage(self, path: str = "") -> None:
         if not path:
@@ -3435,6 +3511,13 @@ class LeanTurn:
             facts["file_change"] = {**facts["file_change"], "tool_call_id": call.id}
         if (ok or name in CHECK_TOOLS) and name not in READ_ONLY_TOOLS:
             self._forget_reads()  # what was read may have changed: reading it again isn't a repeat
+            from agent.lean.verification import check_kind
+            from agent.lean import work_record
+            if (ok and name in work_record._FILE_VERBS) or (
+                    name in CHECK_TOOLS and check_kind(str(args.get("command") or args.get("cmd") or "")) == "test"):
+                # Progress (a file changed, tests ran): re-reading what it affects is the work, not a loop
+                # (PR #349 review r2: a test-fix loop re-reads the same test file after every fix).
+                self._since_write.clear()
         if name in CHECK_TOOLS:
             self._unchecked.clear()  # something ran after the changes, pass or fail
         elif ok:

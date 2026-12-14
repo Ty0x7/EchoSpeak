@@ -494,6 +494,8 @@ def build_episodes(
                        else "claimed work that no tool call did")
         elif "max_steps" in stops:
             outcome, summary = "stopped", "ran out of steps"
+        elif "repeat_reads" in stops:
+            outcome, summary = "stopped", "kept re-reading the same unchanged lines"
         elif "refusals" in stops:
             # Handed back after repeated refusals: the owner's decision, so neither a win nor a loss.
             outcome, summary = "answered", "stopped after its actions were refused or blocked"
