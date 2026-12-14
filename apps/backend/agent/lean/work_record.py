@@ -185,12 +185,16 @@ def read_authority(turn: dict[str, Any]) -> str:
 def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tuple[Path, int, int]]:
     """(file, first, last) line ranges the turn displayed with file_read or a plain terminal read, newest first,
     merged per file; only files inside the project that aren't secrets (#248: a "continue" turn re-opened them)."""
-    from agent.lean import file_access, read_ledger, read_outline
+    from agent.lean import file_access, quarantine, read_ledger, read_outline
     from agent.lean.secret_files import is_secret_path
 
     base = Path(root)
     if not base.is_absolute():
         return []
+    # A document the quarantined reader covers (LEAN_QUARANTINE_FILES) is never re-read into the next prompt: that note
+    # is EchoSpeak's own words and the next turn isn't marked, so its raw text would arrive unscreened (review of
+    # 19c4ed7). carried_reads still names its line ranges, without content.
+    screened = quarantine.files_on()
     found: dict[Path, list[tuple[int, int]]] = {}
     for run in reversed(turn.get("tool_runs") or []):
         if not _ok(run):
@@ -222,7 +226,7 @@ def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tup
         except (OSError, RuntimeError):
             continue
         if (not target.is_relative_to(base.resolve()) or is_secret_path(str(target)) or not target.is_file()
-                or file_access.sensitive(target, [base])):
+                or file_access.sensitive(target, [base]) or (screened and quarantine.is_document(str(target)))):
             continue
         found.setdefault(target, []).append((first, last))
     out: list[tuple[Path, int, int]] = []

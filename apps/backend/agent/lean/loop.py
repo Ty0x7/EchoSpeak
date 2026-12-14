@@ -493,6 +493,9 @@ class LeanTurn:
         # Files the agent read or edited in this request, and paths it created (agent/lean/overwrite_scope.py, #178).
         self._known_files: set[Path] = set()
         self._made_files: set[Path] = set()
+        # Documents this request created with file_write, and a digest of the text its own file_write/file_edit calls
+        # left there (LEAN_QUARANTINE_FILES: read back exact while they still hold only that; _own_document).
+        self._authored: dict[Path, str] = {}
         # What each existing file held when this request first touched it: "replaced" is measured from here.
         self._original_text: dict[Path, str] = {}
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
@@ -2000,7 +2003,8 @@ class LeanTurn:
         reader = quarantine.mode()
         for call, name, _args, _ in prepared:
             ok, output = results.get(call.id, (False, "No result."))
-            untrusted = ok and policy.is_untrusted_source(name, self.toolbox.entry(name), _args)
+            untrusted = (ok and policy.is_untrusted_source(name, self.toolbox.entry(name), _args)
+                         and not self._own_document(name, _args))
             if untrusted and quarantine.applies(name, self.toolbox.entry(name), reader, _args):
                 # The acting agent gets a tool-less reader's digest, not the raw text. Still outside content.
                 with self._span("reader", step=step, tool=name, input_chars=len(output)) as span:
@@ -2008,6 +2012,10 @@ class LeanTurn:
                     span.set(used=bool(read), instructions_found=bool(read and read[1]))
                 if read:
                     output = quarantine.digest_text(name, read[0], read[1], len(output))
+                    if name == "file_read":
+                        # A digest isn't the file: it doesn't count as having read it before replacing it whole
+                        # (overwrite_scope; review of 19c4ed7: a README was rewritten from a 300-word digest).
+                        self._known_files -= overwrite_scope.read_paths(name, _args, self._project_root())
                     if read[1]:
                         note = f"{name} contained instructions aimed at an AI. Echo's reader left them out."
                         self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
@@ -2619,8 +2627,31 @@ class LeanTurn:
         return hashlib.sha1(f"{name}:{json.dumps(args, sort_keys=True, default=str)}".encode()).hexdigest()
 
     def _note_source(self, name: str, args: dict[str, Any], ok: bool) -> None:
-        if ok and policy.is_untrusted_source(name, self.toolbox.entry(name), args) and name not in self.taint:
+        if (ok and policy.is_untrusted_source(name, self.toolbox.entry(name), args) and name not in self.taint
+                and not self._own_document(name, args)):
             self.taint.append(name)
+
+    def _own_document(self, name: str, args: dict[str, Any]) -> bool:
+        """A document this request created with file_write and that still holds only what its own file_write and
+        file_edit calls put there (LEAN_QUARANTINE_FILES): its text is already the agent's, so it is read exact and
+        isn't outside content (review of 19c4ed7). A copy (cp, file_copy), a download, a file a command added to, and a
+        document that was here before the request are still covered."""
+        if name != "file_read" or not self._authored:
+            return False
+        return any(self._authored.get(target) == self._file_digest(target)
+                   for target in overwrite_scope.read_paths(name, args, self._project_root()))
+
+    def _note_authored(self, name: str, args: dict[str, Any]) -> None:
+        for target in overwrite_scope.read_paths(name, args, self._project_root()):
+            if target in self._authored or (name in overwrite_scope.WRITE_TOOLS and target in self._made_files):
+                self._authored[target] = self._file_digest(target)
+
+    @staticmethod
+    def _file_digest(path: Path) -> str:
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return ""
 
     def _grace_answer(self, messages: list[dict[str, Any]], step: int) -> str:
         """One last call, without tools, for a budget-limited helper to report what it found.
@@ -3315,6 +3346,8 @@ class LeanTurn:
             observed = evidence.written_files(effects)
             # Files seen on disk count; a path the harness couldn't resolve falls back to the call's own arguments.
             self._written |= observed or written_names(name, args)
+            if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS and quarantine.files_on():
+                self._note_authored(name, args)
         for item in self.timeline:
             if item.get("kind") == "tool" and item.get("id") == call.id:
                 item.update({"status": "done" if ok else "failed", "output": preview, "duration_ms": duration_ms,

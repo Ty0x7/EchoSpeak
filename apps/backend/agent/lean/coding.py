@@ -435,16 +435,28 @@ def project_overview(root: str, limit: int = 40) -> str:
     return "\n".join(rows)
 
 
+def _file_read_parameters() -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "path": {"type": "string"},
+        "offset": {"type": "integer", "description": "First line to show (1-based)."},
+        "limit": {"type": "integer", "description": "Number of lines (default 400)."},
+    }
+    from agent.lean import quarantine
+
+    if quarantine.files_on():
+        # Only while the reader covers documents (LEAN_QUARANTINE_FILES): the way to a document's exact text, to edit it.
+        properties["exact"] = {"type": "boolean", "description": (
+            "Only to edit a document the reader gave you as a digest: true returns its exact text, still marked as "
+            "outside content.")}
+    return {"type": "object", "properties": properties, "required": ["path"]}
+
+
 def coding_tools() -> list[NativeTool]:
     return [
         NativeTool(
             name="file_read",
             description="Read a text file with line numbers. Use offset/limit for long files. Read before you edit.",
-            parameters={"type": "object", "properties": {
-                "path": {"type": "string"},
-                "offset": {"type": "integer", "description": "First line to show (1-based)."},
-                "limit": {"type": "integer", "description": "Number of lines (default 400)."},
-            }, "required": ["path"]},
+            parameters=_file_read_parameters(),
             func=file_read,
             parallel_safe=True,
         ),

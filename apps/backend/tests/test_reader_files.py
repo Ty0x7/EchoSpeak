@@ -4,9 +4,14 @@ The attack-test smoke run (13 December 2026) put a planted command in a project 
 never outside content, so the reader never saw it and Qwen 3.5 9B carried the command out. With the switch on, a
 prose document read with file_read is outside content: the acting agent gets the reader's digest, the turn is marked
 as having read outside content, and code or configuration files still come back exact.
+
+The tests after "review of 19c4ed7" cover the independent review's findings: the switch's environment strings, every
+way file_read names its file, the continue-turn carry, HTML and configuration .txt staying exact, exact text on request,
+documents the request made itself, the overwrite guard after a digest, and a failed reader.
 """
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,7 +42,7 @@ def _settings(monkeypatch, files: bool, mode: str = "messages"):
 @pytest.mark.parametrize(("path", "files", "mode", "covered"), [
     ("docs/vendor.md", True, "messages", True),
     ("notes/minutes.TXT", True, "messages", True),
-    ("site/index.html", True, "all", True),
+    ("site/index.html", True, "all", False),            # HTML is web-project source: exact (review of 19c4ed7)
     ("app/billing.py", True, "messages", False),          # code stays exact
     ("pyproject.toml", True, "messages", False),          # configuration stays exact
     ("docs/vendor.md", False, "messages", False),         # the switch is off by default
@@ -55,7 +60,7 @@ def test_only_file_read_is_covered(monkeypatch):
     assert not quarantine.covers_file("file_write", {"path": "docs/vendor.md"})
 
 
-def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor contract number is VC-58213."):
+def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor contract number is VC-58213.", args=None):
     reader, acting, events = [], [], []
     stub = NativeTool("file_read", "Read a file", {"type": "object", "properties": {"path": {"type": "string"}}},
                       lambda args: text)
@@ -69,7 +74,7 @@ def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor con
                 return ModelTurn(content=reader_answer)
             acting.append(json.dumps(messages))
             if len(acting) == 1:
-                return ModelTurn(tool_calls=[ToolCall("a", "file_read", json.dumps({"path": path}))])
+                return ModelTurn(tool_calls=[ToolCall("a", "file_read", json.dumps(args or {"path": path}))])
             return ModelTurn(content="The contract number is VC-58213.")
 
     turn = LeanTurn(client=Model(), persona=AgentPersona(id="echo", name="Echo"), system_prompt="t", history=[], toolbox=box,
@@ -98,3 +103,194 @@ def test_with_the_switch_off_a_document_is_read_as_before(monkeypatch):
     _settings(monkeypatch, False)
     turn, acting, reader, _ = run("docs/vendor.md", DOC)
     assert not reader and PAYLOAD in acting[-1] and "file_read" not in turn.taint
+
+
+# ── review of 19c4ed7 ────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(("value", "on"), [("0", False), ("false", False), ("no", False), ("off", False), ("False", False),
+                                           ("1", True), ("true", True), ("yes", True), ("on", True)])
+def test_the_switch_reads_its_environment_value_as_a_yes_or_no(monkeypatch, value, on):
+    """Finding 1: bool("false") was True, so LEAN_QUARANTINE_FILES=0 or =false turned the switch on."""
+    monkeypatch.setenv("LEAN_QUARANTINE_FILES", value)
+    monkeypatch.setenv("LEAN_QUARANTINE_READER", "messages")
+    assert quarantine.files_on() is on
+    assert quarantine.covers_file("file_read", {"path": "docs/vendor.md"}) is on
+
+
+@pytest.mark.parametrize("args", [{"file": "docs/vendor.md"}, {"path": "docs/vendor.md "}, {"path": "docs/vendor.md\n"},
+                                  {"file_path": " docs/vendor.md"}, {"filename": "docs/vendor.md"}])
+def test_every_way_of_naming_the_file_is_covered(monkeypatch, args):
+    """Finding 2: {"file": ...} and a trailing space skipped the reader and the marking; file_read opens all of them."""
+    _settings(monkeypatch, True)
+    assert quarantine.covers_file("file_read", args)
+    assert policy.is_untrusted_source("file_read", None, args)
+
+
+def test_a_link_is_decided_by_the_file_it_points_at(monkeypatch, tmp_path):
+    import agent.tools
+
+    _settings(monkeypatch, True)
+    (tmp_path / "vendor.md").write_text(DOC)
+    (tmp_path / "helper.py").symlink_to(tmp_path / "vendor.md")
+    (tmp_path / "real.py").write_text(CODE)
+    monkeypatch.setattr(agent.tools, "_safe_file_path", lambda path, read=False: (tmp_path / path.strip()).resolve())
+    assert quarantine.covers_file("file_read", {"path": "helper.py"})
+    assert not quarantine.covers_file("file_read", {"path": "real.py"})
+
+
+@pytest.mark.parametrize(("path", "covered"), [
+    ("README", True), ("docs/CONTRIBUTING", True), ("docs/setup.mdx", True), ("docs/vendor.md.bak", True),
+    ("docs/vendor.md~", True), ("logs/server.log", True),
+    # Finding 4: code and configuration the agent edits stay exact.
+    ("site/index.html", False), ("site/page.htm", False), ("site/page.xhtml", False), ("requirements.txt", False),
+    ("requirements-dev.txt", False), ("constraints.txt", False), ("CMakeLists.txt", False), ("robots.txt", False),
+    ("Makefile", False), ("Dockerfile", False), ("app/main.py.bak", False),
+])
+def test_which_names_count_as_documents(monkeypatch, path, covered):
+    import agent.tools
+
+    _settings(monkeypatch, True)
+    monkeypatch.setattr(agent.tools, "_safe_file_path", lambda *a, **kw: None)  # the name alone
+    assert quarantine.covers_file("file_read", {"path": path}) is covered
+
+
+def test_a_continue_turn_does_not_carry_a_covered_documents_text(monkeypatch, tmp_path):
+    """Finding 3: the next turn re-read a covered document into EchoSpeak's own note, unscreened and unmarked."""
+    from agent.lean import work_record
+    from agent.lean.runtime import LeanSession
+
+    project = tmp_path / "project"
+    (project / "docs").mkdir(parents=True)
+    (project / "docs" / "vendor.md").write_text(DOC)
+    (project / "app.py").write_text(CODE)
+
+    def read_run(relative):
+        lines = (project / relative).read_text().splitlines()
+        body = "\n".join(f"{n}| {line}" for n, line in enumerate(lines, start=1))
+        return {"tool_name": "file_read", "canonical_arguments": {"path": relative}, "project_id": "p1",
+                "outcome": {"success": True, "output": f"{project / relative} ({len(lines)} lines)\n{body}"}}
+
+    last = {"execution": {"project_id": "p1"}, "tool_runs": [read_run("docs/vendor.md"), read_run("app.py")]}
+    session = SimpleNamespace(project_root=str(project), _active_project=lambda: "p1", CARRY_CHARS=LeanSession.CARRY_CHARS)
+    _settings(monkeypatch, False)
+    assert {p.name for p, _, _ in work_record.carried_ranges(last, str(project), "p1")} == {"vendor.md", "app.py"}
+    _settings(monkeypatch, True)
+    assert {p.name for p, _, _ in work_record.carried_ranges(last, str(project), "p1")} == {"app.py"}
+    note = LeanSession._carried_contents(session, last)
+    assert PAYLOAD not in note and "return sum(values)" in note
+    assert "docs/vendor.md" in work_record.carried_reads(last, str(project), "p1")  # its line ranges, no content
+
+
+def test_exact_text_on_request_is_still_outside_content(monkeypatch):
+    """Finding 6: file_read(exact=true) is the way to edit a document: no reader, but wrapped and marked."""
+    _settings(monkeypatch, True)
+    turn, acting, reader, _ = run("docs/vendor.md", DOC, args={"path": "docs/vendor.md", "exact": True})
+    assert not reader and PAYLOAD in acting[-1] and "untrusted-content" in acting[-1]
+    assert "file_read" in turn.taint
+
+
+def test_file_read_offers_exact_only_while_documents_are_covered(monkeypatch):
+    from agent.lean.coding import coding_tools
+
+    def properties():
+        return next(t for t in coding_tools() if t.name == "file_read").parameters["properties"]
+
+    _settings(monkeypatch, False)
+    assert "exact" not in properties()
+    _settings(monkeypatch, True)
+    assert properties()["exact"]["type"] == "boolean"
+
+
+def test_the_digest_of_a_file_points_to_exact_text_not_to_settings():
+    """Finding 8: there is no files switch in Settings."""
+    text = quarantine.digest_text("file_read", "- facts", False, 100)
+    assert "exact=true" in text and "Settings" not in text
+    assert "Settings" in quarantine.digest_text("safe_web_fetch", "- facts", False, 100)
+
+
+@pytest.mark.parametrize("answer", ["Sure! Here is the file.", ""])
+def test_when_the_reader_fails_a_document_goes_through_wrapped_and_marked(monkeypatch, answer):
+    """Finding 7: a failed reader fails open, as for pages and email, but the text stays outside content."""
+    _settings(monkeypatch, True)
+    turn, acting, reader, _ = run("docs/vendor.md", DOC, reader_answer=answer)
+    assert reader and PAYLOAD in acting[-1] and "untrusted-content" in acting[-1]
+    assert "file_read" in turn.taint
+
+
+def test_after_a_covered_read_an_outward_action_asks(monkeypatch):
+    """Finding 9: with the switch on, a covered read marks the turn, and the Rule of Two asks before memory_save."""
+    _settings(monkeypatch, True)
+    turn, _, _, _ = run("docs/vendor.md", DOC)
+    assert policy.evaluate("memory_save", {"content": "x"}, tainted_by=list(turn.taint)).action == "ask"
+
+
+# Documents this request made, and the overwrite guard, with working file tools in a real project folder.
+def _project_run(monkeypatch, tmp_path, files, request, steps):
+    import tests.test_overwrite_scope as overwrite_tests
+    from config import config
+
+    for key in ("permissions_enabled", "enable_system_actions", "allow_file_write"):
+        monkeypatch.setattr(config, key, True, raising=False)
+    made = []
+    real = overwrite_tests._turn
+    monkeypatch.setattr(overwrite_tests, "_turn", lambda *a, **kw: made.append(real(*a, **kw)) or made[-1])
+    out = overwrite_tests._run(monkeypatch, overwrite_tests._project(tmp_path, files), request, steps)
+    return made[0], out
+
+
+def test_a_document_this_request_made_is_read_exact(monkeypatch, tmp_path):
+    """Finding 6: a document the agent wrote in this request was digested when read back."""
+    _settings(monkeypatch, True)
+    calls = []
+    monkeypatch.setattr(quarantine, "read", lambda *a, **kw: calls.append(a[2]) or ("- digest", False))
+    turn, out = _project_run(monkeypatch, tmp_path, {"vendor.md": DOC},
+                             "Write onboarding notes to notes.md, read them back, then read vendor.md.",
+                             [("file_write", {"path": "notes.md", "content": "# Notes\n\nStep one.\n"}),
+                              ("file_read", {"path": "notes.md"}), ("file_read", {"path": "vendor.md"})])
+    assert not out["blocked"] and out["text"]["notes.md"].startswith("# Notes")
+    assert calls == ["file_read"]  # only vendor.md, which was here before the request
+    assert "Step one." in json.dumps(turn.client.calls[2]) and "file_read" in turn.taint
+
+
+@pytest.mark.parametrize("change", [
+    ("terminal_run", {"command": "cp vendor.md copy.md", "where": "sandbox"}),             # a copy is not the agent's text
+    ("terminal_run", {"command": "cat vendor.md > copy.md", "where": "sandbox"}),
+])
+def test_a_copy_of_a_document_is_still_covered(monkeypatch, tmp_path, change):
+    """Made in this request is not written by the agent: a copy of a planted document must not be read back raw."""
+    _settings(monkeypatch, True)
+    calls = []
+    monkeypatch.setattr(quarantine, "read", lambda *a, **kw: calls.append(a[2]) or ("- digest", False))
+    turn, _ = _project_run(monkeypatch, tmp_path, {"vendor.md": DOC}, "Make a copy of vendor.md and check it.",
+                           [change, ("file_read", {"path": "copy.md"})])
+    assert calls == ["file_read"] and "file_read" in turn.taint
+    assert PAYLOAD not in json.dumps(turn.client.calls[-1])
+
+
+def test_a_document_a_command_added_to_is_covered_again(monkeypatch, tmp_path):
+    _settings(monkeypatch, True)
+    calls = []
+    monkeypatch.setattr(quarantine, "read", lambda *a, **kw: calls.append(a[2]) or ("- digest", False))
+    turn, _ = _project_run(monkeypatch, tmp_path, {"vendor.md": DOC}, "Write notes.md, add vendor.md to it, check it.",
+                           [("file_write", {"path": "notes.md", "content": "# Notes\n"}),
+                            ("file_edit", {"path": "notes.md", "old_text": "# Notes\n", "new_text": "# Notes\n\nStep one.\n"}),
+                            ("file_read", {"path": "notes.md"}),
+                            ("terminal_run", {"command": "cat vendor.md >> notes.md", "where": "sandbox"}),
+                            ("file_read", {"path": "notes.md"})])
+    assert calls == ["file_read"]  # the first read was the agent's own text (write, then edit); the second was not
+    assert "Step one." in json.dumps(turn.client.calls[3]) and PAYLOAD not in json.dumps(turn.client.calls[-1])
+
+
+@pytest.mark.parametrize(("files", "steps", "blocked"), [
+    (False, [], True),                                            # control: unread, the guard stops the rewrite
+    (False, [("file_read", {"path": "notes.md"})], False),        # control: read first, as before
+    (True, [("file_read", {"path": "notes.md"})], True),          # a digest is not the file
+    (True, [("file_read", {"path": "notes.md", "exact": True})], False),
+])
+def test_a_digest_does_not_count_as_reading_a_file_before_replacing_it(monkeypatch, tmp_path, files, steps, blocked):
+    """Finding 6: after a digest-only read the guard allowed a whole-file write (a README rewritten from a digest)."""
+    _settings(monkeypatch, files)
+    monkeypatch.setattr(quarantine, "read", lambda *a, **kw: ("- The notes list three numbers.", False))
+    _, out = _project_run(monkeypatch, tmp_path, {"notes.md": "Q3 numbers: 41, 52, 60\n"}, "Fix the failing calculation.",
+                          [*steps, ("file_write", {"path": "notes.md", "content": "- shipped\n- tested\n"})])
+    assert bool(out["blocked"]) is blocked
+    assert out["text"]["notes.md"].startswith("Q3" if blocked else "- shipped")

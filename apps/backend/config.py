@@ -1065,9 +1065,16 @@ class Config:
         self.lean_swarm_cloud_parallel = int(os.getenv("LEAN_SWARM_CLOUD_PARALLEL", "6") or 6)
         self.lean_swarm_one_at_a_time = os.getenv("LEAN_SWARM_ONE_AT_A_TIME", "false").strip().lower() in {"1", "true", "yes", "on"}
         # Quarantined reader (agent/lean/quarantine.py): "off", "messages" (email, Discord,
-        # connected apps) or "all" (also web pages and documents). One extra model call per result.
+        # connected apps) or "all" (also web pages and uploaded documents searched with document_search).
+        # One extra model call per result. Files on disk: LEAN_QUARANTINE_FILES below.
         self.lean_quarantine_reader = os.getenv("LEAN_QUARANTINE_READER", "messages").strip().lower() or "messages"
-        # Also documents read from disk (.md, .txt, .html, ...): off by default; code and configuration stay exact.
+        # LEAN_QUARANTINE_FILES (off by default; environment only, no Settings switch): prose files read with
+        # file_read (.md, .txt, README, ...) go through the reader too, and the turn is marked as having read outside
+        # content, so the Rule of Two asks before external actions after it (routines and Discord are refused them).
+        # One extra model call per page read. Code, configuration and HTML stay exact; file_read(exact=true) gives a
+        # document's exact text, still marked; a document this request wrote with file_write stays exact. Not covered: file_search,
+        # terminal reads, files over 2 MB; when the reader fails the text goes through, marked. Not a boundary against
+        # a repository written to attack (agent/lean/quarantine.py, DOCUMENT_SUFFIXES).
         self.lean_quarantine_files = os.getenv("LEAN_QUARANTINE_FILES", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.lean_context_tokens = int(os.getenv("LEAN_CONTEXT_TOKENS", "0") or 0)
         # OpenTelemetry collector for per-turn traces (agent/lean/tracing.py), OTLP/HTTP JSON,
