@@ -3,3 +3,6 @@ defaultTargets = ["MemoryVisibility"]
 
 [[lean_lib]]
 name = "MemoryVisibility"
+
+[[lean_lib]]
+name = "RuleOfTwo"
