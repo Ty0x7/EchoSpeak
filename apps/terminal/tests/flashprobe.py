@@ -49,9 +49,12 @@ def main() -> int:
             client.post("/projects/attach-folder", {"path": str(project), "trust_state": "trusted", "session_id": tid})
             master, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("ECHOSPEAK_", "TMUX", "ECHO_"))}
+            # lab_environ: none of the caller's data folders (XDG_DATA_HOME outranks HOME), the lab backend's instead.
+            env = {k: v for k, v in lab.lab_environ().items() if not k.startswith("ECHO_")}
             env.update({"ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "TERM": "xterm-256color", "LANG": "C.UTF-8",
-                        "ECHOSPEAK_STATE_DIR": str(Path(tmp) / "st"), "HOME": str(dirs["home"])})
+                        "ECHOSPEAK_STATE_DIR": str(Path(tmp) / "st"), "HOME": str(dirs["home"]),
+                        "ECHOSPEAK_DATA_DIR": str(dirs["data"])})
+            lab.assert_isolated(env, Path(tmp), data=dirs["data"])
             t0 = time.monotonic()
             child = subprocess.Popen([str(lab.ROOT / "apps/terminal/.venv/bin/python"), str(root / "apps/terminal/echospeak")],
                                      stdin=slave, stdout=slave, stderr=slave, env=env, cwd=str(project),

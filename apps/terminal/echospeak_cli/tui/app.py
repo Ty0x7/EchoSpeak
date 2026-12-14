@@ -514,6 +514,7 @@ class EchoTUI:
                                  filter=shown("shortcuts")),
             ConditionalContainer(dialog, filter=dialog_open),
             ConditionalContainer(composer, filter=~dialog_open & ~browser_open),
+            ConditionalContainer(Window(FormattedTextControl(self._ctxbar_text), height=1), filter=shown("ctxbar")),
             ConditionalContainer(Window(FormattedTextControl(self._footer_text), dont_extend_height=True),
                                  filter=shown("footer")),
         ])
@@ -563,9 +564,12 @@ class EchoTUI:
         if run is not None:
             tail = len(self._tail_all())
             wants.append(L.Want("tail", min(8, tail), 1, 6))
-            tools = len(self._running_tools())
+            running = self._running_tools()
+            tools = len(running)
             if tools:
-                wants.append(L.Want("steps", min(3, tools) + (1 if tools > 3 else 0), 1, 4))
+                # One line per running step, plus a running command's newest output lines under it.
+                tail = sum(min(self._tail_cap(), len(t.tail)) for t in running[:3])
+                wants.append(L.Want("steps", min(3, tools) + (1 if tools > 3 else 0) + tail, 1, 4))
             # A single running step already names the activity and shows its elapsed time. An open approval
             # or question says what it waits for in its own title, so the status line doesn't repeat it.
             asking = self.dialog is not None and self.dialog.kind in {"approval", "question"}
@@ -588,10 +592,14 @@ class EchoTUI:
             if self._searching():
                 wants.append(L.Want("search", 1, 1, 1))
             wants.append(L.Want("bottom_rule", 1, 1, 5))
+            if self._ctxbar_wanted():
+                # Under the input, live during a run. On a short terminal it goes before the rules do (the footer
+                # then shows "context N%" again), so small sizes keep main's layout.
+                wants.append(L.Want("ctxbar", 1, 1, 6))
         else:
             natural = self._dialog_natural()
             wants.append(L.Want("dialog", natural, min(natural, self._dialog_minimum()), 0))
-        lines = M.footer_lines(self._footer_input(), w, self.caps)
+        lines = M.footer_lines(self._footer_input(bar=self._ctxbar_wanted()), w, self.caps)
         wants.append(L.Want("footer", 1, 1, 1))
         if len(lines) > 1:
             wants.append(L.Want("mode_line", 1, 0, 7))  # the footer already says the mode
@@ -713,21 +721,43 @@ class EchoTUI:
         indent = "  " if w >= L.MICRO else ""
         if rows == 1 and len(tools) > 1:
             return [("class:dim", M.truncate(f"{indent}{len(tools)} steps running", w))]
-        show = tools[:rows] if len(tools) <= rows else tools[:rows - 1]
+        # Step lines exactly as before: up to three (four when exactly four run), else "+N more" on the last row.
+        # Only rows beyond those go to a running command's output.
+        n = len(tools)
+        base = min(rows, min(3, n) + (1 if n > 3 else 0))
+        show = tools[:base] if n <= base else tools[:base - 1]
+        more = n - len(show)
+        # Rows left after one line per step (and the "+N more" line) go to running commands' output, in order.
+        spare = max(0, rows - len(show) - (1 if more else 0))
+        tails: list[list[str]] = []
+        for t in show:
+            take = min(self._tail_cap(), len(t.tail), spare)
+            tails.append(t.tail[-take:] if take else [])
+            spare -= take
         lines: list[StyleAndTextTuples] = []
-        for i, t in enumerate(show):
+        for i, (t, tail) in enumerate(zip(show, tails)):
             style, glyph = M.ping((now * 1000) + i * 240, self.caps)
             dur = M.fmt_elapsed(now - t.started)
-            label = t.label + (f" {g.sep} {t.detail}" if t.detail else "")
+            # The output lines below say what the command is printing; the step line keeps the command.
+            label = t.label + (f" {g.sep} {t.detail}" if t.detail and not tail else "")
             fixed = len(indent) + 2
             if w - fixed - M.width_of(dur) - 2 >= 8:
                 lines.append([("", indent), (f"class:{style}", glyph + " "),
                               ("", M.truncate(label, w - fixed - M.width_of(dur) - 2)), ("class:dim", f"  {dur}")])
             else:
                 lines.append([("", indent), (f"class:{style}", glyph + " "), ("", M.truncate(label, max(1, w - fixed)))])
-        if len(show) < len(tools):
-            lines.append([("class:dim", M.truncate(f"{indent}  +{len(tools) - len(show)} more", w))])
+            first, rest = (f"{indent}  {g.elbow}  ", f"{indent}     ") if w >= L.MICRO else (f"{g.elbow} ", "  ")
+            for j, row in enumerate(tail):
+                lead = first if j == 0 else rest
+                lines.append([("class:dim", lead + M.truncate(row, max(1, w - M.width_of(lead) - 1)))])
+        if more:
+            lines.append([("class:dim", M.truncate(f"{indent}  +{more} more", w))])
         return self._join(lines)
+
+    def _tail_cap(self) -> int:
+        """Output lines a running command may show under its step: more on a tall terminal, none on a tiny one."""
+        h = self.height()
+        return 4 if h >= 28 else 2 if h >= 18 else 0
 
     def _status_text(self) -> StyleAndTextTuples:
         run = self.run
@@ -843,10 +873,20 @@ class EchoTUI:
                                                            self.width())]
         return self._join([[("class:dim", line)] for line in lines])
 
-    def _footer_input(self) -> M.FooterInput:
+    def _ctxbar_wanted(self) -> bool:
+        """The context bar has something to show: a model call reported the prompt against its window."""
+        return bool(self.context and self.context[1]) and self.dialog is None and self.browser is None
+
+    def _ctxbar_text(self) -> StyleAndTextTuples:
+        if not self._ctxbar_wanted():
+            return []
+        prompt, limit = self.context
+        return M.context_bar(prompt, limit, self.width(), self.caps)
+
+    def _footer_input(self, bar: Optional[bool] = None) -> M.FooterInput:
         notice = self.notice[0] if self.notice[1] > self.now() else ""
         ctx = None
-        if self.context and self.context[1]:
+        if self.context and self.context[1] and not bar:   # the bar under the input says it already
             ctx = round(100 * self.context[0] / self.context[1])
         agent = self.agent_name if self.core.agent_id else ""
         return M.FooterInput(model=self.model, agent=agent, project=self.project_name, approval_mode=self.approval_mode,
@@ -854,7 +894,7 @@ class EchoTUI:
                              notice=notice, quiet=self.dialog is not None or self.browser is not None)
 
     def _footer_text(self) -> StyleAndTextTuples:
-        lines = M.footer_lines(self._footer_input(), self.width(), self.caps)
+        lines = M.footer_lines(self._footer_input(bar=self._rows("ctxbar") > 0), self.width(), self.caps)
         rows = self._rows("footer") + self._rows("mode_line")
         return self._join(lines[:max(1, rows)])
 

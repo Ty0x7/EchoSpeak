@@ -42,8 +42,63 @@ REPLY = ("## Week 53\n\nThe parser treats **ISO week 53** as the previous year. 
          "That keeps every caller unchanged.")
 
 
+# Variables the TUI under test must never inherit from the caller's environment: XDG_DATA_HOME outranks HOME
+# when the TUI decides which data folder it belongs to (discovery.data_dir), so a caller's XDG_DATA_HOME made it
+# reject the lab backend and start one of its own on the owner's real folder (s12, 13:46; see
+# evidence phase8/INCIDENT-lab-backend-on-owner-data.md).
+LEAKY = ("ECHOSPEAK_", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMUX")
+
+
+# The running lab backend's folders (start_backend records them): every TUI the labs start belongs to it.
+CURRENT: dict[str, Path] = {}
+
+
+def lab_environ() -> dict[str, str]:
+    """The environment the private tmux server (and so every TUI it runs) starts from: none of the caller's data
+    folders, the running lab backend's folders instead, and the GPU handoff off for any backend a TUI starts itself."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(LEAKY)}
+    env.update(NO_GPU_HANDOFF)
+    if CURRENT:
+        env.update({"ECHOSPEAK_DATA_DIR": str(CURRENT["data"]), "ECHOSPEAK_RUNTIME_DIR": str(CURRENT["rt"]),
+                    "HOME": str(CURRENT["home"])})
+    return env
+
+
+def assert_isolated(env: dict, root: Path, data: Optional[Path] = None) -> None:
+    """Refuse to start the TUI unless its data and runtime folders are inside the lab's temporary folder, and (given
+    ``data``) its data folder is the lab backend's: a mismatch makes the TUI start a backend of its own."""
+    sys.path.insert(0, str(ROOT / "apps" / "terminal"))
+    from echospeak_cli import discovery
+
+    merged = {**lab_environ(), **{k: str(v) for k, v in env.items()}}
+    base = Path(root).resolve()
+    for path in (discovery.data_dir(merged), *discovery.runtime_dirs(merged)):
+        if not Path(path).resolve().is_relative_to(base):
+            raise RuntimeError(f"lab not isolated: the TUI would use {path}, outside {base}")
+    if data is not None and Path(discovery.data_dir(merged)).resolve() != Path(data).resolve():
+        raise RuntimeError(f"lab not isolated: the TUI would use {discovery.data_dir(merged)}, not the lab backend's {data}")
+
+
+def _command_env(command: str) -> dict[str, str]:
+    """The variables a lab's "env K=V ... program" tmux command sets."""
+    out: dict[str, str] = {}
+    words = command.split(" ")
+    if words[:1] != ["env"]:
+        return out
+    for word in words[1:]:
+        if "=" not in word:
+            break
+        name, value = word.split("=", 1)
+        out[name] = value
+    return out
+
+
 def tmux(*args: str, check: bool = True) -> str:
-    r = subprocess.run(["tmux", "-L", SOCK, "-f", "/dev/null", *args], capture_output=True, text=True, check=False)
+    if args[:1] == ("new-session",) and CURRENT:
+        # Every TUI a lab starts goes through here: checked against the running lab backend before it runs.
+        assert_isolated(_command_env(args[-1]), CURRENT["rt"].parent, data=CURRENT["data"])
+    r = subprocess.run(["tmux", "-L", SOCK, "-f", "/dev/null", *args], capture_output=True, text=True, check=False,
+                       env=lab_environ())
     if check and r.returncode != 0:
         raise RuntimeError(f"tmux {' '.join(args)}: {r.stderr}")
     return r.stdout
@@ -86,26 +141,48 @@ def ghosts(full: str, footer_mark: str) -> dict:
     }
 
 
-def start_backend(tmp: Path, model_url: str, extra_env: Optional[dict] = None) -> tuple[subprocess.Popen, dict, Client]:
-    dirs = {name: tmp / name for name in ("data", "logs", "home", "rt", "state", "cwd")}
-    for d in dirs.values():
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    import socket
+# A backend started by a terminal test or a lab calls a scripted model on loopback, which the GPU handoff
+# (agent/lean/gpu_handoff.py) takes as "a local model is about to run" and so asks the machine's other runtimes
+# (llama-server on 8080/8081, Ollama on 11434) to unload: on the owner's workstation that would unload the model the
+# installed app is using. The backend suite turns it off in its conftest (PR #299); these backends did not (s12).
+NO_GPU_HANDOFF = {"LOCAL_GPU_HANDOFF": "0", "LOCAL_GPU_PEERS": ""}
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+
+def backend_env(dirs: dict, model_url: str, key: str, model: str, extra_env: Optional[dict] = None,
+                handoff: bool = False) -> dict[str, str]:
+    """The environment of a backend a terminal test or lab starts: private folders and, for a scripted model, never a
+    request to the machine's real model servers (applied last, so no extra_env turns it back on). ``handoff=True`` is
+    for the labs that call the real model servers (rootlab, envprobe, mcplab): there the handoff is what lets a
+    llama-server wake with room on the card (agent/lean/gpu_handoff.py), so it stays as the caller's environment has it."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ECHOSPEAK_", "API_", "XDG_RUNTIME", "TMUX"))}
     env.update({
         "ECHOSPEAK_DATA_DIR": str(dirs["data"]), "ECHOSPEAK_LOGS_DIR": str(dirs["logs"]),
         "ECHOSPEAK_HOME": str(dirs["home"]), "SOUL_PATH": str(dirs["data"] / "SOUL.md"),
         "ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "ECHOSPEAK_RUNTIME_KIND": "desktop",
-        "API_AUTH_ENABLED": "true", "API_AUTH_LOCALHOST_BYPASS": "false", "API_AUTH_KEY": KEY,
+        "API_AUTH_ENABLED": "true", "API_AUTH_LOCALHOST_BYPASS": "false", "API_AUTH_KEY": key,
         "USE_LOCAL_MODELS": "true", "LOCAL_MODEL_PROVIDER": "vllm", "LOCAL_MODEL_URL": model_url,
-        "LOCAL_MODEL_NAME": MODEL, "ECHOSPEAK_DISABLE_WARMUP": "1", "LEARNING_ENABLED": "0",
+        "LOCAL_MODEL_NAME": model, "ECHOSPEAK_DISABLE_WARMUP": "1", "LEARNING_ENABLED": "0",
         "CHECKIN_MODE": "off", "LEAN_QUARANTINE_READER": "off", "PYTHONUNBUFFERED": "1",
     })
     env.update(extra_env or {})
+    if not handoff:
+        env.update(NO_GPU_HANDOFF)
+    return env
+
+
+def start_backend(tmp: Path, model_url: str, extra_env: Optional[dict] = None,
+                  handoff: bool = False) -> tuple[subprocess.Popen, dict, Client]:
+    dirs = {name: tmp / name for name in ("data", "logs", "home", "rt", "state", "cwd")}
+    for d in dirs.values():
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    CURRENT.clear()
+    CURRENT.update(dirs)
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = backend_env(dirs, model_url, KEY, MODEL, extra_env, handoff=handoff)
     py = ROOT / "apps" / "backend" / ".venv" / "bin" / "python"
     log = open(tmp / "backend.log", "wb")  # noqa: SIM115 - stays open for the backend's lifetime (the child writes it)
     proc = subprocess.Popen([str(py), "app.py", "--mode", "api", "--host", "127.0.0.1", "--port", str(port)],
@@ -144,7 +221,9 @@ def run_lab(out: Path, sizes: list[tuple[int, int]], tmp: Path) -> list[dict]:
 def scenario(out: Path, dirs: dict, w: int, h: int) -> dict:
     tag = f"{w}x{h}"
     env = {"ECHOSPEAK_RUNTIME_DIR": str(dirs["rt"]), "ECHOSPEAK_STATE_DIR": str(dirs["state"] / tag),
+           "ECHOSPEAK_DATA_DIR": str(dirs["data"]),
            "TERM": "tmux-256color", "LANG": "C.UTF-8", "ECHO_REDUCED_MOTION": "1", "HOME": str(dirs["home"])}
+    assert_isolated(env, dirs["rt"].parent, data=dirs["data"])
     launcher = ROOT / "apps" / "terminal" / "echospeak"
     py = ROOT / "apps" / "terminal" / ".venv" / "bin" / "python"
     cmd = " ".join(f"{k}={v}" for k, v in env.items()) + f" {py} {launcher} new"
