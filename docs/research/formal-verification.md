@@ -20,6 +20,46 @@ cd apps/backend
 
 The first command requires the pinned compiler, Lake build, theorem audit, independent replay and Python/Lean parity. It exits nonzero for missing tools, theorem errors, unapproved axioms or a mismatched decision. The second command separately verifies runtime behavior. [Pinned toolchain release](https://github.com/leanprover/lean4/releases/tag/v4.36.0)
 
+## Rule of Two: after outside content, an outward action asks
+
+[RuleOfTwo.lean](../../tools/formal/RuleOfTwo.lean) models `agent/lean/policy.py` `evaluate`. It covers the decision for one tool call, branch by branch in production order. Two theorems hold for every call once the turn has read outside content (`tainted_by` is not empty) and the call is an outward action (`is_external_action`):
+
+- `taintedOutwardNeverAllowed`: the decision is never `allow`.
+- `taintedOutwardUnattendedDenied`: when nobody can approve (not interactive), the decision is `deny`.
+
+`brokenFails` is the negative control. It takes one plausible regression, "screen control after reading only the screen needs no ask", and shows that the regression breaks the invariant. The same tactic script fails on that broken rule.
+
+[check_rule_of_two.py](../../tools/formal/check_rule_of_two.py) does the following:
+
+1. Builds the module with the pinned toolchain.
+2. Audits the three statements' axioms. Today both theorems use only `propext`, and the control uses none.
+3. Replays the module with `leanchecker --fresh`.
+4. Compares all 1,344 Lean decisions with production `policy.evaluate`.
+
+The model fixes some helper predicates as booleans, and the checker sets them from each vector: a stored secret in the arguments, a blocked app, a secrets path that is not a plain read, and the terminal's network/host mode. When the production rule was deliberately broken in the same way as the control, the comparison failed on `(screen, screenOnly, not interactive)`: allow instead of deny.
+
+`tests/test_rule_of_two_invariant.py` checks the invariant directly on production, without Lean. It covers every listed outward tool, every screen-control tool, an MCP action and a networked command, under three kinds of taint. It also fails on the broken rule.
+
+The test also covers a `connection` action, `where=host` commands, and host terminal mode. In a review, each of those paths was mutated away in turn, and each mutation fails the test.
+
+**Scope.** This is the decision for one call. It does not cover:
+
+- "For this chat" grants;
+- the owner's approval mode `never`;
+- what the owner answers when asked.
+
+The invariant is only as strong as two lists: the sources that set taint, and the outward tools.
+
+- **Taint.** It comes from `_note_source` and `is_untrusted_source`. In the PR #354 review, these outside texts set no taint:
+  - a document read with `file_read` while `LEAN_QUARANTINE_FILES` is off (the default);
+  - a terminal command without network (`cat ~/Downloads/x`);
+  - failed tool output.
+- **Outward tools.** These tools can act outward but are not in `EXTERNAL_ACTIONS`, so they are allowed after taint: `generation_submit`, and `safe_web_fetch` and `browse_task` (data can leave in a URL).
+
+Those gaps are tracked in an issue. The proof says nothing about them.
+
+Run it with `apps/backend/.venv/bin/python tools/formal/check_rule_of_two.py`, after setting `ECHOSPEAK_LEAN4_ROOT` as above.
+
 ## Optional MCP capability
 
 Use the existing MCP settings and approval flow. Configure a new server named `lean_proof` with the absolute backend Python path, the argument `/absolute/path/to/tools/formal/lean_mcp.py`, and an environment entry `ECHOSPEAK_LEAN4_ROOT` pointing to the verified distribution. Set `allow_global: false` and list the authorized `project_ids`. Add `session_ids` to narrow that access further. Leave `accept_server_read_only_hints` disabled. Review and approve the configured server. In the authorized project, use an agent with the connector in its toolsets and approve each call under the existing MCP action policy. The bundled `lean-proof-check` Agent Skill is available for separate import and approval.
