@@ -162,6 +162,14 @@ SUPPLIER = ("Compare the delivery terms in the quote from {0} for 500 units of t
     (("Calder", "Northwind", "Ostrava"), 3),            # names, no path
     (("model 9", "model 10", "model 11"), 3),           # only a number differs
     (("Dr. Smith", "Dr. Jones"), 2),                    # a name after an abbreviation is still a name
+    # Review round 2: one row per kind of path, each the only rule that tells its pair apart.
+    (("/srv/app/main", "/srv/app/util"), 2),            # rooted
+    (("web/package.json", "backend/package.json"), 2),  # folder and file name (the file name alone is the same)
+    (("calder.com", "northwind.com"), 2),               # a bare file or host name
+    (("src/app/main", "src/app/util"), 2),              # three segments, no extension
+    (("github.com/calder", "github.com/northwind"), 2),  # a host and one segment, no scheme
+    (("data/calder.parquet", "data/northwind.parquet"), 2),   # a long extension
+    (("C:\\src\\calder", "C:\\src\\northwind"), 2),     # a Windows folder
 ])
 def test_goals_that_differ_in_a_name_or_a_number_stay_separate(options, kept):
     tasks, problem = swarm.clean_tasks([{"goal": SUPPLIER.format(o)} for o in options])
@@ -174,6 +182,7 @@ def test_goals_that_differ_in_a_name_or_a_number_stay_separate(options, kept):
     ("Calder (budget $1,200)", "Calder (budget 1200)"),                         # thousands separator
     ("Calder, 750-unit", "Calder, 750 units"),                                  # a unit glued to the number
     ("Calder; weigh pros/cons", "Calder; weigh price/performance"),             # slash words are not paths
+    ("Calder, under 200 ms. Report the median", "Calder, under 200 ms. Give the median"),   # "ms." ends a sentence
 ])
 def test_the_same_target_written_two_ways_is_one_question(a, b):
     tasks, problem = swarm.clean_tasks([{"goal": SUPPLIER.format(a)}, {"goal": SUPPLIER.format(b)}])
