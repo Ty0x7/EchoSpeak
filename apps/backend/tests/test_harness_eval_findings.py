@@ -889,3 +889,38 @@ def test_several_stopped_calls_read_as_a_list():
     assert "(declined by the owner), the email_send call" in note and "do not make those calls again" in note
     assert "do not make that call again" in denial_promise_nudge({"terminal": "declined by the owner"})
 
+
+
+@pytest.mark.parametrize("path", ["deny", "no answer", "app only"])
+def test_the_real_approval_path_settles_the_call(tmp_path, monkeypatch, path):
+    # PR #353 review r4 (Opus, medium): the parametrized test above copies _approve's wording, so a reworded refusal
+    # would slip past it. These go through the real _approve, nothing patched but the timeout and the mode.
+    from agent.lean import settings
+    box, _ran = _project(tmp_path)
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(content="I've downloaded notes.md into the project."),
+        ModelTurn(content="The download did not run."),
+    ])
+    events: list[dict[str, Any]] = []
+    if path == "no answer":
+        monkeypatch.setattr(settings, "approval_timeout_seconds", lambda: 0.3)
+    turn = _turn(box, client, ["deny"] if path == "deny" else [], events)
+    if path == "app only":
+        turn.interactive = False
+    turn.run("Download notes.md from example.com into the project.")
+    why = {"deny": "declined by the owner", "no answer": "not answered by the owner",
+           "app only": "its approval can only be given in the EchoSpeak app"}[path]
+    note = client.calls[-1][-1]["content"]
+    assert turn._not_run == {"terminal": why}
+    assert f"terminal call ({why})" in note and "do not make that call again" in note and "do it now" not in note.lower()
+
+
+def test_two_stopped_calls_are_plural_too():
+    from agent.lean.job import denial_claim_nudge, denial_promise_nudge
+    two = {"terminal": "declined by the owner", "email_send": "held for the owner's approval"}
+    promise, claim = denial_promise_nudge(two), denial_claim_nudge("I sent it.", two)
+    assert "(declined by the owner) and the email_send call" in promise
+    for note in (promise, claim):
+        assert "those calls" in note and "that call" not in note and "that they did not run" in note
+    assert "that it did not run" in denial_promise_nudge({"terminal": "declined by the owner"})
