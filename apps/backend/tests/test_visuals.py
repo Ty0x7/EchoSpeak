@@ -341,3 +341,21 @@ def test_the_number_gaps_review_round_3_found():
         ["$10", "$20", "$30"], "a single digit in the data does not make invented bars an axis"
     assert _missing("<text>Jan €1,240m</text>", "Revenue €m: Jan 1,240") == [], "€m states the unit"
     assert visuals.figures("1,234,567 and 12,13") == [("1,234,567", "1234567"), ("12,13", "12.13")]
+
+
+@pytest.mark.parametrize("raw, text", [
+    ("a<!-->b", "ab"),                          # an empty comment ends at once
+    ("a<!--->b", "ab"),
+    ("a<!---->b", "ab"),
+    ("a<!-- x --!>b", "ab"),                    # --!> ends a comment too
+    ("a<!-- x -- y -->b", "ab"),                # -- alone doesn't
+    ("a<!-- never ended", "a"),                 # an unended comment runs to the end
+    ("ur<!---->l(", "url("),                    # the text around a comment joins up
+    ("&#58;<![CDATA[&#58;]]>&#58;", ":&#58;:"), # CDATA content is not decoded, and its markers are not text
+    ("<![CDATA[never ended &amp;", "never ended &amp;"),
+    ("&am<!---->p;", "&amp;"),                  # a reference can't span a comment: each run is decoded alone
+    ("a<b>c</b>", "a<b>c</b>"),                 # tags stay, for the markup check
+    ("a]<![CDATA[]>]]>", "a]]>"),               # the policy then strips "]]>" in one pass, as visualPolicy.ts does
+])
+def test_an_svg_style_is_read_as_the_browser_reads_it(raw, text):
+    assert visuals.svg_style_text(raw) == text

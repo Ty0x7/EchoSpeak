@@ -833,6 +833,70 @@
    "removed": [],
    "text": "Sales",
    "added": "s12 security review, round 5"
+  },
+  {
+   "name": "a property spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><linearGradient id=\"g\"><stop offset=\"1\"/></linearGradient><style>rect{fill&#58;url(#g)}</style><rect width=\"9\" height=\"9\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "a less-than sign spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>text{font-family:\"a&lt;b\"}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:markup"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "a comment in an svg style is not markup",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><!-- bars -->rect{fill:var(--c1)}</style><rect width=\"9\" height=\"9\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "text after an empty comment in an svg style is read",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><!-->@import \"http://127.0.0.1:9/x.css\";<!---->rect{fill:red}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "cdata in an svg style is read literally",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><![CDATA[@&#105;mport \"http://127.0.0.1:9/x.css\";]]></style><text>t</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "cdata in an svg style is still checked",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><![CDATA[@import \"http://127.0.0.1:9/x.css\";]]></style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "a comment in an svg style joins the text around it",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>svg{background:ur<!---->l(http://127.0.0.1:9/x)}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
   }
  ]
 }

@@ -134,6 +134,47 @@ def css_problems(css: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+CDATA_MARKS = re.compile(r"<!\[CDATA\[|\]\]>")   # stripped in one pass, as visualPolicy.ts does
+
+
+def _comment_end(raw: str, start: int) -> int:
+    """Where a comment that opens at START ("<!--") ends, by the HTML tokenizer's rules: "<!-->" and "<!--->" end at
+    once, otherwise the first "-->" or "--!>" after the opening ends it; an unended comment runs to the end."""
+    after = start + 4
+    if raw.startswith(">", after):
+        return after + 1
+    if raw.startswith("->", after):
+        return after + 2
+    ends = [found + len(mark) for mark in ("-->", "--!>") if (found := raw.find(mark, after)) >= 0]
+    return min(ends) if ends else len(raw)
+
+
+def svg_style_text(raw: str) -> str:
+    """The text a browser gives as textContent for an svg <style> whose source is RAW. Inside <svg> the HTML parser
+    reads a <style> as ordinary content: character references are decoded, comments are dropped (the text around
+    one joins up), and a CDATA section's content is kept as written. Any other "<" stays: a tag there becomes an
+    element, and either way the policy counts it as markup. (A bogus comment such as "<!x>" or "<?x>", or an end tag,
+    is also kept, so the backend reports markup where a browser might drop it: it errs towards removing the sheet.)"""
+    out: list[str] = []
+    text_from = position = 0
+    while (position := raw.find("<", position)) >= 0:
+        if raw.startswith("<!--", position):
+            end = _comment_end(raw, position)
+            out.append(html.unescape(raw[text_from:position]))
+        elif raw.startswith("<![CDATA[", position):
+            close = raw.find("]]>", position + 9)
+            content_end = len(raw) if close < 0 else close
+            end = content_end if close < 0 else close + 3
+            # The DOM text holds the section's content only, as written; not its markers.
+            out.append(html.unescape(raw[text_from:position]) + raw[position + 9:content_end])
+        else:
+            position += 1
+            continue
+        text_from = position = end
+    out.append(html.unescape(raw[text_from:]))
+    return "".join(out)
+
+
 def _squash(value: str) -> str:
     """An attribute value as a browser would resolve a URL in it: no whitespace or control characters, lowercase."""
     return re.sub(r"[\x00-\x20\x7f]+", "", value or "").lower()
@@ -372,21 +413,21 @@ class _Walker(HTMLParser):
 
     def _close(self, record: dict[str, Any]) -> None:
         if record["tag"] == "style":
-            # Checked whole, once it ends. Inside <svg> a browser decodes character references in a <style>
-            # (@&#105;mport) and reads tags in it as elements: any markup there (CDATA aside) and the <style> goes.
-            css = record["css"].replace("<![CDATA[", "").replace("]]>", "")
-            # (An HTML <style> is raw text: a browser decodes nothing there, as visualPolicy.ts sees it.)
-            decoded = html.unescape(css) if record["svg"] else css
-            problems = list(dict.fromkeys(css_problems(css) + css_problems(decoded)))
+            # Checked whole, once it ends, on the text visualPolicy.ts gets from the browser (textContent, CDATA
+            # markers stripped). Inside <svg> a browser decodes character references in a <style> (@&#105;mport),
+            # drops comments and reads tags as elements: any markup there and the <style> goes. An HTML <style> is
+            # raw text: a browser decodes nothing there.
+            css = CDATA_MARKS.sub("", svg_style_text(record["css"]) if record["svg"] else record["css"])
+            problems = css_problems(css)
             if "<" in css:
                 problems.append("markup")
-            if MARKER_PROPERTY.search(decoded):
+            if MARKER_PROPERTY.search(css):
                 problems.append("marker")      # a selector can reach inside a marker: only shapes' own markers count
             if problems:                       # the whole <style> goes: reported by its reasons
                 self.removed.extend(f"css:{problem}" for problem in problems)
                 self.kept -= 1
                 self.weight -= 1                # (a <style> holds no elements; visualPolicy.ts counts it gone)
-            elif COPY_EFFECT_PROPERTY.search(decoded):
+            elif COPY_EFFECT_PROPERTY.search(css):
                 self.effect_sheets.append(record)   # stays unless the visual turns out to have copies
         if record["first"]:
             self.sizes[record["id"]] = (self.weight - record["wstart"], record["use"], record["marker"], record["effect"])
