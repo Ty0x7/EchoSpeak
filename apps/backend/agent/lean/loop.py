@@ -321,7 +321,7 @@ REFUSAL_STOP = 10
 # file over 24 minutes, each followed by "Earlier steps summarized to fit the context window", ending in "Work
 # budget exhausted". Compaction forgot the earlier reads each time, so no guard counted them. A read whose every line
 # was already shown twice since the file last changed is answered with what was read and what the file still lacks
-# (once after a compaction is how an edit finds its text, PR #349 review r1); the third such read ends the turn.
+# (once after a compaction is how an edit finds its text, PR #349 review r1); after REREAD_STOP such answers the turn ends.
 REREAD_VIEWS = 2
 REREAD_STOP = 4
 # Screen work that isn't moving. A 4B model on Minecraft's menu took a screenshot seven times
