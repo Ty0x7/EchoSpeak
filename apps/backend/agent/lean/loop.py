@@ -991,9 +991,10 @@ class LeanTurn:
                     continue
                 if exc.context_overflow:
                     size = f" ({exc.window:,} tokens)" if exc.window else ""
-                    error = (f"This model's context window{size} is too small for this request, even after the "
-                             "conversation was trimmed. EchoSpeak's own instructions and tools take a large part of it: "
-                             "serve the model with a 16K window or more.")
+                    # Under 200 characters: an agent's error line (runtime._plain_error) keeps only that many.
+                    error = (f"{WINDOW_TOO_SMALL_PREFIX}{size} is too small for this request, even trimmed. "
+                             "EchoSpeak's instructions and tools need much of it: serve the model with a 16K window or "
+                             "more.")
                     success = False
                     break
                 if transient_retries < TRANSIENT_RETRIES and self._retry_transient(exc, step, transient_retries):
@@ -3669,10 +3670,14 @@ class LeanTurn:
         return True
 
 
+# The plain ending when a request never fits the model's window (#336); _friendly_error passes it through unchanged.
+WINDOW_TOO_SMALL_PREFIX = "This model's context window"
+
+
 def _friendly_error(error: str) -> str:
     low = error.lower()
-    if "work budget" in low:
-        return error  # already written for the owner (the budget stop above)
+    if "work budget" in low or error.startswith(WINDOW_TOO_SMALL_PREFIX):
+        return error  # already written for the owner (the budget stop above; a window too small, #336)
     if "connect" in low or "connection" in low:
         return "I couldn't reach the model server. Is it running (Ollama, LM Studio or your provider) with a model available?"
     if "failed to load model" in low or "model unloaded" in low or "no models loaded" in low:

@@ -70,3 +70,8 @@ def test_a_request_that_never_fits_ends_with_a_plain_message():
     assert "Request rejected" not in (result.error or "")
     assert "8,192" in result.error and "16K" in result.error
     assert client.calls == 3  # the first try and two trimmed retries
+    # What the user reads: the chat reply and an agent's error line (PR #346 review: _friendly_error replaced it with
+    # "Start a new chat", which drops the window size and the advice).
+    assert "8,192" in result.text and "16K" in result.text and "Start a new chat" not in result.text
+    from agent.lean.runtime import _plain_error
+    assert "8,192" in _plain_error(result.error) and "16K window" in _plain_error(result.error)
