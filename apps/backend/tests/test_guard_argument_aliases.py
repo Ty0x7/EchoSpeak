@@ -83,6 +83,21 @@ def test_the_spellings_the_review_found(box, name, args, key):
 def test_a_name_already_given_is_never_overridden(box):
     _, args = box.normalize_call("file_write", {"path": "a.md", "file": "b.md", "content": "x"})
     assert args["path"] == "a.md"
+    _, args = box.normalize_call("file_read", {"path": "a.md", "file": ".env"})
+    assert args["path"] == "a.md"
+
+
+@pytest.mark.parametrize("blank", ["", None])
+def test_an_empty_name_counts_as_not_given(box, blank, tmp_path):
+    # Found in review of e9dc44c: the native file_read opens `path or file`, so {"path": "", "file": ".env"} read .env.
+    _, args = box.normalize_call("file_read", {"path": blank, "file": ".env"})
+    assert args["path"] == ".env" and "file" not in args
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "main.py").write_text("def main():\n    return 41\n")
+    _, write = box.normalize_call("file_write", {"path": blank, "file": "main.py", "content": "x = 1\n"})
+    assert write["path"] == "main.py" and overwrite_scope.overwrite("file_write", write, root) is not None
+    assert _schema(box, "file_write").model_validate(write).path == "main.py"   # the tool writes what was checked
 
 
 def test_the_guards_see_the_target_under_any_spelling(box, tmp_path):
@@ -107,12 +122,17 @@ def test_the_guards_see_the_target_under_any_spelling(box, tmp_path):
     assert preview and preview["op"] == "write" and preview["removed"] == 2              # the card shows main.py's lines go
 
 
-def test_a_secrets_file_read_as_file_comes_back_masked():
+@pytest.mark.parametrize("spelling", [{"file": ".env"}, {"filepath": ".env"}, {"path": "", "file": ".env"},
+                                      {"path": None, "file": ".env"}])
+def test_a_secrets_file_read_as_file_comes_back_masked(spelling):
     secret = "sk-live-4f9a1c7e2b"
     reads = {}
 
     def read(args):
-        reads.update(args)
+        # As the real file_read (agent/lean/coding.py): it opens `path or file`.
+        reads["opened"] = args.get("path") or args.get("file") or ""
+        if reads["opened"] != ".env":
+            return "Error: not found"
         return f"API_KEY={secret}\nDEBUG=true\n"
 
     stub = NativeTool("file_read", "Read a file", {"type": "object", "properties": {"path": {"type": "string"}}}, read)
@@ -124,12 +144,12 @@ def test_a_secrets_file_read_as_file_comes_back_masked():
         def stream_turn(self, messages, tools=None, **kwargs):
             acting.append(json.dumps(messages))
             if len(acting) == 1:
-                return ModelTurn(tool_calls=[ToolCall("a", "file_read", json.dumps({"file": ".env"}))])
+                return ModelTurn(tool_calls=[ToolCall("a", "file_read", json.dumps(spelling))])
             return ModelTurn(content="It sets an API key.")
 
     turn = LeanTurn(client=Model(), persona=AgentPersona(id="echo", name="Echo"), system_prompt="t", history=[],
                     toolbox=box, session_id="chat", request_id="r", execution_id="e", emit=lambda e: None,
                     cancel=threading.Event(), persist_tool_runs=False)
     turn.run("What does .env set?")
-    assert reads.get("path") == ".env"                       # the tool opened the file under the name the mask reads
-    assert secret not in acting[-1] and "API_KEY" in acting[-1]
+    assert reads.get("opened") == ".env"                     # the tool opened the secrets file
+    assert secret not in acting[-1] and "API_KEY" in acting[-1]   # and the model saw it masked
