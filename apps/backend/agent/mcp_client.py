@@ -151,74 +151,83 @@ def _auth_status(state: "MCPServerState") -> dict[str, Any]:
         return {"state": ""}
 
 
-# Main's rule stays the base (#320): an argument that contains one of these words is refused. Only shapes that cannot
-# hold a credential are let through (see _plain_reference), so nothing main refused for a real credential is allowed
-# (PR #345 review round 2: a name-based check let JSON keys, --env=name=value and digit-only values through).
+# Main's rule stays the base (#320): an argument that contains one of these words is refused. An exemption rests on a
+# fact, never on the argument's shape, because a secret can be written in any shape (PR #345 reviews: path-like,
+# ALL_CAPS, digit-only and module-name secrets got through shape exemptions): the path exists, the name is one of
+# this server's own brokered environment keys, or the words are only ordinary English ones (tokenizer).
 _CREDENTIAL_MARKERS = ("token", "secret", "password", "api-key", "api_key", "bearer")
-_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")  # -e GITHUB_TOKEN: the name only; the value comes from the environment
-_PATHLIKE = re.compile(r"~/[\w.+-]+(?:/[\w.+-]*)*|[~.]?/?[\w.+-]+(?:/[\w.+-]*)+|[\w.+-]+\.(?:py|js|mjs|cjs|ts|json|toml|ya?ml|sh)")
-_REFERENCE_WORDS = {"file", "path", "dir", "env", "var"}  # --token-file, --password-env: where it is, not what it is
+_ORDINARY_WORDS = re.compile(r"(?i)(?<![A-Za-z0-9])(?:tokenizers?|tokenize[ds]?|tokenization|secretary|secretaries)"
+                             r"(?![A-Za-z0-9])")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_REFERENCE_WORDS = {"file", "path", "dir", "env", "var"}  # --token-file, --password-env: where it is
+_COUNT = re.compile(r"[0-9]{1,7}")  # ASCII digits only
 _EXTRA_CREDENTIAL_WORDS = {"pat", "passwd", "passphrase", "credential", "credentials", "apikey"}
-_COUNT_WORDS = {"max", "min", "limit", "count", "num", "budget"}  # --max-tokens 4096
+MAX_COUNT = 2_097_152  # a token count flag's value: up to a 2M window
 
 
 def _marked(text: str) -> bool:
-    low = text.casefold()
+    low = _ORDINARY_WORDS.sub(" ", text).casefold()
     return any(marker in low for marker in _CREDENTIAL_MARKERS)
 
 
-def _plain_reference(args: list[str], index: int) -> bool:
-    """An argument with a credential word in it that cannot hold a credential: a path (a folder named secret-santa),
-    an environment variable's name, a flag naming where the credential is (--token-file) with a path or a name after
-    it, or a count flag (--max-tokens) with a number."""
+def _existing_path(text: str, cwd: str) -> bool:
+    if not text or len(text) > 4096 or "\0" in text:
+        return False
+    try:
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = Path(cwd or ".").expanduser() / path
+        return path.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def _plain_reference(args: list[str], index: int, cwd: str, env_names: set[str]) -> bool:
+    """An argument with a credential word in it that is known not to hold the credential itself."""
     text = args[index]
-    if _ENV_NAME.fullmatch(text) or _PATHLIKE.fullmatch(text):
-        return True
+    if text in env_names or _existing_path(text, cwd):
+        return True  # -e GITHUB_TOKEN (a key this server's environment holds); /home/me/secret-santa/server.py
     previous = args[index - 1] if index else ""
-    if previous == "-m" and re.fullmatch(r"[A-Za-z_][\w.]*", text):
-        return True  # python -m tokenizer_mcp: a module's name
-    if previous.startswith("-") and "=" not in previous and _flag_takes_reference(previous, text):
-        return True  # the value after --token-file
+    if previous.startswith("-") and "=" not in previous and _flag_value_ok(previous, text, cwd, env_names):
+        return True  # the value after --token-file or --max-tokens
     if text.startswith("-"):
         name, eq, value = text.partition("=")
-        if not eq:
-            following = args[index + 1] if index + 1 < len(args) else ""
-            return _flag_takes_reference(name, following)
-        if not _marked(name):
-            return bool(_PATHLIKE.fullmatch(value))  # --root=/srv/secrets
-        return _flag_takes_reference(name, value)
+        if eq:
+            return (not _marked(name) and _existing_path(value, cwd)) or _flag_value_ok(name, value, cwd, env_names)
+        following = args[index + 1] if index + 1 < len(args) else ""
+        return _flag_value_ok(name, following, cwd, env_names)
     return False
 
 
-def _flag_takes_reference(flag: str, value: str) -> bool:
+def _flag_value_ok(flag: str, value: str, cwd: str, env_names: set[str]) -> bool:
+    """A flag with a credential word whose value is known not to be the credential."""
     words = [w for w in re.split(r"[-_.]+", flag.casefold().lstrip("-")) if w]
     if not words:
         return False
     if words[-1] in _REFERENCE_WORDS:
-        return not _marked(value) or bool(_PATHLIKE.fullmatch(value) or _ENV_NAME.fullmatch(value))
-    if _COUNT_WORDS & set(words) and any("token" in w for w in words):
-        return value.isdigit()
+        return value in env_names or _existing_path(value, cwd)
+    if words[0] in {"max", "min"} and words[-1] in {"tokens", "token"}:  # --max-tokens, --min_tokens only
+        return bool(_COUNT.fullmatch(value)) and int(value) <= MAX_COUNT
     return False
 
 
-def _credential_argument(args: list[str]) -> bool:
-    """An MCP stdio argument that may hold a credential (#320): any argument with a credential word in it, unless it is
-    a plain reference (_plain_reference), or a value that is itself one (a known key format, a bearer header, a
-    password in a URL), which main did not catch."""
+def _credential_argument(args: list[str], cwd: str = "", env_names: Optional[set[str]] = None) -> bool:
+    """An MCP stdio argument that may hold a credential (#320): an argument with a credential word in it that is not
+    known to be a plain reference (_plain_reference), a value that is itself a credential (a known key format, a
+    bearer header, a password in a URL), or a credential flag main's words missed (--pat x) with a value."""
     from agent.memory_credentials import contains_credential
 
+    names = {n for n in (env_names or set()) if _ENV_NAME.fullmatch(n)}
     for index, text in enumerate(args):
         if contains_credential(text):
             return True
         if text.startswith("-"):
-            # Credential flags main's words miss (--pat, --passwd, --credentials) when given a value.
             name, eq, value = text.partition("=")
             words = set(re.split(r"[-_.]+", name.casefold().lstrip("-")))
-            following = args[index + 1] if index + 1 < len(args) else ""
-            given = value if eq else following
-            if words & _EXTRA_CREDENTIAL_WORDS and given and not _flag_takes_reference(name, given):
+            given = value if eq else (args[index + 1] if index + 1 < len(args) else "")
+            if words & _EXTRA_CREDENTIAL_WORDS and given and not _flag_value_ok(name, given, cwd, names):
                 return True
-        if _marked(text) and not _plain_reference(args, index):
+        if _marked(text) and not _plain_reference(args, index, cwd, names):
             return True
     return False
 
@@ -327,7 +336,8 @@ class MCPSession:
             command_name = Path(self.state.command).name.casefold()
             if command_name in _SHELL_COMMANDS:
                 raise ValueError("MCP stdio may not launch an unrestricted shell")
-            if _credential_argument([str(argument) for argument in self.state.args]):
+            if _credential_argument([str(argument) for argument in self.state.args], self.state.cwd,
+                                    set((self.state.env or {}).keys())):
                 raise ValueError(
                     "MCP credentials may not be embedded in process arguments; use brokered environment values"
                 )
