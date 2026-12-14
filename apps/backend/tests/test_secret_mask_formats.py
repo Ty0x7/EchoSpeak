@@ -9,6 +9,8 @@ own source, so their rows use the exact formats they print (agent/tools.py: "{n:
 """
 from __future__ import annotations
 
+import shutil
+
 import pytest
 
 from agent.lean.coding import coding_tools
@@ -401,3 +403,38 @@ def test_file_lists_stay_readable(shell_project):
     assert "./token-service/main.py" in out and HIDDEN not in out
     out = _shell(shell_project, "find config -name '*.yaml' -o -name '*.json'")
     assert "config/app.yaml" in out and "config/db.json" in out and HIDDEN not in out
+
+
+# PR #344 review round 5.
+@pytest.mark.parametrize("command", ["rg -uu -np DATABASE_URL", "rg -uu -pn DATABASE_URL", "rg -uup DATABASE_URL"])
+def test_combined_heading_flags_are_masked(shell_project, command):
+    if not shutil.which("rg"):
+        pytest.skip("rg is not installed")
+    out = _shell(shell_project, command)
+    assert TOKEN not in out and "postgres://" not in out, out
+
+
+def test_heading_output_from_group_is_masked(shell_project):
+    from agent.lean.secret_files import _mask_grep_output
+
+    out = _mask_grep_output(f".env\n1:DATABASE_URL={DB}\n", shell_project, "ag --group DATABASE_URL")
+    assert TOKEN not in out and "postgres://" not in out, out
+
+
+@pytest.mark.parametrize("line", ["token-service: bump timeout", "token-service-7d9f8-x2k   1/1     Running",
+                                  "tokenizers-0.22.2.dist-info  timeout"])
+def test_ordinary_lines_named_like_a_secret_word_stay(shell_project, line):
+    out = _shell(shell_project, f"printf '%s\\n' '{line}' | grep -e timeout -e Running")
+    assert line in out and HIDDEN not in out, out
+
+
+def test_a_folder_list_searched_for_a_secret_word_stays(shell_project):
+    (shell_project / "site").mkdir()
+    (shell_project / "site" / "tokenizers-0.22.2.dist-info").mkdir()
+    out = _shell(shell_project, "ls site | grep -i token")
+    assert "tokenizers-0.22.2.dist-info" in out and HIDDEN not in out, out
+
+
+def test_match_counts_stay(shell_project):
+    out = _shell(shell_project, "grep -c DATABASE_URL -r .")
+    assert "./.env:1" in out and HIDDEN not in out.split("./.env")[1].split("\n")[0], out

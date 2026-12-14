@@ -252,7 +252,15 @@ def mask(text: str) -> str:
 # "settings-2:1: …" the real boundary ":1: " is still tried after "-2:".
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _COUNTED = re.compile(r"\s*\d+[\t ]+(?=\S)")  # cat -n, nl, uniq -c put a count before the line
-_HEADING_FLAGS = re.compile(r"(?:^|\s)(?:--heading|-p|--pretty)(?=\s|$)")
+# rg -p/--pretty/--heading and ack/ag --group print each file's name once, above its lines; combined short flags
+# (rg -np, -uup) count too (#344 review round 5). Looked for only in the grep part of a pipeline.
+_HEADING_FLAGS = re.compile(r"(?:^|\s)(?:--heading|--pretty|--group|-[A-Za-z]*p[A-Za-z]*)(?=\s|$)")
+_COUNT_FLAGS = re.compile(r"(?:^|\s)(?:--count|--count-matches|-[A-Za-z]*c[A-Za-z]*)(?=\s|$)")
+
+
+def _grep_parts(command: str) -> str:
+    """The pipeline parts of a command that run a grep-family program."""
+    return " ".join(part for part in re.split(r"[|;&\n]", str(command or "")) if _GREP_FAMILY.search(part))
 _PATH_END = re.compile(r"[:\-\0]")  # where grep's path part can end (NUL: grep -Z)
 _PATH_LIKE = re.compile(r"(?![0-9]+$)[^\s=\[\]\"'<>|;:]+")  # a path as grep prints it: not a line number, no value
 _LINE_NUMBER = re.compile(r"(?:^|(?<=[:-]))\d+[:-] ?")
@@ -361,7 +369,11 @@ def _grep_path_end(line: str, base: Path | None, budget: list[int] | None = None
         prefix, rest = line[:found.start()], line[found.end():]
         if found.group() == "-" and re.match(r"[^\s:]*/", rest):
             continue  # the path goes on (grep -l: ./token-service/main.py is not ./token)
-        if _PATH_LIKE.fullmatch(prefix) and is_secret_path(prefix):
+        if (_PATH_LIKE.fullmatch(prefix) and is_secret_path(prefix)
+                and (re.match(r"\d+[:\-]", rest) if found.group() == "-"
+                     else (_file_like(prefix) or prefix.startswith(".") or re.match(r"\d+[:\-]", rest)))):
+            # A name alone (token, tokenizers) counts only with a line number after it, as grep -n prints
+            # (#344 review round 5: tokenizers-0.22.2.dist-info, "token-service: bump timeout").
             return [found]
         if revisions and ":" in prefix and is_secret_path(prefix.split(":", 1)[1]):
             return [found]  # git grep over a revision: HEAD:.env:1:… (review round 4)
@@ -394,7 +406,9 @@ def _mask_grep_output(output: str, base: Path | None, command: str = "") -> str:
     anything was hidden, a closing line says so, naming the files, so a reader is never misled (#328)."""
     out, hidden, files = [], 0, []
     budget, heading = [20_000], ""
-    headings = bool(_HEADING_FLAGS.search(command)) or not command  # only when the command asked for them
+    searches = _grep_parts(command)
+    headings = bool(_HEADING_FLAGS.search(searches)) or not command  # only when the command asked for them
+    counts = bool(_COUNT_FLAGS.search(searches))
     revisions = bool(re.search(r"\bgit\b", command))
     for n, raw in enumerate(str(output or "").split("\n")):
         line = _ANSI.sub("", raw)  # --color=always: the codes hid the path part (review round 4)
@@ -443,7 +457,10 @@ def _mask_grep_output(output: str, base: Path | None, command: str = "") -> str:
                 number = _LINE_NUMBER.match(rest)
                 head = line[:found.end()] + (number.group(0) if number else "")
                 content = rest[number.end():] if number else rest
-                masked = _mask_secret_line(content)
+                if (counts and content.strip().isdigit()) or HIDDEN in content:
+                    masked = content  # a match count (grep -c), or a line already masked
+                else:
+                    masked = _mask_secret_line(content)
                 if masked != content:
                     hidden += 1
                     files.append(path)
