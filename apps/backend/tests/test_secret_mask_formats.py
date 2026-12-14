@@ -158,3 +158,78 @@ def test_a_command_that_prints_a_secrets_file_hides_what_a_read_hides():
     # A command the policy asks about first keeps the assignment mask, so its own output stays readable.
     out = guard_output("terminal", {"command": "docker compose --env-file .env up -d"}, f"{header}\nweb-1  Started\nTOKEN={TOKEN}")
     assert "web-1  Started" in out and TOKEN not in out
+
+
+# ── #328: terminal output that prints a secrets file without naming it ───────────────────────────────────────────
+# The owner said yes (issue #328): terminal output is masked by its content too. The commands run for real (bash,
+# host mode, as tests/test_lean_terminal.py runs them) and their output goes through guard_output as the toolbox
+# applies it.
+
+DB = "postgres://app:" + TOKEN + "@db.internal/app"
+
+
+@pytest.fixture
+def shell_project(tmp_path, monkeypatch):
+    import os
+
+    from agent.lean import terminal as term
+    from config import config
+
+    if os.name == "nt":
+        pytest.skip("uses bash")
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / ".env").write_text(f"DATABASE_URL={DB}\nDEBUG=true\n")
+    (root / "src" / "app.py").write_text("import os\nurl = os.environ['DATABASE_URL']\nretries = 3\n")
+    (root / "README.md").write_text("Set DATABASE_URL in .env\n")
+    monkeypatch.setattr(config, "terminal_execution_mode", "host", raising=False)
+    monkeypatch.setattr(config, "file_tool_root", str(root), raising=False)
+    monkeypatch.setattr(config, "file_tool_extra_roots", [], raising=False)
+    monkeypatch.setattr(term, "_PROC_DIR", tmp_path / "procs")
+    yield root
+    term.stop_all_processes()
+    term._PROCESSES.clear()
+
+
+def _shell(root, command: str) -> str:
+    from agent.lean.terminal import Terminal
+
+    return guard_output("terminal", {"command": command}, Terminal(str(root)).run({"command": command}))
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rn DATABASE_URL .",      # a folder grep prints .env:1:DATABASE_URL=…
+    "grep -r = .",                  # grep's path:content form, no line number
+    "grep -rn postgres",            # rg/grep default root
+    "cat .e*",                      # a glob that matches .env
+    "head -n 5 .e*",
+])
+def test_terminal_output_from_a_secrets_file_is_masked_by_content(shell_project, command):
+    out = _shell(shell_project, command)
+    assert TOKEN not in out and "postgres://" not in out
+    assert HIDDEN in out  # the output itself says that something was hidden
+
+
+def test_an_ordinary_grep_over_the_project_is_unchanged(shell_project):
+    out = _shell(shell_project, "grep -rn retries src")
+    assert "src/app.py:3:retries = 3" in out and HIDDEN not in out
+    out = _shell(shell_project, "grep -rn DATABASE_URL src README.md")
+    assert "os.environ['DATABASE_URL']" in out and "Set DATABASE_URL in .env" in out and HIDDEN not in out
+
+
+def test_a_folder_grep_keeps_the_lines_from_ordinary_files(shell_project):
+    out = _shell(shell_project, "grep -rn DATABASE_URL .")
+    assert "src/app.py:2:url = os.environ['DATABASE_URL']" in out
+    assert f".env:1:DATABASE_URL={HIDDEN}" in out
+    assert "EchoSpeak hid the values on 1 line from a secrets file (.env)" in out
+
+
+def test_a_glob_that_matches_a_secrets_file_counts_as_naming_it(shell_project):
+    from agent.lean import policy
+    from agent.lean.secret_files import secret_paths_in_command
+
+    assert secret_paths_in_command("cat .e*", base=shell_project) == [".env"]
+    assert secret_paths_in_command("cat *.md", base=shell_project) == []
+    # The policy asks about a command that could move the values, as it does when .env is named.
+    decision = policy.evaluate("terminal", {"command": "cp .e* /tmp/x"}, interactive=True, secrets=[])
+    assert decision.action == "ask" and decision.rule == "secret_file"

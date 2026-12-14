@@ -300,7 +300,7 @@ def evaluate(
         return Decision("ask", reason, "rule_of_two")
     if name in COMMAND_TOOLS:
         from agent.app_launcher import blocked_in_command
-        from agent.lean.secret_files import secret_paths_in_command
+        from agent.lean.secret_files import command_base, secret_paths_in_command
 
         command = str(args.get("command") or args.get("cmd") or "")
         # A terminal approval cannot lift an owner-controlled blocked app.
@@ -309,7 +309,7 @@ def evaluate(
             return Decision("deny", f"it would run {word}, which is in Blocked apps ({entry}). Only the owner can "
                             "change Settings > Permissions > Blocked apps; don't open it any other way", "blocked_app")
         # Without direct inspection, an operation on a project secrets file requires its own approval.
-        secret_paths = secret_paths_in_command(command)
+        secret_paths = secret_paths_in_command(command, base=command_base(args))  # a glob counts (#328)
         if secret_paths and not _plain_read(command):
             reason = (f"this command uses {', '.join(sorted(set(secret_paths)))[:120]}, a secrets file, and could copy or "
                       "send its values")

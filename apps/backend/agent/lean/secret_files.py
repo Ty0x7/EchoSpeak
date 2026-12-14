@@ -12,6 +12,7 @@ values without ever showing them to the model.
 """
 from __future__ import annotations
 
+import itertools
 import re
 import shlex
 from pathlib import Path, PurePath
@@ -89,7 +90,40 @@ def _substitutions(text: str) -> list[str]:
     return out
 
 
-def secret_paths_in_command(command: str, _depth: int = 0) -> list[str]:
+_GLOB = re.compile(r"[*?\[]")
+# Programs whose output is grep's `path:line:content` or `path:content` (#328).
+_GREP_FAMILY = re.compile(r"(?i)(?:^|[\s|;&(`])(?:[\w./-]*/)?(?:[ef]?grep|rg|ag|ack|findstr|select-string|sls)(?=\s|$)"
+                          r"|\bgit\s+(?:-C\s+\S+\s+)?grep\b")
+
+
+def _glob_secrets(pattern: str, base: Path | None) -> list[str]:
+    """The secrets files a shell glob matches in the command's folder: `cat .e*` names .env (#328). Bounded: at most
+    500 matches are looked at, and a recursive ** is not followed."""
+    if base is None or "**" in pattern or not _GLOB.search(pattern):
+        return []
+    import glob
+    import itertools
+
+    try:
+        matches = list(itertools.islice(glob.iglob(pattern, root_dir=str(base), include_hidden=pattern.startswith(".")
+                                                   or "/." in pattern), 500))
+    except (OSError, ValueError):
+        return []
+    return [m for m in matches if is_secret_path(m) and not (base / m).is_dir()]
+
+
+def command_base(args: dict[str, Any]) -> Path | None:
+    """The folder a terminal call runs in, as the terminal resolves it (its cwd within the project), or None."""
+    try:
+        from agent.tools import _safe_file_path
+
+        base = _safe_file_path(str((args or {}).get("cwd") or (args or {}).get("workdir") or "."), read=True)
+        return base if base is not None and base.is_dir() else None
+    except Exception:  # noqa: BLE001 - no project context: globs are then not expanded
+        return None
+
+
+def secret_paths_in_command(command: str, _depth: int = 0, *, base: Path | None = None) -> list[str]:
     """Secrets files a shell command names, including inside $(...), backticks, eval, `sh -c`, here-documents,
     here-strings and interpreter one-liners (python -c, node -e, perl -e, ruby -e). A heuristic for the approval
     card: a name assembled at run time ('.e' + 'nv') is not seen; the sandbox is the boundary for that."""
@@ -108,17 +142,19 @@ def secret_paths_in_command(command: str, _depth: int = 0) -> list[str]:
                 found += _in_code(part)  # code or a quoted phrase: only names that look like files
             elif is_secret_path(part):
                 found.append(part)
+            elif _GLOB.search(part):
+                found += _glob_secrets(part, base)  # a glob that matches a secrets file names it (#328)
         program = PurePath(word).name
         if _depth < 4 and program == "eval":
-            found += secret_paths_in_command(" ".join(words[index + 1:]), _depth + 1)
+            found += secret_paths_in_command(" ".join(words[index + 1:]), _depth + 1, base=base)
         if _depth < 4 and program in _SHELLS and index + 2 < len(words) and words[index + 1] == "-c":
-            found += secret_paths_in_command(words[index + 2], _depth + 1)
+            found += secret_paths_in_command(words[index + 2], _depth + 1, base=base)
     if _depth < 4:
         for inner in _substitutions(text):
-            found += secret_paths_in_command(inner, _depth + 1)
+            found += secret_paths_in_command(inner, _depth + 1, base=base)
         for match in _HEREDOC.finditer(text):
             body = match.group(3)
-            found += _in_code(body) + secret_paths_in_command(body, _depth + 1)
+            found += _in_code(body) + secret_paths_in_command(body, _depth + 1, base=base)
         for match in _HERESTRING.finditer(text):
             found += _in_code(match.group(1))
     unique: list[str] = []
@@ -155,6 +191,7 @@ def mask(text: str) -> str:
 # Where a search line's file and line number end: file_search's "rel:12: ", rg's "path:12:", "12:" (one file) and its
 # context lines' "path-12-" and "12-". The separator before the number is looked at, not taken, so that in
 # "settings-2:1: …" the real boundary ":1: " is still tried after "-2:".
+_PATH_END = re.compile(r"[:-]")  # where grep's path part can end
 _LINE_NUMBER = re.compile(r"(?:^|(?<=[:-]))\d+[:-] ?")
 # A line from a secrets file that holds no value: blank, a key with nothing after it, brackets, a key block's edge, or
 # a comment with no "=" or ":" in it. A commented-out key (# OLD_TOKEN=…) and .npmrc's //registry/:_authToken=… lines
@@ -233,6 +270,37 @@ def _mask_command_output(command: str, output: str) -> str:
     for n, line in enumerate(str(output or "").split("\n")):
         kept = (n == 0 and line.startswith("[") and line.endswith("]")) or line == "(no output)"
         out.append(line if kept else _mask_secret_line(line))
+    return "\n".join(out)
+
+
+def _mask_grep_output(output: str, base: Path | None) -> str:
+    """grep-style terminal output (`path:line:content`, `path:content`, `path-line-content` for context lines): the
+    content of a line whose path part is a secrets file is masked by the search rule. Other lines are unchanged. When
+    anything was hidden, a closing line says so, naming the files, so a reader is never misled (#328)."""
+    out, hidden, files = [], 0, []
+    for n, line in enumerate(str(output or "").split("\n")):
+        if n == 0 and line.startswith("[") and line.endswith("]"):
+            out.append(line)
+            continue
+        for found in itertools.islice(_PATH_END.finditer(line), 4):
+            path = line[:found.start()]
+            if path and not path[0].isspace() and _secret_target(path, base):
+                rest = line[found.end():]
+                number = _LINE_NUMBER.match(rest)
+                head = line[:found.end()] + (number.group(0) if number else "")
+                content = rest[number.end():] if number else rest
+                masked = _mask_secret_line(content)
+                if masked != content:
+                    hidden += 1
+                    files.append(PurePath(path).name)
+                out.append(head + masked)
+                break
+        else:
+            out.append(line)
+    if hidden:
+        names = ", ".join(dict.fromkeys(files))
+        where = "a secrets file" if len(set(files)) == 1 else "secrets files"
+        out.append(f"[EchoSpeak hid the values on {hidden} line{'s' if hidden != 1 else ''} from {where} ({names})]")
     return "\n".join(out)
 
 
@@ -317,6 +385,10 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
         return output
     if name in _COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
-        if secret_paths_in_command(command):
+        base = command_base(args or {})
+        if secret_paths_in_command(command, base=base):
             return _mask_command_output(command, output)
+        if _GREP_FAMILY.search(command):
+            # A folder grep prints a secrets file's lines without the command naming it (#328): mask by content.
+            return _mask_grep_output(output, base)
     return output
