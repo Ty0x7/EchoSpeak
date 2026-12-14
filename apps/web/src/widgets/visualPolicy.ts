@@ -53,6 +53,32 @@ const MARKER_ATTRS = ["marker", "marker-start", "marker-mid", "marker-end"];
 const MARKER_SHAPES = new Set(["path", "line", "polyline", "polygon"]);
 const RESOURCES = new Set(["marker", "pattern", "mask", "clippath", "symbol"]);
 const MARKER_PROPERTY = /(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)/gi;
+/**
+ * What a copy paints beyond its elements: a mask or clip path is a layer per copy, and dashes can split a path into a
+ * million segments per copy. Content drawn by reference (marker, pattern, symbol) draws plainly, a <use> of anything
+ * carrying these is refused, and a style sheet setting them goes when the visual has copies. Same as the backend.
+ */
+const COPY_EFFECTS = ["mask", "clip-path", "stroke-dasharray", "filter"];
+const COPY_EFFECT_PROPERTY = /(?<![\w-])(?:-webkit-)?(?:mask|clip-path|stroke-dasharray|filter)\s*:/i;
+const COPIED_CONTENT = new Set(["marker", "pattern", "symbol"]);
+/**
+ * A reference inside the visual is accepted in one strict spelling only, "#id" or url(#id), the id letters, digits,
+ * "_" and "-": a browser resolves other spellings by its own rules ("#a 0", "#%61", url(#\6d)) where the policy would
+ * look up something else and count no copies (review round 3). A reference the policy can't read the same way goes.
+ */
+const ID = "[A-Za-z_][A-Za-z0-9_-]{0,63}";
+const HREF = new RegExp(`^#(${ID})$`);
+const STRICT_URL = new RegExp(`^url\\(\\s*(["']?)#(${ID})\\1\\s*\\)`, "i");
+// eslint-disable-next-line no-control-regex
+const C0_EDGES = /^[\x00-\x20]+|[\x00-\x20]+$/g;
+
+function strictUrls(value: string): boolean {
+  const urls = /url\s*\(/gi;
+  for (let m = urls.exec(value); m; m = urls.exec(value)) {
+    if (!STRICT_URL.test(value.slice(m.index))) return false;
+  }
+  return true;
+}
 const NUMBERS = /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
 
 // Checked against the CSS as written, nothing removed first: a comment can open inside a string ("/*") and hide what
@@ -79,7 +105,7 @@ const HEADER = /^\s*(title|text|source)\s*:\s*(.*)$/i;
 function urlProblem(css: string): boolean {
   const urls = /url\s*\(/gi;
   for (let m = urls.exec(css); m; m = urls.exec(css)) {
-    if (!/^url\s*\(\s*["']?\s*#/i.test(css.slice(m.index))) return true;
+    if (!STRICT_URL.test(css.slice(m.index))) return true;
     const declaration = /^\s*([\w-]+)\s*:\s*$/.exec(css.slice(0, m.index).split(/[;{}]/).pop() || "");
     if (!declaration || !URL_REFERENCE.has(declaration[1].toLowerCase())) return true;
   }
@@ -106,20 +132,54 @@ export function attributeProblem(element: string, attrName: string, value: strin
   const name = attrName.toLowerCase();
   if (name.startsWith("on")) return `attribute:${name}`;
   const squashed = squash(value);
-  if (name === "href" || name === "xlink:href") return element === "use" && squashed.startsWith("#") ? "" : `attribute:${name}`;
+  if (name === "href" || name === "xlink:href") return element === "use" && reference(value) ? "" : `attribute:${name}`;
   if (URL_ATTRS.has(name) || NUMBERING_ATTRS.has(name) || (name.startsWith("xmlns:") && name !== "xmlns:xlink")) return `attribute:${name}`;
   if (name === "style") {
     const problems = cssProblems(value);
     return problems.length ? `css:${problems[0]}` : "";
   }
+  // A presentation attribute is read as CSS, where an escape can spell url( (cursor="\75rl(...)"): no escapes.
+  if ((value || "").includes("\\")) return `attribute:${name}`;
   if (["javascript:", "vbscript:", "data:"].some((scheme) => squashed.includes(scheme))) return `attribute:${name}`;
-  if (squashed.includes("url(") && (/url\((?!['"]?#)/.test(squashed) || !URL_REFERENCE.has(name))) return `attribute:${name}`;
+  if (squashed.includes("url(") && (/url\((?!['"]?#)/.test(squashed) || !URL_REFERENCE.has(name) || !strictUrls(value))) {
+    return `attribute:${name}`;
+  }
   return "";
 }
 
 function urlId(value: string): string {
-  const m = /^\s*url\(\s*["']?\s*#([^"')\s]+)/i.exec(value || "");
-  return m ? m[1] : "";
+  const m = STRICT_URL.exec((value || "").trimStart());
+  return m ? m[2] : "";
+}
+
+/** A shape's points: exact for a line, polyline or polygon; for a path an upper bound (every number and close). */
+function vertices(el: Element): number {
+  const tag = el.localName.toLowerCase();
+  if (tag === "line") return 2;
+  if (tag === "polyline" || tag === "polygon") return Math.max(2, Math.floor(((el.getAttribute("points") || "").match(NUMBERS) || []).length / 2));
+  if (tag === "path") {
+    const d = el.getAttribute("d") || "";
+    return Math.max(2, (d.match(NUMBERS) || []).length + (d.match(/[Zz]/g) || []).length);
+  }
+  return 0;
+}
+
+/** What drawing one copy of an element and everything in it costs: 1 per element, plus each shape's points. */
+function paintWeight(el: Element): number {
+  return [el, ...Array.from(el.querySelectorAll("*"))].reduce((sum, e) => sum + 1 + vertices(e), 0);
+}
+
+function hasCopyEffect(el: Element): boolean {
+  return COPY_EFFECTS.some((name) => el.hasAttribute(name)) || COPY_EFFECT_PROPERTY.test(el.getAttribute("style") || "");
+}
+
+/** The removal reason for a mask, clip path, dash pattern or filter on content drawn by reference. */
+export function copyEffectProblem(attrName: string, value: string, inCopied: boolean): string {
+  if (!inCopied) return "";
+  const name = attrName.toLowerCase();
+  if (COPY_EFFECTS.includes(name)) return `attribute:${name}`;
+  if (name === "style" && COPY_EFFECT_PROPERTY.test(value || "")) return "css:copied-effect";
+  return "";
 }
 
 function hasMarkerProperty(css: string): boolean {
@@ -141,9 +201,8 @@ export function markerProblem(element: string, attrName: string, value: string, 
 function markerCopies(el: Element): Array<[number, string]> {
   const tag = el.localName.toLowerCase();
   if (!MARKER_SHAPES.has(tag)) return [];
-  const source = el.getAttribute(tag === "path" ? "d" : "points") || "";
-  const vertices = tag === "line" ? 2 : Math.max(2, Math.floor((source.match(NUMBERS) || []).length / 2));
-  const per: Record<string, number> = { "marker-start": 1, "marker-end": 1, "marker-mid": Math.max(0, vertices - 2), marker: vertices };
+  const points = vertices(el);
+  const per: Record<string, number> = { "marker-start": 1, "marker-end": 1, "marker-mid": Math.max(0, points - 2), marker: points };
   const out: Array<[number, string]> = [];
   for (const name of ["marker", "marker-start", "marker-mid", "marker-end"]) {
     const value = el.getAttribute(name);
@@ -164,6 +223,14 @@ function inResource(el: Element, root: Element, except = ""): boolean {
   for (let p = el.parentElement; p && p !== root; p = p.parentElement) {
     const tag = p.localName.toLowerCase();
     if (RESOURCES.has(tag) && tag !== except) return true;
+  }
+  return false;
+}
+
+/** Inside a marker, pattern or symbol: content drawn again wherever it is used. */
+function inCopied(el: Element, root: Element): boolean {
+  for (let p = el.parentElement; p && p !== root; p = p.parentElement) {
+    if (COPIED_CONTENT.has(p.localName.toLowerCase())) return true;
   }
   return false;
 }
@@ -216,6 +283,7 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
   const root = doc.body;
   if (root.querySelectorAll("*").length > MAX_ELEMENTS) return rejected("too many elements");
   const removed: string[] = [];
+  const effectSheets: Element[] = [];
   let kept = 0;
 
   const dispatch = (node: Node): void => {
@@ -244,8 +312,10 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
     }
     kept += 1;
     const resource = inResource(el, root);
+    const copied = inCopied(el, root);
     for (const attr of Array.from(el.attributes)) {
-      const problem = attributeProblem(tag, attr.name, attr.value) || markerProblem(tag, attr.name, attr.value, resource);
+      const problem = attributeProblem(tag, attr.name, attr.value) || markerProblem(tag, attr.name, attr.value, resource)
+        || copyEffectProblem(attr.name, attr.value, copied);
       if (problem) {
         removed.push(problem);
         el.removeAttributeNode(attr);
@@ -264,13 +334,19 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
         kept -= 1;
         return;
       }
+      if (COPY_EFFECT_PROPERTY.test(css)) effectSheets.push(el);   // stays unless the visual has copies
     }
     Array.from(el.childNodes).forEach(dispatch);
   };
   Array.from(root.childNodes).forEach(dispatch);
 
+  const total = copies(root);
+  if (total && effectSheets.length) {
+    // A selector can reach content drawn by reference: in a visual with copies, a sheet setting a copy effect goes.
+    for (const sheet of effectSheets) { removed.push("css:copied-effect"); sheet.remove(); kept -= 1; }
+  }
   const distinct = Array.from(new Set(removed)).sort();
-  if (useProblem(root)) return rejected("too many copies", distinct);
+  if (total === null || total > MAX_COPIES) return rejected("too many copies", distinct);
   const texts: string[] = [];
   const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -286,38 +362,37 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
   return { outcome: distinct.length ? "cleaned" : "ok", removed: distinct, reason: "", text, markup: root.innerHTML };
 }
 
-/** The id a <use> href points at, as a browser resolves "#id". */
+/** The id a <use> href names, in the one spelling the policy and a browser read the same way ("" otherwise). */
 function reference(value: string): string {
-  // eslint-disable-next-line no-control-regex
-  const target = (value || "").replace(/[\x00-\x20\x7f]+/g, "");
-  return target.startsWith("#") ? target.slice(1) : "";
+  const m = HREF.exec((value || "").replace(C0_EDGES, ""));
+  return m ? m[1] : "";
 }
 
 /**
- * A <use> of something that holds a <use> or a marker reference (copies of copies, or a loop), or more than
- * MAX_COPIES elements drawn again by <use> and by markers in all.
+ * The paint weight drawn again by <use> and by markers; null for a <use> of something that holds a <use>, a marker
+ * reference or a copy effect (copies of copies, a loop, or a layer per copy).
  */
-function useProblem(root: Element): boolean {
+function copies(root: Element): number | null {
   const ids = new Map<string, Element>();
   for (const el of Array.from(root.querySelectorAll("[id]"))) {
     const id = el.getAttribute("id") || "";
     if (!ids.has(id)) ids.set(id, el);                 // the first in document order, as the browser resolves it
   }
-  const marked = (el: Element): boolean => [el, ...Array.from(el.querySelectorAll("*"))].some((e) => markerCopies(e).length > 0);
-  let copies = 0;
+  const all = (el: Element): Element[] => [el, ...Array.from(el.querySelectorAll("*"))];
+  let total = 0;
   for (const use of Array.from(root.querySelectorAll("use"))) {
     const target = ids.get(reference(use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? ""));
     if (!target) continue;
-    if (target.localName === "use" || target.querySelector("use") || marked(target)) return true;
-    copies += 1 + target.querySelectorAll("*").length;
+    if (all(target).some((e) => e.localName === "use" || markerCopies(e).length > 0 || hasCopyEffect(e))) return null;
+    total += paintWeight(target);
   }
   for (const el of Array.from(root.querySelectorAll("*"))) {
     for (const [count, id] of markerCopies(el)) {
       const target = ids.get(id);
-      if (target) copies += count * (1 + target.querySelectorAll("*").length);
+      if (target) total += count * paintWeight(target);
     }
   }
-  return copies > MAX_COPIES;
+  return total;
 }
 
 /**

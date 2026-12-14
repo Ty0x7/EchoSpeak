@@ -68,6 +68,12 @@ URL_REFERENCE = frozenset({"fill", "stroke", "clip-path", "mask", "marker", "mar
 MARKER_ATTRS = frozenset({"marker", "marker-start", "marker-mid", "marker-end"})
 MARKER_SHAPES = frozenset({"path", "line", "polyline", "polygon"})
 RESOURCES = frozenset({"marker", "pattern", "mask", "clippath", "symbol"})
+# What a copy paints, beyond its elements: a mask or clip path is a layer per copy, and dashes can split one path into
+# a million segments per copy (review round 3). Content drawn by reference (a marker, pattern or symbol) draws plainly,
+# a <use> of anything carrying them is refused, and a style sheet setting them goes when the visual has copies.
+COPY_EFFECTS = frozenset({"mask", "clip-path", "stroke-dasharray", "filter"})
+COPY_EFFECT_PROPERTY = re.compile(r"(?<![\w-])(?:-webkit-)?(?:mask|clip-path|stroke-dasharray|filter)\s*:", re.I)
+COPIED_CONTENT = frozenset({"marker", "pattern", "symbol"})
 MARKER_PROPERTY = re.compile(r"(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)", re.I)
 _NUMBERS = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
@@ -91,7 +97,14 @@ _CSS_BANNED = (
                                   re.I)),
 )
 _URL = re.compile(r"url\s*\(", re.I)
-_LOCAL_URL = re.compile(r"url\s*\(\s*[\"']?\s*#", re.I)
+# A reference inside the visual is accepted in one strict spelling only: "#id" or url(#id), the id letters, digits, "_"
+# and "-". A browser resolves other spellings by its own rules ("#a 0" is the id "a 0", "#%61" is "a" in Chromium,
+# url(#\6d) is "m") where the policy would look up something else and count no copies (review round 3: a 1.1 KB
+# <use> bomb passed as "ok" spelled that way). A reference the policy can't read the same way is removed.
+_ID = r"[A-Za-z_][A-Za-z0-9_-]{0,63}"
+_C0 = "".join(chr(c) for c in range(0x21))     # what a URL parser strips from either end
+_HREF = re.compile(rf"#({_ID})")
+_STRICT_URL = re.compile(rf"url\(\s*([\"']?)#({_ID})\1\s*\)", re.I)
 _PROLOG = re.compile(r"^\s*(?:<\?xml[^>]*\?>\s*|<!DOCTYPE[^>\[]*>\s*|<!--.*?-->\s*)*", re.I | re.S)
 _HEADER = re.compile(r"^\s*(title|text|source)\s*:\s*(.*)$", re.I)
 
@@ -99,7 +112,7 @@ _HEADER = re.compile(r"^\s*(title|text|source)\s*:\s*(.*)$", re.I)
 def _url_problem(css: str) -> bool:
     """A url() that may load something: not a #reference, or a #reference on a property that loads images."""
     for match in _URL.finditer(css):
-        if not _LOCAL_URL.match(css, match.start()):
+        if not _STRICT_URL.match(css, match.start()):
             return True
         declaration = re.fullmatch(r"\s*([\w-]+)\s*:\s*", re.split(r"[;{}]", css[:match.start()])[-1])
         if not declaration or declaration.group(1).lower() not in URL_REFERENCE:
@@ -119,6 +132,10 @@ def _squash(value: str) -> str:
     return re.sub(r"[\x00-\x20\x7f]+", "", value or "").lower()
 
 
+def _strict_urls(value: str) -> bool:
+    return all(_STRICT_URL.match(value, m.start()) for m in _URL.finditer(value))
+
+
 def attribute_problem(element: str, name: str, value: str) -> str:
     """The removal reason for this attribute on this element ("" when it may stay)."""
     name = name.lower()
@@ -126,22 +143,27 @@ def attribute_problem(element: str, name: str, value: str) -> str:
         return f"attribute:{name}"
     squashed = _squash(value)
     if name in {"href", "xlink:href"}:
-        return "" if element == "use" and squashed.startswith("#") else f"attribute:{name}"
+        return "" if element == "use" and _reference(value) else f"attribute:{name}"
     if name in URL_ATTRS or name in NUMBERING_ATTRS or name.startswith("xmlns:") and name != "xmlns:xlink":
         return f"attribute:{name}"
     if name == "style":
         problems = css_problems(value)
         return f"css:{problems[0]}" if problems else ""
+    if "\\" in (value or ""):
+        # A presentation attribute is read as CSS, where an escape can spell url( (cursor="\75rl(...)"): no escapes.
+        return f"attribute:{name}"
     if any(scheme in squashed for scheme in ("javascript:", "vbscript:", "data:")):
         return f"attribute:{name}"
-    if "url(" in squashed and (re.search(r"url\((?!['\"]?#)", squashed) or name not in URL_REFERENCE):
+    if "url(" in squashed and (re.search(r"url\((?!['\"]?#)", squashed) or name not in URL_REFERENCE
+                               or not _strict_urls(value)):
         return f"attribute:{name}"
     return ""
 
 
 def _url_id(value: str) -> str:
-    match = re.match(r"\s*url\(\s*[\"']?\s*#([^\"')\s]+)", value or "", re.I)
-    return match.group(1) if match else ""
+    value = value or ""
+    match = _STRICT_URL.match(value, len(value) - len(value.lstrip()))
+    return match.group(2) if match else ""
 
 
 def marker_problem(element: str, name: str, value: str, in_resource: bool) -> str:
@@ -157,14 +179,42 @@ def marker_problem(element: str, name: str, value: str, in_resource: bool) -> st
     return "" if element in MARKER_SHAPES and not in_resource else reason
 
 
+def _vertices(element: str, values: dict[str, str]) -> int:
+    """A shape's points: exact for a line, polyline or polygon; for a path an upper bound, every number and every
+    close counted as a point ("h 1 1 1" steps one number a point, where pairs counted half of them; review round 3)."""
+    if element == "line":
+        return 2
+    if element in {"polyline", "polygon"}:
+        return max(2, len(_NUMBERS.findall(values.get("points", ""))) // 2)
+    if element == "path":
+        d = values.get("d", "")
+        return max(2, len(_NUMBERS.findall(d)) + len(re.findall(r"[Zz]", d)))
+    return 0
+
+
+def paint_weight(element: str, values: dict[str, str]) -> int:
+    """What drawing one copy of this element costs, counted toward MAX_COPIES: 1, plus its points for a shape (a
+    marker holding a 5,000-point path on a 5,000-point path paints 25 million segments, not 5,000 copies)."""
+    return 1 + _vertices(element, values)
+
+
+def copy_effect_problem(name: str, value: str, in_copied: bool) -> str:
+    """The removal reason for a mask, clip path, dash pattern or filter on content drawn by reference."""
+    if not in_copied:
+        return ""
+    name = name.lower()
+    if name in COPY_EFFECTS:
+        return f"attribute:{name}"
+    if name == "style" and COPY_EFFECT_PROPERTY.search(value or ""):
+        return "css:copied-effect"
+    return ""
+
+
 def marker_copies(element: str, values: dict[str, str]) -> list[tuple[int, str]]:
     """(copies, marker id) for each marker a kept shape draws: one at its start and end, one per middle vertex."""
     if element not in MARKER_SHAPES:
         return []
-    if element == "line":
-        vertices = 2
-    else:
-        vertices = max(2, len(_NUMBERS.findall(values.get("d" if element == "path" else "points", ""))) // 2)
+    vertices = _vertices(element, values)
     per = {"marker-start": 1, "marker-end": 1, "marker-mid": max(0, vertices - 2), "marker": vertices}
     out = [(per[name], _url_id(values[name])) for name in ("marker", "marker-start", "marker-mid", "marker-end")
            if name in values and _url_id(values[name])]
@@ -262,9 +312,9 @@ INLINE = frozenset({"tspan", "span", "strong", "em", "b", "i", "small", "sub", "
 
 
 def _reference(value: str) -> str:
-    """The id a <use> href points at, as a browser resolves "#id" (whitespace and control characters dropped)."""
-    target = re.sub(r"[\x00-\x20\x7f]+", "", value or "")
-    return target[1:] if target.startswith("#") else ""
+    """The id a <use> href names, in the one spelling the policy and a browser read the same way ("" otherwise)."""
+    match = _HREF.fullmatch((value or "").strip(_C0))
+    return match.group(1) if match else ""
 
 
 class _Walker(HTMLParser):
@@ -286,8 +336,11 @@ class _Walker(HTMLParser):
         self.segments: list[str] = []          # figure text, one entry per unbroken run of drawn text
         self.joined = False                    # the next text continues the last segment
         self.records: list[dict[str, Any]] = []   # open kept elements (parallel to context), for <use> sizes
-        self.sizes: dict[str, tuple[int, bool, bool]] = {}   # first element with each id: (elements, holds a <use>,
-                                                             # holds a marker reference)
+        self.sizes: dict[str, tuple[int, bool, bool, bool]] = {}   # first element with each id, in document order
+        # (as a browser resolves it): (paint weight, holds a <use>, holds a marker reference, carries a copy effect)
+        self.seen_ids: set[str] = set()
+        self.weight = 0                        # paint weight of the kept elements so far
+        self.effect_sheets: list[dict[str, Any]] = []   # kept <style> sheets that set a copy effect
         self.uses: list[str] = []              # each kept <use>'s target id
         self.markers: list[tuple[int, str]] = []   # (copies, marker id) for each marker a kept shape draws
 
@@ -320,8 +373,11 @@ class _Walker(HTMLParser):
             if problems:                       # the whole <style> goes: reported by its reasons
                 self.removed.extend(f"css:{problem}" for problem in problems)
                 self.kept -= 1
-        if record["id"] and record["id"] not in self.sizes:
-            self.sizes[record["id"]] = (self.kept - record["start"], record["use"], record["marker"])
+                self.weight -= 1                # (a <style> holds no elements; visualPolicy.ts counts it gone)
+            elif COPY_EFFECT_PROPERTY.search(decoded):
+                self.effect_sheets.append(record)   # stays unless the visual turns out to have copies
+        if record["first"]:
+            self.sizes[record["id"]] = (self.weight - record["wstart"], record["use"], record["marker"], record["effect"])
 
     def _start(self, tag: str, attrs: list[tuple[str, Optional[str]]], closed: bool) -> None:
         tag = tag.lower()
@@ -354,8 +410,10 @@ class _Walker(HTMLParser):
         self.kept += 1
         values = {}
         in_resource = bool(set(self.context) & RESOURCES)
+        in_copied = bool(set(self.context) & COPIED_CONTENT)
         for name, value in attrs:
-            problem = attribute_problem(tag, name, value or "") or marker_problem(tag, name, value or "", in_resource)
+            problem = (attribute_problem(tag, name, value or "") or marker_problem(tag, name, value or "", in_resource)
+                       or copy_effect_problem(name, value or "", in_copied))
             if problem:
                 self.removed.append(problem)
             elif name.lower() not in values:
@@ -370,8 +428,17 @@ class _Walker(HTMLParser):
             self.uses.append(_reference(href))
             for record in self.records:
                 record["use"] = True
-        record = {"tag": tag, "id": values.get("id", ""), "start": self.kept - 1, "use": tag == "use", "css": "",
-                  "marker": bool(copies), "svg": self._in_svg() or tag == "svg"}
+        effect = bool(set(values) & COPY_EFFECTS) or bool(COPY_EFFECT_PROPERTY.search(values.get("style", "")))
+        if effect:
+            for record in self.records:
+                record["effect"] = True
+        element_id = values.get("id", "")
+        record = {"tag": tag, "id": element_id, "start": self.kept - 1, "use": tag == "use", "css": "",
+                  "marker": bool(copies), "svg": self._in_svg() or tag == "svg", "effect": effect,
+                  "wstart": self.weight, "first": bool(element_id) and element_id not in self.seen_ids}
+        if element_id:
+            self.seen_ids.add(element_id)
+        self.weight += paint_weight(tag, values)
         if not closed and tag not in VOID:
             self.context.append(tag)
             self.records.append(record)
@@ -443,18 +510,18 @@ class _Walker(HTMLParser):
             self._figure(data)
 
 
-def _use_problem(walker: _Walker) -> bool:
-    """A <use> of something that holds a <use> or a marker reference (copies of copies, or a loop), or more than
-    MAX_COPIES elements drawn again by <use> and by markers in all."""
+def _copies(walker: _Walker) -> Optional[int]:
+    """The paint weight drawn again by <use> and by markers; None for a <use> of something that holds a <use>, a
+    marker reference or a copy effect (copies of copies, a loop, or a layer per copy)."""
     copies = 0
     for target in walker.uses:
-        size, nested, marked = walker.sizes.get(target, (0, False, False))
-        if nested or marked:
-            return True
-        copies += size
+        weight, nested, marked, effect = walker.sizes.get(target, (0, False, False, False))
+        if nested or marked or effect:
+            return None
+        copies += weight
     for count, target in walker.markers:
-        copies += count * walker.sizes.get(target, (0, False, False))[0]
-    return copies > MAX_COPIES
+        copies += count * walker.sizes.get(target, (0, False, False, False))[0]
+    return copies
 
 
 def _as_browser_reads(markup: str) -> str:
@@ -473,10 +540,15 @@ def _walked(body: str) -> Optional[_Walker]:
     return walker
 
 
+# Between two separately drawn texts: a date is read as one only inside one text (review round 3: "Jan" and "24" in
+# two <text> elements are a month's label and its value, and an invented value hid as a date).
+SEGMENT_BREAK = " \u2063 "
+
+
 def _figure_text(walker: Optional[_Walker], body: str) -> str:
     if walker is None:                         # unreadable: every word between the tags is read
         return " ".join(re.sub(r"<[^>]*>?", " ", body).split())
-    return " ".join(" ".join(walker.segments).split())
+    return SEGMENT_BREAK.join(" ".join(segment.split()) for segment in walker.segments if segment.strip())
 
 
 def review(visual: Visual) -> Review:
@@ -497,9 +569,15 @@ def review(visual: Visual) -> Review:
     figure_text = _figure_text(walker, body)
     if walker.elements > MAX_ELEMENTS:
         return Review("rejected", [], reason="too many elements", elements=walker.elements, figure_text=figure_text)
+    copies = _copies(walker)
+    if copies and walker.effect_sheets:
+        # A selector can reach content drawn by reference, so in a visual with copies a sheet that sets a mask, clip
+        # path, dash pattern or filter goes (visualPolicy.ts does the same).
+        walker.removed.extend("css:copied-effect" for _ in walker.effect_sheets)
+        walker.kept -= len(walker.effect_sheets)
     removed = sorted(set(walker.removed))
     text = " ".join(" ".join(walker.texts).split())
-    if _use_problem(walker):
+    if copies is None or copies > MAX_COPIES:
         return Review("rejected", removed, reason="too many copies", elements=walker.elements, figure_text=figure_text)
     if not walker.kept:
         return Review("rejected", removed, reason="nothing drawable", text=text, elements=walker.elements,
@@ -550,9 +628,17 @@ def _scale(match: re.Match) -> float:
     return SCALES[letters.lower()] if match.group(1) else 1.0   # m, b, mn, mm: only after a currency sign
 
 
+def _lists(text: str) -> str:
+    """12,13,99 is a list of three numbers, not one (1,234,567, whose groups are all three digits, stays one)."""
+    def split(m: re.Match) -> str:
+        groups = m.group(0).split(",")
+        return m.group(0) if all(len(g) == 3 for g in groups[1:]) else ", ".join(groups)
+    return re.sub(r"(?<![\d.,])\d+(?:,\d+){2,}(?![\d,])", split, text)
+
+
 def _read(text: str) -> tuple[list[Figure], str]:
     """Every number a reader would take as a quantity, and the text with dates and times blanked (see _DATES)."""
-    text = _DATES.sub(lambda m: " " * len(m.group(0)), text or "")
+    text = _DATES.sub(lambda m: " " * len(m.group(0)), _lists(text or ""))
     out: list[Figure] = []
     for m in _FIGURE.finditer(text):
         before = text[m.start() - 1] if m.start() else ""
@@ -613,7 +699,10 @@ def _figures(text: str, index: Optional["DataIndex"] = None) -> list[Figure]:
     numeric = [(i, float(f.digits)) for i, f in enumerate(found_all) if re.fullmatch(r"\d+(\.\d+)?", f.digits)]
     runs = _runs(numeric)
     in_run = {i for indexes, _ in runs for i in indexes}
-    known = ({i for i, f in enumerate(found_all) if i not in in_run and index.has_figure(f)} if index else set())
+    month_values = _month_values(masked)
+    checked = {i for i, f in enumerate(found_all) if not _exempt(f, masked, month_values)}
+    # Only a figure that is itself checked can show a run is an axis (a "3" in the data made $10 $20 $30 an axis).
+    known = {i for i in checked if i not in in_run and index.has_figure(found_all[i])} if index else set()
     ticks: set[int] = set()
     for indexes, step in runs:
         values = [float(found_all[i].digits) for i in indexes]
@@ -623,26 +712,41 @@ def _figures(text: str, index: Optional["DataIndex"] = None) -> list[Figure]:
         brackets = any(lo <= float(found_all[j].digits) <= hi for j in known)
         if 0 in values or years or (len(indexes) >= 4 and plain) or brackets:
             ticks.update(indexes)
-    out: list[Figure] = []
-    for i, figure in enumerate(found_all):
-        if i in ticks or re.fullmatch(r"\d", figure.raw):
-            continue                                 # a tick, or a single digit (counts, list numbers)
-        if re.fullmatch(r"(19|20)\d\d", figure.raw) and _year_context(masked, figure.start):
-            continue                                 # a year, written as one (1,950 and $2,048 are figures)
-        out.append(figure)
-    return out
+    return [f for i, f in enumerate(found_all) if i in checked and i not in ticks]
 
 
-def _year_context(text: str, start: int) -> bool:
-    """A four-digit 19xx/20xx is a year unless a plain word that isn't about time comes right before it: "Jan 2026",
-    "in 2024", "Q3 2024", "2019 2020" and a year on its own are years; "Calories 1999" is a figure."""
-    token = re.search(r"(\S+)\s*$", text[:start])
+def _exempt(figure: Figure, masked: str, month_values: bool) -> bool:
+    """A single digit (counts, list numbers), or a year written as one (1,950 and $2,048 are figures)."""
+    if re.fullmatch(r"\d", figure.raw):
+        return True
+    return bool(re.fullmatch(r"(19|20)\d\d", figure.raw)) and _year_context(masked, figure.start, month_values)
+
+
+def _month_values(text: str) -> bool:
+    """Months labelling values ("Jan 1240", "Jan" then "$1,610"): a month then says nothing about the next number."""
+    for m in re.finditer(rf"(?i)\b{_MONTH}[\s\u2063]*[$€£¥]?\s?(\d[\d,]*(?:\.\d+)?)", text):
+        number = m.group(1).replace(",", "")
+        if not re.fullmatch(r"(19|20)\d\d", number):
+            return True
+    return False
+
+
+def _year_context(text: str, start: int, month_values: bool = False) -> bool:
+    """A four-digit 19xx/20xx is a year when what comes right before it is about time: "in 2024", "Q3 2024", "FY 2025",
+    "2019 2020", a dash, or nothing; "Jan 2026" too, unless months label values in this text ("Jan 1240 Feb 1999").
+    After a plain word ("Calories 1999") or another number ("1240 1999") it is a figure."""
+    token = re.search(r"(\S+)\s*$", text[:start].rstrip(" \u2063"))
     if not token:
         return True
-    word = token.group(1).strip(".,:;()'’\"").lower()
+    raw = token.group(1).strip(".,:;()'’\"")
+    word = raw.lower()
+    if re.fullmatch(r"[\d.,]+", raw):
+        return bool(re.fullmatch(r"(19|20)\d\d", raw))   # a year after a year; any other number: a figure
     if not re.fullmatch(r"[a-z]+", word):
-        return True                              # a number, a dash, a symbol, or "Q3"/"FY24"-like: time context
-    return word in _YEAR_WORDS or bool(re.fullmatch(_MONTH, word))
+        return True                              # a dash, a symbol, or "Q3"/"FY24"-like: time context
+    if re.fullmatch(_MONTH, word):
+        return not month_values
+    return word in _YEAR_WORDS
 
 
 def figures(text: str) -> list[tuple[str, str]]:
@@ -675,9 +779,9 @@ _UNITS = {
     1e3: re.compile(rf"(?i:\bin\s+thousands\b|\bthousands\s+of\s+{_CURRENCY_WORDS}\b)"
                     r"|\(\s*[$€£¥]?\s*(?:[kK]|(?i:thousands?))\s*\)|[$€£¥][kK]\b"),
     1e6: re.compile(rf"(?i:\bin\s+millions\b|\bmillions\s+of\s+{_CURRENCY_WORDS}\b)"
-                    r"|\(\s*[$€£¥]?\s*(?:M|(?i:millions?|mn))\s*\)|\(\s*[$€£¥]\s*(?i:m|mm)\s*\)|[$€£¥](?:M|(?i:mm|mn))\b"),
+                    r"|\(\s*[$€£¥]?\s*(?:M|(?i:millions?|mn))\s*\)|\(\s*[$€£¥]\s*(?i:m|mm)\s*\)|[$€£¥](?:(?i:m)|(?i:mm|mn))\b"),
     1e9: re.compile(rf"(?i:\bin\s+billions\b|\bbillions\s+of\s+{_CURRENCY_WORDS}\b)"
-                    r"|\(\s*[$€£¥]?\s*(?:B|(?i:billions?|bn))\s*\)|[$€£¥](?:B|(?i:bn))\b"),
+                    r"|\(\s*[$€£¥]?\s*(?:B|(?i:billions?|bn))\s*\)|[$€£¥](?:(?i:b)|(?i:bn))\b"),
 }
 _DATA_SCALED = re.compile(r"(?i)(?<![\d.])(\d+)(\.\d+)?\s?(thousand|million|billion|trillion)s?\b"
                           r"|[$€£¥]\s?(\d+)(\.\d+)?(mm|mn|bn|[kmb])\b")
@@ -709,6 +813,9 @@ class DataIndex:
             else:
                 self._scaled(m.group(4) + (m.group(5) or ""), SCALES[m.group(6).lower()])
         self.units = {scale for scale, pattern in _UNITS.items() if pattern.search(haystack)}
+        # Numbers the data writes as a percentage: 0.45 drawn is found where the data says 45%, not any 45.
+        self.percents = {_key(float(m.group(1))) for m in
+                         re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)\s?(?:%|percent\b|per cent\b)", haystack, re.I)}
 
     def _scaled(self, number: str, scale: float) -> None:
         self.scaled.add((number, scale))
@@ -724,7 +831,7 @@ class DataIndex:
             return digits in self.digits or _key(value) in self.values or _key(value / 100) in self.values
         # 0.45 drawn where the data says 45%.
         return (digits in self.digits or _key(value) in self.values
-                or (value <= 1 and _key(value * 100) in self.values))
+                or (value <= 1 and _key(value * 100) in self.percents))
 
     def has(self, raw: str, digits: str) -> bool:
         """For a figure as figures() gives it (raw, digits)."""

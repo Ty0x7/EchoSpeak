@@ -313,3 +313,31 @@ def test_a_reference_in_an_html_style_is_not_decoded():
     assert _review("<div><style>@&#105;mport 'x';</style><p>a</p></div>").outcome == "ok"
     svg = _review("<svg xmlns='http://www.w3.org/2000/svg'><style>@&#105;mport 'x';</style><rect/></svg>")
     assert "css:import" in svg.removed
+
+
+# ── s12 security review, round 3 (phase9/review/visuals-35634ec-verdict.md) ─────────────────────────────────────
+def _missing(drawn_markup, data):
+    return visuals.unfound_figures(visuals.parse_block(CHART.format(drawn_markup)), [{"role": "user", "content": data}])
+
+
+def test_a_date_is_read_only_inside_one_text():
+    """Finding 3: "Jan" and "24" in two <text> elements are a label and its value, so an invented value is noted;
+    "as of Jan 24" inside one text is still a date."""
+    labels = "<text>Jan</text><text>24</text><text>Feb</text><text>27</text>"
+    assert _missing(labels, "Chart it: Jan 12, Feb 15") == ["24", "27"]
+    assert _missing("<text>24</text><text>Feb</text>", "Feb 12") == ["24"]
+    assert _missing("<text>Jan 12 (as of Jan 24)</text>", "Jan 12") == []
+
+
+def test_the_number_gaps_review_round_3_found():
+    """Finding 4."""
+    assert _missing("<text>Jan 1240</text><text>1999</text>", "Jan 1240") == ["1999"], "a year-like value after a value"
+    assert _missing("<text>Jan 1240 Feb 1999</text>", "Jan 1240") == ["1999"], "months label values here"
+    assert _missing("<text>Revenue Q3 2024: $1,240</text>", "Q3 revenue 1240") == [], "a year after Q3 is a year"
+    assert _missing("<text>Share 0.45</text>", "45 users") == ["0.45"], "0.45 needs 45% in the data"
+    assert _missing("<text>Share 0.45</text>", "share 45%") == []
+    assert _missing("<text>12,13,99</text>", "values 12, 13, 14") == ["99"], "a comma list, item by item"
+    assert _missing("<text>Phone 3</text><text>$10</text><text>$20</text><text>$30</text>", "Phone 3") == \
+        ["$10", "$20", "$30"], "a single digit in the data does not make invented bars an axis"
+    assert _missing("<text>Jan €1,240m</text>", "Revenue €m: Jan 1,240") == [], "€m states the unit"
+    assert visuals.figures("1,234,567 and 12,13") == [("1,234,567", "1234567"), ("12,13", "12.13")]
