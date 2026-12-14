@@ -38,7 +38,7 @@ from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
-                            is_promise_without_action, missing_file_link, named_files, promise_nudge, denial_promise_nudge, unbacked_claim,
+                            is_promise_without_action, missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
                             unbacked_file_claim,
                             unbacked_screen_claim, written_names)
 from agent.lean.recall import REMIND_EVERY, reminder
@@ -478,6 +478,9 @@ class LeanTurn:
         self._denied_targets: set[str] = set()
         self._owner_denied_targets: set[str] = set()
         self._owner_denied_calls: list[str] = []  # tool names the owner pressed Deny on in this request (#330)
+        # Calls the owner's approval stopped in this request, and why: declined, not answered, held (#351). The
+        # promise and claim nudges must not ask for them again.
+        self._not_run: dict[str, str] = {}
         # Files and folders whose read the owner declined on the approval card in this request (#302): a question
         # card can't offer that read again. Kept apart from the changes above, which also rewrite replies.
         self._owner_denied_reads: set[str] = set()
@@ -1137,13 +1140,14 @@ class LeanTurn:
                         self._retract_text(step)
                         if promise_nudges < 2 and has_next_step:
                             promise_nudges += 1
-                            if self._owner_denied_calls:
-                                # After Deny, "do it now" would ask for the declined call again (#330).
-                                add_note(messages, denial_promise_nudge(self._owner_denied_calls))
+                            if self._not_run:
+                                # After Deny, "do it now" would ask for the declined call again (#330); the same for a
+                                # call nobody answered or one held for the owner (#351).
+                                add_note(messages, denial_promise_nudge(self._not_run))
                             else:
                                 add_note(messages, promise_nudge(self.toolbox.names))
                             self.emit({"type": "promise_nudge", "step": step, "count": promise_nudges,
-                                       "after_denial": bool(self._owner_denied_calls)})
+                                       "after_denial": bool(self._not_run)})
                             continue
                         stop_reason = "promise_unfulfilled"
                         success = False
@@ -1172,7 +1176,9 @@ class LeanTurn:
                         # "I've saved it" with nothing saved: ask once for the tool call or the truth.
                         if claim_nudges < self.claim_nudge_limit:
                             claim_nudges += 1
-                            add_note(messages, _FILE_DENIAL_GUIDANCE if self._owner_denied_targets else claim_nudge(claim))
+                            add_note(messages, _FILE_DENIAL_GUIDANCE if self._owner_denied_targets
+                                     else denial_claim_nudge(claim, self._not_run) if self._not_run
+                                     else claim_nudge(claim))
                             self.emit({"type": "claim_nudge", "step": step, "claim": claim[:200]})
                             self._retract_text(step)
                             continue
@@ -1409,7 +1415,9 @@ class LeanTurn:
                           if self.promise_guard and content and messages[-1].get("role") == "tool" else "")
             if file_claim:
                 # Text sent beside tool calls is checked too: "I've written mics.md" while only running `dir`.
-                guidance = app_note(_FILE_DENIAL_GUIDANCE) if self._owner_denied_targets else file_claim_note(file_claim)
+                guidance = (app_note(_FILE_DENIAL_GUIDANCE) if self._owner_denied_targets
+                            else app_note(denial_claim_nudge(file_claim, self._not_run)) if self._not_run
+                            else file_claim_note(file_claim))
                 messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + guidance
                 self._retract_text(step)
                 self.emit({"type": "claim_nudge", "step": step, "claim": file_claim[:200]})
@@ -2070,8 +2078,18 @@ class LeanTurn:
                     self._refused[self._sig(name, args)] = "denied by the user"
                     self._owner_denied_calls.append(name)
                     self._owner_denied_targets.update(self._touched(name, args))
+                    self._not_run[name] = "declined by the owner"
                 elif denial.startswith("Not run:") and "autonomous mode" in denial:
                     self._refused[self._sig(name, args)] = "held for the owner's approval"
+                    self._not_run[name] = "held for the owner's approval"
+                elif denial.startswith("The user did not respond"):
+                    self._not_run.setdefault(name, "not answered by the owner")
+                elif "exact-action approval" in denial:
+                    self._not_run.setdefault(name, "waiting for the owner's approval in EchoSpeak")
+                elif "can only be given in the EchoSpeak app" in denial:
+                    self._not_run.setdefault(name, "its approval can only be given in the EchoSpeak app")
+                # Not recorded: a refusal the model can fix (arguments over 64 KiB: split the call) and a cancelled
+                # request (the turn ends). Safety-policy blocks stop before _approve (#353 review r3).
                 if denied_as in {"denied", "held"}:
                     self._denied_targets |= self._touched(name, args)
                 results[call.id] = (False, denial)
@@ -3296,6 +3314,7 @@ class LeanTurn:
             return True, "", ""
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))
+            self._not_run[name] = "declined by the owner" if decision == "deny" else "not answered by the owner"
             if decision == "deny":
                 self._owner_denied_calls.append(name)
                 self._owner_denied_reads.update({str(folder), str(file_access.target(name, args) or "")} - {"", "."})
