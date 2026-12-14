@@ -75,3 +75,34 @@ def test_a_request_that_never_fits_ends_with_a_plain_message():
     assert "8,192" in result.text and "16K" in result.text and "Start a new chat" not in result.text
     from agent.lean.runtime import _plain_error
     assert "8,192" in _plain_error(result.error) and "16K window" in _plain_error(result.error)
+
+
+class _NarratesThenRefused(Refusing):
+    """Writes a line and calls a tool in its first step, then every later request is refused."""
+
+    def stream_turn(self, messages, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            if kwargs.get("on_content"):
+                kwargs["on_content"]("Let me look at the files first.")
+            from agent.lean.provider import ToolCall
+            return ModelTurn(content="Let me look at the files first.",
+                             tool_calls=[ToolCall("c1", "no_such_tool", "{}")], finish_reason="tool_calls")
+        raise ProviderError(400, REFUSAL, provider="localai")
+
+
+def test_the_window_message_follows_text_an_earlier_step_wrote():
+    """PR #346 review r2: with text from an earlier step, that text stood as the whole answer and the window
+    message reached only the error field, which the web chat doesn't show."""
+    events: list[dict[str, Any]] = []
+    result = _turn(_NarratesThenRefused(refusals=99), events).run("Build it.")
+    assert not result.success
+    assert result.text.startswith("Let me look at the files first.")
+    assert "8,192" in result.text and "16K window" in result.text
+
+
+def test_a_cloud_model_gets_no_local_server_advice():
+    client = Refusing(refusals=99)
+    client.endpoint = Endpoint("https://api.example.com/v1", "", "big-model", "openai", False)
+    result = _turn(client, []).run("Do it.")
+    assert "too small" in result.error and "16K" not in result.error and "larger window" in result.error

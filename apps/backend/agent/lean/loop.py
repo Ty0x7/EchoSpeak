@@ -991,10 +991,12 @@ class LeanTurn:
                     continue
                 if exc.context_overflow:
                     size = f" ({exc.window:,} tokens)" if exc.window else ""
-                    # Under 200 characters: an agent's error line (runtime._plain_error) keeps only that many.
-                    error = (f"{WINDOW_TOO_SMALL_PREFIX}{size} is too small for this request, even trimmed. "
-                             "EchoSpeak's instructions and tools need much of it: serve the model with a 16K window or "
-                             "more.")
+                    # Under 200 characters: an agent's error line (runtime._plain_error) keeps only that many. The
+                    # 16K advice is for a model served here; a cloud model's window is the provider's (review r2).
+                    local = bool(getattr(getattr(self.client, "endpoint", None), "local", False))
+                    advice = ("EchoSpeak's instructions and tools need much of it: serve the model with a 16K window "
+                              "or more." if local else "Start a new chat, or choose a model with a larger window.")
+                    error = f"{WINDOW_TOO_SMALL_PREFIX}{size} is too small for this request, even trimmed. {advice}"
                     success = False
                     break
                 if transient_retries < TRANSIENT_RETRIES and self._retry_transient(exc, step, transient_retries):
@@ -1463,6 +1465,12 @@ class LeanTurn:
             visible, file_claim_corrected = self._check_final_file_state(visible, step)
             if file_claim_corrected and not stop_reason:
                 stop_reason = "unverified_claim"
+        if visible and error.startswith(WINDOW_TOO_SMALL_PREFIX) and error not in visible:
+            # Text from an earlier step would otherwise stand as the answer, and the reason the turn stopped would
+            # reach only the error field, which the chat doesn't show (PR #346 review r2).
+            visible = f"{visible.rstrip()}\n\n{error}"
+            self._append_text("text", step, error)
+            self.emit({"type": "agent_token", "step": step, "data": "\n\n" + error})
         empty = bool(self._handed_off and not visible and error in {"", "cancelled"})
         if not visible and not empty:
             if error == "cancelled":
