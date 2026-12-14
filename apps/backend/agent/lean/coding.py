@@ -459,8 +459,8 @@ def _file_read_parameters() -> dict[str, Any]:
     if quarantine.files_on():
         # Only while the reader covers documents (LEAN_QUARANTINE_FILES): the way to a document's exact text, to edit it.
         properties["exact"] = {"type": "boolean", "description": (
-            "Only to edit a document the reader gave you as a digest: true returns its exact text, still marked as "
-            "outside content.")}
+            "Only to edit a document the reader gave you as a digest: with the same offset and limit, true returns "
+            "those lines' exact text, still marked as outside content.")}
     return {"type": "object", "properties": properties, "required": ["path"]}
 
 

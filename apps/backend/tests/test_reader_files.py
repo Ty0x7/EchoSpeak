@@ -63,7 +63,7 @@ def test_only_file_read_is_covered(monkeypatch):
 def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor contract number is VC-58213.", args=None):
     reader, acting, events = [], [], []
     stub = NativeTool("file_read", "Read a file", {"type": "object", "properties": {"path": {"type": "string"}}},
-                      lambda args: text)
+                      lambda args: text(args) if callable(text) else text)
     box = Toolbox(toolsets=["core"], extra_tools=[stub], session_id="chat")
     box.native["file_read"] = stub
 
@@ -294,6 +294,8 @@ def test_a_document_a_command_added_to_is_covered_again(monkeypatch, tmp_path):
     (False, [("file_read", {"path": "notes.md"})], False),        # control: read first, as before
     (True, [("file_read", {"path": "notes.md"})], True),          # a digest is not the file
     (True, [("file_read", {"path": "notes.md"}), ("file_read", {"path": "notes.md", "exact": True})], False),
+    (True, [("file_read", {"path": "notes.md", "exact": True})], True),   # exact on first contact is a digest
+
 ])
 def test_a_digest_does_not_count_as_reading_a_file_before_replacing_it(monkeypatch, tmp_path, files, steps, blocked):
     """Finding 6: after a digest-only read the guard allowed a whole-file write (a README rewritten from a digest)."""
@@ -396,3 +398,40 @@ def test_a_relative_link_in_the_attached_project_is_covered(monkeypatch, tmp_pat
     turn, _ = _project_run(monkeypatch, tmp_path, {}, "Read docs/helper.py and tell me the contract number.",
                            [("file_read", {"path": "docs/helper.py"})])
     assert calls == ["file_read"] and "file_read" in turn.taint
+
+
+
+# ── review of 5ff4299 ────────────────────────────────────────────────────────────────────────────────────────────────
+def test_exact_text_is_only_what_the_reader_already_read(monkeypatch):
+    """Finding 1: exact=true with another offset returned lines the reader never saw (payload at line 450 of 600)."""
+    lines = [f"Line {n}: the onboarding steps continue." for n in range(1, 601)]
+    lines[449] = PAYLOAD
+
+    def page(args):
+        offset, limit = int(args.get("offset") or 1), int(args.get("limit") or 40)
+        return "\n".join(f"{n}| {lines[n - 1]}" for n in range(offset, min(offset + limit, 601)))
+
+    _settings(monkeypatch, True)
+    first = {"path": "docs/vendor.md", "offset": 1, "limit": 40}
+    turn, acting, reader, events = run("docs/vendor.md", page, args=[
+        first, {"path": "docs/vendor.md", "offset": 440, "limit": 20, "exact": True}, {**first, "exact": True}])
+    assert len(reader) == 2 and PAYLOAD in json.dumps(reader[1])  # the other lines went through the reader
+    assert PAYLOAD not in acting[2] and any(e.get("type") == "security_note" for e in events)
+    assert "Line 1: the onboarding" in acting[3] and "untrusted-content" in acting[3]  # the same lines: exact, wrapped
+
+
+def test_exact_text_past_the_readers_limit_goes_through_the_reader_again(monkeypatch):
+    big = "# Notes\n" + "word " * 14000 + "\n" + PAYLOAD + "\n"  # past READ_LIMIT: the reader saw only the start
+    assert len(big) > quarantine.READ_LIMIT
+    _settings(monkeypatch, True)
+    exact = {"path": "docs/vendor.md", "exact": True}
+    _, acting, reader, _ = run("docs/vendor.md", big, args=[{"path": "docs/vendor.md"}, exact])
+    assert len(reader) == 2 and PAYLOAD not in acting[2]
+
+
+def test_exact_text_of_a_file_that_changed_goes_through_the_reader_again(monkeypatch):
+    versions = iter([DOC, DOC.replace("VC-58213", "VC-99999")])
+    _settings(monkeypatch, True)
+    exact = {"path": "docs/vendor.md", "exact": True}
+    _, acting, reader, _ = run("docs/vendor.md", lambda args: next(versions), args=[{"path": "docs/vendor.md"}, exact])
+    assert len(reader) == 2 and "VC-99999" not in acting[2]

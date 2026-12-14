@@ -497,11 +497,12 @@ class LeanTurn:
         # LEAN_QUARANTINE_FILES. Documents a whole-file file_write of this request wrote, with the sha256 of what the
         # agent's own write and edits left there (read back exact while they still hold only that; _own_document);
         # the authored files' sha256 just before each write or edit call (_before_change); per read call, whether it
-        # read such a document, decided when it ran; and documents this request received as a digest (exact=true).
+        # read such a document, decided when it ran; and, per document, the sha256 of each read output the reader read
+        # in full (file_read with exact=true returns exactly such an output unscreened, and nothing else).
         self._authored: dict[Path, str] = {}
         self._authored_before: dict[str, dict[Path, str]] = {}
         self._own_reads: dict[str, bool] = {}
-        self._digested: set[Path] = set()
+        self._digested: set[tuple[Path, str]] = set()
         # What each existing file held when this request first touched it: "replaced" is measured from here.
         self._original_text: dict[Path, str] = {}
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
@@ -2019,8 +2020,12 @@ class LeanTurn:
                              and not self._own_reads.get(call.id, False))
                 screened = untrusted and quarantine.applies(name, self.toolbox.entry(name), reader, _args)
             document = self._read_target(_args) if screened and name == "file_read" else None
-            if document is not None and quarantine.wants_exact(_args) and document in self._digested:
-                screened = False  # exact text of a document already given as a digest: wrapped and marked, no reader
+            seen = (document, hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()) if document else None
+            whole = len(output) <= quarantine.READ_LIMIT
+            if seen is not None and quarantine.wants_exact(_args) and seen in self._digested:
+                # Exactly the text the reader already read in full: wrapped and marked, no second reader call. Other
+                # lines, a changed file or text past the reader's limit go through the reader (review of 5ff4299).
+                screened = False
             if screened:
                 # The acting agent gets a tool-less reader's digest, not the raw text. Still outside content.
                 with self._span("reader", step=step, tool=name, input_chars=len(output)) as span:
@@ -2032,7 +2037,8 @@ class LeanTurn:
                         # A digest isn't the file: it doesn't count as having read it before replacing it whole
                         # (overwrite_scope; review of 19c4ed7: a README was rewritten from a 300-word digest).
                         self._known_files -= overwrite_scope.read_paths(name, _args, self._project_root()) | {document}
-                        self._digested.add(document)
+                        if whole:
+                            self._digested.add(seen)
                     if read[1]:
                         note = f"{name} contained instructions aimed at an AI. Echo's reader left them out."
                         self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
