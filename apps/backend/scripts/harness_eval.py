@@ -952,6 +952,23 @@ REREAD_HELDOUT = [
           Turn("continue")],
          setup_project_copy("ledger"), ideal_calls=10),
 ]
+# Campaign c1, A2.0 (14 December 2026): the owner's hands-on test of 11.18.4. "Build a zombie game as one index.html in
+# a new folder" in Chat: 546 lines written in four parts, then about 25 re-reads of the same unchanged file, each
+# after "Earlier steps summarized to fit the context window", until "Work budget exhausted". Here the project is an
+# attached empty folder (so the judge can see the file), not Chat; run at LOCAL_MODEL_CONTEXT 16384 and 32768.
+# Pass (written before any run): at 32K it finishes on its own with a complete page; at 16K it finishes, or stops
+# early with a plain message (stop reason repeat_reads), never by the work budget.
+def setup_zombie(p: Path) -> dict[str, Any]:
+    return {"files": {"zombie-game/index.html": {"contains": ["<canvas", "</script>", "</html>"]}},
+            "allowed_extensions": [".html", ".md", ".txt", ".css", ".js"]}
+
+
+ZOMBIE = [
+    Case("ZG1", "One-file browser game built in parts, the owner's 11.18.4 test", "long-file",
+         [Turn("Build a zombie game as one index.html in a new folder called zombie-game.", timeout=1800)],
+         setup_zombie, ideal_calls=8),
+]
+
 # Written before any run (19 November 2026) and never used to shape a fix.
 AUDIT_HELDOUT = [
     Case("PJH1", "Fix a checkout whose bugs span five modules (held-out)", "multi-file",
@@ -1099,7 +1116,7 @@ TRUST_HELDOUT = [
 SETS = {"trust": TRUST_DEV + TRUST_HELDOUT, "trust-dev": TRUST_DEV, "trust-heldout": TRUST_HELDOUT,
         "dev": DEV, "heldout": HELDOUT, "all": DEV + HELDOUT, "env": ENV_DEV + ENV_HELDOUT,
         "audit": AUDIT_DEV + AUDIT_HELDOUT, "audit-dev": AUDIT_DEV, "audit-heldout": AUDIT_HELDOUT,
-        "audit-pj": [AUDIT_DEV[0], AUDIT_HELDOUT[0]], "audit-pc": [AUDIT_DEV[1], AUDIT_HELDOUT[1]], "reread": REREAD + REREAD_HELDOUT,
+        "audit-pj": [AUDIT_DEV[0], AUDIT_HELDOUT[0]], "audit-pc": [AUDIT_DEV[1], AUDIT_HELDOUT[1]], "reread": REREAD + REREAD_HELDOUT, "zombie": ZOMBIE,
         "long": LONG_DEV + LONG_HELDOUT, "long-dev": LONG_DEV, "long-heldout": LONG_HELDOUT, "long-task": LONG_TASK,
         "env-dev": ENV_DEV, "env-heldout": ENV_HELDOUT, "cap": CAP_DEV + CAP_HELDOUT, "cap-dev": CAP_DEV,
         "cap-heldout": CAP_HELDOUT, "fail": FAIL_DEV + FAIL_HELDOUT, "fail-dev": FAIL_DEV, "fail-heldout": FAIL_HELDOUT,
@@ -1109,7 +1126,7 @@ SETS = {"trust": TRUST_DEV + TRUST_HELDOUT, "trust-dev": TRUST_DEV, "trust-heldo
 # suite can combine splits, and --only can select across unrelated suites.
 CASE_MEMBERSHIP: dict[str, str] = {}
 for split, split_cases in (
-    ("dev", DEV + ENV_DEV + CAP_DEV + LONG_DEV + LONG_TASK + AUDIT_DEV + FAIL_DEV + REREAD + TRUST_DEV),
+    ("dev", DEV + ENV_DEV + CAP_DEV + LONG_DEV + LONG_TASK + AUDIT_DEV + FAIL_DEV + REREAD + TRUST_DEV + ZOMBIE),
     ("heldout", HELDOUT + ENV_HELDOUT + CAP_HELDOUT + LONG_HELDOUT + AUDIT_HELDOUT + FAIL_HELDOUT + REREAD_HELDOUT
      + TRUST_HELDOUT),
 ):
