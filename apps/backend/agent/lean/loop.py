@@ -317,6 +317,13 @@ _CLAIMS_DONE = re.compile(
     r"works\s+(?:now|correctly|as\s+expected)|looks\s+good)")
 
 REFUSAL_STOP = 10
+# A2.0 (owner's 11.18.4 zombie game, 14 December 2026): 546 lines written, then about 25 reads of the same unchanged
+# file over 24 minutes, each followed by "Earlier steps summarized to fit the context window", ending in "Work
+# budget exhausted". Compaction forgot the earlier reads each time, so no guard counted them. A wide read of lines
+# already read since the file last changed is answered with what was read and what the file still lacks; the
+# third such read ends the turn with a plain message.
+REREAD_WIDE = 80
+REREAD_STOP = 3
 # Screen work that isn't moving. A 4B model on Minecraft's menu took a screenshot seven times
 # in ten minutes and never clicked: every look "worked", and the animated menu made each image
 # slightly different, so neither the repeat check nor the fail streak ever fired.
@@ -440,6 +447,9 @@ class LeanTurn:
         self._path_reads: dict[str, tuple[int, tuple[int, int, int, int, int]]] = {}
         self._range_reads: dict[str, dict[int, tuple[int, int]]] = {}
         self._warned_ranges: set[str] = set()
+        # Ranges read since each file last changed, by path: kept through compaction, unlike the counts above.
+        self._since_write: dict[str, dict[str, Any]] = {}
+        self._reread_stop = ""
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
         # What this request has displayed, so an unchanged re-read isn't displayed again (#248, append-only).
@@ -885,6 +895,7 @@ class LeanTurn:
             self._ledger.register(carried["path"], carried["stamp"], carried["numbered"], "carried")
             self._ledger.attach("carried", request_message, "the current contents carried at the start of this request")
         self._read_shapes, self._rereads = {}, 0
+        self._since_write, self._reread_stop = {}, ""
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -1402,6 +1413,13 @@ class LeanTurn:
                 messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + guidance
                 self._retract_text(step)
                 self.emit({"type": "claim_nudge", "step": step, "claim": file_claim[:200]})
+            if self._reread_stop:
+                # A2.0: the same unchanged lines read again and again; looping would only spend the budget.
+                stop_reason = "repeat_reads"
+                note = self._reread_stop
+                self._append_text("text", step, note)
+                self.emit({"type": "agent_token", "step": step, "data": note})
+                break
             if self._refusals >= REFUSAL_STOP:
                 # Circuit breaker: hand back to the user instead of probing for a way around "no".
                 stop_reason = "refusals"
@@ -2148,6 +2166,8 @@ class LeanTurn:
             shown_view = None
             if ok and not untrusted and not refused:
                 text, shown_view, _whole = self._not_again(call.id, name, _args, output, text, step, messages)
+                if name == "file_read" and not _whole and (again := self._read_since_write(output, step)):
+                    text, shown_view = again, None
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
@@ -2393,6 +2413,61 @@ class LeanTurn:
         return (f"Repair checkpoint. Latest check: {current['last']}. Repeated reads returned unchanged lines. "
                 "Use the evidence to make a small, authorized repair and rerun the check. If a cause is still "
                 "uncertain, choose a targeted check that can distinguish it, or report the remaining blocker.")
+
+    def _read_since_write(self, output: str, step: int) -> str:
+        """A2.0: a read of lines already read since the file last changed (its stamp), when they are no longer on
+        display. A narrow read (at most REREAD_WIDE lines) goes through once, to find text to edit; a wide one, or
+        a narrow one again, is answered with what was read and what the file still lacks instead of the lines."""
+        parsed = read_outline.parse(output)
+        if parsed is None:
+            return ""
+        path, total, numbered = parsed
+        stamp = read_ledger.stamp_of(path)
+        if stamp is None:
+            return ""
+        first, last = numbered[0][0], numbered[-1][0]
+        record = self._since_write.get(path)
+        if record is None or record["stamp"] != stamp:
+            record = self._since_write[path] = {"stamp": stamp, "spans": [], "narrow": set(), "blocked": 0}
+        if not any(a <= first and last <= b for a, b in record["spans"]):
+            spans = sorted(record["spans"] + [(first, last)])
+            merged: list[tuple[int, int]] = []
+            for a, b in spans:
+                if merged and a <= merged[-1][1] + 1:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+                else:
+                    merged.append((a, b))
+            record["spans"] = merged
+            return ""
+        if last - first + 1 <= REREAD_WIDE and (first, last) not in record["narrow"]:
+            record["narrow"].add((first, last))
+            return ""
+        record["blocked"] += 1
+        self._rereads += 1
+        name = Path(path).name
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        lines = text.split("\n")
+        lacks = read_outline.still_lacks(path, text)
+        shape = read_outline.outline(list(enumerate(lines, 1)), path, limit=16)
+        spans = ", ".join(f"{a}–{b}" for a, b in record["spans"])
+        missing = ("It still lacks: " + "; ".join(lacks) + ".") if lacks else (
+            "No unclosed tags or brackets were found; compare it with the request to see what is still missing.")
+        self.emit({"type": "reread_blocked", "step": step, "path": path[-200:], "lines": f"{first}–{last}",
+                   "count": record["blocked"], "lacks": lacks[:6]})
+        if record["blocked"] >= REREAD_STOP:
+            self._reread_stop = (
+                f"I stopped here: I read {name} {record['blocked'] + 1} times without changing it, instead of writing "
+                f"the rest. It has {total} lines. {missing} Say \"continue\" and I'll pick up from its last line, or "
+                "give the model a larger context window so the whole file and the request fit.")
+        tail = "\n".join(f"{n:>6}| {line}" for n, line in list(enumerate(lines, 1))[-12:] if line or n < len(lines))
+        return (f"[EchoSpeak: you already read lines {spans} of {name} since it last changed, and it has not changed. "
+                f"The lines are not shown again; reading them again will not show them either.]\n"
+                f"{name}: {total} lines." + (" Outline: " + " · ".join(shape) + "." if shape else "") + "\n"
+                f"{missing}\nIts last lines:\n{tail}\n"
+                "Write the next part now (append after the last line, or edit by exact text), or answer the user.")
 
     def _forget_read_coverage(self, path: str = "") -> None:
         if not path:

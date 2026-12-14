@@ -190,3 +190,32 @@ def read_path(content: str) -> str:
     """The path a file_read result is for, or ''."""
     parsed = parse(content)
     return parsed[0] if parsed else ""
+
+
+_TAGS = ("html", "head", "body", "script", "style", "canvas", "svg", "table", "template")
+_PAIRS = (("{", "}"), ("(", ")"), ("[", "]"))
+
+
+def still_lacks(path: str, text: str) -> list[str]:
+    """What a file being written still visibly lacks: tags opened and not closed, unbalanced brackets, a last line
+    cut off mid-statement. Advisory, from the text alone (A2.0: the owner's zombie game stopped at 546 lines with
+    the page unfinished, and the model re-read it instead of writing the rest)."""
+    lacks: list[str] = []
+    body = str(text or "")
+    low = body.lower()
+    if path.lower().endswith((".html", ".htm")) or "<html" in low:
+        for tag in _TAGS:
+            opened = len(re.findall(rf"<{tag}\b", low))
+            closed = low.count(f"</{tag}>")
+            if opened > closed:
+                lacks.append(f"</{tag}> ({opened - closed} <{tag}> still open)")
+    code = re.sub(r"(?s)/\*.*?\*/|//[^\n]*|#[^\n]*|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`",
+                  "", body) if not path.lower().endswith((".md", ".txt")) else ""
+    for left, right in _PAIRS:
+        gap = code.count(left) - code.count(right)
+        if gap > 0:
+            lacks.append(f"{gap} closing {right}")
+    last = body.rstrip("\n").rsplit("\n", 1)[-1].rstrip()
+    if last and (last.endswith((",", "{", "(", "[", "=", "+", "&&", "||", ":")) or not body.endswith("\n")):
+        lacks.append(f"the rest of its last line ({last.strip()[-60:]!r})")
+    return lacks
