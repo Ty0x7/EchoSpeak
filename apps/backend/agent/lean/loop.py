@@ -983,9 +983,19 @@ class LeanTurn:
             except ProviderError as exc:
                 if exc.context_overflow and overflow_retries < 2:
                     overflow_retries += 1
+                    if exc.window:
+                        # The server named its window: trim to it, not to the configured one (#336).
+                        window.learn(getattr(self.client, "endpoint", None), exc.window)
                     self._fit_context(messages, tools, aggressive=True)
                     step -= 1
                     continue
+                if exc.context_overflow:
+                    size = f" ({exc.window:,} tokens)" if exc.window else ""
+                    error = (f"This model's context window{size} is too small for this request, even after the "
+                             "conversation was trimmed. EchoSpeak's own instructions and tools take a large part of it: "
+                             "serve the model with a 16K window or more.")
+                    success = False
+                    break
                 if transient_retries < TRANSIENT_RETRIES and self._retry_transient(exc, step, transient_retries):
                     transient_retries += 1
                     step -= 1
