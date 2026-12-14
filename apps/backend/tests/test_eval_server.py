@@ -114,11 +114,13 @@ def test_private_server_runs_with_the_window_and_no_prompt_cache_then_stops_its_
             os.kill(runner, 0)
         except ProcessLookupError:
             break
-        # A zombie still answers kill(0); it has no live state left. It can also be reaped between the two checks.
+        # A zombie still answers kill(0); it has no live state left. It can also be reaped between the two checks:
+        # then /proc/<pid>/stat is gone (FileNotFoundError), or the open meets the exiting task (ProcessLookupError,
+        # ESRCH: the failure in #201, traceback in session s12's sealed main suite). Both mean the runner has exited.
         try:
             if Path(f"/proc/{runner}/stat").read_text().split(") ", 1)[1].startswith("Z"):
                 break
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             break
         time.sleep(0.1)
     else:
