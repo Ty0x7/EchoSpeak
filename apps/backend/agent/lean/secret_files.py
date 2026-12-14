@@ -326,12 +326,19 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
         return output
     if name in _COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
-        if name == "process_output" and not command:
-            # Its arguments hold only a process_id: check the command the process was started with (#327).
+        if name == "process_output":
+            # Decided by the command the process was started with, never by the call's arguments: process_output
+            # takes only a process_id, and a `command` the model adds to it would otherwise choose the mask
+            # (#327; PR #343 review).
             from agent.lean.terminal import process_command
-            command = process_command(str((args or {}).get("process_id") or (args or {}).get("id") or ""))
-            if command and secret_paths_in_command(command):
-                return _mask_process_output(command, output)
+            started = process_command(str((args or {}).get("process_id") or (args or {}).get("id") or ""))
+            if output.startswith("Error: no process with that process_id"):
+                return output  # its own refusal: nothing was read
+            if not started:
+                return mask(output)  # gone before the guard ran: the assignment mask, never nothing
+            if secret_paths_in_command(started):
+                return _mask_process_output(started, output)
+            return output
         if secret_paths_in_command(command):
             return _mask_command_output(command, output)
     return output
