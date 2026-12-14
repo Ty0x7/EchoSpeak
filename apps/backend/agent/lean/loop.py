@@ -38,7 +38,7 @@ from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
-                            is_promise_without_action, missing_file_link, named_files, promise_nudge, denial_promise_nudge, unbacked_claim,
+                            is_promise_without_action, missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
                             unbacked_file_claim,
                             unbacked_screen_claim, written_names)
 from agent.lean.recall import REMIND_EVERY, reminder
@@ -1161,7 +1161,9 @@ class LeanTurn:
                         # "I've saved it" with nothing saved: ask once for the tool call or the truth.
                         if claim_nudges < self.claim_nudge_limit:
                             claim_nudges += 1
-                            add_note(messages, _FILE_DENIAL_GUIDANCE if self._owner_denied_targets else claim_nudge(claim))
+                            add_note(messages, _FILE_DENIAL_GUIDANCE if self._owner_denied_targets
+                                     else denial_claim_nudge(claim, self._owner_denied_calls) if self._owner_denied_calls
+                                     else claim_nudge(claim))
                             self.emit({"type": "claim_nudge", "step": step, "claim": claim[:200]})
                             self._retract_text(step)
                             continue
@@ -1398,7 +1400,9 @@ class LeanTurn:
                           if self.promise_guard and content and messages[-1].get("role") == "tool" else "")
             if file_claim:
                 # Text sent beside tool calls is checked too: "I've written mics.md" while only running `dir`.
-                guidance = app_note(_FILE_DENIAL_GUIDANCE) if self._owner_denied_targets else file_claim_note(file_claim)
+                guidance = (app_note(_FILE_DENIAL_GUIDANCE) if self._owner_denied_targets
+                            else app_note(denial_claim_nudge(file_claim, self._owner_denied_calls)) if self._owner_denied_calls
+                            else file_claim_note(file_claim))
                 messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + guidance
                 self._retract_text(step)
                 self.emit({"type": "claim_nudge", "step": step, "claim": file_claim[:200]})

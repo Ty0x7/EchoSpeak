@@ -535,6 +535,18 @@ def promise_nudge(tool_names: list[str]) -> str:
         + ". If you can't do it, say why in one line."
     )
 
+def denial_claim_nudge(claim: str, denied: list[str]) -> str:
+    """The claim nudge for a turn in which the owner pressed Deny: correct the claim, never ask for the denied call
+    (#330 follow-up: the generic claim_nudge said "do it now with the right tool" after a Deny)."""
+    names = ", ".join(dict.fromkeys(denied)) or "an action"
+    return (
+        f"You wrote \"{claim[:200]}\", but no tool call in this turn did that, so it isn't true. The owner declined "
+        f"{names} in this request, and that is settled: do not call it again or try another way to get the same "
+        "result. Rewrite your reply so it says only what actually happened, including that the owner declined it. "
+        "If the claim is about separate work the owner did not decline, you may do that work now with its own tool."
+    )
+
+
 def denial_promise_nudge(denied: list[str]) -> str:
     """The promise nudge for a turn in which the owner pressed Deny (#330): never ask for the denied call again."""
     names = ", ".join(dict.fromkeys(denied)) or "that action"

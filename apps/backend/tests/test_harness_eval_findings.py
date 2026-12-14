@@ -784,3 +784,44 @@ def test_ready_to_play_after_only_a_launch_and_a_screenshot_goes_back_once(tmp_p
     assert sum(e["type"] == "presentation_nudge" for e in events) == 1
     assert "ready for you to play" not in result.text and "haven't played it" in result.text
     assert "responded to input (the screen changed after it): no" in client.calls[3][-1]["content"]
+
+
+# #330 follow-up (PR #342 review, Opus): after a Deny on a call whose target doesn't exist yet (a download to a new
+# file), the claim nudge used its generic text, "Either do it now with the right tool", asking for the denied call.
+_DOWNLOAD = '{"command": "curl -sL -o notes.md https://example.com/notes.md"}'
+
+
+def test_a_false_claim_after_a_denied_call_is_corrected_not_retried(tmp_path):
+    box, _ran = _project(tmp_path)
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(content="I've downloaded notes.md into the project."),
+        ModelTurn(content="The owner declined the download, so notes.md is not in the project."),
+    ])
+    events: list[dict[str, Any]] = []
+    result = _turn(box, client, ["deny"], events).run("Download notes.md from example.com into the project.")
+    assert [e["outcome"] for e in events if e["type"] == "tool_end"][0] == "denied"
+    note = client.calls[-1][-1]["content"]
+    assert "do it now" not in note and "owner declined terminal" in note and "do not call it again" in note
+    assert "declined" in result.text and not (tmp_path / "notes.md").exists()
+
+
+def test_a_false_file_claim_beside_a_call_after_a_deny_is_corrected_not_retried(tmp_path):
+    box, _ran = _project(tmp_path)
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(content="I've written notes.md.", tool_calls=[ToolCall("look", "file_list", '{"path": "."}')]),
+        ModelTurn(content="The owner declined the download; notes.md was not written."),
+    ])
+    events: list[dict[str, Any]] = []
+    _turn(box, client, ["deny"], events).run("Download notes.md from example.com into the project.")
+    note = client.calls[-1][-1]["content"]
+    assert "owner declined terminal" in note and "do not call it again" in note
+    assert "Write it with file_write first" not in note and "do it now" not in note
+
+
+def test_without_a_deny_the_claim_nudge_still_asks_for_the_tool(tmp_path):
+    box, _ran = _project(tmp_path)
+    client = Client([ModelTurn(content="I've saved your notes to notes.md."), ModelTurn(content="Not saved yet.")])
+    _turn(box, client, [], []).run("Save my notes: buy milk.")
+    assert "do it now" in client.calls[-1][-1]["content"] or "Write" in client.calls[-1][-1]["content"]
