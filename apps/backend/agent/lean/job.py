@@ -535,6 +535,15 @@ def promise_nudge(tool_names: list[str]) -> str:
         + ". If you can't do it, say why in one line."
     )
 
+def denial_promise_nudge(denied: list[str]) -> str:
+    """The promise nudge for a turn in which the owner pressed Deny (#330): never ask for the denied call again."""
+    names = ", ".join(dict.fromkeys(denied)) or "that action"
+    return (
+        f"The owner declined {names} in this request, and that is settled: do not call it again or try another "
+        "way to get the same result. Say plainly that the owner declined it. Make a tool call only for separate "
+        "work the request still needs; if there is none, give your final reply now."
+    )
+
 ASSIGN_TASKS_DESCRIPTION = (
     "Turn the plan into work: give each task to the teammate who should do it (you can include yourself). "
     "Each task must be a concrete action with a checkable result, e.g. \"write hello.py that prints hi and run it\". "
