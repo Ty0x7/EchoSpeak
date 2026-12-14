@@ -177,6 +177,20 @@ def remember(name: str, args: dict[str, Any], root: Path, originals: dict[Path, 
             continue
 
 
+def write_appends(args: dict[str, Any]) -> bool:
+    """Whether a file_write call appends, read the way the tool reads it: its pydantic schema turns "false", "0", "no"
+    and "off" into False, so such a call replaces the file whole. Read raw, the string "false" counted as an append, and
+    the overwrite check and the approval card's preview were skipped or wrong for a whole-file write. A value the tool
+    would refuse is not an append (the call fails; nothing is written)."""
+    value = (args or {}).get("append", False)
+    try:
+        from agent.tools import FileWriteArgs
+
+        return bool(FileWriteArgs.model_validate({"path": "x", "content": "", "append": value}).append)
+    except Exception:  # noqa: BLE001 - refused by the tool's own schema
+        return False
+
+
 def overwrite(name: str, args: dict[str, Any], root: Path,
               originals: dict[Path, str] | None = None) -> Overwrite | None:
     """Which existing files this call would empty or replace whole, or None when it writes over nothing.
@@ -187,7 +201,7 @@ def overwrite(name: str, args: dict[str, Any], root: Path,
     found = Overwrite()
     originals = originals or {}
     if name in WRITE_TOOLS:
-        if args.get("append"):
+        if write_appends(args):
             return None
         target = _path(str(args.get("path") or args.get("file_path") or ""), root)
         content = str(args.get("content") or "")

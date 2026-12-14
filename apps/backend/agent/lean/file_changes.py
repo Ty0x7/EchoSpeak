@@ -375,7 +375,9 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
                 body = strip_echo_file_wrapper(str(args.get("content") or ""))
             except Exception:
                 body = str(args.get("content") or "")
-            if args.get("append") and before.exists:
+            from agent.lean.overwrite_scope import write_appends
+
+            if write_appends(args) and before.exists:
                 from agent.tools import append_text
                 new_text = append_text(before.text or "", body)[0]  # what file_write will actually write
             else:
