@@ -802,7 +802,7 @@ def test_a_false_claim_after_a_denied_call_is_corrected_not_retried(tmp_path):
     result = _turn(box, client, ["deny"], events).run("Download notes.md from example.com into the project.")
     assert [e["outcome"] for e in events if e["type"] == "tool_end"][0] == "denied"
     note = client.calls[-1][-1]["content"]
-    assert "do it now" not in note and "owner declined terminal" in note and "do not call it again" in note
+    assert "do it now" not in note and "terminal call (declined by the owner)" in note and "do not make that call again" in note
     assert "declined" in result.text and not (tmp_path / "notes.md").exists()
 
 
@@ -810,13 +810,13 @@ def test_a_false_file_claim_beside_a_call_after_a_deny_is_corrected_not_retried(
     box, _ran = _project(tmp_path)
     client = Client([
         ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
-        ModelTurn(content="I've written notes.md.", tool_calls=[ToolCall("look", "file_list", '{"path": "."}')]),
+        ModelTurn(content="I've written notes.md.", tool_calls=[ToolCall("look", "file_find", '{"pattern": "*.md"}')]),
         ModelTurn(content="The owner declined the download; notes.md was not written."),
     ])
     events: list[dict[str, Any]] = []
     _turn(box, client, ["deny"], events).run("Download notes.md from example.com into the project.")
     note = client.calls[-1][-1]["content"]
-    assert "owner declined terminal" in note and "do not call it again" in note
+    assert "terminal call (declined by the owner)" in note and "do not make that call again" in note
     assert "Write it with file_write first" not in note and "do it now" not in note
 
 
@@ -824,4 +824,36 @@ def test_without_a_deny_the_claim_nudge_still_asks_for_the_tool(tmp_path):
     box, _ran = _project(tmp_path)
     client = Client([ModelTurn(content="I've saved your notes to notes.md."), ModelTurn(content="Not saved yet.")])
     _turn(box, client, [], []).run("Save my notes: buy milk.")
-    assert "do it now" in client.calls[-1][-1]["content"] or "Write" in client.calls[-1][-1]["content"]
+    assert "do it now" in client.calls[-1][-1]["content"]
+
+
+_REFUSALS = {
+    "not answered by the owner": ("The user did not respond to the approval request for terminal, so it was not run.",
+                                  "denied"),
+    "held for the owner's approval": ("Not run: terminal needs the owner's approval (it runs a command), and autonomous "
+                                      "mode doesn't approve this kind of action. Don't retry it or work around it. "
+                                      "Continue with the rest of the task, and at the end tell the user exactly what is "
+                                      "waiting for their approval.", "held"),
+}
+
+
+@pytest.mark.parametrize("why", sorted(_REFUSALS))
+@pytest.mark.parametrize("reply", ["I've downloaded notes.md into the project.", "I'll get that file for you now."])
+def test_a_call_not_answered_or_held_is_not_asked_for_again(tmp_path, monkeypatch, why, reply):
+    # PR #353 review r1 (Opus, P2/P3/P8/P9): after an approval nobody answered, or a call held in autonomous mode,
+    # the claim nudge and the promise nudge still said "do it now". _approve gives the refusal exactly as production
+    # words it; the step loop does the rest.
+    from agent.lean.loop import LeanTurn
+    text, outcome = _REFUSALS[why]
+    monkeypatch.setattr(LeanTurn, "_approve", lambda self, call, name, args, step: (False, text, outcome))
+    box, _ran = _project(tmp_path)
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(content=reply),
+        ModelTurn(content="The download did not run."),
+    ])
+    events: list[dict[str, Any]] = []
+    _turn(box, client, [], events).run("Download notes.md from example.com into the project.")
+    note = client.calls[-1][-1]["content"]
+    assert any(e["type"] in {"claim_nudge", "promise_nudge"} for e in events)
+    assert "do it now" not in note.lower() and f"terminal call ({why})" in note
