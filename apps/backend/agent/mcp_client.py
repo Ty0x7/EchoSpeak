@@ -151,56 +151,74 @@ def _auth_status(state: "MCPServerState") -> dict[str, Any]:
         return {"state": ""}
 
 
-# Words that make an argument's name a credential's name (#320). A whole word, so --max-tokens, tokenizer-mcp and a
-# folder called secret-santa are not; and not when the name says where the credential is (--token-file, --api-key-env).
-_CREDENTIAL_WORDS = {"token", "secret", "password", "passwd", "passphrase", "bearer", "apikey", "credential",
-                     "credentials", "pat"}
-_CREDENTIAL_PAIRS = {("api", "key"), ("access", "key"), ("private", "key"), ("secret", "key"), ("auth", "token")}
-_REFERENCE_WORDS = {"file", "path", "dir", "env", "var", "name", "id", "url", "cmd", "command", "helper", "store"}
-_ASSIGNMENT_ARG = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<value>.*)$", re.S)
+# Main's rule stays the base (#320): an argument that contains one of these words is refused. Only shapes that cannot
+# hold a credential are let through (see _plain_reference), so nothing main refused for a real credential is allowed
+# (PR #345 review round 2: a name-based check let JSON keys, --env=name=value and digit-only values through).
+_CREDENTIAL_MARKERS = ("token", "secret", "password", "api-key", "api_key", "bearer")
+_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")  # -e GITHUB_TOKEN: the name only; the value comes from the environment
+_PATHLIKE = re.compile(r"~/[\w.+-]+(?:/[\w.+-]*)*|[~.]?/?[\w.+-]+(?:/[\w.+-]*)+|[\w.+-]+\.(?:py|js|mjs|cjs|ts|json|toml|ya?ml|sh)")
+_REFERENCE_WORDS = {"file", "path", "dir", "env", "var"}  # --token-file, --password-env: where it is, not what it is
+_EXTRA_CREDENTIAL_WORDS = {"pat", "passwd", "passphrase", "credential", "credentials", "apikey"}
+_COUNT_WORDS = {"max", "min", "limit", "count", "num", "budget"}  # --max-tokens 4096
 
 
-_COUNTING_WORDS = {"max", "min", "limit", "num", "count", "budget", "log", "no", "show", "print"}
-_COMPOUND_ENDINGS = ("token", "tokens", "secret", "password", "passwd", "apikey")
+def _marked(text: str) -> bool:
+    low = text.casefold()
+    return any(marker in low for marker in _CREDENTIAL_MARKERS)
 
 
-def _names_credential(name: str, value: str = "") -> bool:
-    """A flag or variable name that is a credential's: a credential word, its plural, or a compound ending in one
-    (--github-token, --tokens, --githubtoken; PR #345 review). Not when the name says where the credential is
-    (--token-file), counts or limits something (--max-tokens, --no-token), or a token-type name has a plain
-    number for its value (--tokens 4096)."""
-    words = [w for w in re.split(r"[-_.\s]+", name.casefold().lstrip("-")) if w]
-    if not words or words[-1] in _REFERENCE_WORDS or _COUNTING_WORDS & set(words):
+def _plain_reference(args: list[str], index: int) -> bool:
+    """An argument with a credential word in it that cannot hold a credential: a path (a folder named secret-santa),
+    an environment variable's name, a flag naming where the credential is (--token-file) with a path or a name after
+    it, or a count flag (--max-tokens) with a number."""
+    text = args[index]
+    if _ENV_NAME.fullmatch(text) or _PATHLIKE.fullmatch(text):
+        return True
+    previous = args[index - 1] if index else ""
+    if previous == "-m" and re.fullmatch(r"[A-Za-z_][\w.]*", text):
+        return True  # python -m tokenizer_mcp: a module's name
+    if previous.startswith("-") and "=" not in previous and _flag_takes_reference(previous, text):
+        return True  # the value after --token-file
+    if text.startswith("-"):
+        name, eq, value = text.partition("=")
+        if not eq:
+            following = args[index + 1] if index + 1 < len(args) else ""
+            return _flag_takes_reference(name, following)
+        if not _marked(name):
+            return bool(_PATHLIKE.fullmatch(value))  # --root=/srv/secrets
+        return _flag_takes_reference(name, value)
+    return False
+
+
+def _flag_takes_reference(flag: str, value: str) -> bool:
+    words = [w for w in re.split(r"[-_.]+", flag.casefold().lstrip("-")) if w]
+    if not words:
         return False
-    hit = next((w for w in words if w in _CREDENTIAL_WORDS or w.rstrip("s") in _CREDENTIAL_WORDS
-                or w.endswith(_COMPOUND_ENDINGS)), "")
-    if not hit and not any(pair in _CREDENTIAL_PAIRS for pair in zip(words, words[1:])):
-        return False
-    if hit.startswith("token") or hit.endswith(("token", "tokens")):
-        return not value.strip().isdigit()
-    return True
+    if words[-1] in _REFERENCE_WORDS:
+        return not _marked(value) or bool(_PATHLIKE.fullmatch(value) or _ENV_NAME.fullmatch(value))
+    if _COUNT_WORDS & set(words) and any("token" in w for w in words):
+        return value.isdigit()
+    return False
 
 
 def _credential_argument(args: list[str]) -> bool:
-    """An MCP stdio argument that holds a credential (#320): a credential flag with its value (--token=x, --token x),
-    a NAME=value pair whose name is a credential's, or a value that is itself one (a known key format, a bearer
-    header, a password in a URL). A path or flag that only contains one of the words is not refused."""
+    """An MCP stdio argument that may hold a credential (#320): any argument with a credential word in it, unless it is
+    a plain reference (_plain_reference), or a value that is itself one (a known key format, a bearer header, a
+    password in a URL), which main did not catch."""
     from agent.memory_credentials import contains_credential
 
-    for index, arg in enumerate(args):
-        text = str(arg)
-        if text.startswith("-"):
-            name, eq, value = text.partition("=")
-            following = args[index + 1] if index + 1 < len(args) else ""
-            given = value if eq else (following if following and not following.startswith("-") else "")
-            if given.strip() and _names_credential(name, given):
-                return True
-        else:
-            assignment = _ASSIGNMENT_ARG.match(text)
-            if (assignment and assignment.group("value").strip()
-                    and _names_credential(assignment.group("name"), assignment.group("value"))):
-                return True
+    for index, text in enumerate(args):
         if contains_credential(text):
+            return True
+        if text.startswith("-"):
+            # Credential flags main's words miss (--pat, --passwd, --credentials) when given a value.
+            name, eq, value = text.partition("=")
+            words = set(re.split(r"[-_.]+", name.casefold().lstrip("-")))
+            following = args[index + 1] if index + 1 < len(args) else ""
+            given = value if eq else following
+            if words & _EXTRA_CREDENTIAL_WORDS and given and not _flag_takes_reference(name, given):
+                return True
+        if _marked(text) and not _plain_reference(args, index):
             return True
     return False
 

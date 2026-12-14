@@ -21,11 +21,13 @@ def _check(args: list[str], tmp_path) -> None:
     ["--token-file", "/home/me/.config/mcp/token"],            # names where the credential is, not the credential
     ["--password-env", "MCP_PASSWORD"],
     ["--api-key-env", "SEARCH_API_KEY"],
-    ["server.py", "--log-tokens"],
     ["/srv/passwords-app/mcp.py", "--port", "0"],
-    ["server.py", "--tokens", "4096"],                       # a count, not a credential
-    ["server.py", "--no-token"],
     ["/home/me/.secrets/server.py"],
+    ["--root=/srv/secrets"],
+    ["-e", "GITHUB_PERSONAL_ACCESS_TOKEN"],                     # docker: the name only, the value from the environment
+    ["--private-key", "/home/me/.ssh/id_ed25519"],             # main allowed it; round 2 refused it
+    ["--max-tokens=4096"],
+    ["server.py", "-d", "~/.password-store"],
 ])
 def test_a_plain_path_or_flag_is_not_refused(args, tmp_path):
     _check(args, tmp_path)
@@ -50,6 +52,19 @@ def test_a_plain_path_or_flag_is_not_refused(args, tmp_path):
     ["server.py", "--githubtoken", "abc123def456"],
     ["server.py", "--slackbottoken=xoxb-abc"],
     ["server.py", "--pat", "abc123def456"],
+    # PR #345 review round 2: each was refused on main and allowed by the name-based check.
+    ["server.py", "--config", '{"notionToken":"ntn_abcdef123456"}'],
+    ["server.py", "--config", '{"password":"hunter2hunter2"}'],
+    ["server.py", '{"token": "abc123def456"}'],
+    ["server.py", "--env=api_token=abcdef123456"],
+    ["server.py", "https://api.example.com/mcp?token=abcdefghijklmnop"],
+    ["server.py", "X-API-Key: abcdefghijklmnop"],
+    ["server.py", "token:abcdefghijklmnop"],
+    ["server.py", "--token", "839201746512"],
+    ["server.py", "--password", "-Xy9pass_word"],
+    ["server.py", "--log-password", "hunter2hunter2"],
+    ["server.py", "--token-file", "abc-secret-value"],          # a reference flag, but its value has the word
+    ["server.py", "--max-tokens", "abc-token-value"],
 ])
 def test_an_argument_that_holds_a_credential_is_still_refused(args, tmp_path):
     with pytest.raises(ValueError, match=REFUSAL):
