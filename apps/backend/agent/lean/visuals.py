@@ -154,7 +154,10 @@ def svg_style_text(raw: str) -> str:
     reads a <style> as ordinary content: character references are decoded, comments are dropped (the text around
     one joins up), and a CDATA section's content is kept as written. Any other "<" stays: a tag there becomes an
     element, and either way the policy counts it as markup. (A bogus comment such as "<!x>" or "<?x>", or an end tag,
-    is also kept, so the backend reports markup where a browser might drop it: it errs towards removing the sheet.)"""
+    is also kept, so the backend reports markup where a browser might drop it: it errs towards removing the sheet.)
+    Two known differences remain, both only in what the backend reports (the desktop's policy decides what is drawn):
+    html.unescape drops a reference to a control character (&#1;) that a browser keeps; and the parser here ends a
+    <style> at its first "</style", even inside a CDATA section or a comment, where a browser reads on."""
     out: list[str] = []
     text_from = position = 0
     while (position := raw.find("<", position)) >= 0:
