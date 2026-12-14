@@ -199,8 +199,10 @@ _BRACE_CODE = (".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".json", ".c", ".h"
 
 def _strip_code(body: str) -> str:
     """Code without comments and string literals, for counting braces. Brace languages only."""
-    return re.sub(r"(?s)/\*.*?\*/|(?<![:\\])//[^\n]*|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`",
-                  "", body)
+    body = re.sub(r"(?s)/\*.*?\*/|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`", "", body)
+    # Regex literals after an operator or opening bracket: /[{]/ held a brace (PR #349 review r2).
+    body = re.sub(r"(?<=[=(,:!&|?{};\[\n])\s*/(?![/*\s])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*", "", body)
+    return re.sub(r"(?<![:\\])//[^\n]*", "", body)
 
 
 def still_lacks(path: str, text: str) -> list[str]:

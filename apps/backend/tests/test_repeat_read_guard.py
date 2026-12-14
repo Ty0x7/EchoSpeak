@@ -103,10 +103,10 @@ def test_a_read_that_raced_a_write_in_the_same_step_is_not_counted(tmp_path):
     assert "new" in _tool_results(client)[-1]
 
 
-def test_the_third_blocked_read_ends_the_turn_with_a_plain_message(tmp_path):
-    client, events, turn, result = _run(tmp_path, [_read(limit=600 + n) for n in range(8)])
-    assert sum(e["type"] == "reread_blocked" for e in events) == 3
-    assert len(client.calls) == 5  # two reads shown, three answered, then stopped: no sixth model call
+def test_the_fourth_blocked_read_ends_the_turn_with_a_plain_message(tmp_path):
+    client, events, turn, result = _run(tmp_path, [_read(limit=600 + n) for n in range(9)])
+    assert sum(e["type"] == "reread_blocked" for e in events) == 4
+    assert len(client.calls) == 6  # two reads shown, four answered, then stopped: no seventh model call
     answer = " ".join(e.get("data", "") for e in events if e["type"] == "agent_token")
     assert "I stopped here: I kept reading the same lines of index.html (546 lines)" in answer
     assert "</html>" in answer and "continue" in answer
@@ -135,3 +135,53 @@ def test_still_lacks_reads_an_unfinished_page():
     lacks = read_outline.still_lacks("index.html", PAGE)
     assert lacks[:3] == ["</html>", "</body>", "</script>"] and "2 closing }" in lacks
     assert read_outline.still_lacks("a.js", "function f() {\n  g(1,\n") == ["1 closing }", "the rest of its last line ('g(1,')"]
+
+
+def test_lines_the_ledger_pointed_to_were_not_shown_and_do_not_count(tmp_path, monkeypatch):
+    # Review r2 (Opus, probe D): read 1-400, then 1-450 while 1-400 was still on display (only 401-450 shown),
+    # then compaction: the first look after it must go through.
+    from agent.lean import read_ledger as ledger_module
+
+    calls = {"n": 0}
+    real = ledger_module.ReadLedger.shown
+
+    def shown(self, path, stamp, numbered, messages):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the second read: lines 1-400 still on display
+            return [n for n, _ in numbered if n <= 400], ["your earlier read"]
+        return [], []
+
+    monkeypatch.setattr(ledger_module.ReadLedger, "shown", shown)
+    client, events, _, _ = _run(tmp_path, [_read(1, 400), _read(1, 450), _read(1, 400)])
+    assert not [e for e in events if e["type"] == "reread_blocked"]
+
+
+def test_progress_resets_the_count(tmp_path):
+    # Review r2 (Opus, probe B): a test-fix loop re-reads the same unchanged test file after every fix.
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    fix = [("file_write", f'{{"path": "calc.py", "content": "def add(a, b):\\n    return a + b  # v{n}\\n"}}')
+           for n in range(4)]
+    steps = []
+    for n in range(4):
+        steps += [_read(limit=600 + n), fix[n]]
+    client, events, _, _ = _run(tmp_path, steps, decisions=["allow"] * 8)
+    assert not [e for e in events if e["type"] == "reread_blocked"]
+
+
+@pytest.mark.parametrize("encoding, data", [
+    ("bom", "\ufeff" + PAGE), ("crlf", PAGE.replace("\n", "\r\n")), ("formfeed", PAGE.replace("const", "\x0cconst", 1)),
+    ("cp1252", PAGE.replace("Zombies", "Zombies \u00e9")), ("utf16", PAGE),
+], ids=["bom", "crlf", "formfeed", "cp1252", "utf16"])
+def test_the_guard_works_for_the_encodings_file_read_reads(tmp_path, encoding, data):
+    # Review r2 (Opus): the guard read the file differently from file_read, never matched, and switched off.
+    (tmp_path / "index.html").write_bytes(data.encode({"cp1252": "cp1252", "utf16": "utf-16"}.get(encoding, "utf-8")))
+    box, _ = _project(tmp_path)
+    from tests.test_harness_eval_findings import Client
+    turns = [ModelTurn(tool_calls=[ToolCall(f"c{i}", *_read(limit=600 + i))]) for i in range(3)]
+    client, events = Client(turns + [ModelTurn(content="Done.", finish_reason="stop")]), []
+    _turn(box, client, [], events).run("look at index.html")
+    assert [e for e in events if e["type"] == "reread_blocked"], encoding
+
+
+def test_still_lacks_ignores_braces_in_regex_literals():
+    assert read_outline.still_lacks("urls.js", "const re = /\\/\\/ not a comment {/;\nconst b = s.match(/[{]/);\n") == []
