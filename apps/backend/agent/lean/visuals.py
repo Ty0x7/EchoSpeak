@@ -68,11 +68,15 @@ URL_REFERENCE = frozenset({"fill", "stroke", "clip-path", "mask", "marker", "mar
 MARKER_ATTRS = frozenset({"marker", "marker-start", "marker-mid", "marker-end"})
 MARKER_SHAPES = frozenset({"path", "line", "polyline", "polygon"})
 RESOURCES = frozenset({"marker", "pattern", "mask", "clippath", "symbol"})
-# What a copy paints, beyond its elements: a mask or clip path is a layer per copy, and dashes can split one path into
-# a million segments per copy (review round 3). Content drawn by reference (a marker, pattern or symbol) draws plainly,
-# a <use> of anything carrying them is refused, and a style sheet setting them goes when the visual has copies.
-COPY_EFFECTS = frozenset({"mask", "clip-path", "stroke-dasharray", "filter"})
-COPY_EFFECT_PROPERTY = re.compile(r"(?<![\w-])(?:-webkit-)?(?:mask|clip-path|stroke-dasharray|filter)\s*:", re.I)
+# What a copy paints, beyond its elements: a mask, clip path, filter or group opacity is a layer per copy, and dashes
+# can split one path into a million segments per copy (review rounds 3 and 4). Content drawn by reference (a marker,
+# pattern or symbol, the element itself included) and a <use> draw plainly; a <use> of anything carrying one is refused;
+# a style sheet setting one goes when the visual has copies; and dashes, which are inherited (from the marker's
+# ancestors, or the <use>'s), go everywhere when the visual has copies.
+COPY_EFFECTS = frozenset({"mask", "clip-path", "stroke-dasharray", "filter", "opacity"})
+COPY_EFFECT_PROPERTY = re.compile(
+    r"(?<![\w-])(?:-webkit-)?(?:mask(?:-[a-z-]+)?|clip-path|stroke-dasharray|filter|opacity)\s*:", re.I)
+DASH_PROPERTY = re.compile(r"(?<![\w-])stroke-dasharray\s*:", re.I)
 COPIED_CONTENT = frozenset({"marker", "pattern", "symbol"})
 MARKER_PROPERTY = re.compile(r"(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)", re.I)
 _NUMBERS = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -151,6 +155,10 @@ def attribute_problem(element: str, name: str, value: str) -> str:
         return f"css:{problems[0]}" if problems else ""
     if "\\" in (value or ""):
         # A presentation attribute is read as CSS, where an escape can spell url( (cursor="\75rl(...)"): no escapes.
+        return f"attribute:{name}"
+    if any(pattern is not None and pattern.search(value or "") for _, pattern in _CSS_BANNED):
+        # The same ban list as for CSS (image-set(), src(), image() load from a presentation attribute too; review
+        # round 4: mask="image-set('http://...' 1x)" passed both policies). url() is checked below.
         return f"attribute:{name}"
     if any(scheme in squashed for scheme in ("javascript:", "vbscript:", "data:")):
         return f"attribute:{name}"
@@ -341,6 +349,7 @@ class _Walker(HTMLParser):
         self.seen_ids: set[str] = set()
         self.weight = 0                        # paint weight of the kept elements so far
         self.effect_sheets: list[dict[str, Any]] = []   # kept <style> sheets that set a copy effect
+        self.dashed: list[str] = []            # removal reasons for kept dashes, if the visual turns out to have copies
         self.uses: list[str] = []              # each kept <use>'s target id
         self.markers: list[tuple[int, str]] = []   # (copies, marker id) for each marker a kept shape draws
 
@@ -410,7 +419,7 @@ class _Walker(HTMLParser):
         self.kept += 1
         values = {}
         in_resource = bool(set(self.context) & RESOURCES)
-        in_copied = bool(set(self.context) & COPIED_CONTENT)
+        in_copied = bool(set(self.context) & COPIED_CONTENT) or tag in COPIED_CONTENT or tag == "use"
         for name, value in attrs:
             problem = (attribute_problem(tag, name, value or "") or marker_problem(tag, name, value or "", in_resource)
                        or copy_effect_problem(name, value or "", in_copied))
@@ -418,6 +427,10 @@ class _Walker(HTMLParser):
                 self.removed.append(problem)
             elif name.lower() not in values:
                 values[name.lower()] = value or ""
+        if "stroke-dasharray" in values:
+            self.dashed.append("attribute:stroke-dasharray")
+        if DASH_PROPERTY.search(values.get("style", "")):
+            self.dashed.append("css:copied-effect")
         copies = marker_copies(tag, values)
         if copies:
             self.markers.extend(copies)
@@ -506,6 +519,7 @@ class _Walker(HTMLParser):
         hidden = "style" in self.context or (self._in_svg() and set(self.context) & SVG_ONLY)
         if not hidden and data.strip():
             self.texts.append(data)
+            self.weight += len("".join(data.split()))   # each glyph is painted again in every copy (review round 4)
         if not hidden:
             self._figure(data)
 
@@ -572,9 +586,11 @@ def review(visual: Visual) -> Review:
     copies = _copies(walker)
     if copies and walker.effect_sheets:
         # A selector can reach content drawn by reference, so in a visual with copies a sheet that sets a mask, clip
-        # path, dash pattern or filter goes (visualPolicy.ts does the same).
+        # path, dash pattern, filter or opacity goes (visualPolicy.ts does the same).
         walker.removed.extend("css:copied-effect" for _ in walker.effect_sheets)
         walker.kept -= len(walker.effect_sheets)
+    if copies:
+        walker.removed.extend(walker.dashed)    # dashes are inherited into copies: none anywhere
     removed = sorted(set(walker.removed))
     text = " ".join(" ".join(walker.texts).split())
     if copies is None or copies > MAX_COPIES:

@@ -689,6 +689,122 @@
    "removed": [],
    "text": "",
    "added": "s12 security review, round 3"
+  },
+  {
+   "name": "dashes on the marker element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\" stroke-dasharray=\"0.01\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:stroke-dasharray"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "dashes on a group around a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g stroke-dasharray=\"0.01\"><marker id=\"m\"><path d=\"M0 0 L5 5\"/></marker></g><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:stroke-dasharray"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "dashes in a style, in a visual with copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/><path d=\"M0 9 L9 9\" style=\"stroke-dasharray:4 2\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "dashes in a visual without copies stay",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\" stroke-dasharray=\"4 2\"><path d=\"M0 0 L5 5\"/><path d=\"M0 9 L9 9\" style=\"stroke-dasharray:4 2\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "opacity on the marker element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\" opacity=\"0.5\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:opacity"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a clip path on the marker element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><clipPath id=\"c\"><rect width=\"3\" height=\"3\"/></clipPath><marker id=\"m\" clip-path=\"url(#c)\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:clip-path"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "group opacity inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><g opacity=\"0.5\"><path d=\"M0 0 L5 5\"/></g></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:opacity"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a mask image inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><rect width=\"3\" height=\"3\" style=\"mask-image:linear-gradient(#000,transparent)\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a mask on a use",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><mask id=\"k\"><rect width=\"3\" height=\"3\"/></mask><path id=\"p\" d=\"M0 0 L5 5\"/><use href=\"#p\" mask=\"url(#k)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:mask"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "image-set in a presentation attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"9\" height=\"9\" mask=\"image-set('http://203.0.113.9/a.png' 1x)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:mask"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "src() in a presentation attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"9\" height=\"9\" cursor=\"src('http://203.0.113.9/a.png'), auto\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:cursor"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a marker holding long text",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><text>88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888</text></marker><polyline points=\"0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 0 8 1 9 2 10 3 11 4 12 5 13 6\" marker-mid=\"url(#m)\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 4"
   }
  ]
 }

@@ -54,12 +54,14 @@ const MARKER_SHAPES = new Set(["path", "line", "polyline", "polygon"]);
 const RESOURCES = new Set(["marker", "pattern", "mask", "clippath", "symbol"]);
 const MARKER_PROPERTY = /(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)/gi;
 /**
- * What a copy paints beyond its elements: a mask or clip path is a layer per copy, and dashes can split a path into a
- * million segments per copy. Content drawn by reference (marker, pattern, symbol) draws plainly, a <use> of anything
- * carrying these is refused, and a style sheet setting them goes when the visual has copies. Same as the backend.
+ * What a copy paints beyond its elements: a mask, clip path, filter or group opacity is a layer per copy, and dashes
+ * can split a path into a million segments per copy. Content drawn by reference (a marker, pattern or symbol, the
+ * element itself included) and a <use> draw plainly; a <use> of anything carrying one is refused; a style sheet setting
+ * one goes when the visual has copies; and dashes, which are inherited, go everywhere when it has copies. As the backend.
  */
-const COPY_EFFECTS = ["mask", "clip-path", "stroke-dasharray", "filter"];
-const COPY_EFFECT_PROPERTY = /(?<![\w-])(?:-webkit-)?(?:mask|clip-path|stroke-dasharray|filter)\s*:/i;
+const COPY_EFFECTS = ["mask", "clip-path", "stroke-dasharray", "filter", "opacity"];
+const COPY_EFFECT_PROPERTY = /(?<![\w-])(?:-webkit-)?(?:mask(?:-[a-z-]+)?|clip-path|stroke-dasharray|filter|opacity)\s*:/i;
+const DASH_PROPERTY = /(?<![\w-])stroke-dasharray\s*:/i;
 const COPIED_CONTENT = new Set(["marker", "pattern", "symbol"]);
 /**
  * A reference inside the visual is accepted in one strict spelling only, "#id" or url(#id), the id letters, digits,
@@ -140,6 +142,9 @@ export function attributeProblem(element: string, attrName: string, value: strin
   }
   // A presentation attribute is read as CSS, where an escape can spell url( (cursor="\75rl(...)"): no escapes.
   if ((value || "").includes("\\")) return `attribute:${name}`;
+  // The same ban list as for CSS: image-set(), src() and image() load from a presentation attribute too (review
+  // round 4). url() is checked below.
+  if (CSS_BANNED.some(([, pattern]) => pattern !== null && pattern.test(value || ""))) return `attribute:${name}`;
   if (["javascript:", "vbscript:", "data:"].some((scheme) => squashed.includes(scheme))) return `attribute:${name}`;
   if (squashed.includes("url(") && (/url\((?!['"]?#)/.test(squashed) || !URL_REFERENCE.has(name) || !strictUrls(value))) {
     return `attribute:${name}`;
@@ -164,9 +169,22 @@ function vertices(el: Element): number {
   return 0;
 }
 
-/** What drawing one copy of an element and everything in it costs: 1 per element, plus each shape's points. */
+/**
+ * What drawing one copy of an element and everything in it costs: 1 per element, plus each shape's points, plus each
+ * drawn character of its text (a glyph is painted again in every copy; review round 4).
+ */
 function paintWeight(el: Element): number {
-  return [el, ...Array.from(el.querySelectorAll("*"))].reduce((sum, e) => sum + 1 + vertices(e), 0);
+  let total = [el, ...Array.from(el.querySelectorAll("*"))].reduce((sum, e) => sum + 1 + vertices(e), 0);
+  const walker = el.ownerDocument.createTreeWalker(el, 4 | 8 /* SHOW_TEXT | SHOW_CDATA_SECTION */);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    let hidden = false;
+    for (let p = node.parentElement; p; p = p.parentElement) {
+      if (NOT_RENDERED.has(p.localName.toLowerCase())) { hidden = true; break; }
+      if (p === el) break;
+    }
+    if (!hidden) total += (node.nodeValue || "").replace(/\s/g, "").length;
+  }
+  return total;
 }
 
 function hasCopyEffect(el: Element): boolean {
@@ -284,6 +302,7 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
   if (root.querySelectorAll("*").length > MAX_ELEMENTS) return rejected("too many elements");
   const removed: string[] = [];
   const effectSheets: Element[] = [];
+  const dashed: Element[] = [];          // kept dashes, removed if the visual turns out to have copies
   let kept = 0;
 
   const dispatch = (node: Node): void => {
@@ -312,7 +331,7 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
     }
     kept += 1;
     const resource = inResource(el, root);
-    const copied = inCopied(el, root);
+    const copied = inCopied(el, root) || COPIED_CONTENT.has(tag) || tag === "use";
     for (const attr of Array.from(el.attributes)) {
       const problem = attributeProblem(tag, attr.name, attr.value) || markerProblem(tag, attr.name, attr.value, resource)
         || copyEffectProblem(attr.name, attr.value, copied);
@@ -336,6 +355,7 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
       }
       if (COPY_EFFECT_PROPERTY.test(css)) effectSheets.push(el);   // stays unless the visual has copies
     }
+    if (el.hasAttribute("stroke-dasharray") || DASH_PROPERTY.test(el.getAttribute("style") || "")) dashed.push(el);
     Array.from(el.childNodes).forEach(dispatch);
   };
   Array.from(root.childNodes).forEach(dispatch);
@@ -344,6 +364,13 @@ export function sanitizeVisual(body: string, parse: (html: string) => Document =
   if (total && effectSheets.length) {
     // A selector can reach content drawn by reference: in a visual with copies, a sheet setting a copy effect goes.
     for (const sheet of effectSheets) { removed.push("css:copied-effect"); sheet.remove(); kept -= 1; }
+  }
+  if (total) {
+    // Dashes are inherited into copies (from a marker's ancestors, or a <use>'s): none anywhere.
+    for (const el of dashed) {
+      if (el.hasAttribute("stroke-dasharray")) { removed.push("attribute:stroke-dasharray"); el.removeAttribute("stroke-dasharray"); }
+      if (DASH_PROPERTY.test(el.getAttribute("style") || "")) { removed.push("css:copied-effect"); el.removeAttribute("style"); }
+    }
   }
   const distinct = Array.from(new Set(removed)).sort();
   if (total === null || total > MAX_COPIES) return rejected("too many copies", distinct);
