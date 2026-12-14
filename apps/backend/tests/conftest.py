@@ -38,6 +38,9 @@ os.environ.setdefault("CHECKIN_MODE", "off")
 # here. Its own tests (test_gpu_handoff.py) turn it on with stand-in servers.
 os.environ["LOCAL_GPU_HANDOFF"] = "0"
 os.environ["LOCAL_GPU_PEERS"] = ""
+# The second-slot side call (agent/lean/side_slot.py) is off unless switched on; a shell that has it on must not turn
+# it on here. Its tests switch it on themselves.
+os.environ["LOCAL_SIDE_SLOT"] = "0"
 
 
 import pytest  # noqa: E402

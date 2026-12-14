@@ -420,31 +420,77 @@ def test_a_side_call_does_not_wait_for_the_conversations_call():
 
 # ── session s12 review of dec4ba1: Stop, and the guards no test caught (mutations M2, M3, M5, M13) ──────────────
 
+def _wait_for_prepared(turn, messages, started, stop_after=None):
+    """Steps until the turn takes its prepared summary; the side call is held until the test lets it go. With
+    ``stop_after``, Stop is pressed that many seconds into each step's context check (cancelled if the check ends
+    first), so it arrives while the turn waits. Returns the job and whether its side call was still running when the
+    wait ended: a wait that ends early leaves it running."""
+    job = turn._prepared
+    for i in range(started + 1, started + 12):
+        messages += _step(i)
+        timer = threading.Timer(stop_after, turn.cancel.set) if stop_after is not None else None
+        if timer:
+            timer.start()
+        turn._fit_context(messages, [])
+        if timer:
+            timer.cancel()
+        if turn._prepared is None:
+            return job, job["thread"].is_alive()
+    return job, None
+
+
 def test_stop_is_heard_while_the_turn_waits_for_a_background_summary(monkeypatch):
+    # Review round 2: Stop must end the wait itself, not only be checked before it. The side call is held (up to 5 s);
+    # Stop comes 0.3 s into the waiting step. Before the fix the wait ran to the end of the side call.
     monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: True)
     events: list[dict[str, Any]] = []
-    turn = _turn(monkeypatch, Client(), events)
-    gate = threading.Event()                                   # the side call doesn't finish until released
+    client = Client()
+    turn = _turn(monkeypatch, client, events)
+    gate = threading.Event()
     turn._side_client = lambda: SideClient(ModelTurn(content="late summary"), gate)
     messages = _start()
     started = _grow_until_prepared(turn, messages)
-    job = turn._prepared
-    turn.cancel.set()                                          # the owner presses Stop
-    slowest = 0.0
+    asked = len(client.calls)
     try:
-        for i in range(started + 1, started + 12):
-            messages += _step(i)
-            began = time.monotonic()
-            turn._fit_context(messages, [])
-            slowest = max(slowest, time.monotonic() - began)
-            if turn._prepared is None:
-                break
+        job, still_running = _wait_for_prepared(turn, messages, started, stop_after=0.3)
     finally:
         gate.set()
-    assert turn._prepared is None and job["cancel"].is_set() and job["error"] == "stopped"
-    assert slowest < 2.0                                       # was the whole side call, up to 90 s
+    assert still_running is True                                # the wait ended before the side call did
+    assert job["cancel"].is_set() and job["error"] == "stopped"
+    assert len(client.calls) == asked                           # and no summary is written in the foreground instead
     assert not any(e["type"] == "side_summary_failed" for e in events)
     assert not any(e["type"] == "context_compacted" and e.get("background") for e in events)
+
+
+def test_the_wait_for_a_background_summary_has_a_limit(monkeypatch):
+    # Review round 2: without the deadline a hung side call would hold the turn until the request timeout.
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: True)
+    monkeypatch.setattr(loop_module, "PREPARED_WAIT_SECONDS", 0.3)
+    events: list[dict[str, Any]] = []
+    turn = _turn(monkeypatch, Client([ModelTurn(content="Goal: build. Foreground summary.")]), events)
+    gate = threading.Event()
+    turn._side_client = lambda: SideClient(ModelTurn(content="late summary"), gate)
+    messages = _start()
+    started = _grow_until_prepared(turn, messages)
+    try:
+        job, still_running = _wait_for_prepared(turn, messages, started)
+    finally:
+        gate.set()
+    assert still_running is True and job["cancel"].is_set() and job["error"] == "not ready in time"
+    assert any(e["type"] == "side_summary_failed" for e in events)   # a real failure, shown as one
+
+
+def test_no_summary_is_prepared_after_stop(monkeypatch):
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: True)
+    turn = _turn(monkeypatch, Client())
+    asked: list[int] = []
+    turn._side_client = lambda: asked.append(1) or SideClient(ModelTurn(content="x"))
+    turn.cancel.set()
+    messages = _start()
+    for i in range(30):
+        messages += _step(i)
+        turn._fit_context(messages, [])
+    assert asked == [] and turn._prepared is None
 
 
 def test_a_stale_background_summary_is_never_applied(monkeypatch):

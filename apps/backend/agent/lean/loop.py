@@ -3537,6 +3537,8 @@ class LeanTurn:
         """Bring the turn's own steps down to ``target``: a summary prepared in the background first (enough when it
         leaves room for a few steps), then, if needed, one written now."""
         applied = self._apply_prepared(messages)
+        if self.cancel.is_set():
+            return applied  # stopped: no summary is written now; the trims after this still fit the context
         if size(messages, tools) <= (enough if applied else target):
             return applied
         cut = self._plan_cut(messages, tools, size, target, keep_steps)
@@ -3687,7 +3689,8 @@ class LeanTurn:
         """One step before the context has to shrink, write the summary it will need in the server's second slot while
         the turn goes on. Only on a server with a free second slot; otherwise the summary is written when the context
         has to shrink, as before."""
-        if self._prepared is not None or self._prepare_off or self._compact_failures >= COMPACT_FAILURES:
+        if (self._prepared is not None or self._prepare_off or self._compact_failures >= COMPACT_FAILURES
+                or self.cancel.is_set()):
             return
         endpoint = getattr(self.client, "endpoint", None)
         if not self._side_ready(endpoint):
