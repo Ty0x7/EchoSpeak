@@ -279,6 +279,7 @@ def test_the_side_slot_is_off_unless_asked_for(monkeypatch):
 
 
 def test_other_providers_and_remote_servers_are_never_asked(monkeypatch):
+    monkeypatch.setenv("LOCAL_SIDE_SLOT", "1")     # switched on, so it's the provider and host checks that refuse
     calls = []
     monkeypatch.setattr(side_slot, "_get", lambda url: calls.append(url) or {})
     for endpoint in (SimpleNamespace(base_url="http://127.0.0.1:11434/v1", model="m", provider="ollama", local=True),
