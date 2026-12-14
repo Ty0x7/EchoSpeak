@@ -9,8 +9,16 @@ pinned to slot 0 and side calls to slot 1.
 ``layout(endpoint)`` asks the server how many slots it has and how far each slot can grow. ``side_ready`` is true only
 when a side call cannot squeeze the conversation: either each slot has its own memory (``kv-unified`` off) and the
 conversation's window fits one slot, or the slots share one memory (``kv-unified`` on) with room for the window plus a
-side call. Nothing is sent for a server with one slot, or for any provider other than a loopback llama.cpp server;
-``LOCAL_SIDE_SLOT=0`` turns it off. Every probe is best effort: a failure means one slot, as before.
+side call. Nothing is sent for a server with one slot, or for any provider other than a loopback llama.cpp server.
+Every probe is best effort: a failure means one slot, as before.
+
+**Off unless ``LOCAL_SIDE_SLOT=1``** (session s12 review): a side call skips the one-local-call gate
+(admission.SIDE_GATE) but its request still runs the GPU handoff, which can unload another runtime that is
+replying under that gate. Don't turn it on beside a second local runtime until the side call stops running the
+handoff (or the gate is held per runtime). The layout is read only from a router's own arguments: a numeric
+``--parallel`` and ``--ctx-size``, and one shared memory unless they say ``--no-kv-unified`` (llama.cpp's automatic
+``--parallel`` shares it, and an environment variable can set it without showing). Anything else counts as one slot;
+``/props`` is never asked, because on a router it loads the model.
 """
 from __future__ import annotations
 
@@ -33,7 +41,7 @@ _lock = threading.Lock()
 
 
 def enabled() -> bool:
-    return os.environ.get("LOCAL_SIDE_SLOT", "1").strip().lower() not in {"0", "false", "off", "no"}
+    return os.environ.get("LOCAL_SIDE_SLOT", "").strip().lower() in {"1", "true", "on", "yes"}
 
 
 def _loopback(url: str) -> bool:
@@ -100,19 +108,16 @@ def layout(endpoint: Any) -> dict:
             parallel, ctx = _arg(args, "--parallel") or _arg(args, "-np"), _arg(args, "--ctx-size") or _arg(args, "-c")
             if parallel and ctx and parallel.isdigit() and ctx.isdigit():
                 slots, total = int(parallel), int(ctx)
-                shared = _flag(args, "kv-unified", default=False)
+                # Separate memory only when the arguments say so: the automatic --parallel, --kv-unified, or an
+                # environment variable the arguments don't show all mean one shared memory.
+                shared = "-no-kvu" not in args and _flag(args, "kv-unified", default=True)
                 # The router's default: a new task saves an idle slot to the prompt cache and, under one shared
                 # memory, clears it. A side call would then push the conversation out of slot 0 after all.
                 found = {"slots": slots, "slot_ctx": total if shared else total // max(1, slots), "unified": shared,
                          "cache_idle": _flag(args, "cache-idle-slots", default=True)}
             break
-        if not found:
-            # A single-model llama-server: one memory per slot is its default.
-            props = _get(f"{root}/props?model={urllib.parse.quote(model)}")
-            slots = int(props.get("total_slots") or 1)
-            slot_ctx = int(((props.get("default_generation_settings") or {}).get("n_ctx")) or 0)
-            if slot_ctx:
-                found = {"slots": slots, "slot_ctx": slot_ctx, "unified": False}
+        # Nothing else is asked: a single-model server's /props can't say whether its slots share memory, and on a
+        # router /props?model= loads the model. A server whose layout can't be read counts as one slot.
     except (OSError, ValueError, AttributeError, TypeError):
         found = {}
     with _lock:

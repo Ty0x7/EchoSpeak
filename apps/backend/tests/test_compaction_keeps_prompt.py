@@ -9,7 +9,8 @@ phase4/qwen4-fixes-1-reread-causes.jsonl). Three causes, three rules:
 2. Earlier chat was dropped before the turn's own steps were summarised. It sits at the start of the prompt, so dropping
    it made the server read everything again, and nothing else holds the recent part of it. Now it goes last.
 3. The summary call took the conversation's server slot. On a server with a second slot it now goes there, and from
-   70% of the room it is written in the background, so the shrink needs no wait.
+   half of the room it is written in the background, so the shrink needs no wait. That part is off unless
+   LOCAL_SIDE_SLOT=1 (session s12 review: the side call still runs the GPU handoff).
 """
 from __future__ import annotations
 
@@ -186,13 +187,14 @@ def test_the_request_carries_the_slot_only_when_one_is_pinned(monkeypatch):
 class _Router:
     def __init__(self, args: list[str] | None, props: dict | None = None) -> None:
         router = self
-        self.args, self.props = args, props or {}
+        self.args, self.props, self.paths = args, props or {}, []
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
             def do_GET(self):
+                router.paths.append(self.path)
                 if self.path.startswith("/models") and router.args is not None:
                     body = {"data": [{"id": "m", "status": {"value": "loaded", "args": router.args}}]}
                 elif self.path.startswith("/props"):
@@ -217,8 +219,12 @@ class _Router:
 
 @pytest.mark.parametrize("args, window, ready", [
     (["--ctx-size", "32768", "--parallel", "1"], 16384, False),                     # one slot
-    (["--ctx-size", "32768", "--parallel", "2"], 16384, True),                      # 16K each, the window fits one
-    (["--ctx-size", "32768", "--parallel", "2"], 32768, False),                     # it doesn't
+    # Separate memory only when the arguments say so (an environment variable could share it unseen): 16K each.
+    (["--ctx-size", "32768", "--parallel", "2", "--no-kv-unified"], 16384, True),   # the window fits one slot
+    (["--ctx-size", "32768", "--parallel", "2", "-no-kvu"], 16384, True),
+    (["--ctx-size", "32768", "--parallel", "2", "--no-kv-unified"], 32768, False),  # it doesn't
+    (["--ctx-size", "32768", "--parallel", "2"], 16384, False),                     # unstated: counted as shared
+    (["--ctx-size", "32768"], 16384, False),        # automatic --parallel: 4 slots sharing one memory (llama.cpp)
     # Shared memory: the router's default (cache-idle-slots) clears an idle slot 0 when slot 1 starts, so only a
     # server started with --no-cache-idle-slots keeps the conversation in place (Phase 4 probe p2-shared).
     (["--ctx-size", "32768", "--parallel", "2", "--kv-unified"], 16384, False),
@@ -232,7 +238,7 @@ class _Router:
     (["--ctx-size", "32768", "--parallel", "1"], 16384, False),                                           # p1
 ])
 def test_a_second_slot_is_used_only_where_it_cannot_squeeze_the_conversation(monkeypatch, args, window, ready):
-    monkeypatch.delenv("LOCAL_SIDE_SLOT", raising=False)
+    monkeypatch.setenv("LOCAL_SIDE_SLOT", "1")
     side_slot.reset()
     router = _Router(["llama", "--model", "/m.gguf", *args])
     try:
@@ -242,15 +248,34 @@ def test_a_second_slot_is_used_only_where_it_cannot_squeeze_the_conversation(mon
         side_slot.reset()
 
 
-def test_a_single_model_server_reports_its_slots_in_props(monkeypatch):
+@pytest.mark.parametrize("args", [None, ["llama", "--model", "/m.gguf", "--ctx-size", "32768"]])
+def test_a_server_whose_arguments_dont_give_its_slots_counts_as_one_and_props_is_never_asked(monkeypatch, args):
+    # Replaces the test that read /props as one memory per slot (review finding 3): llama.cpp's default is 4 slots
+    # sharing one memory, /props can't tell, and on a router /props?model= loads the model.
+    monkeypatch.setenv("LOCAL_SIDE_SLOT", "1")
     side_slot.reset()
-    router = _Router(None, {"total_slots": 2, "default_generation_settings": {"n_ctx": 16384}})
+    router = _Router(args, {"total_slots": 4, "default_generation_settings": {"n_ctx": 32768}})
     try:
-        assert side_slot.layout(router.endpoint) == {"slots": 2, "slot_ctx": 16384, "unified": False}
-        assert side_slot.side_ready(router.endpoint, 16384)
+        assert side_slot.layout(router.endpoint) == {}
+        assert not side_slot.side_ready(router.endpoint, 16384)
+        assert not [p for p in router.paths if p.startswith("/props")]
     finally:
         router.close()
         side_slot.reset()
+
+
+def test_the_side_slot_is_off_unless_asked_for(monkeypatch):
+    monkeypatch.delenv("LOCAL_SIDE_SLOT", raising=False)
+    calls = []
+    monkeypatch.setattr(side_slot, "_get", lambda url: calls.append(url) or {})
+    side_slot.reset()
+    endpoint = SimpleNamespace(base_url="http://127.0.0.1:8081/v1", model="m", wire_model="m", provider="localai", local=True)
+    assert not side_slot.enabled() and not side_slot.side_ready(endpoint, 16384)
+    monkeypatch.setenv("LOCAL_SIDE_SLOT", "0")
+    assert not side_slot.side_ready(endpoint, 16384)
+    assert calls == []                                    # the server isn't even asked
+    monkeypatch.setenv("LOCAL_SIDE_SLOT", "1")
+    assert side_slot.enabled()
 
 
 def test_other_providers_and_remote_servers_are_never_asked(monkeypatch):
@@ -390,3 +415,105 @@ def test_a_side_call_does_not_wait_for_the_conversations_call():
         finally:
             release.set()
             thread.join(5)
+
+
+# ── session s12 review of dec4ba1: Stop, and the guards no test caught (mutations M2, M3, M5, M13) ──────────────
+
+def test_stop_is_heard_while_the_turn_waits_for_a_background_summary(monkeypatch):
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: True)
+    events: list[dict[str, Any]] = []
+    turn = _turn(monkeypatch, Client(), events)
+    gate = threading.Event()                                   # the side call doesn't finish until released
+    turn._side_client = lambda: SideClient(ModelTurn(content="late summary"), gate)
+    messages = _start()
+    started = _grow_until_prepared(turn, messages)
+    job = turn._prepared
+    turn.cancel.set()                                          # the owner presses Stop
+    slowest = 0.0
+    try:
+        for i in range(started + 1, started + 12):
+            messages += _step(i)
+            began = time.monotonic()
+            turn._fit_context(messages, [])
+            slowest = max(slowest, time.monotonic() - began)
+            if turn._prepared is None:
+                break
+    finally:
+        gate.set()
+    assert turn._prepared is None and job["cancel"].is_set() and job["error"] == "stopped"
+    assert slowest < 2.0                                       # was the whole side call, up to 90 s
+    assert not any(e["type"] == "side_summary_failed" for e in events)
+    assert not any(e["type"] == "context_compacted" and e.get("background") for e in events)
+
+
+def test_a_stale_background_summary_is_never_applied(monkeypatch):
+    # M2: without the compactions check the stale summary was applied, then overwritten in the same call.
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: True)
+    events: list[dict[str, Any]] = []
+    turn = _turn(monkeypatch, Client([ModelTurn(content="Goal: build. Foreground summary.")]), events)
+    turn._side_client = lambda: SideClient(ModelTurn(content="Background summary of old steps."))
+    messages = _start()
+    _grow_until_prepared(turn, messages)
+    turn._prepared["thread"].join(5)
+    turn.compactions += 1
+    messages += _step(90) + _step(91) + _step(92)
+    turn._fit_context(messages, [])
+    assert not any(e["type"] == "context_compacted" and e.get("background") for e in events)
+
+
+def test_a_background_summary_whose_first_kept_step_is_gone_is_not_used(monkeypatch):
+    # M3: without the position guard the list collapsed to system, user and an orphaned tool result.
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: True)
+    events: list[dict[str, Any]] = []
+    turn = _turn(monkeypatch, Client([ModelTurn(content="Goal: build. Foreground summary.")]), events)
+    turn._side_client = lambda: SideClient(ModelTurn(content="Background summary of old steps."))
+    messages = _start()
+    started = _grow_until_prepared(turn, messages)
+    turn._prepared["thread"].join(5)
+    messages[:] = [dict(m) for m in messages]                  # rebuilt: the step it starts from is no longer here
+    for i in range(started + 1, started + 8):
+        messages += _step(i)
+        turn._fit_context(messages, [])
+        if turn._prepared is None:
+            break
+    assert not any(e["type"] == "context_compacted" and e.get("background") for e in events)
+    assert messages[-2]["role"] == "assistant" and messages[-2].get("tool_calls")
+    assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == messages[-2]["tool_calls"][0]["id"]
+    assert len(messages) > 3
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_turn_drops_its_background_summary_when_it_ends(monkeypatch, fails):
+    # M5: the only test called _drop_prepared directly; this goes through run(), ending normally or not.
+    turn = _turn(monkeypatch, Client())
+    job = {"cancel": threading.Event(), "thread": threading.Thread(target=lambda: None), "usage": None}
+    job["thread"].start()
+    turn._prepared = job
+
+    def _run(user_message, announce=True):
+        if fails:
+            raise RuntimeError("the turn failed")
+        return SimpleNamespace(success=True, stop_reason="done")
+
+    monkeypatch.setattr(turn, "_run", _run)
+    monkeypatch.setattr(turn, "_keep_slot", lambda result: None)
+    if fails:
+        with pytest.raises(RuntimeError):
+            turn.run("go", announce=False)
+    else:
+        turn.run("go", announce=False)
+    assert job["cancel"].is_set() and turn._prepared is None
+
+
+def test_no_background_summary_without_a_second_slot(monkeypatch):
+    # M13: with the slot check removed, summaries went to a one-slot server, where llama.cpp wraps id_slot 1 to 0.
+    monkeypatch.setattr(side_slot, "side_ready", lambda endpoint, window: False)
+    asked: list[int] = []
+    turn = _turn(monkeypatch, Client())
+    turn._side_client = lambda: asked.append(1) or SideClient(ModelTurn(content="x"))
+    messages = _start()
+    for i in range(30):
+        messages += _step(i)
+        turn._fit_context(messages, [])
+        assert turn._prepared is None
+    assert asked == []

@@ -3737,10 +3737,14 @@ class LeanTurn:
         job, self._prepared = self._prepared, None
         if job is None:
             return None
-        job["thread"].join(PREPARED_WAIT_SECONDS)
-        if job["thread"].is_alive():
+        # Waited for in short slices, so Stop is heard at once (the foreground summary it replaces stops at its next
+        # streamed line); on Stop the side call is cancelled and its summary isn't used.
+        deadline = time.monotonic() + PREPARED_WAIT_SECONDS
+        while job["thread"].is_alive() and time.monotonic() < deadline and not self.cancel.is_set():
+            job["thread"].join(0.1)
+        if job["thread"].is_alive() or self.cancel.is_set():
             job["cancel"].set()
-            job["error"] = job["error"] or "not ready in time"
+            job["error"] = job["error"] or ("stopped" if self.cancel.is_set() else "not ready in time")
         self._account_side(job.get("usage"), "compaction")
         return job
 
@@ -3750,6 +3754,8 @@ class LeanTurn:
         job = self._take_prepared()
         if job is None:
             return False
+        if self.cancel.is_set():
+            return False  # stopped: nothing failed, and the turn is ending
         if job["error"] or not job["summary"]:
             self._prepare_off = True
             self.emit({"type": "side_summary_failed", "error": job["error"] or "empty summary"})
