@@ -77,3 +77,30 @@ def test_the_picker_says_how_much_runs_on_the_cpu(monkeypatch):
                     loaded=[{"name": "echospeak/qwen3.5-9b:32k", "context": 32768, "gpu_share": 0.79}])
         _run(tui, [], monkeypatch, info=info)
         assert "serving 32K" in shown["body"] and "79% of it is on the GPU" in shown["body"]
+
+
+PRESET_INFO = {"model": "Qwen4-35B-A3B", "configured": 32768, "saved": 16384, "served": 32768, "state": "served",
+               "preset": "/home/u/.config/echospeak/qwen4-preset.ini", "default": 32768,
+               "choices": [{"tokens": 16384, "label": "16K", "note": "smaller GPUs", "default": False},
+                           {"tokens": 32768, "label": "32K", "note": "the standard default", "default": True}]}
+
+
+def test_a_preset_model_rewrites_its_preset_instead_of_only_saving(monkeypatch):
+    """Campaign c1 A2.0b: Qwen4/Bonsai windows are fixed by the preset; /context goes through the backend's preset
+    route (backup + service restart), not only the saved setting."""
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        tui, _ = make_tui()
+        posted = []
+        monkeypatch.setattr(control, "set_preset_window",
+                            lambda client, tokens: posted.append(tokens) or {"backup": "/x/qwen4-preset.ini.bak-1"})
+        saved, notes = _run(tui, ["16k"], monkeypatch, info=PRESET_INFO)
+        assert posted == [16384] and saved == [] and "16K" in notes[-1] and "bak-1" in notes[-1]
+
+
+def test_a_preset_model_already_at_that_size_changes_nothing(monkeypatch):
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        tui, _ = make_tui()
+        posted = []
+        monkeypatch.setattr(control, "set_preset_window", lambda client, tokens: posted.append(tokens) or {})
+        saved, notes = _run(tui, ["32k"], monkeypatch, info=PRESET_INFO)
+        assert posted == [] and saved == [] and "already" in notes[-1]
