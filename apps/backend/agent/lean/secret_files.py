@@ -236,6 +236,15 @@ def _mask_command_output(command: str, output: str) -> str:
     return "\n".join(out)
 
 
+def _mask_process_output(command: str, output: str) -> str:
+    """process_output's reply: its own status lines ("Process p1 is still running …: <command>", "Recent output:")
+    are kept, and the process's output under them is masked as the command's own output is."""
+    head, sep, body = str(output or "").partition("\nRecent output:\n")
+    if not sep or not head.startswith("Process ") or "\n" in head:
+        return _mask_command_output(command, output)
+    return head + sep + "\n".join(_mask_command_output(command, "[process output]\n" + body).split("\n")[1:])
+
+
 def _mask_search_lines(text: str, whole: bool, base: Path | None) -> str:
     """Search output: hide values on the lines that come from a secrets file. When `whole` is set (the search root
     is a secrets file), every line does. The file and line number are split off where they end, so that
@@ -317,6 +326,12 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
         return output
     if name in _COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
+        if name == "process_output" and not command:
+            # Its arguments hold only a process_id: check the command the process was started with (#327).
+            from agent.lean.terminal import process_command
+            command = process_command(str((args or {}).get("process_id") or (args or {}).get("id") or ""))
+            if command and secret_paths_in_command(command):
+                return _mask_process_output(command, output)
         if secret_paths_in_command(command):
             return _mask_command_output(command, output)
     return output
