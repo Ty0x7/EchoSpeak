@@ -152,6 +152,43 @@ def test_a_repeated_or_reworded_goal_still_collapses():
     assert not tasks and "two or more" in problem
 
 
+
+# Review of 49142cb: one test per kind of target and per normalisation, each failing when that rule is removed.
+SUPPLIER = ("Compare the delivery terms in the quote from {0} for 500 units of the mounting bracket, compute the total "
+            "cost including shipping, and report the delivery time and any condition that limits the quote.")
+
+
+@pytest.mark.parametrize("options, kept", [
+    (("Calder", "Northwind", "Ostrava"), 3),            # names, no path
+    (("model 9", "model 10", "model 11"), 3),           # only a number differs
+    (("Dr. Smith", "Dr. Jones"), 2),                    # a name after an abbreviation is still a name
+])
+def test_goals_that_differ_in_a_name_or_a_number_stay_separate(options, kept):
+    tasks, problem = swarm.clean_tasks([{"goal": SUPPLIER.format(o)} for o in options])
+    assert problem == "" and len(tasks) == kept
+
+
+@pytest.mark.parametrize("a, b", [
+    ("Calder", "CALDER"),                                                       # case
+    ("/tmp/q/calder.md. Read it first", "/tmp/q/calder.md and read it first"),  # a path ending a sentence
+    ("Calder (budget $1,200)", "Calder (budget 1200)"),                         # thousands separator
+    ("Calder, 750-unit", "Calder, 750 units"),                                  # a unit glued to the number
+    ("Calder; weigh pros/cons", "Calder; weigh price/performance"),             # slash words are not paths
+])
+def test_the_same_target_written_two_ways_is_one_question(a, b):
+    tasks, problem = swarm.clean_tasks([{"goal": SUPPLIER.format(a)}, {"goal": SUPPLIER.format(b)}])
+    assert not tasks and "two or more" in problem
+
+
+def test_a_goal_is_compared_as_it_is_kept():
+    # Two goals that differ only past the 1,200-character cut were kept twice, as the same stored text; and the target
+    # rules ran on unbounded text.
+    base = SUPPLIER.format("Calder") + " Keep it short." * 80                 # past the cut on its own
+    tails = [" ".join(f"{word}{i}" for i in range(300)) for word in ("alpha", "omega")]
+    tasks, problem = swarm.clean_tasks([{"goal": base + " " + tail} for tail in tails])
+    assert not tasks and "two or more" in problem
+
+
 # ── a run ───────────────────────────────────────────────────────────────
 
 def test_workers_research_in_parallel_and_report_structured_findings():

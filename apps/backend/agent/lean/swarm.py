@@ -470,17 +470,25 @@ class Swarm:
             logger.warning("Learning: could not record research workers", exc_info=True)
 
 
-_PATH = re.compile(r"(?:[\w.~-]*/)+[\w.-]+|\b[\w-]{2,}\.[A-Za-z]\w{0,5}\b")
-_NUMBER = re.compile(r"(?<![\w/])\d[\w.,:-]*")  # a whole token: 500, 2026-11-01, 3.5; not the 8 of "M8"
+# A path starts at a root (/, ~/, ./, a URL scheme) or ends in a file name; "pros/cons" is a word, not a path.
+_PATH = re.compile(r"(?<![\w.~/-])(?:\w+://|~?/|\.{1,2}/)[\w.~/-]*[\w~-]"
+                   r"|(?:[\w.~-]+/)+[\w-]+\.[A-Za-z]\w{0,5}\b|\b[\w-]{2,}\.[A-Za-z]\w{0,5}\b")
+# A number on its own: 500, 1,200 (read as 1200), 2026-11-01, 3.5; the 500 of "500-unit"; not the 8 of "M8".
+_NUMBER = re.compile(r"(?<![\w/.])\d(?:[\d.,:-]*\d)?")
 _NAME = re.compile(r"\b[A-Z][\w-]+")
 _SENTENCE_START = re.compile(r"(?:^|[.!?:;]\s*|\n\s*)$")
+_ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|ms|st|prof|jr|sr|vs|cf|incl|approx|e\.g|i\.e)\.\s*$", re.I)
 
 
 def _targets(goal: str) -> set[str]:
     """What a goal is about by name: paths and file names, numbers, and capitalised names (not a sentence's first
-    word). Lower-cased, so "Calder" and "calder" are one target."""
-    found = {m.group(0).lower().rstrip(".,:;-") for m in (*_PATH.finditer(goal), *_NUMBER.finditer(goal))}
-    found |= {m.group(0).lower() for m in _NAME.finditer(goal) if not _SENTENCE_START.search(goal[:m.start()])}
+    word; "Dr. Smith" and "e.g. Calder" are names). Lower-cased, so "Calder" and "CALDER" are one target."""
+    found = {m.group(0).lower() for m in _PATH.finditer(goal)}
+    found |= {m.group(0).replace(",", "") for m in _NUMBER.finditer(goal)}
+    for m in _NAME.finditer(goal):
+        before = goal[:m.start()]
+        if not _SENTENCE_START.search(before) or _ABBREVIATION.search(before):
+            found.add(m.group(0).lower())
     return found
 
 
@@ -502,7 +510,9 @@ def clean_tasks(raw: Any) -> tuple[list[dict[str, str]], str]:
         return [], "Error: give 'tasks' as a list of {goal, expected_output}."
     tasks: list[dict[str, str]] = []
     for row in raw:
-        goal = str((row or {}).get("goal") if isinstance(row, dict) else row or "").strip()
+        # Compared as stored: an unbounded goal would make the comparison slow (review of #337) and two goals that
+        # differ only past the cut would be kept twice.
+        goal = str((row or {}).get("goal") if isinstance(row, dict) else row or "").strip()[:1200]
         if len(goal) < 8:
             continue
         if any(_same_question(goal, t["goal"]) for t in tasks):
