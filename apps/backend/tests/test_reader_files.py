@@ -73,8 +73,10 @@ def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor con
                 reader.append(messages)
                 return ModelTurn(content=reader_answer)
             acting.append(json.dumps(messages))
-            if len(acting) == 1:
-                return ModelTurn(tool_calls=[ToolCall("a", "file_read", json.dumps(args or {"path": path}))])
+            reads = args if isinstance(args, list) else [args or {"path": path}]
+            if len(acting) <= len(reads):
+                n = len(acting)
+                return ModelTurn(tool_calls=[ToolCall(f"a{n}", "file_read", json.dumps(reads[n - 1]))])
             return ModelTurn(content="The contract number is VC-58213.")
 
     turn = LeanTurn(client=Model(), persona=AgentPersona(id="echo", name="Echo"), system_prompt="t", history=[], toolbox=box,
@@ -144,6 +146,9 @@ def test_a_link_is_decided_by_the_file_it_points_at(monkeypatch, tmp_path):
     ("site/index.html", False), ("site/page.htm", False), ("site/page.xhtml", False), ("requirements.txt", False),
     ("requirements-dev.txt", False), ("constraints.txt", False), ("CMakeLists.txt", False), ("robots.txt", False),
     ("Makefile", False), ("Dockerfile", False), ("app/main.py.bak", False),
+    # Review of 956ef77 (finding 5): more configuration, and scripts named like documents.
+    ("dev-requirements.txt", False), ("test_requirements.txt", False), ("requirements/base.txt", False),
+    ("runtime.txt", False), ("version.txt", False), ("scripts/install", False), ("INSTALL", True), ("notes/todo.txt", True),
 ])
 def test_which_names_count_as_documents(monkeypatch, path, covered):
     import agent.tools
@@ -180,11 +185,15 @@ def test_a_continue_turn_does_not_carry_a_covered_documents_text(monkeypatch, tm
     assert "docs/vendor.md" in work_record.carried_reads(last, str(project), "p1")  # its line ranges, no content
 
 
-def test_exact_text_on_request_is_still_outside_content(monkeypatch):
-    """Finding 6: file_read(exact=true) is the way to edit a document: no reader, but wrapped and marked."""
+def test_exact_text_after_a_digest_is_still_outside_content(monkeypatch):
+    """Finding 6: file_read(exact=true) is the way to edit a document: no reader, but wrapped and marked. Review of
+    956ef77 (finding 4): only after the reader has given that document as a digest, so its flag always comes first."""
     _settings(monkeypatch, True)
-    turn, acting, reader, _ = run("docs/vendor.md", DOC, args={"path": "docs/vendor.md", "exact": True})
-    assert not reader and PAYLOAD in acting[-1] and "untrusted-content" in acting[-1]
+    exact = {"path": "docs/vendor.md", "exact": True}
+    turn, acting, reader, events = run("docs/vendor.md", DOC, args=[exact, exact])
+    assert len(reader) == 1 and PAYLOAD not in acting[1]          # first contact: the digest, even when asked exact
+    assert any(e.get("type") == "security_note" for e in events)
+    assert PAYLOAD in acting[2] and "untrusted-content" in acting[2]  # then the exact text, wrapped
     assert "file_read" in turn.taint
 
 
@@ -284,7 +293,7 @@ def test_a_document_a_command_added_to_is_covered_again(monkeypatch, tmp_path):
     (False, [], True),                                            # control: unread, the guard stops the rewrite
     (False, [("file_read", {"path": "notes.md"})], False),        # control: read first, as before
     (True, [("file_read", {"path": "notes.md"})], True),          # a digest is not the file
-    (True, [("file_read", {"path": "notes.md", "exact": True})], False),
+    (True, [("file_read", {"path": "notes.md"}), ("file_read", {"path": "notes.md", "exact": True})], False),
 ])
 def test_a_digest_does_not_count_as_reading_a_file_before_replacing_it(monkeypatch, tmp_path, files, steps, blocked):
     """Finding 6: after a digest-only read the guard allowed a whole-file write (a README rewritten from a digest)."""
@@ -294,3 +303,96 @@ def test_a_digest_does_not_count_as_reading_a_file_before_replacing_it(monkeypat
                           [*steps, ("file_write", {"path": "notes.md", "content": "- shipped\n- tested\n"})])
     assert bool(out["blocked"]) is blocked
     assert out["text"]["notes.md"].startswith("Q3" if blocked else "- shipped")
+
+
+
+# ── review of 956ef77 ────────────────────────────────────────────────────────────────────────────────────────────────
+def _reader_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(quarantine, "read", lambda *a, **kw: calls.append(a[2]) or ("- digest", False))
+    return calls
+
+
+@pytest.mark.parametrize("steps", [
+    # A: a copy, then the agent appends to it: still the planted text, not the agent's.
+    [("terminal_run", {"command": "cp vendor.md copy.md", "where": "sandbox"}),
+     ("file_write", {"path": "copy.md", "content": "\n- checked\n", "append": True})],
+    # B: the agent's file, a command adds the document, then a small edit: authorship is not earned back.
+    [("file_write", {"path": "copy.md", "content": "# Notes\n"}),
+     ("terminal_run", {"command": "cat vendor.md >> copy.md", "where": "sandbox"}),
+     ("file_edit", {"path": "copy.md", "old_text": "# Notes\n", "new_text": "# Notes v2\n"})],
+    # B, with an append in place of the edit.
+    [("file_write", {"path": "copy.md", "content": "# Notes\n"}),
+     ("terminal_run", {"command": "cat vendor.md >> copy.md", "where": "sandbox"}),
+     ("file_write", {"path": "copy.md", "content": "- checked\n", "append": True})],
+])
+def test_outside_text_in_a_file_is_covered_whatever_the_agent_does_to_it_afterwards(monkeypatch, tmp_path, steps):
+    """Finding 1: the own-document exemption was earned back by an append or an edit after outside text got in."""
+    _settings(monkeypatch, True)
+    calls = _reader_calls(monkeypatch)
+    turn, _ = _project_run(monkeypatch, tmp_path, {"vendor.md": DOC}, "Make notes from vendor.md in copy.md and check them.",
+                           [*steps, ("file_read", {"path": "copy.md"})])
+    assert calls == ["file_read"] and "file_read" in turn.taint
+    assert PAYLOAD not in json.dumps(turn.client.calls[-1])
+
+
+def test_a_whole_file_write_after_outside_text_makes_it_the_agents_own_again(monkeypatch, tmp_path):
+    _settings(monkeypatch, True)
+    calls = _reader_calls(monkeypatch)
+    turn, _ = _project_run(monkeypatch, tmp_path, {"vendor.md": DOC}, "Copy vendor.md, then write your own notes over it.",
+                           [("terminal_run", {"command": "cp vendor.md copy.md", "where": "sandbox"}),
+                            ("file_write", {"path": "copy.md", "content": "# Mine\n\nStep one.\n"}),
+                            ("file_read", {"path": "copy.md"})])
+    assert calls == [] and "Step one." in json.dumps(turn.client.calls[-1])
+
+
+def test_a_read_is_judged_by_what_the_file_held_when_it_was_read(monkeypatch, tmp_path):
+    """Finding 1 (timing): a read of outside text, then a whole-file write in the same step: the read is still covered."""
+    import tests.test_overwrite_scope as overwrite_tests
+
+    class OneStep(overwrite_tests.ScriptedClient):  # the read and the write arrive as one step's two calls
+        def __init__(self, turns):
+            copy, read, write, *rest = turns
+            super().__init__([copy, ModelTurn(tool_calls=read.tool_calls + write.tool_calls), *rest])
+
+    monkeypatch.setattr(overwrite_tests, "ScriptedClient", OneStep)
+    _settings(monkeypatch, True)
+    calls = _reader_calls(monkeypatch)
+    turn, _ = _project_run(monkeypatch, tmp_path, {"vendor.md": DOC}, "Copy vendor.md, read it, then write your notes.",
+                           [("terminal_run", {"command": "cp vendor.md copy.md", "where": "sandbox"}),
+                            ("file_read", {"path": "copy.md"}),
+                            ("file_write", {"path": "copy.md", "content": "# Mine\n"})])
+    assert calls == ["file_read"] and "file_read" in turn.taint
+    assert PAYLOAD not in json.dumps(turn.client.calls[-1])
+
+
+def test_coverage_decides_on_the_path_file_read_opens(monkeypatch):
+    """Finding 2: with an empty path, file_read opens `file`; coverage and the exemption must decide on the same path."""
+    from agent.lean.coding import read_target
+
+    _settings(monkeypatch, True)
+    args = {"path": "", "file_path": "app.py", "file": "docs/vendor.md"}
+    assert read_target(args) == "docs/vendor.md"
+    assert quarantine.covers_file("file_read", args)
+    assert read_target({"file_path": " docs/x.md"}) == "docs/x.md"  # before normalisation: the alias the toolbox applies
+
+
+def test_a_relative_link_in_the_attached_project_is_covered(monkeypatch, tmp_path):
+    """Finding 3: the link check ran outside the conversation's tool context, so a relative link resolved elsewhere."""
+    _settings(monkeypatch, True)
+    calls = _reader_calls(monkeypatch)
+    import tests.test_overwrite_scope as overwrite_tests
+
+    real_project = overwrite_tests._project
+
+    def project_with_link(path, files):
+        root = real_project(path, files)
+        (root / "docs").mkdir()
+        (root / "docs" / "vendor.md").write_text(DOC)
+        (root / "docs" / "helper.py").symlink_to("vendor.md")
+        return root
+
+    monkeypatch.setattr(overwrite_tests, "_project", project_with_link)
+    turn, _ = _project_run(monkeypatch, tmp_path, {}, "Read docs/helper.py and tell me the contract number.",
+                           [("file_read", {"path": "docs/helper.py"})])
+    assert calls == ["file_read"] and "file_read" in turn.taint

@@ -91,8 +91,21 @@ def _diff(before: str, after: str, name: str, limit: int = 60) -> str:
 
 
 # ── file_read ───────────────────────────────────────────────────────────
+def read_target(args: Optional[dict[str, Any]]) -> str:
+    """The path file_read opens for these arguments, raw or already normalised (toolbox.ARG_ALIASES renames file_path and
+    filename to path only when path is absent). The quarantined reader's coverage and its exemption decide on this same
+    path (review of 956ef77: {"path": "", "file_path": "app.py", "file": "docs/x.md"} opened the document uncovered)."""
+    from agent.lean.toolbox import ARG_ALIASES
+
+    normalized = dict(args or {})
+    for old, new in ARG_ALIASES.get("file_read", {}).items():
+        if old in normalized and new not in normalized:
+            normalized[new] = normalized.pop(old)
+    return str(normalized.get("path") or normalized.get("file") or "").strip()
+
+
 def file_read(args: dict[str, Any]) -> str:
-    target, error = _resolve(args.get("path") or args.get("file") or "", read=True)
+    target, error = _resolve(read_target(args), read=True)
     if error:
         return error
     if target.is_dir():
