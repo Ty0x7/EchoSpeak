@@ -123,7 +123,11 @@ def test_the_guards_see_the_target_under_any_spelling(box, tmp_path):
 
 
 @pytest.mark.parametrize("spelling", [{"file": ".env"}, {"filepath": ".env"}, {"path": "", "file": ".env"},
-                                      {"path": None, "file": ".env"}])
+                                      {"path": None, "file": ".env"},
+                                      # Found in review of f1ba448: native arguments are not type-checked, and the
+                                      # tool falls through any falsy path to file.
+                                      {"path": False, "file": ".env"}, {"path": 0, "file": ".env"},
+                                      {"path": [], "file": ".env"}, {"path": {}, "file": ".env"}])
 def test_a_secrets_file_read_as_file_comes_back_masked(spelling):
     secret = "sk-live-4f9a1c7e2b"
     reads = {}
@@ -153,3 +157,13 @@ def test_a_secrets_file_read_as_file_comes_back_masked(spelling):
     turn.run("What does .env set?")
     assert reads.get("opened") == ".env"                     # the tool opened the secrets file
     assert secret not in acting[-1] and "API_KEY" in acting[-1]   # and the model saw it masked
+
+
+def test_the_mask_hides_a_secrets_file_whatever_name_the_call_used():
+    from agent.lean.secret_files import guard_output
+
+    out = "Read 30 of 30 chars from .env\nAPI_KEY=sk-live-4f9a1c7e2b\n"
+    for args in ({"path": ".env"}, {"file_path": ".env"}, {"file": ".env"}, {"filepath": ".env"},
+                 {"filename": ".env"}, {"path": False, "file": ".env"}, {"path": 0, "file": ".env"}):
+        assert "sk-live-4f9a1c7e2b" not in guard_output("file_read", args, out), args
+    assert guard_output("file_read", {"path": "notes.md"}, out) == out      # an ordinary file is shown as it is
