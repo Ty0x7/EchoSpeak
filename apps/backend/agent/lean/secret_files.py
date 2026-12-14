@@ -92,14 +92,15 @@ def _substitutions(text: str) -> list[str]:
 
 _GLOB = re.compile(r"[*?\[]")
 # Programs whose output is grep's `path:line:content` or `path:content` (#328).
-_GREP_FAMILY = re.compile(r"(?i)(?:^|[\s|;&(`])(?:[\w./-]*/)?(?:[ef]?grep|rg|ag|ack|findstr|select-string|sls)(?=\s|$)"
+_GREP_FAMILY = re.compile(r"(?i)(?:^|[\s|;&(`])\\?['\"]?(?:[\w./-]*/)?(?:[ef]?grep|rg|ag|ack|findstr|select-string|sls)['\"]?(?=\s|$)"
                           r"|\bgit\s+(?:-C\s+\S+\s+)?grep\b")
 
 
 def _glob_secrets(pattern: str, base: Path | None) -> list[str]:
     """The secrets files a shell glob matches in the command's folder: `cat .e*` names .env (#328). Bounded: see
     below; a recursive ** and patterns with wildcards in more than four folder levels are not expanded."""
-    if base is None or "**" in pattern or not _GLOB.search(pattern):
+    pattern = re.sub(r"\*\*+", "*", pattern)  # bash's globstar is off by default: ** matches like * (review r4)
+    if base is None or not _GLOB.search(pattern):
         return []
     if sum(1 for part in PurePath(pattern).parts if _GLOB.search(part)) > 4:
         return []  # deep enough to take seconds (#344 review: /*/*/*/*/*/*/.e* took 17 s)
@@ -124,9 +125,18 @@ def _glob_secrets(pattern: str, base: Path | None) -> list[str]:
     return found
 
 
+_CD = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)\s+(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)")
+_USUAL_SECRET_NAMES = (".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+                       ".htpasswd", "credentials", "credentials.json", "secrets.json", "secrets.yaml", "id_rsa",
+                       "id_ed25519")
+
+
 def _cd_base(base: Path, target: str) -> Path | None:
     try:
-        folder = (base / Path(target.strip().rstrip(";&|)").strip("'\"")).expanduser()).resolve()
+        name = target.strip().rstrip(";&|)").strip("'\"")
+        if "$" in name or "`" in name:
+            return None
+        folder = (base / Path(name).expanduser()).resolve()
         return folder if folder.is_dir() else None
     except (OSError, ValueError):
         return None
@@ -172,8 +182,11 @@ def secret_paths_in_command(command: str, _depth: int = 0, *, base: Path | None 
         words = text.split()
     found: list[str] = []
     # A glob after `cd apps` expands in apps (#344 review round 3: `cd apps && cat .e*` printed apps/.env in clear).
-    bases = [base] + ([_cd_base(base, words[i + 1]) for i, w in enumerate(words[:-1]) if w in {"cd", "pushd"}]
-                      if base is not None else [])
+    targets = [m.group(1) for m in _CD.finditer(text)]
+    bases = [base] + ([_cd_base(base, t) for t in targets] if base is not None else [])
+    # A folder EchoSpeak can't resolve ("$DIR", a missing one): a glob there counts if it could match a usual
+    # secrets file's name (review round 4: DIR=apps; cd "$DIR" && cat .e*).
+    unresolved = any(folder is None for folder in bases[1:]) or (base is None and bool(targets))
     for index, word in enumerate(words):
         for part in _WORD_PARTS.split(word):
             part = part.strip().strip("'\"")
@@ -186,6 +199,10 @@ def secret_paths_in_command(command: str, _depth: int = 0, *, base: Path | None 
             elif _GLOB.search(part):
                 for folder in dict.fromkeys(b for b in bases if b is not None):
                     found += _glob_secrets(part, folder)  # a glob that matches a secrets file names it (#328)
+                if unresolved:
+                    import fnmatch
+                    tail = PurePath(re.sub(r"\*\*+", "*", part)).name
+                    found += [name for name in _USUAL_SECRET_NAMES if fnmatch.fnmatchcase(name, tail)][:1]
         program = PurePath(word).name
         if _depth < 4 and program == "eval":
             found += secret_paths_in_command(" ".join(words[index + 1:]), _depth + 1, base=base)
@@ -233,6 +250,9 @@ def mask(text: str) -> str:
 # Where a search line's file and line number end: file_search's "rel:12: ", rg's "path:12:", "12:" (one file) and its
 # context lines' "path-12-" and "12-". The separator before the number is looked at, not taken, so that in
 # "settings-2:1: …" the real boundary ":1: " is still tried after "-2:".
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_COUNTED = re.compile(r"\s*\d+[\t ]+(?=\S)")  # cat -n, nl, uniq -c put a count before the line
+_HEADING_FLAGS = re.compile(r"(?:^|\s)(?:--heading|-p|--pretty)(?=\s|$)")
 _PATH_END = re.compile(r"[:\-\0]")  # where grep's path part can end (NUL: grep -Z)
 _PATH_LIKE = re.compile(r"(?![0-9]+$)[^\s=\[\]\"'<>|;:]+")  # a path as grep prints it: not a line number, no value
 _LINE_NUMBER = re.compile(r"(?:^|(?<=[:-]))\d+[:-] ?")
@@ -316,7 +336,8 @@ def _mask_command_output(command: str, output: str) -> str:
     return "\n".join(out)
 
 
-def _grep_path_end(line: str, base: Path | None, budget: list[int] | None = None) -> list[re.Match]:
+def _grep_path_end(line: str, base: Path | None, budget: list[int] | None = None,
+                   revisions: bool = False) -> list[re.Match]:
     """Where grep's path part of the line ends. The first separator whose prefix is an existing file decides, so a
     path-like string inside an ordinary file's content is not taken for it. When no prefix is a file here (grep ran
     in another folder: `cd apps && grep -rn K= .`), the first prefix whose name is a secrets file's is taken
@@ -336,8 +357,15 @@ def _grep_path_end(line: str, base: Path | None, budget: list[int] | None = None
                 return [found]
         except OSError:
             continue
-    return [found for found in ends
-            if _PATH_LIKE.fullmatch(line[:found.start()]) and is_secret_path(line[:found.start()])][:1]
+    for found in ends:
+        prefix, rest = line[:found.start()], line[found.end():]
+        if found.group() == "-" and re.match(r"[^\s:]*/", rest):
+            continue  # the path goes on (grep -l: ./token-service/main.py is not ./token)
+        if _PATH_LIKE.fullmatch(prefix) and is_secret_path(prefix):
+            return [found]
+        if revisions and ":" in prefix and is_secret_path(prefix.split(":", 1)[1]):
+            return [found]  # git grep over a revision: HEAD:.env:1:… (review round 4)
+    return []
 
 
 def _mask_json_match(line: str, base: Path | None) -> str:
@@ -360,13 +388,20 @@ def _mask_json_match(line: str, base: Path | None) -> str:
         return line
 
 
-def _mask_grep_output(output: str, base: Path | None) -> str:
+def _mask_grep_output(output: str, base: Path | None, command: str = "") -> str:
     """grep-style terminal output (`path:line:content`, `path:content`, `path-line-content` for context lines): the
     content of a line whose path part is a secrets file is masked by the search rule. Other lines are unchanged. When
     anything was hidden, a closing line says so, naming the files, so a reader is never misled (#328)."""
     out, hidden, files = [], 0, []
     budget, heading = [20_000], ""
-    for n, line in enumerate(str(output or "").split("\n")):
+    headings = bool(_HEADING_FLAGS.search(command)) or not command  # only when the command asked for them
+    revisions = bool(re.search(r"\bgit\b", command))
+    for n, raw in enumerate(str(output or "").split("\n")):
+        line = _ANSI.sub("", raw)  # --color=always: the codes hid the path part (review round 4)
+        counted = _COUNTED.match(line)
+        lead, line = (line[:counted.end()], line[counted.end():]) if counted else ("", line)
+        if lead and not _PATH_END.search(line):
+            lead, line = "", lead + line
         if n == 0 and line.startswith("[") and line.endswith("]"):
             out.append(line)
             continue
@@ -379,19 +414,30 @@ def _mask_grep_output(output: str, base: Path | None) -> str:
             continue
         if not line.strip():
             heading = ""
-        elif _PATH_LIKE.fullmatch(line) and not _LINE_NUMBER.match(line + ":") and _secret_target(line, base):
+        elif (headings and _PATH_LIKE.fullmatch(line) and not _LINE_NUMBER.match(line + ":")
+              and _secret_target(line, base)):
             heading = line  # rg/git grep --heading: the file's name on its own line, then its lines
-            out.append(line)
+            out.append(raw)
             continue
         if heading:
             masked = _mask_secret_line(line)
             if masked != line:
                 hidden += 1
                 files.append(heading)
-            out.append(masked)
+            out.append(lead + masked if masked != line else raw)
             continue
-        for found in _grep_path_end(line, base, budget):
+        if not lead and ":" not in line and "\0" not in line:
+            resolved = _resolved(line, base)
+            try:
+                if resolved is not None and resolved.exists():
+                    out.append(raw)  # a file list (grep -l, find): a path that exists, not a match line
+                    continue
+            except OSError:
+                pass
+        for found in _grep_path_end(line, base, budget, revisions):
             path = line[:found.start()]
+            if revisions and ":" in path and not _secret_target(path, base):
+                path = path.split(":", 1)[1]  # HEAD:.env: the file part after the revision
             if _secret_target(path, base):
                 rest = line[found.end():]
                 number = _LINE_NUMBER.match(rest)
@@ -401,10 +447,10 @@ def _mask_grep_output(output: str, base: Path | None) -> str:
                 if masked != content:
                     hidden += 1
                     files.append(path)
-                out.append(head + masked)
+                out.append(lead + head + masked if masked != content else raw)
                 break
         else:
-            out.append(line)
+            out.append(raw)
     if hidden:
         names = ", ".join(dict.fromkeys(files))
         where = "a secrets file" if len(set(files)) == 1 else "secrets files"
@@ -498,8 +544,8 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
             masked = _mask_command_output(command, output)
             # A grep that also names a secrets file (`grep -rn x . | grep -v .env.example`) still prints
             # `./.env:1:KEY=…` lines, which the assignment mask doesn't match (#344 review round 2).
-            return _mask_grep_output(masked, base) if _GREP_FAMILY.search(command) else masked
+            return _mask_grep_output(masked, base, command) if _GREP_FAMILY.search(command) else masked
         if _GREP_FAMILY.search(command):
             # A folder grep prints a secrets file's lines without the command naming it (#328): mask by content.
-            return _mask_grep_output(output, base)
+            return _mask_grep_output(output, base, command)
     return output

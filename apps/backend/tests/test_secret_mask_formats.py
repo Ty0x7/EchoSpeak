@@ -350,3 +350,54 @@ def test_many_long_grep_lines_stay_fast():
     started = time.monotonic()
     guard("terminal", {"command": "grep -rn zz ."}, output)
     assert time.monotonic() - started < 4.0
+
+
+# PR #344 review round 4.
+@pytest.mark.parametrize("command", [
+    "grep -rn --color=always DATABASE_URL .",
+    "rg -uu -n --color always DATABASE_URL",
+    "rg -uu -p DATABASE_URL",
+    "git grep -n DATABASE_URL HEAD",
+    "(cd apps && cat .e*)",
+    "cd apps&&cat .e*",
+    "cd apps;cat .e*",
+    'DIR=apps; cd "$DIR" && cat .e*',
+    "cat **/.e*",
+    "grep -rn DATABASE_URL . | cat -n",
+    "grep -rn DATABASE_URL . | sort | uniq -c",
+    "\\grep -rn DATABASE_URL .",
+])
+def test_round_four_forms_are_masked(shell_project, command):
+    import subprocess
+
+    (shell_project / "apps").mkdir()
+    (shell_project / "apps" / ".env").write_text(f"DATABASE_URL={DB}\n")
+    subprocess.run(["git", "init", "-q"], cwd=shell_project, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], cwd=shell_project, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd=shell_project,
+                   check=True)
+    out = _shell(shell_project, command)
+    assert TOKEN not in out and "postgres://" not in out, out
+
+
+@pytest.mark.parametrize("command", ["(cd apps && cp .e* /tmp/x)", "cd apps;cp .e* /tmp/x", "cp **/.e* /tmp/x"])
+def test_round_four_globs_ask(shell_project, command):
+    from agent.lean import policy
+
+    (shell_project / ".env").unlink()
+    (shell_project / "apps").mkdir()
+    (shell_project / "apps" / ".env").write_text("K=v\n")
+    decision = policy.evaluate("terminal", {"command": command}, interactive=True, secrets=[])
+    assert decision.action == "ask" and decision.rule == "secret_file", command
+
+
+def test_file_lists_stay_readable(shell_project):
+    (shell_project / "token-service").mkdir()
+    (shell_project / "token-service" / "main.py").write_text("# TODO\n")
+    (shell_project / "config").mkdir()
+    for name in ("secrets.yaml", "app.yaml", "db.json"):
+        (shell_project / "config" / name).write_text("x: 1\n")
+    out = _shell(shell_project, "grep -rl TODO .")
+    assert "./token-service/main.py" in out and HIDDEN not in out
+    out = _shell(shell_project, "find config -name '*.yaml' -o -name '*.json'")
+    assert "config/app.yaml" in out and "config/db.json" in out and HIDDEN not in out
