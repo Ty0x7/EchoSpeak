@@ -104,21 +104,44 @@ def _glob_secrets(pattern: str, base: Path | None) -> list[str]:
     import glob
     import itertools
 
+    found = []
     try:
-        matches = list(itertools.islice(glob.iglob(pattern, root_dir=str(base), include_hidden=pattern.startswith(".")
-                                                   or "/." in pattern), 500))
+        hidden = pattern.startswith(".") or "/." in pattern
+        # Filtered while scanning, so a secrets file after the first matches is still seen (#344 review); at most
+        # 5,000 names are looked at.
+        for match in itertools.islice(glob.iglob(pattern, root_dir=str(base), include_hidden=hidden), 5000):
+            if is_secret_path(match) and not (base / match).is_dir():
+                found.append(match)
     except (OSError, ValueError):
-        return []
-    return [m for m in matches if is_secret_path(m) and not (base / m).is_dir()]
+        return found
+    return found
 
 
-def command_base(args: dict[str, Any]) -> Path | None:
-    """The folder a terminal call runs in, as the terminal resolves it (its cwd within the project), or None."""
+def command_base(args: dict[str, Any], project_root: str = "") -> Path | None:
+    """The folder a terminal call runs in, resolved as Terminal._cwd resolves it: no cwd (or ".") is the attached
+    project, else the file-tool root; any other cwd goes through the file tools' path rule, relative to the project.
+    ``project_root`` is for callers outside the tool's context (the policy); inside it, the context's own is used.
+    None when there is no such folder: globs are then not expanded."""
     try:
-        from agent.tools import _safe_file_path
+        from agent.tools import _safe_file_path, _tool_execution_context
+        from config import config
 
-        base = _safe_file_path(str((args or {}).get("cwd") or (args or {}).get("workdir") or "."), read=True)
-        return base if base is not None and base.is_dir() else None
+        context = _tool_execution_context.get() or {}
+        root = str(project_root or context.get("project_root") or "").strip()
+        raw = str((args or {}).get("cwd") or (args or {}).get("workdir") or "").strip()
+        token = None
+        if root and not context.get("project_root"):
+            token = _tool_execution_context.set({**context, "project_root": root, "strict_scope": True})
+        try:
+            if not raw or raw == ".":
+                fallback = str(getattr(config, "file_tool_root", "") or "")
+                base = Path(root or fallback).expanduser() if (root or fallback) else None
+            else:
+                base = _safe_file_path(raw)
+        finally:
+            if token is not None:
+                _tool_execution_context.reset(token)
+        return base.resolve() if base is not None and base.is_dir() else None
     except Exception:  # noqa: BLE001 - no project context: globs are then not expanded
         return None
 
@@ -273,6 +296,26 @@ def _mask_command_output(command: str, output: str) -> str:
     return "\n".join(out)
 
 
+def _grep_path_end(line: str, base: Path | None) -> list[re.Match]:
+    """Where grep's path part of the line ends: at the first separator whose prefix is an existing file, so a
+    path-like string inside the line's content is never taken for it (#344 review). When no prefix is a file (the
+    file is gone, or there is no folder to resolve against), only the first separator is tried."""
+    ends = list(itertools.islice(_PATH_END.finditer(line), 4))
+    for found in ends:
+        path = line[:found.start()]
+        if not path or path[0].isspace():
+            continue
+        resolved = _resolved(path, base)
+        try:
+            if resolved is not None and resolved.is_file():
+                return [found]
+        except OSError:
+            continue
+    if ends and line[:ends[0].start()] and not line[0].isspace():
+        return ends[:1]
+    return []
+
+
 def _mask_grep_output(output: str, base: Path | None) -> str:
     """grep-style terminal output (`path:line:content`, `path:content`, `path-line-content` for context lines): the
     content of a line whose path part is a secrets file is masked by the search rule. Other lines are unchanged. When
@@ -282,9 +325,9 @@ def _mask_grep_output(output: str, base: Path | None) -> str:
         if n == 0 and line.startswith("[") and line.endswith("]"):
             out.append(line)
             continue
-        for found in itertools.islice(_PATH_END.finditer(line), 4):
+        for found in _grep_path_end(line, base):
             path = line[:found.start()]
-            if path and not path[0].isspace() and _secret_target(path, base):
+            if _secret_target(path, base):
                 rest = line[found.end():]
                 number = _LINE_NUMBER.match(rest)
                 head = line[:found.end()] + (number.group(0) if number else "")
@@ -385,7 +428,7 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
         return output
     if name in _COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
-        base = command_base(args or {})
+        base = command_base(args or {})  # inside the tool's context: its project
         if secret_paths_in_command(command, base=base):
             return _mask_command_output(command, output)
         if _GREP_FAMILY.search(command):

@@ -233,3 +233,36 @@ def test_a_glob_that_matches_a_secrets_file_counts_as_naming_it(shell_project):
     # The policy asks about a command that could move the values, as it does when .env is named.
     decision = policy.evaluate("terminal", {"command": "cp .e* /tmp/x"}, interactive=True, secrets=[])
     assert decision.action == "ask" and decision.rule == "secret_file"
+
+
+def test_the_glob_is_expanded_in_the_attached_project_not_the_file_root(tmp_path, monkeypatch):
+    """#344 review: with a project attached below the file-tool root, `cat .e*` expanded the glob in the root, so
+    the project's .env came back in clear and the policy did not ask."""
+    from agent.lean import policy
+    from agent.lean.coding import coding_tools
+    from agent.lean.terminal import Terminal
+    from agent.lean.toolbox import Toolbox
+    from config import config
+
+    ws = tmp_path / "ws"
+    project = ws / "projB"
+    project.mkdir(parents=True)
+    (project / ".env").write_text(f"K={TOKEN}\n")
+    monkeypatch.setattr(config, "terminal_execution_mode", "host", raising=False)
+    monkeypatch.setattr(config, "file_tool_root", str(ws), raising=False)
+    monkeypatch.setattr(config, "file_tool_extra_roots", [], raising=False)
+    box = Toolbox(toolsets=["core"], extra_tools=coding_tools(), session_id="glob", project_root=str(project))
+    args = {"command": "cat .e*"}
+    raw = box._in_tool_context(lambda: Terminal(str(project)).run(dict(args)))
+    assert TOKEN in raw  # the command really printed it
+    out = box._in_tool_context(lambda: guard_output("terminal", args, raw))
+    assert TOKEN not in out
+    decision = policy.evaluate("terminal", {"command": "cp .e* /tmp/x"}, interactive=True, secrets=[],
+                               project_root=str(project))
+    assert decision.action == "ask" and decision.rule == "secret_file"
+
+
+def test_a_path_like_string_inside_a_lines_content_is_not_its_path(shell_project):
+    (shell_project / "src" / "n2.py").write_text("x = 1\n\nfoo/.env:  Hello world\n")
+    out = _shell(shell_project, "grep -rn Hello src")
+    assert "src/n2.py:3:foo/.env:  Hello world" in out and HIDDEN not in out
