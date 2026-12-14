@@ -110,6 +110,48 @@ def test_tasks_need_two_independent_questions_and_duplicates_collapse():
     assert [t["goal"] for t in tasks[:2]] == ["Battery life of the Pixel 10", "Battery life of the iPhone 18"]
 
 
+
+# Issue #337: goals a model wrote in session s12 when asked for "one worker per supplier" / "per service" (Bonsai,
+# 14 December). Only the temporary folder is shortened. They share a template and differ in the file they name.
+QUOTE = ("Read /tmp/s1-quotes/quotes/{0}.md. The user needs 500 units of the M8 mounting bracket. From this quote, "
+         "compute the total cost for 500 units including shipping (show the math), and report the delivery time and "
+         "any condition that limits the quote (e.g., minimum order, validity, exclusions). Return: supplier name, total "
+         "cost for 500 units incl. shipping, delivery time, and limiting condition.")
+INCIDENTS = ("Read /tmp/s2-incidents/logs/{0}.log. Count how many SEV1 incidents occurred in November 2026{1} and find "
+             "the longest SEV1 outage in November 2026 in minutes.")
+
+
+def test_one_goal_per_option_gives_one_worker_per_option():
+    tasks, problem = swarm.clean_tasks([
+        {"goal": QUOTE.format(name), "expected_output": f"{name.title()}: total cost for 500 units incl. shipping"}
+        for name in ("calder", "northwind", "ostrava")
+    ])
+    assert problem == "" and [t["goal"].split("/")[-1][:12] for t in tasks] == ["calder.md. T", "northwind.md", "ostrava.md. "]
+    # The same template, worded a little differently from one goal to the next, as the model also wrote it.
+    dates = " (dates 2026-11-01 through 2026-11-30)"
+    tasks, problem = swarm.clean_tasks([{"goal": INCIDENTS.format("auth", dates)}] + [
+        {"goal": INCIDENTS.format(service, "")} for service in ("billing", "search", "notify")
+    ])
+    assert problem == "" and len(tasks) == 4
+
+
+def test_a_repeated_or_reworded_goal_still_collapses():
+    calder = QUOTE.format("calder")
+    reworded = calder.replace("Read /tmp", "Open /tmp").replace("(show the math)", "(show your working)")
+    tasks, problem = swarm.clean_tasks([{"goal": calder}, {"goal": calder}, {"goal": reworded}])
+    assert not tasks and "two or more" in problem
+    # A capitalised first word is a sentence start, not a name; an extra plain word adds no new target.
+    tasks, problem = swarm.clean_tasks([
+        {"goal": "Find the battery life of the Pixel 10 phone in hours"},
+        {"goal": "Check the battery life of the Pixel 10 phone in hours"},
+        {"goal": "Find the battery life of the Pixel 10 phone in hours, please"},
+    ])
+    assert not tasks and "two or more" in problem
+    # One goal naming more than the other (a superset) is the same question asked more narrowly: still one.
+    tasks, problem = swarm.clean_tasks([{"goal": calder}, {"goal": calder + " Answer by Friday."}])
+    assert not tasks and "two or more" in problem
+
+
 # ── a run ───────────────────────────────────────────────────────────────
 
 def test_workers_research_in_parallel_and_report_structured_findings():

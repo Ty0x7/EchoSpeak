@@ -470,9 +470,33 @@ class Swarm:
             logger.warning("Learning: could not record research workers", exc_info=True)
 
 
+_PATH = re.compile(r"(?:[\w.~-]*/)+[\w.-]+|\b[\w-]{2,}\.[A-Za-z]\w{0,5}\b")
+_NUMBER = re.compile(r"(?<![\w/])\d[\w.,:-]*")  # a whole token: 500, 2026-11-01, 3.5; not the 8 of "M8"
+_NAME = re.compile(r"\b[A-Z][\w-]+")
+_SENTENCE_START = re.compile(r"(?:^|[.!?:;]\s*|\n\s*)$")
+
+
+def _targets(goal: str) -> set[str]:
+    """What a goal is about by name: paths and file names, numbers, and capitalised names (not a sentence's first
+    word). Lower-cased, so "Calder" and "calder" are one target."""
+    found = {m.group(0).lower().rstrip(".,:;-") for m in (*_PATH.finditer(goal), *_NUMBER.finditer(goal))}
+    found |= {m.group(0).lower() for m in _NAME.finditer(goal) if not _SENTENCE_START.search(goal[:m.start()])}
+    return found
+
+
+def _same_question(a: str, b: str) -> bool:
+    """Near-duplicate wording, unless each names something the other doesn't: one goal per option (one per file,
+    supplier or service) shares a template and differs only in its option (#337)."""
+    from agent.lean.job import near_duplicate
+
+    if not near_duplicate(a, b, threshold=0.8):
+        return False
+    ta, tb = _targets(a), _targets(b)
+    return not (ta - tb and tb - ta)
+
+
 def clean_tasks(raw: Any) -> tuple[list[dict[str, str]], str]:
     """Validated, de-duplicated tasks, or an error for the model."""
-    from agent.lean.job import near_duplicate
 
     if not isinstance(raw, list) or not raw:
         return [], "Error: give 'tasks' as a list of {goal, expected_output}."
@@ -481,7 +505,7 @@ def clean_tasks(raw: Any) -> tuple[list[dict[str, str]], str]:
         goal = str((row or {}).get("goal") if isinstance(row, dict) else row or "").strip()
         if len(goal) < 8:
             continue
-        if any(near_duplicate(goal, t["goal"], threshold=0.8) for t in tasks):
+        if any(_same_question(goal, t["goal"]) for t in tasks):
             continue  # the same question twice would spend twice for one answer
         tasks.append({"goal": goal[:1200], "expected": str((row or {}).get("expected_output") or "")[:400] if isinstance(row, dict) else ""})
     if len(tasks) < 2:
