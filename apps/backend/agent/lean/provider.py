@@ -928,6 +928,20 @@ def _rejects_images(exc: "ProviderError") -> bool:
     return exc.status in {400, 415, 422, 500} and any(word in text for word in ("image", "vision", "multimodal", "mmproj"))
 
 
+# A server's refusal of a request longer than its window (#336). llama-server answers HTTP 400 "request (8203 tokens)
+# exceeds the available context size (8192 tokens)", type exceed_context_size_error; no context-length words in it.
+_OVERFLOW_MARKERS = ("context length", "n_ctx", "context window", "too many tokens", "maximum context",
+                     "exceeds the available context size", "exceed_context_size", "context size exceeded",
+                     "prompt is too long", "input is too long")
+_WINDOW_IN_REFUSAL = re.compile(r"available context size \((\d+) tokens\)|\"n_ctx\"\s*:\s*(\d+)"
+                                r"|maximum context length is (\d+)", re.I)
+
+
+def is_context_overflow(detail: str) -> bool:
+    text = str(detail or "").lower()
+    return any(marker in text for marker in _OVERFLOW_MARKERS)
+
+
 class ProviderError(RuntimeError):
     def __init__(self, status: int, detail: str, provider: str = "") -> None:
         from agent.cloud_providers import provider_error
@@ -937,8 +951,14 @@ class ProviderError(RuntimeError):
 
     @property
     def context_overflow(self) -> bool:
-        text = self.detail.lower()
-        return any(marker in text for marker in ("context length", "n_ctx", "context window", "too many tokens", "maximum context"))
+        return is_context_overflow(self.detail)
+
+    @property
+    def window(self) -> int:
+        """The window the server says it has, when its refusal names one (llama-server: "exceeds the available
+        context size (8192 tokens)", "n_ctx":8192; OpenAI-style: "maximum context length is 8192"), else 0."""
+        found = _WINDOW_IN_REFUSAL.search(self.detail or "")
+        return int(next(g for g in found.groups() if g)) if found else 0
 
 
 class ToolCallCutOff(ProviderError):

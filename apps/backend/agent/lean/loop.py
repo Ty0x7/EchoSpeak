@@ -38,7 +38,7 @@ from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
-                            is_promise_without_action, missing_file_link, named_files, promise_nudge, unbacked_claim,
+                            is_promise_without_action, missing_file_link, named_files, promise_nudge, denial_promise_nudge, unbacked_claim,
                             unbacked_file_claim,
                             unbacked_screen_claim, written_names)
 from agent.lean.recall import REMIND_EVERY, reminder
@@ -467,6 +467,7 @@ class LeanTurn:
         # mode held) in this turn: later changes to them ask again, whatever tool they come through.
         self._denied_targets: set[str] = set()
         self._owner_denied_targets: set[str] = set()
+        self._owner_denied_calls: list[str] = []  # tool names the owner pressed Deny on in this request (#330)
         # Files and folders whose read the owner declined on the approval card in this request (#302): a question
         # card can't offer that read again. Kept apart from the changes above, which also rewrite replies.
         self._owner_denied_reads: set[str] = set()
@@ -983,9 +984,22 @@ class LeanTurn:
             except ProviderError as exc:
                 if exc.context_overflow and overflow_retries < 2:
                     overflow_retries += 1
+                    if exc.window:
+                        # The server named its window: trim to it, not to the configured one (#336).
+                        window.learn(getattr(self.client, "endpoint", None), exc.window)
                     self._fit_context(messages, tools, aggressive=True)
                     step -= 1
                     continue
+                if exc.context_overflow:
+                    size = f" ({exc.window:,} tokens)" if exc.window else ""
+                    # Under 200 characters: an agent's error line (runtime._plain_error) keeps only that many. The
+                    # 16K advice is for a model served here; a cloud model's window is the provider's (review r2).
+                    local = bool(getattr(getattr(self.client, "endpoint", None), "local", False))
+                    advice = ("EchoSpeak's instructions and tools need much of it: serve the model with a 16K window "
+                              "or more." if local else "Start a new chat, or choose a model with a larger window.")
+                    error = f"{WINDOW_TOO_SMALL_PREFIX}{size} is too small for this request, even trimmed. {advice}"
+                    success = False
+                    break
                 if transient_retries < TRANSIENT_RETRIES and self._retry_transient(exc, step, transient_retries):
                     transient_retries += 1
                     step -= 1
@@ -1112,8 +1126,13 @@ class LeanTurn:
                         self._retract_text(step)
                         if promise_nudges < 2 and has_next_step:
                             promise_nudges += 1
-                            add_note(messages, promise_nudge(self.toolbox.names))
-                            self.emit({"type": "promise_nudge", "step": step, "count": promise_nudges})
+                            if self._owner_denied_calls:
+                                # After Deny, "do it now" would ask for the declined call again (#330).
+                                add_note(messages, denial_promise_nudge(self._owner_denied_calls))
+                            else:
+                                add_note(messages, promise_nudge(self.toolbox.names))
+                            self.emit({"type": "promise_nudge", "step": step, "count": promise_nudges,
+                                       "after_denial": bool(self._owner_denied_calls)})
                             continue
                         stop_reason = "promise_unfulfilled"
                         success = False
@@ -1452,6 +1471,12 @@ class LeanTurn:
             visible, file_claim_corrected = self._check_final_file_state(visible, step)
             if file_claim_corrected and not stop_reason:
                 stop_reason = "unverified_claim"
+        if visible and error.startswith(WINDOW_TOO_SMALL_PREFIX) and error not in visible:
+            # Text from an earlier step would otherwise stand as the answer, and the reason the turn stopped would
+            # reach only the error field, which the chat doesn't show (PR #346 review r2).
+            visible = f"{visible.rstrip()}\n\n{error}"
+            self._append_text("text", step, error)
+            self.emit({"type": "agent_token", "step": step, "data": "\n\n" + error})
         empty = bool(self._handed_off and not visible and error in {"", "cancelled"})
         if not visible and not empty:
             if error == "cancelled":
@@ -2026,6 +2051,7 @@ class LeanTurn:
             if not allowed:
                 if denial.startswith("The user denied"):
                     self._refused[self._sig(name, args)] = "denied by the user"
+                    self._owner_denied_calls.append(name)
                     self._owner_denied_targets.update(self._touched(name, args))
                 elif denial.startswith("Not run:") and "autonomous mode" in denial:
                     self._refused[self._sig(name, args)] = "held for the owner's approval"
@@ -3196,6 +3222,7 @@ class LeanTurn:
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))
             if decision == "deny":
+                self._owner_denied_calls.append(name)
                 self._owner_denied_reads.update({str(folder), str(file_access.target(name, args) or "")} - {"", "."})
         if decision == "timeout":
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
@@ -3660,10 +3687,14 @@ class LeanTurn:
         return True
 
 
+# The plain ending when a request never fits the model's window (#336); _friendly_error passes it through unchanged.
+WINDOW_TOO_SMALL_PREFIX = "This model's context window"
+
+
 def _friendly_error(error: str) -> str:
     low = error.lower()
-    if "work budget" in low:
-        return error  # already written for the owner (the budget stop above)
+    if "work budget" in low or error.startswith(WINDOW_TOO_SMALL_PREFIX):
+        return error  # already written for the owner (the budget stop above; a window too small, #336)
     if "connect" in low or "connection" in low:
         return "I couldn't reach the model server. Is it running (Ollama, LM Studio or your provider) with a model available?"
     if "failed to load model" in low or "model unloaded" in low or "no models loaded" in low:

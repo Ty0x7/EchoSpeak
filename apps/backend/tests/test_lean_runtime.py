@@ -631,3 +631,36 @@ def test_tools_report_live_progress_and_finish_with_a_summary(monkeypatch):
     assert end["done_label"] == "Ran `make test`" and end["summary"] == "Tests: 12 passed"
     tool_item = next(item for item in turn.timeline if item.get("kind") == "tool")
     assert tool_item["summary"] == "Tests: 12 passed" and "detail" not in tool_item
+
+
+def test_promise_nudge_after_an_owner_denial_does_not_ask_for_the_denied_call(monkeypatch):
+    """#330: after Deny, a promise-shaped reply must not get "Do it now: call the tool(s)"."""
+    written = []
+    box = _toolbox({"file_write": lambda args: written.append(args) or "written"})
+    client = ScriptedClient([
+        ModelTurn(tool_calls=[ToolCall("w1", "file_write", '{"path": "budget.csv", "content": ""}')]),
+        ModelTurn(content="I'll write the file now."),
+        ModelTurn(content="The owner declined emptying budget.csv, so I left it unchanged."),
+    ])
+    events = []
+    turn = _turn(client, box, events)
+    monkeypatch.setattr(turn, "_approve", lambda *args: (False, "The user denied permission to run file_write.", "denied"))
+    result = turn.run("Empty budget.csv.")
+    assert not written
+    after_promise = client.calls[2]
+    notes = [m.get("content") or "" for m in after_promise if m.get("role") in {"user", "system"}][-1]
+    assert "Do it now" not in notes
+    assert "declined" in notes and "file_write" in notes
+    nudge = [e for e in events if e["type"] == "promise_nudge"]
+    assert nudge and nudge[0].get("after_denial") is True
+    assert result.text == "The owner declined emptying budget.csv, so I left it unchanged."
+
+
+def test_promise_nudge_without_a_denial_is_unchanged():
+    client = ScriptedClient([ModelTurn(content="I'll write the file now."),
+                             ModelTurn(tool_calls=[ToolCall("w1", "file_write", '{"path": "a.txt", "content": "x"}')]),
+                             ModelTurn(content="Wrote a.txt.")])
+    events = []
+    _turn(client, _toolbox({"file_write": lambda args: "written"}), events).run("Write a.txt.")
+    last_note = [m.get("content") or "" for m in client.calls[1] if m.get("role") in {"user", "system"}][-1]
+    assert "Do it now" in last_note

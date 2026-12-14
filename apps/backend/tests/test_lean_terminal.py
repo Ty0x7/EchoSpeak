@@ -290,3 +290,62 @@ def test_docker_launch_and_poll_address_the_selected_container(monkeypatch, tmp_
     assert all(c[0] != "rm" for c in calls)
     assert manager.for_workspace(plans[0], network=True, temporary=True).name != manager.for_workspace(
         plans[0], network=True, temporary=True).name
+
+
+def test_a_background_read_of_a_secrets_file_stays_masked_in_process_output(project, monkeypatch):
+    """#327: `tail -f .env` was masked in its first result, but process_output (which takes only a process_id) showed
+    the value in clear. The mask is applied as the toolbox applies it, through guard_output."""
+    from agent.lean.secret_files import guard_output
+    monkeypatch.setattr(term, "SERVER_WAIT", 1)
+    token = "sk-live-" + "7f3a9c2e1b4d6f8a0c2e4b6d8f1a3c5e"
+    (project / ".env").write_text(f"SECRET_TOKEN={token}\n")
+    command = "tail -f .env"
+    first = guard_output("terminal", {"command": command}, _run(project, command))
+    assert "started in the background" in first and token not in first
+    process_id = first.split("process ", 1)[1].split(" ", 1)[0]
+    try:
+        for _ in range(2):
+            later = guard_output("process_output", {"process_id": process_id},
+                                 Terminal(str(project)).process_output({"process_id": process_id}))
+            assert "still running" in later and "SECRET_TOKEN" in later
+            assert token not in later
+    finally:
+        Terminal(str(project)).process_stop({"process_id": process_id})
+    # A process that reads no secrets file is shown as it is.
+    (project / "app.log").write_text("ready 42\n")
+    out = _run(project, "tail -f app.log")
+    pid = out.split("process ", 1)[1].split(" ", 1)[0]
+    try:
+        assert "ready 42" in guard_output("process_output", {"process_id": pid},
+                                          Terminal(str(project)).process_output({"process_id": pid}))
+    finally:
+        Terminal(str(project)).process_stop({"process_id": pid})
+
+
+def test_a_command_argument_added_to_process_output_does_not_choose_the_mask(project, monkeypatch):
+    """PR #343 review: process_output ignores a `command` argument, but the guard read it, so adding
+    {"command": "ls"} showed the secrets file in clear. Through Toolbox.run, as the model's call arrives."""
+    from agent.lean.toolbox import Toolbox
+
+    monkeypatch.setattr(term, "SERVER_WAIT", 1)
+    token = "sk-live-" + "0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a"
+    (project / ".env").write_text(f"SECRET_TOKEN={token}\n")
+    from agent.lean import toolbox as tb
+    from config import config
+
+    for flag in {f for flags in tb.NATIVE_POLICY_FLAGS.values() for f in flags}:
+        monkeypatch.setattr(config, str(flag).lower(), True, raising=False)  # the owner's "run commands" switches
+    box = Toolbox(toolsets=["terminal"], extra_tools=Terminal(str(project)).tools(), session_id="t",
+                  project_root=str(project))
+    first = box.run("terminal", {"command": "tail -f .env"})
+    assert "started in the background" in first.output, first.output
+    assert token not in first.output
+    pid = first.output.split("process ", 1)[1].split(" ", 1)[0]
+    try:
+        for extra in ({}, {"command": "ls"}, {"cmd": "echo"}):
+            out = box.run("process_output", {"process_id": pid, **extra}).output
+            assert "still running" in out and token not in out, extra
+        missing = box.run("process_output", {"process_id": "nope"}).output
+        assert missing == "Error: no process with that process_id in this session."
+    finally:
+        Terminal(str(project)).process_stop({"process_id": pid})

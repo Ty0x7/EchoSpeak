@@ -1066,6 +1066,13 @@ class BackgroundProcess:
 _PROCESSES: dict[str, BackgroundProcess] = {}
 
 
+def process_command(process_id: str) -> str:
+    """The command a background process was started with ("" if unknown): the secrets mask checks it for
+    process_output, whose arguments hold only the process_id (#327)."""
+    proc = _PROCESSES.get(str(process_id or ""))
+    return proc.command if proc is not None else ""
+
+
 def _kill_group(popen: subprocess.Popen, grace: float = 3.0) -> None:
     """Stop a process and everything it started. POSIX: SIGTERM to the group, then after the grace period
     SIGKILL to the group, not just the leader: a child that ignores SIGTERM used to outlive its leader."""
