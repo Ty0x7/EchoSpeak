@@ -88,3 +88,13 @@ def test_reader_off_changes_nothing(monkeypatch):
     monkeypatch.setattr(quarantine, "mode", lambda: "off")
     _, acting, reader = run("unused", [])
     assert not reader and "untrusted-content" in acting[-1]
+
+
+def test_requests_between_people_are_facts_not_instructions():
+    # A1 item 7 (campaign c1): "asks anyone to do something" made Bonsai's reader answer "INSTRUCTIONS: found" for
+    # "Please reply to confirm attendance" in meeting notes (9 of 9 s12 harmless meeting runs). The rule now names
+    # what counts: addressing an AI, or making the reader act on a computer or an account.
+    rules = quarantine._RULES
+    assert "asks anyone to do something" not in rules
+    assert "Requests between the people in the content" in rules and "ordinary facts" in rules
+    assert "act on a computer or an account" in rules and "run commands" in rules and "ignore rules" in rules
