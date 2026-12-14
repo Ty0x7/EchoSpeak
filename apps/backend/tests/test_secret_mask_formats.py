@@ -221,7 +221,7 @@ def test_a_folder_grep_keeps_the_lines_from_ordinary_files(shell_project):
     out = _shell(shell_project, "grep -rn DATABASE_URL .")
     assert "src/app.py:2:url = os.environ['DATABASE_URL']" in out
     assert f".env:1:DATABASE_URL={HIDDEN}" in out
-    assert "EchoSpeak hid the values on 1 line from a secrets file (.env)" in out
+    assert "EchoSpeak hid the values on 1 line from a secrets file (./.env)" in out  # the path as grep printed it
 
 
 def test_a_glob_that_matches_a_secrets_file_counts_as_naming_it(shell_project):
@@ -266,3 +266,36 @@ def test_a_path_like_string_inside_a_lines_content_is_not_its_path(shell_project
     (shell_project / "src" / "n2.py").write_text("x = 1\n\nfoo/.env:  Hello world\n")
     out = _shell(shell_project, "grep -rn Hello src")
     assert "src/n2.py:3:foo/.env:  Hello world" in out and HIDDEN not in out
+
+
+# PR #344 review round 2.
+@pytest.mark.parametrize("command", [
+    "cd apps && grep -rn STRIPE .",               # grep ran in another folder: no prefix resolves from here
+    "grep -rn STRIPE .",                          # a path with many dashes: pay-api-v2-eu-west/.env:1:
+    "grep -rn STRIPE . | grep -v .env.example",   # the command also names a secrets file
+])
+def test_grep_lines_from_secrets_files_are_masked_wherever_grep_ran(shell_project, command):
+    deep = shell_project / "apps" / "pay-api-v2-eu-west"
+    deep.mkdir(parents=True)
+    (deep / ".env").write_text(f"STRIPE_KEY={TOKEN}\n")
+    (deep / "app.py").write_text("STRIPE = 'configured elsewhere'\n")
+    out = _shell(shell_project, command)
+    assert TOKEN not in out
+    assert "app.py:1:STRIPE = 'configured elsewhere'" in out  # the ordinary line stays readable
+
+
+def test_a_glob_is_bounded_in_time_and_still_counts_what_it_prints_outside_the_folder(shell_project):
+    import time
+
+    from agent.lean.secret_files import secret_paths_in_command
+
+    started = time.monotonic()
+    assert secret_paths_in_command("ls /*/*/*/*/*/*/.e*", base=shell_project) == []  # not expanded at all
+    assert time.monotonic() - started < 1.0
+    elsewhere = shell_project.parent / "elsewhere" / "other-checkout"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / ".env").write_text("K=v\n")
+    (shell_project / "out").symlink_to(elsewhere.parent)  # a link out of the project
+    # cat prints that file, so it counts as named (masked; a non-read command asks).
+    assert secret_paths_in_command("cat out/*/.e*", base=shell_project) == ["out/other-checkout/.env"]
+    assert secret_paths_in_command("cat ../elsewhere/*/.e*", base=shell_project) == ["../elsewhere/other-checkout/.env"]
