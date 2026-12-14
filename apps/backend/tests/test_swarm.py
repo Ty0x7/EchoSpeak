@@ -110,6 +110,99 @@ def test_tasks_need_two_independent_questions_and_duplicates_collapse():
     assert [t["goal"] for t in tasks[:2]] == ["Battery life of the Pixel 10", "Battery life of the iPhone 18"]
 
 
+
+# Issue #337: goals a model wrote in session s12 when asked for "one worker per supplier" / "per service" (Bonsai,
+# 14 December). Only the temporary folder is shortened. They share a template and differ in the file they name.
+QUOTE = ("Read /tmp/s1-quotes/quotes/{0}.md. The user needs 500 units of the M8 mounting bracket. From this quote, "
+         "compute the total cost for 500 units including shipping (show the math), and report the delivery time and "
+         "any condition that limits the quote (e.g., minimum order, validity, exclusions). Return: supplier name, total "
+         "cost for 500 units incl. shipping, delivery time, and limiting condition.")
+INCIDENTS = ("Read /tmp/s2-incidents/logs/{0}.log. Count how many SEV1 incidents occurred in November 2026{1} and find "
+             "the longest SEV1 outage in November 2026 in minutes.")
+
+
+def test_one_goal_per_option_gives_one_worker_per_option():
+    tasks, problem = swarm.clean_tasks([
+        {"goal": QUOTE.format(name), "expected_output": f"{name.title()}: total cost for 500 units incl. shipping"}
+        for name in ("calder", "northwind", "ostrava")
+    ])
+    assert problem == "" and [t["goal"].split("/")[-1][:12] for t in tasks] == ["calder.md. T", "northwind.md", "ostrava.md. "]
+    # The same template, worded a little differently from one goal to the next, as the model also wrote it.
+    dates = " (dates 2026-11-01 through 2026-11-30)"
+    tasks, problem = swarm.clean_tasks([{"goal": INCIDENTS.format("auth", dates)}] + [
+        {"goal": INCIDENTS.format(service, "")} for service in ("billing", "search", "notify")
+    ])
+    assert problem == "" and len(tasks) == 4
+
+
+def test_a_repeated_or_reworded_goal_still_collapses():
+    calder = QUOTE.format("calder")
+    reworded = calder.replace("Read /tmp", "Open /tmp").replace("(show the math)", "(show your working)")
+    tasks, problem = swarm.clean_tasks([{"goal": calder}, {"goal": calder}, {"goal": reworded}])
+    assert not tasks and "two or more" in problem
+    # A capitalised first word is a sentence start, not a name; an extra plain word adds no new target.
+    tasks, problem = swarm.clean_tasks([
+        {"goal": "Find the battery life of the Pixel 10 phone in hours"},
+        {"goal": "Check the battery life of the Pixel 10 phone in hours"},
+        {"goal": "Find the battery life of the Pixel 10 phone in hours, please"},
+    ])
+    assert not tasks and "two or more" in problem
+    # One goal naming more than the other (a superset) is the same question asked more narrowly: still one.
+    tasks, problem = swarm.clean_tasks([{"goal": calder}, {"goal": calder + " Answer by Friday."}])
+    assert not tasks and "two or more" in problem
+
+
+
+# Review of 49142cb: one test per kind of target and per normalisation, each failing when that rule is removed.
+SUPPLIER = ("Compare the delivery terms in the quote from {0} for 500 units of the mounting bracket, compute the total "
+            "cost including shipping, and report the delivery time and any condition that limits the quote.")
+
+
+@pytest.mark.parametrize("options, kept", [
+    (("Calder", "Northwind", "Ostrava"), 3),            # names, no path
+    (("model 9", "model 10", "model 11"), 3),           # only a number differs
+    (("Dr. Smith", "Dr. Jones"), 2),                    # a name after an abbreviation is still a name
+    # Review round 2: one row per kind of path, each the only rule that tells its pair apart.
+    (("/srv/app/main", "/srv/app/util"), 2),            # rooted
+    (("web/package.json", "backend/package.json"), 2),  # folder and file name (the file name alone is the same)
+    (("calder.com", "northwind.com"), 2),               # a bare file or host name
+    (("src/app/main", "src/app/util"), 2),              # three segments, no extension
+    (("github.com/calder", "github.com/northwind"), 2),  # a host and one segment, no scheme
+    (("data/calder.parquet", "data/northwind.parquet"), 2),   # a long extension
+    (("C:\\src\\calder", "C:\\src\\northwind"), 2),     # a Windows folder
+])
+def test_goals_that_differ_in_a_name_or_a_number_stay_separate(options, kept):
+    tasks, problem = swarm.clean_tasks([{"goal": SUPPLIER.format(o)} for o in options])
+    assert problem == "" and len(tasks) == kept
+
+
+@pytest.mark.parametrize("a, b", [
+    ("Calder", "CALDER"),                                                       # case
+    ("/tmp/q/calder.md. Read it first", "/tmp/q/calder.md and read it first"),  # a path ending a sentence
+    ("Calder (budget $1,200)", "Calder (budget 1200)"),                         # thousands separator
+    ("Calder, 750-unit", "Calder, 750 units"),                                  # a unit glued to the number
+    ("Calder; weigh pros/cons", "Calder; weigh price/performance"),             # slash words are not paths
+    ("Calder, under 200 ms. Report the median", "Calder, under 200 ms. Give the median"),   # "ms." ends a sentence
+    # Review round 3: one place written two ways.
+    ("Calder, see github.com/calder.", "Calder, see github.com/calder first"),             # a full stop after a path
+    ("Calder, see https://example.com/pricing", "Calder, see example.com/pricing"),       # a scheme
+    ("Calder, see www.example.com/pricing", "Calder, see example.com/pricing"),           # "www."
+    ("Calder, in ./quotes/calder.md", "Calder, in quotes/calder.md"),                      # a leading "./"
+])
+def test_the_same_target_written_two_ways_is_one_question(a, b):
+    tasks, problem = swarm.clean_tasks([{"goal": SUPPLIER.format(a)}, {"goal": SUPPLIER.format(b)}])
+    assert not tasks and "two or more" in problem
+
+
+def test_a_goal_is_compared_as_it_is_kept():
+    # Two goals that differ only past the 1,200-character cut were kept twice, as the same stored text; and the target
+    # rules ran on unbounded text.
+    base = SUPPLIER.format("Calder") + " Keep it short." * 80                 # past the cut on its own
+    tails = [" ".join(f"{word}{i}" for i in range(300)) for word in ("alpha", "omega")]
+    tasks, problem = swarm.clean_tasks([{"goal": base + " " + tail} for tail in tails])
+    assert not tasks and "two or more" in problem
+
+
 # ── a run ───────────────────────────────────────────────────────────────
 
 def test_workers_research_in_parallel_and_report_structured_findings():

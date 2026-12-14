@@ -470,18 +470,60 @@ class Swarm:
             logger.warning("Learning: could not record research workers", exc_info=True)
 
 
+# A path: rooted (/, ~/, ./, a URL scheme, C:\\), three or more segments, led by a host name, or ending in a file
+# name. "pros/cons" and "apps/web" are words, not paths (a limit: two plain segments look like a word pair).
+_PATH = re.compile(
+    r"(?<![\w.~/\\-])(?:\w+://|~?/|\.{1,2}/|[A-Za-z]:\\)[\w.~/\\-]*[\w~-]"         # rooted
+    r"|(?<![\w.~/-])[\w.~-]+(?:/[\w.~-]+){2,}"                                     # three or more segments
+    r"|(?<![\w.~/-])[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?:/[\w.~-]+)+"               # host/path, no scheme
+    r"|(?<![\w.~/-])(?:[\w.~-]+/)+[\w-]+\.[A-Za-z]\w{0,7}\b"                         # dir/file.ext
+    r"|\b[\w-]{2,}\.[A-Za-z]\w{0,7}\b")                                              # file.ext, host.tld
+_PATH_PREFIX = re.compile(r"^(?:\w+://)?(?:www\.)?(?:\./)?")
+# A number on its own: 500, 1,200 (read as 1200), 2026-11-01, 3.5; the 500 of "500-unit"; not the 8 of "M8".
+_NUMBER = re.compile(r"(?<![\w/.])\d(?:[\d.,:-]*\d)?")
+_NAME = re.compile(r"\b[A-Z][\w-]+")
+_SENTENCE_END = re.compile(r"(?:[.!?:;]|\n)\s*$")
+_ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|st|prof|jr|sr|vs|cf|incl|e\.g|i\.e)\.\s*$", re.I)
+
+
+def _targets(goal: str) -> set[str]:
+    """What a goal is about by name: paths and file names, numbers, and capitalised names (not a sentence's first
+    word; "Dr. Smith" and "e.g. Calder" are names). Lower-cased, so "Calder" and "CALDER" are one target."""
+    # One place written two ways is one target: no scheme, "www." or leading "./", and no full stop that ends a sentence.
+    found = {_PATH_PREFIX.sub("", m.group(0).lower().rstrip(".")) for m in _PATH.finditer(goal)}
+    found |= {m.group(0).replace(",", "") for m in _NUMBER.finditer(goal)}
+    first = len(goal) - len(goal.lstrip())
+    for m in _NAME.finditer(goal):
+        before = goal[max(0, m.start() - 12):m.start()]       # a short window: no rescan of the whole text
+        if m.start() > first and (not _SENTENCE_END.search(before) or _ABBREVIATION.search(before)):
+            found.add(m.group(0).lower())
+    return found
+
+
+def _same_question(a: str, b: str) -> bool:
+    """Near-duplicate wording, unless each names something the other doesn't: one goal per option (one per file,
+    supplier or service) shares a template and differs only in its option (#337)."""
+    from agent.lean.job import near_duplicate
+
+    if not near_duplicate(a, b, threshold=0.8):
+        return False
+    ta, tb = _targets(a), _targets(b)
+    return not (ta - tb and tb - ta)
+
+
 def clean_tasks(raw: Any) -> tuple[list[dict[str, str]], str]:
     """Validated, de-duplicated tasks, or an error for the model."""
-    from agent.lean.job import near_duplicate
 
     if not isinstance(raw, list) or not raw:
         return [], "Error: give 'tasks' as a list of {goal, expected_output}."
     tasks: list[dict[str, str]] = []
     for row in raw:
-        goal = str((row or {}).get("goal") if isinstance(row, dict) else row or "").strip()
+        # Compared as stored: an unbounded goal would make the comparison slow (review of #337) and two goals that
+        # differ only past the cut would be kept twice.
+        goal = str((row or {}).get("goal") if isinstance(row, dict) else row or "").strip()[:1200]
         if len(goal) < 8:
             continue
-        if any(near_duplicate(goal, t["goal"], threshold=0.8) for t in tasks):
+        if any(_same_question(goal, t["goal"]) for t in tasks):
             continue  # the same question twice would spend twice for one answer
         tasks.append({"goal": goal[:1200], "expected": str((row or {}).get("expected_output") or "")[:400] if isinstance(row, dict) else ""})
     if len(tasks) < 2:
