@@ -153,10 +153,18 @@ def mask(text: str) -> str:
 
 
 # Where a search line's file and line number end: file_search's "rel:12: ", rg's "path:12:", "12:" (one file) and its
-# context lines' "path-12-" and "12-".
-_LINE_NUMBER = re.compile(r"(?:^|[:-])\d+[:-] ?")
-# A line from a secrets file that holds no value: blank, a comment, a key with nothing after it, a key block's edge.
-_NO_VALUE = re.compile(r"\s*(?:[#;].*|//.*|[\"']?[A-Za-z_][\w.\-]*[\"']?\s*[:=]\s*[{\[]?|-----(?:BEGIN|END) [A-Z ]+-----)?\s*")
+# context lines' "path-12-" and "12-". The separator before the number is looked at, not taken, so that in
+# "settings-2:1: …" the real boundary ":1: " is still tried after "-2:".
+_LINE_NUMBER = re.compile(r"(?:^|(?<=[:-]))\d+[:-] ?")
+# A line from a secrets file that holds no value: blank, a key with nothing after it, brackets, a key block's edge, or
+# a comment with no "=" or ":" in it. A commented-out key (# OLD_TOKEN=…) and .npmrc's //registry/:_authToken=… lines
+# hold values (#325 review).
+_NO_VALUE = re.compile(r"\s*(?:(?:[#;]|//)[^=:]*|[\"']?[A-Za-z_][\w.\-]*[\"']?\s*[:=]\s*[{\[]?|[{}\[\],]+"
+                       r"|-----(?:BEGIN|END) [A-Z ]+-----)?\s*")
+# A one-file read's numbered line: file_read's "12| ", self_read's "   2: ".
+_NUMBERED = re.compile(r"(?P<number>\s*\d+[|:]\s?)(?P<content>.*)")
+# Commands whose output is the file's own text. policy._plain_read lets them run on a secrets file without asking.
+_CONTENT_READERS = frozenset({"cat", "head", "tail", "grep", "get-content", "type"})
 
 
 def _resolved(path: str, base: Path | None = None) -> Path | None:
@@ -174,11 +182,17 @@ def _resolved(path: str, base: Path | None = None) -> Path | None:
 
 def _secret_target(path: str, base: Path | None = None) -> bool:
     """The name the call used, or the file it resolves to, is a secrets file: a link named settings.txt that points
-    at .env is read as .env (#325)."""
-    if is_secret_path(path):
-        return True
+    at .env is read as .env (#325). A folder never is: a project called token-service, searched from ".", hid every
+    line of its code (#325 review), and a folder named src/tokens did before."""
     resolved = _resolved(path, base)
-    return resolved is not None and is_secret_path(resolved.name)
+    try:
+        if resolved is not None and resolved.is_dir():
+            return False
+        if is_secret_path(path):
+            return True
+        return resolved is not None and resolved.is_file() and is_secret_path(resolved.name)
+    except OSError:
+        return is_secret_path(path)
 
 
 def _mask_secret_line(content: str) -> str:
@@ -190,6 +204,38 @@ def _mask_secret_line(content: str) -> str:
     return HIDDEN
 
 
+def _mask_read(text: str) -> str:
+    """A one-file read of a secrets file: each numbered line by the search rule, so values that aren't assignments
+    (.netrc's password, .npmrc's token, YAML lists and block text, JSON arrays, commented-out keys) are hidden as
+    they are in a search (#325 review). Unnumbered lines are the tool's own (the header, the map, the "more lines"
+    note) and get the assignment mask. A result with no numbered line gets the assignment mask, as before."""
+    lines = str(text or "").split("\n")
+    if not any(_NUMBERED.fullmatch(line) for line in lines):
+        return mask(text)
+    out = []
+    for line in lines:
+        numbered = _NUMBERED.fullmatch(line)
+        out.append(numbered.group("number") + _mask_secret_line(numbered.group("content")) if numbered else mask(line))
+    return "\n".join(out)
+
+
+def _mask_command_output(command: str, output: str) -> str:
+    """Terminal output of a command that names a secrets file. When the command only prints the file (cat, head,
+    tail, grep, Get-Content, type, with nothing else in it), every line but the terminal's own first "[…]" line
+    goes by the search rule: `cat .netrc` showed the password. Other commands, which the policy asks about first,
+    keep the assignment mask, so an approved `docker compose --env-file .env up` still shows its output."""
+    from agent.lean.policy import _plain_read
+
+    words = command.split()
+    if not (words and words[0].casefold() in _CONTENT_READERS and _plain_read(command)):
+        return mask(output)
+    out = []
+    for n, line in enumerate(str(output or "").split("\n")):
+        kept = (n == 0 and line.startswith("[") and line.endswith("]")) or line == "(no output)"
+        out.append(line if kept else _mask_secret_line(line))
+    return "\n".join(out)
+
+
 def _mask_search_lines(text: str, whole: bool, base: Path | None) -> str:
     """Search output: hide values on the lines that come from a secrets file. When `whole` is set (the search root
     is a secrets file), every line does. The file and line number are split off where they end, so that
@@ -197,7 +243,7 @@ def _mask_search_lines(text: str, whole: bool, base: Path | None) -> str:
     out = []
     for line in str(text or "").split("\n"):
         for found in _LINE_NUMBER.finditer(line):
-            path = line[:found.start()]
+            path = line[:max(found.start() - 1, 0)]
             if whole or (path and _secret_target(path, base)):
                 out.append(line[:found.end()] + _mask_secret_line(line[found.end():]))
                 break
@@ -267,10 +313,10 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
                 # Nothing was read: this is EchoSpeak's one-line refusal. Masked, "Error: Not readable: ~/.ssh/id …
                 # holds credentials" became "Error: [hidden: secret value]" and explained nothing (session 1b).
                 return output
-            return mask(output)
+            return _mask_read(output)
         return output
     if name in _COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
         if secret_paths_in_command(command):
-            return mask(output)
+            return _mask_command_output(command, output)
     return output

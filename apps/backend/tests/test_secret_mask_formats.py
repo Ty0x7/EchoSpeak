@@ -91,3 +91,70 @@ def test_a_search_hit_on_key_material_is_hidden_whole():
                        f"Matches in /p:\nid_rsa:1: -----BEGIN RSA PRIVATE KEY-----\nid_rsa:2: {KEY}\nnotes.md:1: {KEY}")
     assert f"id_rsa:2: {HIDDEN}" in out and "id_rsa:1: -----BEGIN RSA PRIVATE KEY-----" in out
     assert f"notes.md:1: {KEY}" in out                        # the same text in an ordinary file is left alone
+
+
+# ── Review of c14742d (request changes) ──────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def named_project(tmp_path):
+    """Secrets files in formats that aren't assignments. The folder name is neutral, so nothing here passes because a
+    whole search was hidden (finding 1 hid every line of a project called token-service)."""
+    root = tmp_path / "svc"
+    root.mkdir()
+    (root / ".env").write_text(f"# OLD_TOKEN={TOKEN}\nSECRET_TOKEN={TOKEN}\n")
+    (root / ".npmrc").write_text(f"//registry.npmjs.org/:_authToken={TOKEN}\n")
+    (root / ".netrc").write_text(f"machine github.com login bot password {TOKEN}\n")
+    (root / "keys.secrets.yaml").write_text(f"keys:\n  - {TOKEN}\nnote: |\n  {TOKEN}\n")
+    (root / "settings-2").symlink_to(root / ".env")
+    return root
+
+
+@pytest.fixture
+def named_box(named_project):
+    return Toolbox(toolsets=["core"], extra_tools=coding_tools(), session_id="mask", project_root=str(named_project))
+
+
+def test_a_folder_is_never_a_secrets_file(tmp_path):
+    root = tmp_path / "token-service"
+    (root / "src" / "tokens").mkdir(parents=True)
+    (root / "src" / "tokens" / "issue.py").write_text("def issue_token(user):\n    return sign(user)\n")
+    (root / ".env").write_text(f"SECRET_TOKEN={TOKEN}\n")
+    box = Toolbox(toolsets=["core"], extra_tools=coding_tools(), session_id="mask", project_root=str(root))
+    out = box.run("file_search", {"path": ".", "pattern": "token"}).output
+    assert "src/tokens/issue.py:1: def issue_token(user):" in out       # code in a project called token-service
+    assert f".env:1: SECRET_TOKEN={HIDDEN}" in out and TOKEN not in out
+    out = box.run("file_search", {"path": "src/tokens", "pattern": "."}).output
+    assert "issue.py:2: return sign(user)" in out                         # a folder named tokens
+
+
+@pytest.mark.parametrize("pattern", ["TOKEN", "_authToken", "password", ".", "-"])
+def test_a_folder_search_hides_values_that_are_not_assignments(named_box, pattern):
+    out = named_box.run("file_search", {"path": ".", "pattern": pattern}).output
+    assert TOKEN not in out, out                       # commented keys, .npmrc, .netrc, YAML lists and block text, links
+
+
+def test_a_link_whose_name_ends_in_a_number_is_still_split_at_its_own_line_number(named_box):
+    out = named_box.run("file_search", {"path": ".", "pattern": "SECRET"}).output
+    assert f"settings-2:2: SECRET_TOKEN={HIDDEN}" in out and TOKEN not in out
+
+
+@pytest.mark.parametrize("path", [".env", ".npmrc", ".netrc", "keys.secrets.yaml", "settings-2"])
+def test_a_whole_file_read_hides_what_a_search_hides(named_box, path):
+    out = named_box.run("file_read", {"path": path}).output
+    assert TOKEN not in out and "lines)" in out, out
+
+
+def test_a_read_keeps_names_and_harmless_lines(named_box):
+    out = named_box.run("file_read", {"path": "keys.secrets.yaml"}).output
+    assert "1| keys:" in out and f"2| {HIDDEN}" in out and "3| note: |" in out
+
+
+def test_a_command_that_prints_a_secrets_file_hides_what_a_read_hides():
+    header = "[exited with code 0 · 0.0s · sandbox · /p]"
+    out = guard_output("terminal", {"command": "cat .netrc"}, f"{header}\nmachine github.com login bot password {TOKEN}")
+    assert TOKEN not in out and out.startswith(header)
+    out = guard_output("terminal", {"command": "grep -n TOKEN .env"}, f"{header}\n1:# OLD_TOKEN={TOKEN}\n2:SECRET_TOKEN={TOKEN}")
+    assert TOKEN not in out and f"2:SECRET_TOKEN={HIDDEN}" in out
+    # A command the policy asks about first keeps the assignment mask, so its own output stays readable.
+    out = guard_output("terminal", {"command": "docker compose --env-file .env up -d"}, f"{header}\nweb-1  Started\nTOKEN={TOKEN}")
+    assert "web-1  Started" in out and TOKEN not in out
