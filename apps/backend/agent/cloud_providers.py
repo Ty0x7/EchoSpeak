@@ -51,6 +51,8 @@ def provider_error(provider: str, status: int, detail: str = "") -> str:
         "model": "Model or endpoint unavailable. Refresh models and use an API model supported by this chat transport.",
         "overloaded": "Provider temporarily unavailable or overloaded. Try again shortly.",
         "request": "Request rejected. Check the selected model and its supported parameters.",
+        "context": ("The request is longer than the model's context window. EchoSpeak trims the conversation and "
+                    "tries again; if it still doesn't fit, serve the model with a larger window (16K or more)."),
     }
     message = remedies.get(category, "Provider request failed.")
     if provider == "gemini" and "access_token_type_unsupported" in safe.lower():
@@ -74,6 +76,9 @@ def cloud_error_category(status: int, detail: str = "") -> str:
         return "model"
     if status in (408, 500, 502, 503, 504, 529):
         return "overloaded"
+    from agent.lean.provider import is_context_overflow
+    if is_context_overflow(detail):
+        return "context"  # a request longer than the model's window (#336), not a wrong model or parameter
     return "request"
 
 

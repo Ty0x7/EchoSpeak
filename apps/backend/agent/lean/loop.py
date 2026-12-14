@@ -984,9 +984,22 @@ class LeanTurn:
             except ProviderError as exc:
                 if exc.context_overflow and overflow_retries < 2:
                     overflow_retries += 1
+                    if exc.window:
+                        # The server named its window: trim to it, not to the configured one (#336).
+                        window.learn(getattr(self.client, "endpoint", None), exc.window)
                     self._fit_context(messages, tools, aggressive=True)
                     step -= 1
                     continue
+                if exc.context_overflow:
+                    size = f" ({exc.window:,} tokens)" if exc.window else ""
+                    # Under 200 characters: an agent's error line (runtime._plain_error) keeps only that many. The
+                    # 16K advice is for a model served here; a cloud model's window is the provider's (review r2).
+                    local = bool(getattr(getattr(self.client, "endpoint", None), "local", False))
+                    advice = ("EchoSpeak's instructions and tools need much of it: serve the model with a 16K window "
+                              "or more." if local else "Start a new chat, or choose a model with a larger window.")
+                    error = f"{WINDOW_TOO_SMALL_PREFIX}{size} is too small for this request, even trimmed. {advice}"
+                    success = False
+                    break
                 if transient_retries < TRANSIENT_RETRIES and self._retry_transient(exc, step, transient_retries):
                     transient_retries += 1
                     step -= 1
@@ -1458,6 +1471,12 @@ class LeanTurn:
             visible, file_claim_corrected = self._check_final_file_state(visible, step)
             if file_claim_corrected and not stop_reason:
                 stop_reason = "unverified_claim"
+        if visible and error.startswith(WINDOW_TOO_SMALL_PREFIX) and error not in visible:
+            # Text from an earlier step would otherwise stand as the answer, and the reason the turn stopped would
+            # reach only the error field, which the chat doesn't show (PR #346 review r2).
+            visible = f"{visible.rstrip()}\n\n{error}"
+            self._append_text("text", step, error)
+            self.emit({"type": "agent_token", "step": step, "data": "\n\n" + error})
         empty = bool(self._handed_off and not visible and error in {"", "cancelled"})
         if not visible and not empty:
             if error == "cancelled":
@@ -3667,10 +3686,14 @@ class LeanTurn:
         return True
 
 
+# The plain ending when a request never fits the model's window (#336); _friendly_error passes it through unchanged.
+WINDOW_TOO_SMALL_PREFIX = "This model's context window"
+
+
 def _friendly_error(error: str) -> str:
     low = error.lower()
-    if "work budget" in low:
-        return error  # already written for the owner (the budget stop above)
+    if "work budget" in low or error.startswith(WINDOW_TOO_SMALL_PREFIX):
+        return error  # already written for the owner (the budget stop above; a window too small, #336)
     if "connect" in low or "connection" in low:
         return "I couldn't reach the model server. Is it running (Ollama, LM Studio or your provider) with a model available?"
     if "failed to load model" in low or "model unloaded" in low or "no models loaded" in low:
