@@ -18,11 +18,11 @@ def _check(args: list[str], tmp_path, env: dict[str, str] | None = None) -> None
 @pytest.fixture
 def places(tmp_path):
     """The files and folders the plain cases name: an exemption needs the path to exist (PR #345 review round 3)."""
-    for name in ("secret-santa/server.py", "worktrees/s12-secretcard/tests/mock_mcp.py", ".config/mcp/token",
+    for name in ("sk-learn-toolkit-abcdefghij/server.py", "secret-santa/server.py", "worktrees/s12-secretcard/tests/mock_mcp.py", ".config/mcp/token",
                  "passwords-app/mcp.py", ".secrets/server.py"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("")
-    for name in ("srv/secrets", ".password-store"):
+    for name in ("srv/secrets", ".password-store", "secret"):
         (tmp_path / name).mkdir(parents=True)
     return tmp_path
 
@@ -46,6 +46,11 @@ BROKERED = {"GITHUB_PERSONAL_ACCESS_TOKEN": "x", "MCP_PASSWORD": "x", "SEARCH_AP
     ["-e", "GITHUB_PERSONAL_ACCESS_TOKEN"],                   # docker: the name only, the value from the environment
     ["--private-key", "/home/me/.ssh/id_ed25519"],            # main allowed it
     ["server.py", "-d", "{tmp}/.password-store"],
+    # Review round 4 (Opus on 40421ab): new refusals main never made.
+    ["--with-credentials", "--port", "3000"],
+    ["--tokenizer=gpt2"],
+    ["--credentials", "{tmp}/.config/mcp/token"],
+    ["{tmp}/sk-learn-toolkit-abcdefghij/server.py"],
 ])
 def test_a_plain_path_or_flag_is_not_refused(args, places):
     _check(args, places, BROKERED)
@@ -97,7 +102,14 @@ def test_a_plain_path_or_flag_is_not_refused(args, places):
     ["server.py", "secret-xK9mQ2pL7vR4.py"],
     ["-m", "token_abc123def456"],
     ["server.py", "tokenizerXYZ123secret"],
-    ["server.py", "--token-count", "482913"],                # a count exemption only for --max-tokens / --min-tokens
+    ["server.py", "--token-count", "482913"],
+    # Review round 4 (Sonnet on e253804): a bare word naming a folder, an env key given to a file flag, glued words.
+    ["-p", "secret"],                                         # a secret/ folder exists, but "secret" is a bare word
+    ["--token-file", "MCP_PASSWORD"],                         # an env key is not a file
+    ["server.py", "tokenizer:hunter2"],
+    ["server.py", "tokenizer.hunter2"],
+    ["server.py", "--tokenizer=token-abc123def456"],
+    ["server.py", "--max-secret-tokens=7"],                # a count exemption only for --max-tokens / --min-tokens
 ])
 def test_an_argument_that_holds_a_credential_is_still_refused(args, places):
     with pytest.raises(ValueError, match=REFUSAL):

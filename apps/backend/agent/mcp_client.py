@@ -156,8 +156,10 @@ def _auth_status(state: "MCPServerState") -> dict[str, Any]:
 # ALL_CAPS, digit-only and module-name secrets got through shape exemptions): the path exists, the name is one of
 # this server's own brokered environment keys, or the words are only ordinary English ones (tokenizer).
 _CREDENTIAL_MARKERS = ("token", "secret", "password", "api-key", "api_key", "bearer")
-_ORDINARY_WORDS = re.compile(r"(?i)(?<![A-Za-z0-9])(?:tokenizers?|tokenize[ds]?|tokenization|secretary|secretaries)"
-                             r"(?![A-Za-z0-9])")
+# Only as a package or path part (tokenizer-mcp, @x/tokenizers): glued to a value by ':' or '.' it is not stripped.
+_ORDINARY_WORDS = re.compile(r"(?i)(?:^|(?<=[-/@_]))(?:tokenizers?|tokenize[ds]?|tokenization|secretary|secretaries)"
+                             r"(?=$|[-/@])")
+_PATH_SHAPED = re.compile(r"[~./].*|.*/.*|[^\s]+\.[A-Za-z0-9]{1,5}")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _REFERENCE_WORDS = {"file", "path", "dir", "env", "var"}  # --token-file, --password-env: where it is
 _COUNT = re.compile(r"[0-9]{1,7}")  # ASCII digits only
@@ -166,12 +168,17 @@ MAX_COUNT = 2_097_152  # a token count flag's value: up to a 2M window
 
 
 def _marked(text: str) -> bool:
+    if text.startswith("-") and "=" in text:
+        name, _, value = text.partition("=")
+        return _marked(name) or _marked(value)  # --tokenizer=gpt2: the flag's name and its value, each on its own
     low = _ORDINARY_WORDS.sub(" ", text).casefold()
     return any(marker in low for marker in _CREDENTIAL_MARKERS)
 
 
 def _existing_path(text: str, cwd: str) -> bool:
-    if not text or len(text) > 4096 or "\0" in text:
+    """A path-shaped argument (a /, a leading . or ~, or a file extension) that exists: a bare word that happens to
+    name a folder in the server's directory does not count (review round 4: -p secret with a secret/ folder)."""
+    if not text or len(text) > 4096 or "\0" in text or not _PATH_SHAPED.fullmatch(text):
         return False
     try:
         path = Path(text).expanduser()
@@ -204,9 +211,11 @@ def _flag_value_ok(flag: str, value: str, cwd: str, env_names: set[str]) -> bool
     words = [w for w in re.split(r"[-_.]+", flag.casefold().lstrip("-")) if w]
     if not words:
         return False
+    if words[-1] in {"env", "var"}:
+        return value in env_names  # --password-env NAME: a key of this server's environment
     if words[-1] in _REFERENCE_WORDS:
-        return value in env_names or _existing_path(value, cwd)
-    if words[0] in {"max", "min"} and words[-1] in {"tokens", "token"}:  # --max-tokens, --min_tokens only
+        return _existing_path(value, cwd)  # --token-file PATH
+    if words[0] in {"max", "min"} and words[-1] in {"tokens", "token"} and not any(_marked(w) for w in words[1:-1]):
         return bool(_COUNT.fullmatch(value)) and int(value) <= MAX_COUNT
     return False
 
@@ -217,16 +226,20 @@ def _credential_argument(args: list[str], cwd: str = "", env_names: Optional[set
     bearer header, a password in a URL), or a credential flag main's words missed (--pat x) with a value."""
     from agent.memory_credentials import contains_credential
 
-    names = {n for n in (env_names or set()) if _ENV_NAME.fullmatch(n)}
+    names = {n for n in (env_names or set()) if isinstance(n, str) and _ENV_NAME.fullmatch(n)}
     for index, text in enumerate(args):
+        if _existing_path(text, cwd):
+            continue  # a path that exists is a path (/home/me/sk-learn-toolkit/server.py matched a key format)
         if contains_credential(text):
             return True
         if text.startswith("-"):
             name, eq, value = text.partition("=")
             words = set(re.split(r"[-_.]+", name.casefold().lstrip("-")))
-            given = value if eq else (args[index + 1] if index + 1 < len(args) else "")
-            if words & _EXTRA_CREDENTIAL_WORDS and given and not _flag_value_ok(name, given, cwd, names):
-                return True
+            following = args[index + 1] if index + 1 < len(args) else ""
+            given = value if eq else ("" if following.startswith("-") else following)
+            if (words & _EXTRA_CREDENTIAL_WORDS and given and not _existing_path(given, cwd)
+                    and not _flag_value_ok(name, given, cwd, names)):
+                return True  # --pat x; not --with-credentials --port 3000, not --credentials ~/creds.json
         if _marked(text) and not _plain_reference(args, index, cwd, names):
             return True
     return False
