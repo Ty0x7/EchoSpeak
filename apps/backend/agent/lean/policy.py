@@ -115,6 +115,9 @@ def is_untrusted_source(name: str, entry: Any = None, args: Optional[dict[str, A
         return True
     if name in {"terminal", "terminal_run"} and (args or {}).get("network"):
         return True  # curl, git clone, pip: downloaded text
+    if name == "file_read":
+        from agent.lean import quarantine
+        return quarantine.covers_file(name, args)  # a document on disk, when the owner has the reader cover them
     return False
 
 

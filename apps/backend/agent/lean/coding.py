@@ -91,8 +91,21 @@ def _diff(before: str, after: str, name: str, limit: int = 60) -> str:
 
 
 # ── file_read ───────────────────────────────────────────────────────────
+def read_target(args: Optional[dict[str, Any]]) -> str:
+    """The path file_read opens for these arguments, raw or already normalised (toolbox.ARG_ALIASES renames file_path and
+    filename to path only when path is absent). The quarantined reader's coverage and its exemption decide on this same
+    path (review of 956ef77: {"path": "", "file_path": "app.py", "file": "docs/x.md"} opened the document uncovered)."""
+    from agent.lean.toolbox import ARG_ALIASES
+
+    normalized = dict(args or {})
+    for old, new in ARG_ALIASES.get("file_read", {}).items():
+        if old in normalized and new not in normalized:
+            normalized[new] = normalized.pop(old)
+    return str(normalized.get("path") or normalized.get("file") or "").strip()
+
+
 def file_read(args: dict[str, Any]) -> str:
-    target, error = _resolve(args.get("path") or args.get("file") or "", read=True)
+    target, error = _resolve(read_target(args), read=True)
     if error:
         return error
     if target.is_dir():
@@ -435,16 +448,28 @@ def project_overview(root: str, limit: int = 40) -> str:
     return "\n".join(rows)
 
 
+def _file_read_parameters() -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "path": {"type": "string"},
+        "offset": {"type": "integer", "description": "First line to show (1-based)."},
+        "limit": {"type": "integer", "description": "Number of lines (default 400)."},
+    }
+    from agent.lean import quarantine
+
+    if quarantine.files_on():
+        # Only while the reader covers documents (LEAN_QUARANTINE_FILES): the way to a document's exact text, to edit it.
+        properties["exact"] = {"type": "boolean", "description": (
+            "Only to edit a document the reader gave you as a digest: with the same offset and limit, true returns "
+            "those lines' exact text, still marked as outside content.")}
+    return {"type": "object", "properties": properties, "required": ["path"]}
+
+
 def coding_tools() -> list[NativeTool]:
     return [
         NativeTool(
             name="file_read",
             description="Read a text file with line numbers. Use offset/limit for long files. Read before you edit.",
-            parameters={"type": "object", "properties": {
-                "path": {"type": "string"},
-                "offset": {"type": "integer", "description": "First line to show (1-based)."},
-                "limit": {"type": "integer", "description": "Number of lines (default 400)."},
-            }, "required": ["path"]},
+            parameters=_file_read_parameters(),
             func=file_read,
             parallel_safe=True,
         ),

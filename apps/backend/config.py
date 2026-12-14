@@ -1065,8 +1065,18 @@ class Config:
         self.lean_swarm_cloud_parallel = int(os.getenv("LEAN_SWARM_CLOUD_PARALLEL", "6") or 6)
         self.lean_swarm_one_at_a_time = os.getenv("LEAN_SWARM_ONE_AT_A_TIME", "false").strip().lower() in {"1", "true", "yes", "on"}
         # Quarantined reader (agent/lean/quarantine.py): "off", "messages" (email, Discord,
-        # connected apps) or "all" (also web pages and documents). One extra model call per result.
+        # connected apps) or "all" (also web pages and uploaded documents searched with document_search).
+        # One extra model call per result. Files on disk: LEAN_QUARANTINE_FILES below.
         self.lean_quarantine_reader = os.getenv("LEAN_QUARANTINE_READER", "messages").strip().lower() or "messages"
+        # LEAN_QUARANTINE_FILES (off by default; environment only, no Settings switch): prose files read with
+        # file_read (.md, .txt, README, ...) go through the reader too, and the turn is marked as having read outside
+        # content, so the Rule of Two asks before external actions after it (routines and Discord are refused them).
+        # One extra model call per page read. Code, configuration and HTML stay exact. After a digest of some lines,
+        # file_read(exact=true) of the same lines gives their exact text, still marked. A document a whole-file
+        # file_write of this request wrote stays exact while it still holds only the agent's own text. Not covered:
+        # file_search, terminal reads, files over 2 MB, saved web pages; when the reader fails the text goes through,
+        # marked. Not a boundary against a repository written to attack (agent/lean/quarantine.py, DOCUMENT_SUFFIXES).
+        self.lean_quarantine_files = os.getenv("LEAN_QUARANTINE_FILES", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.lean_context_tokens = int(os.getenv("LEAN_CONTEXT_TOKENS", "0") or 0)
         # OpenTelemetry collector for per-turn traces (agent/lean/tracing.py), OTLP/HTTP JSON,
         # e.g. http://localhost:4318/v1/traces. Empty: traces stay on this PC only.
