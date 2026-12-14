@@ -187,6 +187,21 @@ Record the release and installation state separately. A passing baseline starts 
 
 **Hill climbing, in one line:** define the target, measure a baseline, try an improvement, verify it, keep the best result, and stop when the target is met or progress stops. It is a disciplined way to measure progress and know when to stop or ask. It doesn't promise the optimum, and it isn't "repeat until it works".
 
+### One heavy job at a time
+
+The workstation has 16 GB of memory. On 13 December 2026 a local model run, a full backend test suite and two reviewer agents ran side by side. With memory at 95% and swap at 90% (22.5 of 24.9 GB), systemd-oomd killed the session's own terminal scope: 464 processes, holding 10.8 GiB of swap. The lab model server that used the most memory ran as its own systemd unit, outside that scope, and survived. Overcommitting can kill your session and all its background work rather than the server that used the memory.
+
+- **Heavy jobs:**
+  - a local model run (a lab model server and the evaluation driving it);
+  - a full test suite;
+  - a browser lab.
+
+  A queue of model runs counts as one heavy job from its first run to its last, so no suite runs in the gaps between runs. A subagent counts as the heaviest job it may run. A reviewer told to only read is light. One that may run a suite or a browser lab is heavy and waits its turn. Write "reading only" in its brief when you mean it.
+- **Never two at once.** Before starting one, confirm that no other heavy job is running on the machine: yours, another agent's or the owner's. Check the lab servers by however they were started (this session's scripts name their units `echolab-*`, so `systemctl --user list-units 'echolab-*'`), and test runs with `pgrep -af pytest`.
+- **Check memory before each one starts.** Run `free -m` and record its output in the job's log. Start only if `available` is at least 6,000 MiB and swap `used` is under 12,000 MiB. Otherwise, stop your own idle jobs and lab servers and check again. If memory is still short, wait for your running job to end or tell the owner. Stop only your own processes, never another agent's or the owner's. During a run, the [model-harness-testing skill](../.agents/skills/model-harness-testing/SKILL.md#memory-on-a-16-gb-machine) keeps its own memory watchdog.
+- **Light work can go alongside:** reading, editing, targeted tests, Git and GitHub.
+- **Stop your own lab servers when their run ends.** An idle server still holds memory.
+
 ## What goes where
 
 | Layer | Put here | Don't put here | In this repo |
