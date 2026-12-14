@@ -202,6 +202,54 @@ The workstation has 16 GB of memory. On 13 December 2026 a local model run, a fu
 - **Light work can go alongside:** reading, editing, targeted tests, Git and GitHub.
 - **Stop your own lab servers when their run ends.** An idle server still holds memory.
 
+## Session rules
+
+Adopted 14 December 2026 (session s13). Several are adapted from the Gauntlet Loop (Matt Shumer) and pstack (Cursor, MIT); nothing from either is installed.
+
+**Budget and bar**
+
+1. **Budget.** A session states its time box and GPU budget at the top. A measurement states runs × minutes before it starts. No single measurement goes over 60 GPU-minutes unless the session prompt names it. A memory wait over 10 minutes is a skip, recorded.
+2. **A bar before work starts.** Write the pass rule first. Visual work names a real product to match. Work with no bar does not start: ask.
+3. **[Feature register](feature-register.md).** Every feature is On, Shelf or Dropped. A shelf item gets no GPU time until its promotion test is written there and the owner picks it.
+
+**Numbers**
+
+4. **Pulse and proof.** A pulse is one run of a fixed small set every session: the seven held-out tasks and the two long tasks on each default model, plus one sleep-and-restore timing per model. A proof is five runs or more per side, alternating, with a control, run only when a decision depends on it. A one-run number is always labelled as one run.
+5. **Three numbers lead every report:** finished on their own (no step-limit stop, no "continue"), time to first reply (after sleep, and the median awake), and pass rate.
+6. **Before trusting a number, answer:**
+   - What limits it?
+   - Was each side set up the same?
+   - Does it break a known limit?
+   - Did anything error?
+   - Does it reproduce?
+   - Does it matter end to end?
+   - Did the work really happen?
+
+   Report the middle value and the range.
+7. **Blind tests.** Use an unchanged control and at least two trials. Write the pass mark before the run. The tested model never sees the words test, eval or benchmark.
+8. **Proofs.** Every proof is shown failing on a deliberately broken version. It records the files it covers and the commit it was last checked against, and it states its scope and assumptions.
+
+**Working**
+
+9. **Decision log from the first minute.** Keep one row per decision: time, phase, decision, why, a pointer to the evidence, and the result. Never edit a row. A new row supersedes a wrong one. At the end, check the log against what happened.
+10. **Reviews.** Use a fresh reviewer every round, never one who saw the last draft. A finding counts only with a command and its output. After five rounds the change goes to the owner. Compare visual work blind, side by side, with its named reference.
+11. **After two failed fixes that share an assumption,** write the assumption down and test it before trying a third.
+12. **On a pause or a crash,** commit the work in progress and write a resume note.
+13. **Before any install,** the full suite runs on the merged result, not only on each change alone.
+14. **Lab isolation is a hard gate.** A lab that can see the owner's data folder or his model ports refuses to start.
+
+**Reporting**
+
+15. **Reports.** The body is at most 150 lines, in this order:
+    - the three numbers;
+    - what changed for the owner;
+    - what is installed;
+    - what waits for him;
+    - the attention list.
+
+    A reviewer on a different model reads the decision log and the report and writes the attention list. Details stay in files. A `CLAUDE-PACK.md` goes with the report: plain text the owner can paste to Claude in one go.
+16. **Research.** A session publishes at most one write-up, and only if it passes [the Echo Research bar](#the-echo-research-bar). Otherwise it publishes none.
+
 ## What goes where
 
 | Layer | Put here | Don't put here | In this repo |
