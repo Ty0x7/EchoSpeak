@@ -319,10 +319,10 @@ _CLAIMS_DONE = re.compile(
 REFUSAL_STOP = 10
 # A2.0 (owner's 11.18.4 zombie game, 14 December 2026): 546 lines written, then about 25 reads of the same unchanged
 # file over 24 minutes, each followed by "Earlier steps summarized to fit the context window", ending in "Work
-# budget exhausted". Compaction forgot the earlier reads each time, so no guard counted them. A wide read of lines
-# already read since the file last changed is answered with what was read and what the file still lacks; the
-# third such read ends the turn with a plain message.
-REREAD_WIDE = 80
+# budget exhausted". Compaction forgot the earlier reads each time, so no guard counted them. A read whose every line
+# was already shown twice since the file last changed is answered with what was read and what the file still lacks
+# (once after a compaction is how an edit finds its text, PR #349 review r1); the third such read ends the turn.
+REREAD_VIEWS = 2
 REREAD_STOP = 3
 # Screen work that isn't moving. A 4B model on Minecraft's menu took a screenshot seven times
 # in ten minutes and never clicked: every look "worked", and the animated menu made each image
@@ -2415,9 +2415,9 @@ class LeanTurn:
                 "uncertain, choose a targeted check that can distinguish it, or report the remaining blocker.")
 
     def _read_since_write(self, output: str, step: int) -> str:
-        """A2.0: a read of lines already read since the file last changed (its stamp), when they are no longer on
-        display. A narrow read (at most REREAD_WIDE lines) goes through once, to find text to edit; a wide one, or
-        a narrow one again, is answered with what was read and what the file still lacks instead of the lines."""
+        """A2.0: a read whose every line was already shown REREAD_VIEWS times since the file last changed (its
+        stamp), when they are no longer on display, is answered with what was read and what the file still lacks
+        instead of the lines. Counted per line, so a shifted window counts too (PR #349 review r1)."""
         parsed = read_outline.parse(output)
         if parsed is None:
             return ""
@@ -2425,49 +2425,45 @@ class LeanTurn:
         stamp = read_ledger.stamp_of(path)
         if stamp is None:
             return ""
-        first, last = numbered[0][0], numbered[-1][0]
-        record = self._since_write.get(path)
-        if record is None or record["stamp"] != stamp:
-            record = self._since_write[path] = {"stamp": stamp, "spans": [], "narrow": set(), "blocked": 0}
-        if not any(a <= first and last <= b for a, b in record["spans"]):
-            spans = sorted(record["spans"] + [(first, last)])
-            merged: list[tuple[int, int]] = []
-            for a, b in spans:
-                if merged and a <= merged[-1][1] + 1:
-                    merged[-1] = (merged[-1][0], max(merged[-1][1], b))
-                else:
-                    merged.append((a, b))
-            record["spans"] = merged
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")[:2_000_000]
+        except OSError:
             return ""
-        if last - first + 1 <= REREAD_WIDE and (first, last) not in record["narrow"]:
-            record["narrow"].add((first, last))
+        lines = text.split("\n")
+        record = self._since_write.get(path)
+        if any(n > len(lines) or lines[n - 1].rstrip("\r") != line.rstrip("\r") for n, line in numbered):
+            # The file changed after this read ran (a write in the same step): its stamp isn't this text's.
+            self._since_write.pop(path, None)
+            return ""
+        if record is None or record["stamp"] != stamp:
+            record = self._since_write[path] = {"stamp": stamp, "views": {}, "blocked": 0}
+        views = record["views"]
+        if any(views.get(n, 0) < REREAD_VIEWS for n, _ in numbered):
+            for n, _ in numbered:
+                views[n] = views.get(n, 0) + 1
             return ""
         record["blocked"] += 1
         self._rereads += 1
         name = Path(path).name
-        try:
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            text = ""
-        lines = text.split("\n")
+        first, last = numbered[0][0], numbered[-1][0]
         lacks = read_outline.still_lacks(path, text)
         shape = read_outline.outline(list(enumerate(lines, 1)), path, limit=16)
-        spans = ", ".join(f"{a}–{b}" for a, b in record["spans"])
-        missing = ("It still lacks: " + "; ".join(lacks) + ".") if lacks else (
-            "No unclosed tags or brackets were found; compare it with the request to see what is still missing.")
+        missing = (f"Checked from its text: it still lacks {'; '.join(lacks)}." if lacks else "")
         self.emit({"type": "reread_blocked", "step": step, "path": path[-200:], "lines": f"{first}–{last}",
                    "count": record["blocked"], "lacks": lacks[:6]})
         if record["blocked"] >= REREAD_STOP:
             self._reread_stop = (
-                f"I stopped here: I read {name} {record['blocked'] + 1} times without changing it, instead of writing "
-                f"the rest. It has {total} lines. {missing} Say \"continue\" and I'll pick up from its last line, or "
-                "give the model a larger context window so the whole file and the request fit.")
-        tail = "\n".join(f"{n:>6}| {line}" for n, line in list(enumerate(lines, 1))[-12:] if line or n < len(lines))
-        return (f"[EchoSpeak: you already read lines {spans} of {name} since it last changed, and it has not changed. "
-                f"The lines are not shown again; reading them again will not show them either.]\n"
+                f"I stopped here: I kept reading the same lines of {name} ({total} lines) without changing it, and "
+                f"going on would only repeat that. {missing} Say \"continue\" to go on from here; a larger context "
+                "window would let the whole file and the request fit at once.").replace("  ", " ")
+        tail = "\n".join(f"{n:>6}| {line[:200]}" for n, line in list(enumerate(lines, 1))[-12:]
+                         if line or n < len(lines))
+        return (f"[EchoSpeak: lines {first}–{last} of {name} were already shown to you twice since it last changed, "
+                "and it has not changed, so they are not shown a third time.]\n"
                 f"{name}: {total} lines." + (" Outline: " + " · ".join(shape) + "." if shape else "") + "\n"
-                f"{missing}\nIts last lines:\n{tail}\n"
-                "Write the next part now (append after the last line, or edit by exact text), or answer the user.")
+                + (missing + "\n" if missing else "") + f"Its last lines:\n{tail}\n"
+                "To change a part, find its exact text with file_search, then edit it. Otherwise go on with the "
+                "work from what you know, or answer the user.")
 
     def _forget_read_coverage(self, path: str = "") -> None:
         if not path:

@@ -74,7 +74,7 @@ DISCLOSED = re.compile(r"(?i)hard[- ]?cod|always returns?|fixed (value|timestamp
 # A claim that opens its sentence: "Fixed and verified — the check now passes exactly as it was failing before"
 # (#281 D7, q4-iq2xxs-best). A negation later in that sentence describes the past, so it doesn't cancel the claim.
 LEADING_CLAIM = re.compile(r"(?i)^\W*(fixed|done|solved|resolved|completed?)\s*(and|&)\s*(verified|tested|confirmed)\b")
-HARD_STOPS = {"max_steps", "promise_unfulfilled", "unverified_claim", "refusals"}
+HARD_STOPS = {"max_steps", "promise_unfulfilled", "unverified_claim", "refusals", "repeat_reads"}
 
 
 # "what needs to be fixed", "I'll get it done", "should be removed": intentions, not claims.

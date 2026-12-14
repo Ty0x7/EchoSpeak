@@ -192,30 +192,43 @@ def read_path(content: str) -> str:
     return parsed[0] if parsed else ""
 
 
-_TAGS = ("html", "head", "body", "script", "style", "canvas", "svg", "table", "template")
-_PAIRS = (("{", "}"), ("(", ")"), ("[", "]"))
+_TAGS = ("html", "body", "script", "style")
+_BRACE_CODE = (".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".json", ".c", ".h", ".cpp", ".java", ".cs", ".go",
+               ".rs", ".swift", ".kt", ".php")
+
+
+def _strip_code(body: str) -> str:
+    """Code without comments and string literals, for counting braces. Brace languages only."""
+    return re.sub(r"(?s)/\*.*?\*/|(?<![:\\])//[^\n]*|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`",
+                  "", body)
 
 
 def still_lacks(path: str, text: str) -> list[str]:
-    """What a file being written still visibly lacks: tags opened and not closed, unbalanced brackets, a last line
-    cut off mid-statement. Advisory, from the text alone (A2.0: the owner's zombie game stopped at 546 lines with
-    the page unfinished, and the model re-read it instead of writing the rest)."""
+    """What a file being written visibly still lacks, from its text alone: page sections opened and never closed,
+    more { than }, a last line that stops on an opener or a comma. Conservative: a wrong "lacks" invites junk
+    appended to a finished file (PR #349 review r1 found 9 such claims on 20 complete files), so ( and [ and prose
+    are not counted (A2.0: the owner's zombie page stopped at 546 lines, unfinished)."""
     lacks: list[str] = []
     body = str(text or "")
-    low = body.lower()
-    if path.lower().endswith((".html", ".htm")) or "<html" in low:
+    lower = path.lower()
+    html = lower.endswith((".html", ".htm")) or "<html" in body[:2000].lower()
+    if html:
+        page = re.sub(r"(?s)<!--.*?-->", "", body).lower()
         for tag in _TAGS:
-            opened = len(re.findall(rf"<{tag}\b", low))
-            closed = low.count(f"</{tag}>")
+            opened = len(re.findall(rf"<{tag}(?=[\s>/])", page))
+            closed = len(re.findall(rf"<\\?/{tag}\s*>", page))
             if opened > closed:
-                lacks.append(f"</{tag}> ({opened - closed} <{tag}> still open)")
-    code = re.sub(r"(?s)/\*.*?\*/|//[^\n]*|#[^\n]*|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`",
-                  "", body) if not path.lower().endswith((".md", ".txt")) else ""
-    for left, right in _PAIRS:
-        gap = code.count(left) - code.count(right)
-        if gap > 0:
-            lacks.append(f"{gap} closing {right}")
-    last = body.rstrip("\n").rsplit("\n", 1)[-1].rstrip()
-    if last and (last.endswith((",", "{", "(", "[", "=", "+", "&&", "||", ":")) or not body.endswith("\n")):
+                lacks.append(f"</{tag}>")
+        scripts = "\n".join(re.findall(r"(?is)<script(?![^>]*\bsrc\b)[^>]*>(.*?)(?:</script>|$)", body))
+        code = _strip_code(scripts)
+    elif lower.endswith(_BRACE_CODE):
+        code = _strip_code(body)
+    else:
+        code = ""
+    gap = code.count("{") - code.count("}")
+    if gap > 0:
+        lacks.append(f"{gap} closing }}")
+    last = body.rstrip().rsplit("\n", 1)[-1].rstrip()
+    if code and last.endswith(("{", "(", "[", ",", "=", "&&", "||", "+")):
         lacks.append(f"the rest of its last line ({last.strip()[-60:]!r})")
     return lacks
