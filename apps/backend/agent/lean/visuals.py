@@ -73,9 +73,12 @@ RESOURCES = frozenset({"marker", "pattern", "mask", "clippath", "symbol"})
 # pattern or symbol, the element itself included) and a <use> draw plainly; a <use> of anything carrying one is refused;
 # a style sheet setting one goes when the visual has copies; and dashes, which are inherited (from the marker's
 # ancestors, or the <use>'s), go everywhere when the visual has copies.
-COPY_EFFECTS = frozenset({"mask", "clip-path", "stroke-dasharray", "filter", "opacity"})
+# Text shadows, blend modes and isolation make a layer too (review round 5).
+COPY_EFFECTS = frozenset({"mask", "clip-path", "stroke-dasharray", "filter", "opacity", "text-shadow", "mix-blend-mode",
+                          "isolation"})
 COPY_EFFECT_PROPERTY = re.compile(
-    r"(?<![\w-])(?:-webkit-)?(?:mask(?:-[a-z-]+)?|clip-path|stroke-dasharray|filter|opacity)\s*:", re.I)
+    r"(?<![\w-])(?:-webkit-)?(?:mask(?:-[a-z-]+)?|clip-path|stroke-dasharray|filter|opacity|text-shadow"
+    r"|mix-blend-mode|isolation)\s*:", re.I)
 DASH_PROPERTY = re.compile(r"(?<![\w-])stroke-dasharray\s*:", re.I)
 COPIED_CONTENT = frozenset({"marker", "pattern", "symbol"})
 MARKER_PROPERTY = re.compile(r"(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)", re.I)

@@ -59,8 +59,9 @@ const MARKER_PROPERTY = /(?<![\w-])(marker(?:-start|-mid|-end)?)\s*:\s*([^;}]*)/
  * element itself included) and a <use> draw plainly; a <use> of anything carrying one is refused; a style sheet setting
  * one goes when the visual has copies; and dashes, which are inherited, go everywhere when it has copies. As the backend.
  */
-const COPY_EFFECTS = ["mask", "clip-path", "stroke-dasharray", "filter", "opacity"];
-const COPY_EFFECT_PROPERTY = /(?<![\w-])(?:-webkit-)?(?:mask(?:-[a-z-]+)?|clip-path|stroke-dasharray|filter|opacity)\s*:/i;
+// Text shadows, blend modes and isolation make a layer too (review round 5).
+const COPY_EFFECTS = ["mask", "clip-path", "stroke-dasharray", "filter", "opacity", "text-shadow", "mix-blend-mode", "isolation"];
+const COPY_EFFECT_PROPERTY = /(?<![\w-])(?:-webkit-)?(?:mask(?:-[a-z-]+)?|clip-path|stroke-dasharray|filter|opacity|text-shadow|mix-blend-mode|isolation)\s*:/i;
 const DASH_PROPERTY = /(?<![\w-])stroke-dasharray\s*:/i;
 const COPIED_CONTENT = new Set(["marker", "pattern", "symbol"]);
 /**
@@ -406,17 +407,30 @@ function copies(root: Element): number | null {
     if (!ids.has(id)) ids.set(id, el);                 // the first in document order, as the browser resolves it
   }
   const all = (el: Element): Element[] => [el, ...Array.from(el.querySelectorAll("*"))];
+  // Each target is walked once, however many times it is used (review round 5: ~4M visits at the limits).
+  const weights = new Map<Element, number>();
+  const weight = (el: Element): number => {
+    if (!weights.has(el)) weights.set(el, paintWeight(el));
+    return weights.get(el)!;
+  };
+  const refused = new Map<Element, boolean>();
+  const copiesCopies = (el: Element): boolean => {
+    if (!refused.has(el)) {
+      refused.set(el, all(el).some((e) => e.localName === "use" || markerCopies(e).length > 0 || hasCopyEffect(e)));
+    }
+    return refused.get(el)!;
+  };
   let total = 0;
   for (const use of Array.from(root.querySelectorAll("use"))) {
     const target = ids.get(reference(use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? ""));
     if (!target) continue;
-    if (all(target).some((e) => e.localName === "use" || markerCopies(e).length > 0 || hasCopyEffect(e))) return null;
-    total += paintWeight(target);
+    if (copiesCopies(target)) return null;
+    total += weight(target);
   }
   for (const el of Array.from(root.querySelectorAll("*"))) {
     for (const [count, id] of markerCopies(el)) {
       const target = ids.get(id);
-      if (target) total += count * paintWeight(target);
+      if (target) total += count * weight(target);
     }
   }
   return total;
