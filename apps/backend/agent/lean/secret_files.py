@@ -24,14 +24,16 @@ _ALWAYS = re.compile(r"(?i)^(\.env(\.[\w.-]+)?|[\w.-]+\.env|\.netrc|\.npmrc|\.py
 # Secrets by name only when the file holds data, not code: secrets.json is, secret_files.py isn't.
 _NAMED = re.compile(r"(?i)(secret|credential|password|passwd|token|apikey|api_key)")
 _DATA_SUFFIXES = {"", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".txt", ".properties", ".env"}
-# KEY=value, KEY: value, "key": "value", export KEY=value, with or without file_read's "  12| " line prefix.
-_ASSIGNMENT = re.compile(r"^(?P<prefix>\s*(?:\d+\|\s?)?[{\[,\s]*(?:export\s+)?[\"']?[A-Za-z_][\w.\-]*[\"']?\s*[=:]\s*)"
+# KEY=value, KEY: value, "key": "value", export KEY=value, with or without a line number before it: file_read's
+# "  12| ", self_read's "   2: ", rg's "2:" and its context lines' "2-" (#325).
+_ASSIGNMENT = re.compile(r"^(?P<prefix>\s*(?:\d+[|:-]\s?)?[{\[,\s]*(?:export\s+)?[\"']?[A-Za-z_][\w.\-]*[\"']?\s*[=:]\s*)"
                          r"(?P<value>[^\s{\[].*?)(?P<tail>\s*,?\s*)$")
 # Settings that aren't secrets: flags, empty markers, small numbers.
 _NOT_SECRET = re.compile(r"(?i)true|false|null|none|yes|no|on|off|\d{1,6}")
 _PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*(PRIVATE KEY|CERTIFICATE)-----")
 _PEM_END = re.compile(r"-----END [A-Z ]*(PRIVATE KEY|CERTIFICATE)-----")
 _READ_TOOLS = {"file_read", "read_file", "file_search", "self_read", "self_grep"}
+_SEARCH_TOOLS = {"file_search", "self_grep"}
 _COMMAND_TOOLS = {"terminal", "terminal_run", "process_start", "process_output"}
 
 
@@ -150,17 +152,103 @@ def mask(text: str) -> str:
     return "\n".join(lines)
 
 
-def _mask_matching_lines(text: str) -> str:
-    """Search output ("path:line: content"): hide values on lines that come from a secrets file."""
+# Where a search line's file and line number end: file_search's "rel:12: ", rg's "path:12:", "12:" (one file) and its
+# context lines' "path-12-" and "12-". The separator before the number is looked at, not taken, so that in
+# "settings-2:1: …" the real boundary ":1: " is still tried after "-2:".
+_LINE_NUMBER = re.compile(r"(?:^|(?<=[:-]))\d+[:-] ?")
+# A line from a secrets file that holds no value: blank, a key with nothing after it, brackets, a key block's edge, or
+# a comment with no "=" or ":" in it. A commented-out key (# OLD_TOKEN=…) and .npmrc's //registry/:_authToken=… lines
+# hold values (#325 review).
+_NO_VALUE = re.compile(r"\s*(?:(?:[#;]|//)[^=:]*|[\"']?[A-Za-z_][\w.\-]*[\"']?\s*[:=]\s*[{\[]?|[{}\[\],]+"
+                       r"|-----(?:BEGIN|END) [A-Z ]+-----)?\s*")
+# A one-file read's numbered line: file_read's "12| ", self_read's "   2: ".
+_NUMBERED = re.compile(r"(?P<number>\s*\d+[|:]\s?)(?P<content>.*)")
+# Commands whose output is the file's own text. policy._plain_read lets them run on a secrets file without asking.
+_CONTENT_READERS = frozenset({"cat", "head", "tail", "grep", "get-content", "type"})
+
+
+def _resolved(path: str, base: Path | None = None) -> Path | None:
+    """The file a path names, links followed, as the file tools resolve it (agent.tools._safe_file_path, in the
+    tool's context), or None."""
+    try:
+        if base is not None:
+            return (base / path).resolve()
+        from agent.tools import _safe_file_path
+
+        return _safe_file_path(path, read=True)
+    except Exception:  # noqa: BLE001 - an unreadable name is checked by its name alone
+        return None
+
+
+def _secret_target(path: str, base: Path | None = None) -> bool:
+    """The name the call used, or the file it resolves to, is a secrets file: a link named settings.txt that points
+    at .env is read as .env (#325). A folder never is: a project called token-service, searched from ".", hid every
+    line of its code (#325 review), and a folder named src/tokens did before."""
+    resolved = _resolved(path, base)
+    try:
+        if resolved is not None and resolved.is_dir():
+            return False
+        if is_secret_path(path):
+            return True
+        return resolved is not None and resolved.is_file() and is_secret_path(resolved.name)
+    except OSError:
+        return is_secret_path(path)
+
+
+def _mask_secret_line(content: str) -> str:
+    """One line of a secrets file, shown alone (a search hit). Assignments keep their names. Any other line that
+    holds something, such as a key block's middle or a bare token, is hidden whole, because no single line shows
+    which block it belongs to."""
+    if _ASSIGNMENT.match(content) or _NO_VALUE.fullmatch(content):
+        return mask(content)
+    return HIDDEN
+
+
+def _mask_read(text: str) -> str:
+    """A one-file read of a secrets file: each numbered line by the search rule, so values that aren't assignments
+    (.netrc's password, .npmrc's token, YAML lists and block text, JSON arrays, commented-out keys) are hidden as
+    they are in a search (#325 review). Unnumbered lines are the tool's own (the header, the map, the "more lines"
+    note) and get the assignment mask. A result with no numbered line gets the assignment mask, as before."""
+    lines = str(text or "").split("\n")
+    if not any(_NUMBERED.fullmatch(line) for line in lines):
+        return mask(text)
+    out = []
+    for line in lines:
+        numbered = _NUMBERED.fullmatch(line)
+        out.append(numbered.group("number") + _mask_secret_line(numbered.group("content")) if numbered else mask(line))
+    return "\n".join(out)
+
+
+def _mask_command_output(command: str, output: str) -> str:
+    """Terminal output of a command that names a secrets file. When the command only prints the file (cat, head,
+    tail, grep, Get-Content, type, with nothing else in it), every line but the terminal's own first "[…]" line
+    goes by the search rule: `cat .netrc` showed the password. Other commands, which the policy asks about first,
+    keep the assignment mask, so an approved `docker compose --env-file .env up` still shows its output."""
+    from agent.lean.policy import _plain_read
+
+    words = command.split()
+    if not (words and words[0].casefold() in _CONTENT_READERS and _plain_read(command)):
+        return mask(output)
+    out = []
+    for n, line in enumerate(str(output or "").split("\n")):
+        kept = (n == 0 and line.startswith("[") and line.endswith("]")) or line == "(no output)"
+        out.append(line if kept else _mask_secret_line(line))
+    return "\n".join(out)
+
+
+def _mask_search_lines(text: str, whole: bool, base: Path | None) -> str:
+    """Search output: hide values on the lines that come from a secrets file. When `whole` is set (the search root
+    is a secrets file), every line does. The file and line number are split off where they end, so that
+    `secrets.yaml:1: api_key: …` and rg's `2:TOKEN=…` are masked too (#325)."""
     out = []
     for line in str(text or "").split("\n"):
-        head = line.split(":", 1)[0]
-        if is_secret_path(head) and ":" in line:
-            prefix, _, rest = line.rpartition(": ") if ": " in line else ("", "", line)
-            masked = mask(rest)
-            out.append(f"{prefix}: {masked}" if prefix else masked)
+        for found in _LINE_NUMBER.finditer(line):
+            path = line[:max(found.start() - 1, 0)]
+            if whole or (path and _secret_target(path, base)):
+                out.append(line[:found.end()] + _mask_secret_line(line[found.end():]))
+                break
         else:
-            out.append(line)
+            out.append(mask(line) if whole else line)
     return "\n".join(out)
 
 
@@ -214,18 +302,21 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
     if not output:
         return output
     if name in _READ_TOOLS:
-        secrets = [path for path in _named_paths(args or {}) if is_secret_path(path)]
+        secrets = [path for path in _named_paths(args or {}) if _secret_target(path)]
+        if name in _SEARCH_TOOLS:
+            # Line by line, whatever the root: a search of .env itself printed `.env:2: TOKEN=…`, which the whole-text
+            # mask never matched (#325). Lines from a folder search resolve against its root.
+            root = _resolved(str((args or {}).get("path") or "."))
+            return _mask_search_lines(output, bool(secrets), root if root is not None and root.is_dir() else None)
         if secrets:
             if any(_own_refusal(name, path, output) for path in secrets):
                 # Nothing was read: this is EchoSpeak's one-line refusal. Masked, "Error: Not readable: ~/.ssh/id …
                 # holds credentials" became "Error: [hidden: secret value]" and explained nothing (session 1b).
                 return output
-            return mask(output)
-        if name in {"file_search", "self_grep"}:
-            return _mask_matching_lines(output)
+            return _mask_read(output)
         return output
     if name in _COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
         if secret_paths_in_command(command):
-            return mask(output)
+            return _mask_command_output(command, output)
     return output
