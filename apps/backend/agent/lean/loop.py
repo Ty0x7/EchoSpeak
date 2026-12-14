@@ -38,7 +38,7 @@ from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
-                            is_promise_without_action, missing_file_link, named_files, promise_nudge, unbacked_claim,
+                            is_promise_without_action, missing_file_link, named_files, promise_nudge, denial_promise_nudge, unbacked_claim,
                             unbacked_file_claim,
                             unbacked_screen_claim, written_names)
 from agent.lean.recall import REMIND_EVERY, reminder
@@ -467,6 +467,7 @@ class LeanTurn:
         # mode held) in this turn: later changes to them ask again, whatever tool they come through.
         self._denied_targets: set[str] = set()
         self._owner_denied_targets: set[str] = set()
+        self._owner_denied_calls: list[str] = []  # tool names the owner pressed Deny on in this request (#330)
         # Files and folders whose read the owner declined on the approval card in this request (#302): a question
         # card can't offer that read again. Kept apart from the changes above, which also rewrite replies.
         self._owner_denied_reads: set[str] = set()
@@ -1112,8 +1113,13 @@ class LeanTurn:
                         self._retract_text(step)
                         if promise_nudges < 2 and has_next_step:
                             promise_nudges += 1
-                            add_note(messages, promise_nudge(self.toolbox.names))
-                            self.emit({"type": "promise_nudge", "step": step, "count": promise_nudges})
+                            if self._owner_denied_calls:
+                                # After Deny, "do it now" would ask for the declined call again (#330).
+                                add_note(messages, denial_promise_nudge(self._owner_denied_calls))
+                            else:
+                                add_note(messages, promise_nudge(self.toolbox.names))
+                            self.emit({"type": "promise_nudge", "step": step, "count": promise_nudges,
+                                       "after_denial": bool(self._owner_denied_calls)})
                             continue
                         stop_reason = "promise_unfulfilled"
                         success = False
@@ -2025,6 +2031,7 @@ class LeanTurn:
             if not allowed:
                 if denial.startswith("The user denied"):
                     self._refused[self._sig(name, args)] = "denied by the user"
+                    self._owner_denied_calls.append(name)
                     self._owner_denied_targets.update(self._touched(name, args))
                 elif denial.startswith("Not run:") and "autonomous mode" in denial:
                     self._refused[self._sig(name, args)] = "held for the owner's approval"
@@ -3195,6 +3202,7 @@ class LeanTurn:
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))
             if decision == "deny":
+                self._owner_denied_calls.append(name)
                 self._owner_denied_reads.update({str(folder), str(file_access.target(name, args) or "")} - {"", "."})
         if decision == "timeout":
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
