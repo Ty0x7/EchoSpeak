@@ -299,3 +299,54 @@ def test_a_glob_is_bounded_in_time_and_still_counts_what_it_prints_outside_the_f
     # cat prints that file, so it counts as named (masked; a non-read command asks).
     assert secret_paths_in_command("cat out/*/.e*", base=shell_project) == ["out/other-checkout/.env"]
     assert secret_paths_in_command("cat ../elsewhere/*/.e*", base=shell_project) == ["../elsewhere/other-checkout/.env"]
+
+
+# PR #344 review round 3.
+@pytest.mark.parametrize("command", [
+    "cd apps && cat .e*",              # a glob after cd expands in that folder
+    "cd apps && grep -n = .e*",
+    "cd apps; head .e*",
+    "rg -n DATABASE_URL --heading --hidden",
+    "rg DATABASE_URL --heading --hidden --no-line-number",
+    "git grep --heading -n --untracked DATABASE_URL",
+    "grep -rnZ DATABASE_URL .",
+    "rg --json --hidden DATABASE_URL",
+])
+def test_round_three_forms_are_masked(shell_project, command):
+    import subprocess
+
+    (shell_project / ".env").unlink()  # only apps/.env: the reviewer's case (a root .env hid the cd gap)
+    (shell_project / "apps").mkdir()
+    (shell_project / "apps" / ".env").write_text(f"DATABASE_URL={DB}\n")
+    subprocess.run(["git", "init", "-q"], cwd=shell_project, check=True)
+    out = _shell(shell_project, command)
+    assert TOKEN not in out and "postgres://" not in out, out
+
+
+def test_a_glob_after_cd_counts_as_naming_the_file_for_the_policy(shell_project):
+    from agent.lean import policy
+    from agent.lean.secret_files import secret_paths_in_command
+
+    (shell_project / ".env").unlink()
+    (shell_project / "apps").mkdir()
+    (shell_project / "apps" / ".env").write_text("K=v\n")
+    assert secret_paths_in_command("cd apps && cp .e* /tmp/x", base=shell_project) == [".env"]
+    decision = policy.evaluate("terminal", {"command": "cd apps && cp .e* /tmp/x"}, interactive=True, secrets=[])
+    assert decision.action == "ask" and decision.rule == "secret_file"
+
+
+def test_a_numbered_listing_is_not_taken_for_a_secrets_path(shell_project):
+    (shell_project / "secrets-api").mkdir()
+    out = _shell(shell_project, "ls -a | grep -n secret")
+    assert "secrets-api" in out and HIDDEN not in out
+
+
+def test_many_long_grep_lines_stay_fast():
+    import time
+
+    from agent.lean.secret_files import guard_output as guard
+
+    output = "\n".join(f"dir{n}/f{n}-a-b-c-d-e-f-g:{n}:zz-yy-xx" for n in range(50_000))
+    started = time.monotonic()
+    guard("terminal", {"command": "grep -rn zz ."}, output)
+    assert time.monotonic() - started < 4.0

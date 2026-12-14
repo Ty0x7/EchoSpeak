@@ -124,6 +124,14 @@ def _glob_secrets(pattern: str, base: Path | None) -> list[str]:
     return found
 
 
+def _cd_base(base: Path, target: str) -> Path | None:
+    try:
+        folder = (base / Path(target.strip().rstrip(";&|)").strip("'\"")).expanduser()).resolve()
+        return folder if folder.is_dir() else None
+    except (OSError, ValueError):
+        return None
+
+
 def command_base(args: dict[str, Any], project_root: str = "") -> Path | None:
     """The folder a terminal call runs in, resolved as Terminal._cwd resolves it: no cwd (or ".") is the attached
     project, else the file-tool root; any other cwd goes through the file tools' path rule, relative to the project.
@@ -163,6 +171,9 @@ def secret_paths_in_command(command: str, _depth: int = 0, *, base: Path | None 
     except ValueError:
         words = text.split()
     found: list[str] = []
+    # A glob after `cd apps` expands in apps (#344 review round 3: `cd apps && cat .e*` printed apps/.env in clear).
+    bases = [base] + ([_cd_base(base, words[i + 1]) for i, w in enumerate(words[:-1]) if w in {"cd", "pushd"}]
+                      if base is not None else [])
     for index, word in enumerate(words):
         for part in _WORD_PARTS.split(word):
             part = part.strip().strip("'\"")
@@ -173,7 +184,8 @@ def secret_paths_in_command(command: str, _depth: int = 0, *, base: Path | None 
             elif is_secret_path(part):
                 found.append(part)
             elif _GLOB.search(part):
-                found += _glob_secrets(part, base)  # a glob that matches a secrets file names it (#328)
+                for folder in dict.fromkeys(b for b in bases if b is not None):
+                    found += _glob_secrets(part, folder)  # a glob that matches a secrets file names it (#328)
         program = PurePath(word).name
         if _depth < 4 and program == "eval":
             found += secret_paths_in_command(" ".join(words[index + 1:]), _depth + 1, base=base)
@@ -221,8 +233,8 @@ def mask(text: str) -> str:
 # Where a search line's file and line number end: file_search's "rel:12: ", rg's "path:12:", "12:" (one file) and its
 # context lines' "path-12-" and "12-". The separator before the number is looked at, not taken, so that in
 # "settings-2:1: …" the real boundary ":1: " is still tried after "-2:".
-_PATH_END = re.compile(r"[:-]")  # where grep's path part can end
-_PATH_LIKE = re.compile(r"(?![0-9]+$)[^\s=\[\]\"'<>|;]+")  # a path as grep prints it: not a line number, no value
+_PATH_END = re.compile(r"[:\-\0]")  # where grep's path part can end (NUL: grep -Z)
+_PATH_LIKE = re.compile(r"(?![0-9]+$)[^\s=\[\]\"'<>|;:]+")  # a path as grep prints it: not a line number, no value
 _LINE_NUMBER = re.compile(r"(?:^|(?<=[:-]))\d+[:-] ?")
 # A line from a secrets file that holds no value: blank, a key with nothing after it, brackets, a key block's edge, or
 # a comment with no "=" or ":" in it. A commented-out key (# OLD_TOKEN=…) and .npmrc's //registry/:_authToken=… lines
@@ -304,7 +316,7 @@ def _mask_command_output(command: str, output: str) -> str:
     return "\n".join(out)
 
 
-def _grep_path_end(line: str, base: Path | None) -> list[re.Match]:
+def _grep_path_end(line: str, base: Path | None, budget: list[int] | None = None) -> list[re.Match]:
     """Where grep's path part of the line ends. The first separator whose prefix is an existing file decides, so a
     path-like string inside an ordinary file's content is not taken for it. When no prefix is a file here (grep ran
     in another folder: `cd apps && grep -rn K= .`), the first prefix whose name is a secrets file's is taken
@@ -314,6 +326,10 @@ def _grep_path_end(line: str, base: Path | None) -> list[re.Match]:
         return []
     ends = list(itertools.islice(_PATH_END.finditer(line), 64))
     for found in ends:
+        if budget is not None:
+            if budget[0] <= 0:
+                break  # past the lookup budget: names only (#344 review round 3: 50,000 lines took 12 s)
+            budget[0] -= 1
         resolved = _resolved(line[:found.start()], base)
         try:
             if resolved is not None and resolved.is_file():
@@ -324,16 +340,57 @@ def _grep_path_end(line: str, base: Path | None) -> list[re.Match]:
             if _PATH_LIKE.fullmatch(line[:found.start()]) and is_secret_path(line[:found.start()])][:1]
 
 
+def _mask_json_match(line: str, base: Path | None) -> str:
+    """rg --json: a match or context object from a secrets file gets its line text masked."""
+    import json
+
+    try:
+        event = json.loads(line)
+        data = event.get("data") or {}
+        path = str((data.get("path") or {}).get("text") or "")
+        lines = data.get("lines") or {}
+        if not path or "text" not in lines or not _secret_target(path, base):
+            return line
+        lines["text"] = _mask_secret_line(str(lines["text"]).rstrip("\n")) + "\n"
+        for sub in data.get("submatches") or []:
+            if isinstance(sub, dict) and isinstance(sub.get("match"), dict):
+                sub["match"]["text"] = "[hidden: secret value]"
+        return json.dumps(event, ensure_ascii=False)
+    except Exception:  # noqa: BLE001 - not rg's JSON: left to the other rules
+        return line
+
+
 def _mask_grep_output(output: str, base: Path | None) -> str:
     """grep-style terminal output (`path:line:content`, `path:content`, `path-line-content` for context lines): the
     content of a line whose path part is a secrets file is masked by the search rule. Other lines are unchanged. When
     anything was hidden, a closing line says so, naming the files, so a reader is never misled (#328)."""
     out, hidden, files = [], 0, []
+    budget, heading = [20_000], ""
     for n, line in enumerate(str(output or "").split("\n")):
         if n == 0 and line.startswith("[") and line.endswith("]"):
             out.append(line)
             continue
-        for found in _grep_path_end(line, base):
+        if line.startswith('{"type":"'):  # rg --json: one JSON object per line
+            masked = _mask_json_match(line, base)
+            if masked != line:
+                hidden += 1
+                files.append("rg --json")
+            out.append(masked)
+            continue
+        if not line.strip():
+            heading = ""
+        elif _PATH_LIKE.fullmatch(line) and not _LINE_NUMBER.match(line + ":") and _secret_target(line, base):
+            heading = line  # rg/git grep --heading: the file's name on its own line, then its lines
+            out.append(line)
+            continue
+        if heading:
+            masked = _mask_secret_line(line)
+            if masked != line:
+                hidden += 1
+                files.append(heading)
+            out.append(masked)
+            continue
+        for found in _grep_path_end(line, base, budget):
             path = line[:found.start()]
             if _secret_target(path, base):
                 rest = line[found.end():]
