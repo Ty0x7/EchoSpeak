@@ -214,7 +214,7 @@ Adopted 14 December 2026 (session s13). Several are adapted from the Gauntlet Lo
 
 **Numbers**
 
-4. **Pulse and proof.** A pulse is one run of a fixed small set every session: the seven held-out tasks and the two long tasks on each default model, plus one sleep-and-restore timing per model. A proof is five runs or more per side, alternating, with a control, run only when a decision depends on it. A one-run number is always labelled as one run.
+4. **Pulse and proof.** A pulse is one run of a fixed small set every session: the seven held-out tasks (H1–H7) and the two long tasks of the harness evaluation, on each default local model (today Qwen4-35B-A3B and Ternary Bonsai 2.5 27B), plus one sleep-and-restore timing per model, on lab servers only. A proof is five runs or more per side, alternating, with a control, run only when a decision depends on it. A one-run number is always labelled as one run.
 5. **Three numbers lead every report:** finished on their own (no step-limit stop, no "continue"), time to first reply (after sleep, and the median awake), and pass rate.
 6. **Before trusting a number, answer:**
    - What limits it?
@@ -235,8 +235,8 @@ Adopted 14 December 2026 (session s13). Several are adapted from the Gauntlet Lo
 10. **Reviews.** Use a fresh reviewer every round, never one who saw the last draft. A finding counts only with a command and its output. After five rounds the change goes to the owner. Compare visual work blind, side by side, with its named reference.
 11. **After two failed fixes that share an assumption,** write the assumption down and test it before trying a third.
 12. **On a pause or a crash,** commit the work in progress and write a resume note.
-13. **Before any install,** the full suite runs on the merged result, not only on each change alone.
-14. **Lab isolation is a hard gate.** A lab that can see the owner's data folder or his model ports refuses to start.
+13. **Before any install,** the full backend and terminal suites run on the merged result, sealed as for every full suite, not only on each change alone.
+14. **Lab isolation is a hard gate.** A lab refuses to start if it can open the owner's data folder or reach his model servers (127.0.0.1 ports 8080, 8081 and 11434); run it in a network namespace (`unshare -r -n`) with its own data folder.
 
 **Reporting**
 
@@ -247,7 +247,7 @@ Adopted 14 December 2026 (session s13). Several are adapted from the Gauntlet Lo
     - what waits for him;
     - the attention list.
 
-    A reviewer on a different model reads the decision log and the report and writes the attention list. Details stay in files. A `CLAUDE-PACK.md` goes with the report: plain text the owner can paste to Claude in one go.
+    A reviewer on a different model from the builder's reads the decision log and the report and writes the attention list. Details stay in files. A `CLAUDE-PACK.md` goes with the report: plain text the owner can paste to Claude in one go.
 16. **Research.** A session publishes at most one write-up, and only if it passes [the Echo Research bar](#the-echo-research-bar). Otherwise it publishes none.
 
 ## What goes where

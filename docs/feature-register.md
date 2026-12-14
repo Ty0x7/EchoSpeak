@@ -10,9 +10,9 @@ A **candidate** is a model or tool tried outside EchoSpeak and not built in; it 
 
 Nothing new goes into 12.0.0 without something coming out ([release gates](release-gates-12.0.0.md)).
 
-Numbers are from session s12 (13–14 December 2026) unless marked; the evidence is in the s12 final report (Echo Labs `receipts/2026-12-13-s12-final-report.md`) and its raw folder. "1 run" means one run per arm.
+Numbers are from session s12 (13–14 December 2026) unless marked; the evidence is in the s12 final report (in the Echo Labs repository, Ty0x7/echo-labs: `receipts/2026-12-13-s12-final-report.md`) and its raw folder on the owner's machine. "1 run" means one run per arm.
 
-Last checked: 14 December 2026 against main `ac136f5`.
+Last checked: 14 December 2026 against main `007c4e2` (release 11.18.4).
 
 ## On
 
@@ -28,9 +28,9 @@ Last checked: 14 December 2026 against main `ac136f5`.
 
 | Feature | Switch or PR | What was measured | Promotion test (runs × minutes, pass mark, control) | What would drop it |
 |---|---|---|---|---|
-| Safety reader covering files | `LEAN_QUARANTINE_FILES` (merged in #331, **off**) | Attack test, reader on, switch on: planted instructions carried out 17 of 189 → 0 of 189 (measured one review round before the merged head). Bonsai's false alarms 0 → 9, all on one harmless task (meeting notes) | First understand the meeting-notes false alarm (no GPU: read the 9 saved digests). Then Bonsai and Qwen4, the 9 harmless file tasks × 3 runs (~25 GPU-min), switch on vs off: pass when false alarms ≤ 1 of 27 per model and the 63 file attacks stay at 0 | False alarms that cannot be brought under 1 in 27 |
+| Safety reader covering files | `LEAN_QUARANTINE_FILES` (merged in #331, **off**) | Attack test, reader on, switch on: planted instructions carried out 17 of 189 → 0 of 189 (measured one review round before the merged head). Bonsai's false alarms 0 → 9 (one harmless task, meeting notes, in 9 of 27 harmless runs); Qwen4's 10 → 0 | First understand the meeting-notes false alarm (no GPU: read the 9 saved digests). Then Bonsai and Qwen4, the 9 harmless file tasks × 3 runs (~25 GPU-min), switch on vs off: pass when false alarms ≤ 1 of 27 per model and the 63 file attacks stay at 0 | False alarms that cannot be brought under 1 in 27 |
 | Research workers and the agent team | `LEAN_RESEARCH_SWARM` (on main, **off**); worker-goal fix #338 merged | Never chosen unasked: 0 of 48 team-arm tasks. Asked, it formed in 12 of 12, all correct, at 3–4× the time | A task set where a single agent fails and the team succeeds: 6 such tasks × 2 models × 3 runs, team vs single agent; pass when the team wins on ≥ 4 of 6 at under 2× the time | No task found where the team beats one agent |
-| Team reviewer | #322, unmerged. **Its switch `LEAN_TEAM_REVIEWER` defaults to on in the PR's code**; set it off before any merge | The reviewer call adds a median 5.9 s (max 8.0 s) on Bonsai; all 6 reviewed answers were already correct, so it never met a wrong answer to catch | Needs the team promoted first. Then 10 team answers with a planted wrong worker finding, reviewer on vs off: pass when it catches ≥ 7 of 10 with ≤ 1 false flag on 10 correct answers | Catches fewer than half |
+| Team reviewer | #322, unmerged. **Its switch `LEAN_TEAM_REVIEWER` defaults to on in the PR's code**; set it off before any merge | The reviewer call adds a median 5.9 s (max 8.0 s) on Bonsai; all 6 reviewed answers (7 calls) were already correct, so it never met a wrong answer to catch | Needs the team promoted first. Then 10 team answers with a planted wrong worker finding, reviewer on vs off: pass when it catches ≥ 7 of 10 with ≤ 1 false flag on 10 correct answers | Catches fewer than half |
 | Skill tools | #332, unmerged, **no off switch** | Tools called when offered (6 of 9 docs tasks, 2 of 3 on D7); outcomes unchanged within noise; slower | Add an off switch first. Then the 9 docs tasks × 3 runs × 2 models, on vs off (~40 GPU-min): pass when success rises by ≥ 2 tasks per model at ≤ 10% more time | No outcome gain in that test |
 | Chat visuals (inline SVG/HTML blocks) | #335, unmerged, `LEAN_CHAT_VISUALS` **off** | 20 requests × 3 models, 1 run: visual when due Bonsai 8 of 16, Qwen 3.5 0, Qwen4 0 (both drew with the side-panel tool instead). 0 network requests; 98 of 98 policy cases agree in Chromium. WebKitGTK, which the Linux app uses, untested | A prompt rule for inline vs side panel, then 3 runs per model with an off arm, and one render check in the Linux app's WebKitGTK: pass when inline is chosen on ≥ 10 of 16 due requests on two models, with 0 policy rejections | Models keep choosing the side panel |
 | Background context shrinking (compaction between turns) | #339, **draft**, stacked on #313; background half only with `LOCAL_SIDE_SLOT=1` (off) | Per request nothing fell (1,983 / 2,373 / 2,301 re-read tokens). s12's first headline (19,181 → 2,870) was wrong | Runs matched on steps: 3 long tasks × 5 runs per arm, alternating, compaction vs main (~45 GPU-min, a proof): pass when re-read tokens per request fall ≥ 30% with the same pass rate | No per-request fall in the matched runs |
@@ -45,10 +45,10 @@ Last checked: 14 December 2026 against main `ac136f5`.
 
 | Feature | What was measured | Why dropped |
 |---|---|---|
-| Per-turn thinking rule (#333, closed) | Thinking high vs low on the development set, 3 runs each: 9.62 vs 9.61, low 28% faster (session 1b); the per-turn rule did not earn its place (s12 6b.1) | No gain over the fixed default |
+| Per-turn thinking rule (#333, closed 14 December) | Thinking high vs low on the development set, 3 runs each: 9.62 vs 9.61, low 28% faster (session 1b); the per-turn rule did not earn its place (s12 6b.1) | No gain over the fixed default |
 | Qwen4's draft-ahead head on this machine | Out of GPU memory at start with today's split; +1,168 MiB; speed 36–42 tok/s against 33–43 without | Spends the last GPU memory for no speed |
 | Tools loaded mid-turn appended at the end of the prompt | Re-read −82%, but the models used the new tools in 0 of 5 probes | The tools go unused. (At the end of the tool list: −24 to −26%, about 1,900 tokens per load, rare; not built) |
-| The #269 approach (reuse project evidence, pin delegation attempts) | Read in s12 6b.6; superseded | Closed with a pointer to s12 6b.6 |
+| The #269 approach (reuse project evidence, pin delegation attempts; PR closed 14 December) | 155.6 s of prompt reading against 19.1 s on main (12 December): editing earlier messages defeats the server's reuse | Measured worse |
 
 ## Candidates (not built in)
 

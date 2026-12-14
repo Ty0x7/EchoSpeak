@@ -46,4 +46,4 @@ Cloud models build and review. The local models are the test subjects, and only 
 
 New features. If a gate is missed, the answer is to fix or to move the date, not to narrow the gate.
 
-**Nothing new goes into 12.0.0 without something coming out.** A feature enters 12.0.0 only as an On entry in the [feature register](feature-register.md), and only when another On or Shelf entry moves out (to Dropped, or out of the release) at the same time. Shelf items are not progress toward any gate.
+**Nothing new goes into 12.0.0 without something coming out.** A feature enters 12.0.0 only by becoming an On entry in the [feature register](feature-register.md), and only when an On entry already counted toward 12.0.0 is removed from its scope at the same time; the register records both. Shelf items are not progress toward any gate.
