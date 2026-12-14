@@ -23,6 +23,9 @@ def _check(args: list[str], tmp_path) -> None:
     ["--api-key-env", "SEARCH_API_KEY"],
     ["server.py", "--log-tokens"],
     ["/srv/passwords-app/mcp.py", "--port", "0"],
+    ["server.py", "--tokens", "4096"],                       # a count, not a credential
+    ["server.py", "--no-token"],
+    ["/home/me/.secrets/server.py"],
 ])
 def test_a_plain_path_or_flag_is_not_refused(args, tmp_path):
     _check(args, tmp_path)
@@ -42,6 +45,11 @@ def test_a_plain_path_or_flag_is_not_refused(args, tmp_path):
     ["server.py", "sk-proj-abcdefghijklmnopqrstuvwx"],       # a bare key, no flag
     ["server.py", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
     ["server.py", "postgres://app:pa55word@db/app"],         # a password inside a URL
+    # PR #345 review: plural and compound names, which main refused by substring.
+    ["server.py", "--tokens", "abc123def456"],
+    ["server.py", "--githubtoken", "abc123def456"],
+    ["server.py", "--slackbottoken=xoxb-abc"],
+    ["server.py", "--pat", "abc123def456"],
 ])
 def test_an_argument_that_holds_a_credential_is_still_refused(args, tmp_path):
     with pytest.raises(ValueError, match=REFUSAL):

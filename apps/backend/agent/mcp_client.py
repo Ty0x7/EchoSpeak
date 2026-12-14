@@ -160,11 +160,25 @@ _REFERENCE_WORDS = {"file", "path", "dir", "env", "var", "name", "id", "url", "c
 _ASSIGNMENT_ARG = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<value>.*)$", re.S)
 
 
-def _names_credential(name: str) -> bool:
+_COUNTING_WORDS = {"max", "min", "limit", "num", "count", "budget", "log", "no", "show", "print"}
+_COMPOUND_ENDINGS = ("token", "tokens", "secret", "password", "passwd", "apikey")
+
+
+def _names_credential(name: str, value: str = "") -> bool:
+    """A flag or variable name that is a credential's: a credential word, its plural, or a compound ending in one
+    (--github-token, --tokens, --githubtoken; PR #345 review). Not when the name says where the credential is
+    (--token-file), counts or limits something (--max-tokens, --no-token), or a token-type name has a plain
+    number for its value (--tokens 4096)."""
     words = [w for w in re.split(r"[-_.\s]+", name.casefold().lstrip("-")) if w]
-    if not words or words[-1] in _REFERENCE_WORDS:
+    if not words or words[-1] in _REFERENCE_WORDS or _COUNTING_WORDS & set(words):
         return False
-    return bool(_CREDENTIAL_WORDS & set(words)) or any(pair in _CREDENTIAL_PAIRS for pair in zip(words, words[1:]))
+    hit = next((w for w in words if w in _CREDENTIAL_WORDS or w.rstrip("s") in _CREDENTIAL_WORDS
+                or w.endswith(_COMPOUND_ENDINGS)), "")
+    if not hit and not any(pair in _CREDENTIAL_PAIRS for pair in zip(words, words[1:])):
+        return False
+    if hit.startswith("token") or hit.endswith(("token", "tokens")):
+        return not value.strip().isdigit()
+    return True
 
 
 def _credential_argument(args: list[str]) -> bool:
@@ -178,11 +192,13 @@ def _credential_argument(args: list[str]) -> bool:
         if text.startswith("-"):
             name, eq, value = text.partition("=")
             following = args[index + 1] if index + 1 < len(args) else ""
-            if _names_credential(name) and (value.strip() if eq else following and not following.startswith("-")):
+            given = value if eq else (following if following and not following.startswith("-") else "")
+            if given.strip() and _names_credential(name, given):
                 return True
         else:
             assignment = _ASSIGNMENT_ARG.match(text)
-            if assignment and _names_credential(assignment.group("name")) and assignment.group("value").strip():
+            if (assignment and assignment.group("value").strip()
+                    and _names_credential(assignment.group("name"), assignment.group("value"))):
                 return True
         if contains_credential(text):
             return True
