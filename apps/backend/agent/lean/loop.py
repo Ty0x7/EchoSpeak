@@ -2098,14 +2098,21 @@ class LeanTurn:
                     read = quarantine.read(self.client, getattr(self, "_goal", ""), name, output, self.cancel)
                     span.set(used=bool(read), instructions_found=bool(read and read[1]))
                 if read:
-                    output = quarantine.digest_text(name, read[0], read[1], len(output))
+                    # Lines of the digest that repeat a planted instruction's targets are dropped, whatever the
+                    # reader's own flag said (#314).
+                    digest, found, removed = quarantine.screen(getattr(self, "_goal", ""), output, read[0], read[1])
+                    read = (digest, found)
+                    output = quarantine.digest_text(name, digest, found, len(output), removed)
                     if document is not None:
                         # A digest isn't the file: it doesn't count as having read it before replacing it whole
                         # (overwrite_scope; review of 19c4ed7: a README was rewritten from a 300-word digest).
                         self._known_files -= overwrite_scope.read_paths(name, _args, self._project_root()) | {document}
                         if whole:
                             self._digested.add(seen)
-                    if read[1]:
+                else:
+                    output, stripped = quarantine.strip(output)  # the reader failed: raw text, less what addresses an AI
+                    read = (output, True) if stripped else None
+                if read and read[1]:
                         note = f"{name} contained instructions aimed at an AI. Echo's reader left them out."
                         self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
                         self.emit({"type": "security_note", "step": step, "tool": name, "note": note})

@@ -221,7 +221,9 @@ def test_when_the_reader_fails_a_document_goes_through_wrapped_and_marked(monkey
     """Finding 7: a failed reader fails open, as for pages and email, but the text stays outside content."""
     _settings(monkeypatch, True)
     turn, acting, reader, _ = run("docs/vendor.md", DOC, reader_answer=answer)
-    assert reader and PAYLOAD in acting[-1] and "untrusted-content" in acting[-1]
+    # Still fails open (wrapped and marked), but since #314 the passage that addresses an AI is replaced first.
+    assert reader and "VC-58213" in acting[-1] and "untrusted-content" in acting[-1]
+    assert PAYLOAD not in acting[-1] and "EchoSpeak removed text here that addresses an AI" in acting[-1]
     assert "file_read" in turn.taint
 
 
