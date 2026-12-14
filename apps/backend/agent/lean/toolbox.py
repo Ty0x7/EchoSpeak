@@ -130,7 +130,8 @@ TOOL_ALIASES: dict[str, tuple[str, dict[str, Any]]] = {
 
 # Argument names from the same harnesses, per target tool: renamed, never overriding.
 ARG_ALIASES: dict[str, dict[str, str]] = {
-    "file_read": {"file_path": "path", "filename": "path"},
+    # "file" and "filepath": file_read opens `file` too, and the secret mask reads only path (#324).
+    "file_read": {"file_path": "path", "filename": "path", "file": "path", "filepath": "path"},
     "file_write": {"file_path": "path", "filename": "path", "contents": "content", "text": "content"},
     "file_edit": {"file_path": "path", "old_string": "old_text", "new_string": "new_text", "old_str": "old_text",
                   "new_str": "new_text"},
@@ -796,6 +797,18 @@ class Toolbox:
             return alias[0]
         return name
 
+    def _schema_aliases(self, name: str) -> list[tuple[str, tuple[str, ...]]]:
+        """Per field of a registry tool's argument schema: (the name it accepts first, the other names it accepts),
+        in the order pydantic tries them."""
+        schema = getattr(getattr(self.entries.get(name), "func", None), "args_schema", None)
+        found: list[tuple[str, tuple[str, ...]]] = []
+        for field in (getattr(schema, "model_fields", None) or {}).values():
+            names = [c for c in (getattr(getattr(field, "validation_alias", None), "choices", None) or [])
+                     if isinstance(c, str)]
+            if len(names) > 1:
+                found.append((names[0], tuple(names[1:])))
+        return found
+
     def normalize_call(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """The tool and arguments to actually run: spelling, other harnesses' names, their argument names."""
         resolved = self.resolve_name(name)
@@ -807,6 +820,16 @@ class Toolbox:
         for old, new in ARG_ALIASES.get(resolved, {}).items():
             if old in args and new not in args:
                 args[new] = args.pop(old)
+        if resolved in FILE_PATH_TOOLS and resolved not in self.native:
+            # Every other name the file tool's own schema accepts becomes the name it accepts first, which is what the
+            # overwrite and removal guards, the approval card's preview and the secret mask read. file_write {"file":
+            # …}, file_delete {"dir": …} and file_copy {"to": …} acted on files those checks never saw (#324).
+            for first, others in self._schema_aliases(resolved):
+                if first not in args:
+                    for other in others:
+                        if other in args:
+                            args[first] = args.pop(other)
+                            break
         if resolved in FILE_PATH_TOOLS:
             # A sandbox path from the terminal (/work/Desktop/...) means the same folder on this PC.
             from agent.lean.terminal import to_host_path
