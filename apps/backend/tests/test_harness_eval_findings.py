@@ -834,6 +834,11 @@ _REFUSALS = {
                                       "mode doesn't approve this kind of action. Don't retry it or work around it. "
                                       "Continue with the rest of the task, and at the end tell the user exactly what is "
                                       "waiting for their approval.", "held"),
+    # PR #353 review r2 (Opus): two more refusals _approve gives, worded as in production.
+    "waiting for the owner's approval in EchoSpeak": (
+        "Not run: waiting for an exact-action approval in EchoSpeak. Resume the work after review.", "held"),
+    "refused here": ("terminal needs the user's approval, which can only be given in the EchoSpeak app. "
+                     "It was not run. Tell the user to ask for it from the app.", "refused"),
 }
 
 
