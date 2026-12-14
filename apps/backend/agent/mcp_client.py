@@ -151,6 +151,44 @@ def _auth_status(state: "MCPServerState") -> dict[str, Any]:
         return {"state": ""}
 
 
+# Words that make an argument's name a credential's name (#320). A whole word, so --max-tokens, tokenizer-mcp and a
+# folder called secret-santa are not; and not when the name says where the credential is (--token-file, --api-key-env).
+_CREDENTIAL_WORDS = {"token", "secret", "password", "passwd", "passphrase", "bearer", "apikey", "credential",
+                     "credentials", "pat"}
+_CREDENTIAL_PAIRS = {("api", "key"), ("access", "key"), ("private", "key"), ("secret", "key"), ("auth", "token")}
+_REFERENCE_WORDS = {"file", "path", "dir", "env", "var", "name", "id", "url", "cmd", "command", "helper", "store"}
+_ASSIGNMENT_ARG = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<value>.*)$", re.S)
+
+
+def _names_credential(name: str) -> bool:
+    words = [w for w in re.split(r"[-_.\s]+", name.casefold().lstrip("-")) if w]
+    if not words or words[-1] in _REFERENCE_WORDS:
+        return False
+    return bool(_CREDENTIAL_WORDS & set(words)) or any(pair in _CREDENTIAL_PAIRS for pair in zip(words, words[1:]))
+
+
+def _credential_argument(args: list[str]) -> bool:
+    """An MCP stdio argument that holds a credential (#320): a credential flag with its value (--token=x, --token x),
+    a NAME=value pair whose name is a credential's, or a value that is itself one (a known key format, a bearer
+    header, a password in a URL). A path or flag that only contains one of the words is not refused."""
+    from agent.memory_credentials import contains_credential
+
+    for index, arg in enumerate(args):
+        text = str(arg)
+        if text.startswith("-"):
+            name, eq, value = text.partition("=")
+            following = args[index + 1] if index + 1 < len(args) else ""
+            if _names_credential(name) and (value.strip() if eq else following and not following.startswith("-")):
+                return True
+        else:
+            assignment = _ASSIGNMENT_ARG.match(text)
+            if assignment and _names_credential(assignment.group("name")) and assignment.group("value").strip():
+                return True
+        if contains_credential(text):
+            return True
+    return False
+
+
 @dataclass
 class MCPServerState:
     name: str
@@ -255,11 +293,7 @@ class MCPSession:
             command_name = Path(self.state.command).name.casefold()
             if command_name in _SHELL_COMMANDS:
                 raise ValueError("MCP stdio may not launch an unrestricted shell")
-            if any(
-                marker in str(argument).casefold()
-                for argument in self.state.args
-                for marker in ("token", "secret", "password", "api-key", "api_key", "bearer")
-            ):
+            if _credential_argument([str(argument) for argument in self.state.args]):
                 raise ValueError(
                     "MCP credentials may not be embedded in process arguments; use brokered environment values"
                 )
