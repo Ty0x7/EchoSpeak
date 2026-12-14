@@ -236,6 +236,15 @@ def _mask_command_output(command: str, output: str) -> str:
     return "\n".join(out)
 
 
+def _mask_process_output(command: str, output: str) -> str:
+    """process_output's reply: its own status lines ("Process p1 is still running …: <command>", "Recent output:")
+    are kept, and the process's output under them is masked as the command's own output is."""
+    head, sep, body = str(output or "").partition("\nRecent output:\n")
+    if not sep or not head.startswith("Process ") or "\n" in head:
+        return _mask_command_output(command, output)
+    return head + sep + "\n".join(_mask_command_output(command, "[process output]\n" + body).split("\n")[1:])
+
+
 def _mask_search_lines(text: str, whole: bool, base: Path | None) -> str:
     """Search output: hide values on the lines that come from a secrets file. When `whole` is set (the search root
     is a secrets file), every line does. The file and line number are split off where they end, so that
@@ -317,6 +326,19 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
         return output
     if name in _COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
+        if name == "process_output":
+            # Decided by the command the process was started with, never by the call's arguments: process_output
+            # takes only a process_id, and a `command` the model adds to it would otherwise choose the mask
+            # (#327; PR #343 review).
+            from agent.lean.terminal import process_command
+            started = process_command(str((args or {}).get("process_id") or (args or {}).get("id") or ""))
+            if output.startswith("Error: no process with that process_id"):
+                return output  # its own refusal: nothing was read
+            if not started:
+                return mask(output)  # gone before the guard ran: the assignment mask, never nothing
+            if secret_paths_in_command(started):
+                return _mask_process_output(started, output)
+            return output
         if secret_paths_in_command(command):
             return _mask_command_output(command, output)
     return output
