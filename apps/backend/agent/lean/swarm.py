@@ -478,6 +478,7 @@ _PATH = re.compile(
     r"|(?<![\w.~/-])[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?:/[\w.~-]+)+"               # host/path, no scheme
     r"|(?<![\w.~/-])(?:[\w.~-]+/)+[\w-]+\.[A-Za-z]\w{0,7}\b"                         # dir/file.ext
     r"|\b[\w-]{2,}\.[A-Za-z]\w{0,7}\b")                                              # file.ext, host.tld
+_PATH_PREFIX = re.compile(r"^(?:\w+://)?(?:www\.)?(?:\./)?")
 # A number on its own: 500, 1,200 (read as 1200), 2026-11-01, 3.5; the 500 of "500-unit"; not the 8 of "M8".
 _NUMBER = re.compile(r"(?<![\w/.])\d(?:[\d.,:-]*\d)?")
 _NAME = re.compile(r"\b[A-Z][\w-]+")
@@ -488,7 +489,8 @@ _ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|st|prof|jr|sr|vs|cf|incl|e\.g|i\.e)\
 def _targets(goal: str) -> set[str]:
     """What a goal is about by name: paths and file names, numbers, and capitalised names (not a sentence's first
     word; "Dr. Smith" and "e.g. Calder" are names). Lower-cased, so "Calder" and "CALDER" are one target."""
-    found = {m.group(0).lower().rstrip(".") for m in _PATH.finditer(goal)}
+    # One place written two ways is one target: no scheme, "www." or leading "./", and no full stop that ends a sentence.
+    found = {_PATH_PREFIX.sub("", m.group(0).lower().rstrip(".")) for m in _PATH.finditer(goal)}
     found |= {m.group(0).replace(",", "") for m in _NUMBER.finditer(goal)}
     first = len(goal) - len(goal.lstrip())
     for m in _NAME.finditer(goal):

@@ -183,6 +183,11 @@ def test_goals_that_differ_in_a_name_or_a_number_stay_separate(options, kept):
     ("Calder, 750-unit", "Calder, 750 units"),                                  # a unit glued to the number
     ("Calder; weigh pros/cons", "Calder; weigh price/performance"),             # slash words are not paths
     ("Calder, under 200 ms. Report the median", "Calder, under 200 ms. Give the median"),   # "ms." ends a sentence
+    # Review round 3: one place written two ways.
+    ("Calder, see github.com/calder.", "Calder, see github.com/calder first"),             # a full stop after a path
+    ("Calder, see https://example.com/pricing", "Calder, see example.com/pricing"),       # a scheme
+    ("Calder, see www.example.com/pricing", "Calder, see example.com/pricing"),           # "www."
+    ("Calder, in ./quotes/calder.md", "Calder, in quotes/calder.md"),                      # a leading "./"
 ])
 def test_the_same_target_written_two_ways_is_one_question(a, b):
     tasks, problem = swarm.clean_tasks([{"goal": SUPPLIER.format(a)}, {"goal": SUPPLIER.format(b)}])
