@@ -202,6 +202,54 @@ The workstation has 16 GB of memory. On 13 December 2026 a local model run, a fu
 - **Light work can go alongside:** reading, editing, targeted tests, Git and GitHub.
 - **Stop your own lab servers when their run ends.** An idle server still holds memory.
 
+## Session rules
+
+Adopted 14 December 2026 (session s13). Several are adapted from the Gauntlet Loop (Matt Shumer) and pstack (Cursor, MIT); nothing from either is installed.
+
+**Budget and bar**
+
+1. **Budget.** A session states its time box and GPU budget at the top. A measurement states runs × minutes before it starts. No single measurement goes over 60 GPU-minutes unless the session prompt names it. A memory wait over 10 minutes is a skip, recorded.
+2. **A bar before work starts.** Write the pass rule first. Visual work names a real product to match. Work with no bar does not start: ask.
+3. **[Feature register](feature-register.md).** Every feature is On, Shelf or Dropped. A shelf item gets no GPU time until its promotion test is written there and the owner picks it.
+
+**Numbers**
+
+4. **Pulse and proof.** A pulse is one run of a fixed small set every session: the seven held-out tasks (H1–H7) and the two long tasks of the harness evaluation, on each default local model (today Qwen4-35B-A3B and Ternary Bonsai 2.5 27B), plus one sleep-and-restore timing per model, on lab servers only. A proof is five runs or more per side, alternating, with a control, run only when a decision depends on it. A one-run number is always labelled as one run.
+5. **Three numbers lead every report:** finished on their own (no step-limit stop, no "continue"), time to first reply (after sleep, and the median awake), and pass rate.
+6. **Before trusting a number, answer:**
+   - What limits it?
+   - Was each side set up the same?
+   - Does it break a known limit?
+   - Did anything error?
+   - Does it reproduce?
+   - Does it matter end to end?
+   - Did the work really happen?
+
+   Report the middle value and the range.
+7. **Blind tests.** Use an unchanged control and at least two trials. Write the pass mark before the run. The tested model never sees the words test, eval or benchmark.
+8. **Proofs.** Every proof is shown failing on a deliberately broken version. It records the files it covers and the commit it was last checked against, and it states its scope and assumptions.
+
+**Working**
+
+9. **Decision log from the first minute.** Keep one row per decision: time, phase, decision, why, a pointer to the evidence, and the result. Never edit a row. A new row supersedes a wrong one. At the end, check the log against what happened.
+10. **Reviews.** Use a fresh reviewer every round, never one who saw the last draft. A finding counts only with a command and its output. After five rounds the change goes to the owner. Compare visual work blind, side by side, with its named reference.
+11. **After two failed fixes that share an assumption,** write the assumption down and test it before trying a third.
+12. **On a pause or a crash,** commit the work in progress and write a resume note.
+13. **Before any install,** the full backend and terminal suites run on the merged result, sealed as for every full suite, not only on each change alone.
+14. **Lab isolation is a hard gate.** A lab refuses to start if it can open the owner's data folder or reach his model servers (127.0.0.1 ports 8080, 8081 and 11434); run it in a network namespace (`unshare -r -n`) with its own data folder.
+
+**Reporting**
+
+15. **Reports.** The body is at most 150 lines, in this order:
+    - the three numbers;
+    - what changed for the owner;
+    - what is installed;
+    - what waits for him;
+    - the attention list.
+
+    A reviewer on a different model from the builder's reads the decision log and the report and writes the attention list. Details stay in files. A `CLAUDE-PACK.md` goes with the report: plain text the owner can paste to Claude in one go.
+16. **Research.** A session publishes at most one write-up, and only if it passes [the Echo Research bar](#the-echo-research-bar). Otherwise it publishes none.
+
 ## What goes where
 
 | Layer | Put here | Don't put here | In this repo |
@@ -266,7 +314,7 @@ If the objective, the check and the stop condition fit in one sentence, the full
 
 The template is the same everywhere. Each harness keeps its own loop, tools, models and approvals.
 
-- **Claude Code.** Repository rules live in `CLAUDE.md`, and procedures in skills. Put the template in the task message. Plan mode suits the Research stage of large work. Claude Code runs the checks with its own tools. Ask for targeted tests by name; the repository instructions already say not to run full suites.
+- **Claude Code.** Repository rules live in `CLAUDE.md`, and procedures in skills. Put the template in the task message. Plan mode suits the Research stage of large work. Claude Code runs the checks with its own tools. Ask for targeted tests by name; the repository instructions already say not to run full suites, except the sealed full suites before an install (session rule 13).
 - **Codex.** Repository rules live in `AGENTS.md`. The template goes in the task, and the Environment section should state the sandbox and approval mode the run has. Codex's own runtime executes. EchoSpeak doesn't change it.
 - **Echo Native (Agents and Code).** The Objective and Verification sections map onto `set_objective` (objective, criteria, check, metric). EchoSpeak then measures every check. It sends back progress against the baseline and the best result, the failing tests and first error, regressions and stalls, and the bottleneck class, attached to each check's result. Completion is computed from that evidence and shown under the answer: verified, checks pass, partly verified, failing, not verified or blocked. Echo calls `set_objective` itself for substantial work; you can also give the template in the message.
 
