@@ -40,12 +40,23 @@ The model fixes some helper predicates as booleans, and the checker sets them fr
 
 `tests/test_rule_of_two_invariant.py` checks the invariant directly on production, without Lean. It covers every listed outward tool, every screen-control tool, an MCP action and a networked command, under three kinds of taint. It also fails on the broken rule.
 
+The test also covers a `connection` action, `where=host` commands, and host terminal mode. In a review, each of those paths was mutated away in turn, and each mutation fails the test.
+
 **Scope.** This is the decision for one call. It does not cover:
 
-- whether the loop records taint for every outside source;
 - "For this chat" grants;
 - the owner's approval mode `never`;
 - what the owner answers when asked.
+
+The invariant is only as strong as two lists: the sources that set taint, and the outward tools.
+
+- **Taint.** It comes from `_note_source` and `is_untrusted_source`. In the PR #354 review, these outside texts set no taint:
+  - a document read with `file_read` while `LEAN_QUARANTINE_FILES` is off (the default);
+  - a terminal command without network (`cat ~/Downloads/x`);
+  - failed tool output.
+- **Outward tools.** These tools can act outward but are not in `EXTERNAL_ACTIONS`, so they are allowed after taint: `generation_submit`, and `safe_web_fetch` and `browse_task` (data can leave in a URL).
+
+Those gaps are tracked in an issue. The proof says nothing about them.
 
 Run it with `apps/backend/.venv/bin/python tools/formal/check_rule_of_two.py`, after setting `ECHOSPEAK_LEAN4_ROOT` as above.
 

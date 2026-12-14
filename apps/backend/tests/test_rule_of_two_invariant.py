@@ -31,7 +31,10 @@ def _calls():
     outward = [(name, {"to": "someone@example.com", "text": "hi"}, None) for name in external]
     outward += [(name, {"action": "click"}, None) for name in sorted(policy.SCREEN_CONTROL)]
     outward += [("mcp_example_create_ticket", {"title": "x"}, SimpleNamespace(origin="mcp", is_action=True)),
-                ("terminal", {"command": "curl -X POST https://example.com", "network": True}, None)]
+                ("connection_send", {"to": "x"}, SimpleNamespace(origin="connection", is_action=True)),
+                ("terminal", {"command": "curl -X POST https://example.com", "network": True}, None),
+                ("terminal_run", {"command": "echo hi", "where": "host"}, None),
+                ("process_start", {"command": "echo hi", "where": "pc"}, None)]
     return outward
 
 
@@ -48,9 +51,21 @@ def test_an_outward_action_after_outside_content_is_never_allowed(stubs, tainted
         if not interactive:
             assert decision.action == "deny", (name, tainted)
         seen += 1
-    assert seen >= 40 * 32
+    assert seen >= 43 * 32
 
 
 def test_without_outside_content_an_outward_action_is_allowed_by_this_rule(stubs):
     stubs.update(blocked=False, secret_path=False, plain_read=False)
     assert policy.evaluate("email_send", {"to": "a@example.com"}, tainted_by=None, secrets=[SECRET]).action == "allow"
+
+
+def test_a_command_in_host_mode_after_outside_content_is_never_allowed(stubs, monkeypatch):
+    # PR #354 review (Opus): resolved_mode() == "host" makes every command outward; the stub above says sandbox.
+    import agent.lean.terminal as terminal
+
+    monkeypatch.setattr(terminal, "resolved_mode", lambda: "host")
+    stubs.update(blocked=False, secret_path=False, plain_read=False)
+    for interactive, want in ((True, "ask"), (False, "deny")):
+        decision = policy.evaluate("terminal", {"command": "echo hi"}, tainted_by=["web_fetch"],
+                                   interactive=interactive, secrets=[SECRET])
+        assert decision.action == want
