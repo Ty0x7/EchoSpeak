@@ -844,6 +844,7 @@ class LeanTurn:
         result: Optional[TurnResult] = None
         try:
             result = self._run(user_message, announce=announce)
+            self._keep_slot(result)
             return result
         finally:
             self.trace.finish(self.message_id, ok=bool(result and result.success),
@@ -1507,6 +1508,44 @@ class LeanTurn:
             verification=verification,
         )
 
+    def _slot_key(self) -> str:
+        # One saved state per conversation and agent: a teammate's prompt never overwrites the lead's. Swarm workers
+        # (the only non-interactive turns) share their lead's persona and session and are short-lived: they neither
+        # save nor restore, or each would write its state over the lead's file (review of 627fc53, finding 3).
+        if not self.interactive or not self.session_id:
+            return ""
+        return f"{self.session_id}|{self.persona.id}"
+
+    def _restore_slot(self, endpoint: Any, step: int) -> None:
+        """Before a model call, inside the inference gate: bring back this conversation's saved place on a local
+        server that slept or served someone else since (agent/lean/slot_state.py)."""
+        try:
+            from agent.lean import slot_state
+            done = slot_state.before_call(endpoint, self._slot_key())
+        except Exception:
+            logger.debug("Restoring the conversation's server state failed", exc_info=True)
+            return
+        if done.get("restored"):
+            self.emit({"type": "slot_restored", "step": step, "tokens": done.get("tokens", 0),
+                       "seconds": done.get("seconds", 0.0), "server_status": done.get("server_status", "")})
+
+    def _keep_slot(self, result: Optional[TurnResult]) -> None:
+        """When a turn ends well, save its place on a local server, so the next message after an idle sleep
+        doesn't re-read the whole conversation (agent/lean/slot_state.py)."""
+        if result is None or not result.success or result.error or self.cancel.is_set():
+            return
+        endpoint = getattr(self.client, "endpoint", None)
+        key, tokens = self._slot_key(), int(self._last_prompt or 0)
+        try:
+            from agent.admission import inference
+            from agent.lean import slot_state
+            if not slot_state.worth_saving(endpoint, key, tokens):
+                return  # nothing to save: don't wait for the inference gate (finding 4)
+            with inference(endpoint, cancel=self.cancel):
+                slot_state.after_turn(endpoint, key, tokens)
+        except Exception:
+            logger.debug("Saving the conversation's server state failed", exc_info=True)
+
     def _completion_from(self, calls: list[Any], messages: list[dict[str, Any]]) -> Optional[str]:
         """The summary from a successful complete_task call in this step, if any."""
         for call in calls:
@@ -1608,6 +1647,7 @@ class LeanTurn:
                 options["detect_repetition"] = False
             if answer_only and tools:
                 options["tool_choice"] = "none"
+            self._restore_slot(endpoint, step)
             turn = self.client.stream_turn(
                 sent_messages,
                 tools=tools or None,

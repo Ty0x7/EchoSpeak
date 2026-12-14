@@ -30,5 +30,10 @@ min-p = 0
 # 7,400-token conversation), and cap the host-memory prompt cache at 2 GB (default 8 GB filled swap on 16 GB RAM).
 sleep-idle-seconds = 600
 cache-ram = 2048
+# Session s12: EchoSpeak saves a conversation's place here when a turn ends and restores it after an idle sleep
+# (agent/lean/slot_state.py): the next message reads its own few tokens instead of the whole conversation
+# again. Files are 0.2-1+ GB each; EchoSpeak keeps at most 6 and 4 GB (LOCAL_SLOT_FILES, LOCAL_SLOT_GB).
+# Remove this line to turn it off.
+slot-save-path = ${HOME}/.cache/echospeak/slots/qwen4
 # load-mode stays at its default (mmap). `load-mode = none` was 15-25% faster but pins ~6.9 GB of host memory and left
 # under 1 GB available beside a desktop on 16 GB; use it only with 32 GB of RAM.

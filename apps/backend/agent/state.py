@@ -1680,6 +1680,11 @@ class StateStore:
                     self._saved[kind].pop(key, None)
             self._events = [event for event in self._events if event.session_id != session_id]
             self._events_saved = len(self._events)
+        try:  # its saved place on a local model server (agent/lean/slot_state.py), best effort
+            from agent.lean import slot_state
+            slot_state.forget_session(session_id)
+        except Exception:
+            pass
 
     def get_thread_state(self, thread_id: Optional[str]) -> ThreadSessionState:
         key = str(thread_id or "default").strip() or "default"
