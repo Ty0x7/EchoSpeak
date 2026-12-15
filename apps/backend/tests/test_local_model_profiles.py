@@ -99,7 +99,7 @@ def test_qwen4_offers_low_as_a_named_speed_choice(no_owner_profiles):
     from agent.lean.provider import effort_notes
     notes = effort_notes("localai", "Qwen4-35B-A3B")
     assert set(notes) == {"low"}
-    assert "faster" in notes["low"].lower() and "16%" in notes["low"] and "same pass count" in notes["low"]
+    assert "faster" in notes["low"].lower() and "16%" in notes["low"] and "19/21" in notes["low"] and "7-task" in notes["low"]
 
 
 def test_choosing_low_for_qwen4_sends_low_to_the_template(no_owner_profiles):

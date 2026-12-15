@@ -111,8 +111,8 @@ weakest criterion (D1 and D7 used 15 calls each).
 The chat template accepts `xhigh`, `high`, `low` and `off` and rejects anything else (`"medium" is not supported`);
 llama-server also accepts `none` for thinking off. The built-in profile maps Minimal/Low → `low`, Medium/High → `high`,
 Extra high/Max/Ultra → `xhigh`, and thinking off → `none`. The app default (Medium) is unchanged and sends `high`; the
-Effort picker names Low as the faster choice (held-out set, 3 runs: 16% less time, half the tokens, 19/21 passes as with
-High; card C1-12, owner decision 15 Dec 2026). Vision is marked unavailable. unsloth publishes a 0.9 GB
+Effort picker names Low as the faster choice (7 held-out tasks × 3 runs, lab only: 16% less total time, half the tokens,
+19/21 passes as with High, median seconds equal, mean judge score slightly lower; card C1-12, owner decision 15 Dec 2026). Vision is marked unavailable. unsloth publishes a 0.9 GB
 projector (`mmproj-F16.gguf`), but it would take VRAM from the expert split and was not tested.
 
 ## What was not tried, and limits

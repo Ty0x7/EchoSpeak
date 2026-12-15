@@ -124,7 +124,7 @@ BUILTIN_LOCAL_PROFILES: dict[str, dict[str, Any]] = {
                                  "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"},
         # Card C1-12 (owner, 15 Dec 2026): Low is offered as a named speed choice; Medium still sends high.
         # Held-out set, 3 runs: Low took 16% less time and half the tokens, 19/21 passes as with High.
-        "reasoning_effort_notes": {"low": "Faster: about 16% quicker, same pass count in our test"}},
+        "reasoning_effort_notes": {"low": "Faster: about 16% less time in our 7-task lab test (3 runs); same 19/21 passes"}},
 }
 
 
