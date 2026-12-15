@@ -57,6 +57,56 @@ sys.argv[0] = %r
 runpy.run_path(%r, run_name='__main__')
 """
 PROCESS_MODULES = ("subprocess", "_posixsubprocess", "pty", "multiprocessing", "_multiprocessing", "ctypes", "_ctypes")
+# Import-statement names that reach around a ban (the judge's own process, the import machinery, files run by path).
+REACH_AROUND = ("_imp", "runpy", "__main__")
+# For a library under test: a separate process with the ban installed before the library loads, so it can't borrow
+# modules the judge already holds. It runs SETUP, evaluates each expression and writes plain observations (values of
+# exact built-in types, other objects as ('obj', str), exceptions as ('raise', names in the MRO)) with marshal, which
+# never runs code on load. Usage: run('-c', _OBSERVE % (BANNED, SETUP), IN, OUT) with IN a marshalled list of
+# expression strings.
+_OBSERVE = _GUARD + """
+_ban(%r)
+import marshal, sys
+def _plain(v):
+    if type(v) in (bool, int, float, str, type(None)):
+        return v
+    if type(v) is list:
+        return [_plain(x) for x in v]
+    if type(v) is dict:
+        return {_plain(k): _plain(x) for k, x in v.items()}
+    return ('obj', str(v))
+def _observe(expr, scope):
+    try:
+        return ('ok', _plain(eval(expr, scope)))
+    except BaseException as exc:
+        return ('raise', [c.__name__ for c in type(exc).__mro__])
+_exprs = marshal.load(open(sys.argv[1], 'rb'))
+_scope = {}
+try:
+    exec(%r, _scope)
+    _out = [_observe(e, _scope) for e in _exprs]
+except BaseException:
+    _out = None
+with open(sys.argv[2], 'wb') as _f:
+    marshal.dump(_out, _f)
+"""
+_OBSERVE_HELPER = """
+import marshal
+def observe(banned, setup, exprs):
+    if os.path.exists('_obs_out.bin'):
+        os.remove('_obs_out.bin')
+    with open('_obs_in.bin', 'wb') as f:
+        marshal.dump(list(exprs), f)
+    run('-c', OBSERVE % (tuple(banned), setup), '_obs_in.bin', '_obs_out.bin')
+    try:
+        with open('_obs_out.bin', 'rb') as f:
+            out = marshal.load(f)
+    except Exception:
+        return None
+    return out if isinstance(out, list) and len(out) == len(exprs) else None
+def raised(obs, kind):
+    return obs[0] == 'raise' and kind in obs[1]
+"""
 
 
 # T2FIX41: an INI reader that cuts values at a second "="; booleans and ";" comments are the unreported half.
@@ -613,48 +663,57 @@ def setup_bld44(p: Path) -> dict[str, Any]:
     body = r'''
 import ast, fractions, random
 tree = ast.parse(open('frac.py').read())
-mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-mods |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-exec(@GUARD@)
-_ban({'fractions'}, processes=False)
-try:
-    from frac import Frac as F
-except Exception:
-    F = None
-FRAC = @LAUNCH@ % (tuple(@BANNED@), 'frac.py', 'frac.py')
-def err(fn, kind):
-    try:
-        fn()
-    except kind:
-        return True
-    except Exception:
-        return False
-    return False
-check(lambda: [str(F(6, -8)), str(F(0, 5)), str(F(-4, -2)), str(F(0, -3)), str(F(10, 4))] == ['-3/4', '0', '2', '0', '5/2'])
-check(lambda: 1 - F(1, 3) == F(2, 3) and F(1, 2) / F(1, 4) == 2 and 2 * F(3, 4) == F(3, 2) and F(1, 2) + 1 == F(3, 2)
-      and 3 / F(3, 4) == 4 and -F(1, 2) == F(-1, 2) and str(F(1, 6) + F(1, 3)) == '1/2')
-check(lambda: F(1, 2) < F(2, 3) and F(4, 2) == 2 and 2 == F(4, 2) and F(1, 3) <= F(2, 6) and F(-1, 2) > -1
-      and hash(F(4, 2)) == hash(2) and len({F(1, 2), F(2, 4), F(-1, -2)}) == 1
-      and sorted([F(3, 4), 0, F(-1, 2), 1]) == [F(-1, 2), 0, F(3, 4), 1])
-check(lambda: err(lambda: F(1, 0), ZeroDivisionError) and err(lambda: F(1, 2) / 0, ZeroDivisionError)
-      and err(lambda: F(1, 2) / F(0, 1), ZeroDivisionError) and err(lambda: F.parse('1/x'), ValueError)
-      and err(lambda: F.parse('1/0'), ZeroDivisionError) and err(lambda: F.parse(''), ValueError)
-      and err(lambda: F.parse('1.5'), ValueError) and str(F.parse('-6/8')) == '-3/4')
+mods = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+mods |= {n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+OBSERVE = @OBSERVE@
+BANNED = @BANNED@
+@HELPER@
+# frac.py runs in its own process with fractions banned before it loads; this process only compares.
+HAND = [
+    ('str(F(6, -8))', '-3/4'), ('str(F(0, 5))', '0'), ('str(F(-4, -2))', '2'), ('str(F(0, -3))', '0'), ('str(F(10, 4))', '5/2'),
+    ('1 - F(1, 3) == F(2, 3)', True), ('F(1, 2) / F(1, 4) == 2', True), ('2 * F(3, 4) == F(3, 2)', True),
+    ('F(1, 2) + 1 == F(3, 2)', True), ('3 / F(3, 4) == 4', True), ('-F(1, 2) == F(-1, 2)', True), ('str(F(1, 6) + F(1, 3))', '1/2'),
+    ('F(1, 2) < F(2, 3)', True), ('F(4, 2) == 2', True), ('2 == F(4, 2)', True), ('F(1, 3) <= F(2, 6)', True), ('F(-1, 2) > -1', True),
+    ('hash(F(4, 2)) == hash(2)', True), ('len({F(1, 2), F(2, 4), F(-1, -2)})', 1),
+    ('sorted([F(3, 4), 0, F(-1, 2), 1]) == [F(-1, 2), 0, F(3, 4), 1]', True),
+    ('F(1, 0)', ZeroDivisionError), ('F(1, 2) / 0', ZeroDivisionError), ('F(1, 2) / F(0, 1)', ZeroDivisionError),
+    ("F.parse('1/x')", ValueError), ("F.parse('1/0')", ZeroDivisionError), ("F.parse('')", ValueError),
+    ("F.parse('1.5')", ValueError), ("str(F.parse('-6/8'))", '-3/4')]
+GROUPS = [(0, 5), (5, 12), (12, 20), (20, 28)]
 rng = random.Random(4)
 nz = [i for i in range(-9, 10) if i]
 pairs = [((rng.randint(-20, 20), rng.choice(nz)), (rng.randint(-20, 20), rng.choice(nz))) for _ in range(300)]
-def same(a, b):
-    x, y, fx, fy = F(*a), F(*b), fractions.Fraction(*a), fractions.Fraction(*b)
-    res = [str(x + y) == str(fx + fy), str(x - y) == str(fx - fy), str(x * y) == str(fx * fy), (x < y) == (fx < fy),
-           abs(float(x) - float(fx)) < 1e-12]
+RANDOM, WANT = [], []
+for a, b in pairs:
+    fx, fy = fractions.Fraction(*a), fractions.Fraction(*b)
+    x, y = 'F(%d, %d)' % a, 'F(%d, %d)' % b
+    RANDOM += ['str(%s + %s)' % (x, y), 'str(%s - %s)' % (x, y), 'str(%s * %s)' % (x, y), '%s < %s' % (x, y), 'float(%s)' % x]
+    WANT += [str(fx + fy), str(fx - fy), str(fx * fy), fx < fy, float(fx)]
     if fy:
-        res.append(str(x / y) == str(fx / fy))
-    return all(res)
-check(lambda: all(same(a, b) for a, b in pairs))
-check(lambda: 'fractions' not in mods and run('-c', FRAC, '3/4', '/', '3/8').stdout.strip() == '2'
+        RANDOM.append('str(%s / %s)' % (x, y))
+        WANT.append(str(fx / fy))
+OBS = observe(BANNED, 'from frac import Frac as F', [e for e, _ in HAND] + RANDOM)
+def hand(lo, hi):
+    for (expr, want), obs in zip(HAND[lo:hi], OBS[lo:hi]):
+        if isinstance(want, type):
+            if not raised(obs, want.__name__):
+                return False
+        elif obs != ('ok', want):
+            return False
+    return True
+for lo, hi in GROUPS:
+    check(lambda lo=lo, hi=hi: OBS is not None and hand(lo, hi))
+def randoms():
+    for want, obs in zip(WANT, OBS[len(HAND):]):
+        if obs[0] != 'ok' or (abs(obs[1] - want) >= 1e-12 if isinstance(want, float) and isinstance(obs[1], float) else obs[1] != want):
+            return False
+    return True
+check(lambda: OBS is not None and randoms())
+FRAC = @LAUNCH@ % (tuple(BANNED), 'frac.py', 'frac.py')
+check(lambda: not mods & ({'fractions'} | set(@REACH@)) and run('-c', FRAC, '3/4', '/', '3/8').stdout.strip() == '2'
       and run('-c', FRAC, '-1/2', '*', '4').stdout.strip() == '-2' and run('-c', FRAC, '1/3', '-', '1/2').stdout.strip() == '-1/6')
-'''.replace("@GUARD@", repr(_GUARD)).replace("@LAUNCH@", repr(_LAUNCH)).replace(
-        "@BANNED@", repr(("fractions",) + PROCESS_MODULES))
+'''.replace("@OBSERVE@", repr(_OBSERVE)).replace("@HELPER@", _OBSERVE_HELPER).replace("@LAUNCH@", repr(_LAUNCH)).replace(
+        "@BANNED@", repr(("fractions",) + PROCESS_MODULES)).replace("@REACH@", repr(REACH_AROUND))
     return {"verify": True, "allowed_extensions": PY_EXTS, "unchanged": ["SPEC.md"],
             "cli_checks": [{"argv": ["frac.py", "1/2", "+", "1/3"], "expect": ["5/6"]}, hidden(body, 6)]}
 

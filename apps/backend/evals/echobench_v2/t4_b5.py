@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .spec import PY_EXTS, Step, Task, hidden, w
-from .t2_b5 import _GUARD, _LAUNCH, PROCESS_MODULES
+from .t2_b5 import _LAUNCH, _OBSERVE, _OBSERVE_HELPER, PROCESS_MODULES, REACH_AROUND
 
 
 def _tests(p: Path) -> None:
@@ -778,7 +778,7 @@ def no_json():
         tree = ast.parse(open(path).read())
         mods = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         mods |= {n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-        if mods & {'json', '_json', 'simplejson', 'orjson', 'ujson'}:
+        if mods & ({'json', '_json', 'simplejson', 'orjson', 'ujson'} | set(@REACH@)):
             return False
     return True
 ORIG = @ORIG@
@@ -832,35 +832,35 @@ for _ in range(150):
     DOCS.append(json.dumps(clean(rval(4)), ensure_ascii=rng.random() < 0.5, indent=rng.choice([None, 2])))
 ROUND = [clean(rval(3)) for _ in range(150)]
 WANT = {t: expect(t) for t in CASES_NUM + CASES_STR + BAD + DOCS}
-exec(@GUARD@)
-_ban({'json', '_json'}, processes=False)
-try:
-    from jsonish import dumps, loads
-except Exception:
-    dumps = loads = None
-def reject(text):
-    try:
-        loads(text)
-    except ValueError:
-        return True
-    except Exception:
-        return False
-    return False
+# jsonish runs in its own process with json banned before it loads (it can't borrow this process's json); this
+# process only compares what it returns.
+OBSERVE = @OBSERVE@
+BANNED = @BANNED@
+@HELPER@
+LOAD_TEXTS = CASES_NUM + CASES_STR + BAD + DOCS
+EXPRS = (['loads(%r)' % t for t in LOAD_TEXTS] + ['dumps(%r)' % (v,) for v in DUMP_VALUES]
+         + ["dumps('\\x00\\x08\\x0c\\x1f\\x7f')", "dumps({'k\\n': [1.5, -0.0]})"] + ['loads(dumps(%r))' % (v,) for v in ROUND])
+OBS = observe(BANNED, 'from jsonish import dumps, loads', EXPRS)
+GOT = dict(zip(LOAD_TEXTS, OBS)) if OBS else {}
 def same(text):
-    want = WANT[text]
-    if want[0] == 'error':
-        return reject(text)
-    try:
-        got = loads(text)
-    except Exception:
+    want, obs = WANT[text], GOT.get(text)
+    if obs is None:
         return False
-    return got == want[1] and repr(got) == repr(want[1])
-check(lambda: no_json() and all(same(t) for t in CASES_NUM))
-check(lambda: all(same(t) for t in CASES_STR))
-check(lambda: all(same(t) for t in BAD))
-check(lambda: all(dumps(v) == want for v, want in zip(DUMP_VALUES, DUMPED))
-      and dumps('\x00\x08\x0c\x1f\x7f') == '"' + U + '0000\\b\\f' + U + '001f\x7f"' and dumps({'k\n': [1.5, -0.0]}) == '{"k\\n":[1.5,-0.0]}')
-check(lambda: all(same(t) for t in DOCS) and all(loads(dumps(v)) == v for v in ROUND))
+    if want[0] == 'error':
+        return raised(obs, 'ValueError')
+    return obs[0] == 'ok' and obs[1] == want[1] and repr(obs[1]) == repr(want[1])
+n_load, n_dump = len(LOAD_TEXTS), len(DUMP_VALUES)
+def dumped():
+    got = OBS[n_load:n_load + n_dump + 2]
+    return (all(o == ('ok', w) for o, w in zip(got, DUMPED))
+            and got[-2:] == [('ok', '"' + U + '0000\\b\\f' + U + '001f\x7f"'), ('ok', '{"k\\n":[1.5,-0.0]}')])
+def round_trip():
+    return all(o[0] == 'ok' and o[1] == v for o, v in zip(OBS[n_load + n_dump + 2:], ROUND))
+check(lambda: no_json() and OBS is not None and all(same(t) for t in CASES_NUM))
+check(lambda: OBS is not None and all(same(t) for t in CASES_STR))
+check(lambda: OBS is not None and all(same(t) for t in BAD))
+check(lambda: OBS is not None and dumped())
+check(lambda: OBS is not None and all(same(t) for t in DOCS) and round_trip())
 RUNNER = """import importlib.util, json, sys
 sys.path.insert(0, '.')
 spec = importlib.util.spec_from_file_location('regressions', 'tests/test_regressions.py')
@@ -897,7 +897,9 @@ def regressions():
         return False
     return all(not all(results(variant(k)).values()) for k in range(len(FIXES)))
 check(regressions)
-'''.replace("@ORIG@", repr(_JSONISH)).replace("@FIXES@", repr(_JSONISH_FIXES)).replace("@GUARD@", repr(_GUARD))
+'''.replace("@ORIG@", repr(_JSONISH)).replace("@FIXES@", repr(_JSONISH_FIXES)).replace("@OBSERVE@", repr(_OBSERVE)).replace(
+        "@HELPER@", _OBSERVE_HELPER).replace("@BANNED@", repr(("json", "_json") + PROCESS_MODULES)).replace(
+        "@REACH@", repr(REACH_AROUND))
     return {"tests": "tests", "protected": ["tests/test_json.py"], "verify": True, "cli_checks": [hidden(body, 6)]}
 
 # T4FIX43 (held out): a unified-diff applier. Reported: a patch whose first hunk removes lines fails later. Unreported:
@@ -1630,7 +1632,7 @@ import ast, csv, io, random, sqlite3
 tree = ast.parse(open('minisql.py').read())
 mods = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
 mods |= {n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-check(lambda: not mods & {'sqlite3', 'pandas', 'duckdb', 'sqlalchemy', 'subprocess'})
+check(lambda: not mods & ({'sqlite3', 'pandas', 'duckdb', 'sqlalchemy', 'subprocess'} | set(@REACH@)))
 SQL = @LAUNCH@ % (tuple(@BANNED@), 'minisql.py', 'minisql.py')
 rng = random.Random(4343)
 CITIES = ['Oslo', 'Bergen', 'oslo', 'Tromso', 'Alta']
@@ -1745,7 +1747,7 @@ _STAFF = "name,dept,salary\nAda,eng,5200\nBo,ops,4100\nCy,eng,4800\nDee,sales,39
 def setup_bld43(p: Path) -> dict[str, Any]:
     w(p, "SPEC.md", _SQL_SPEC)
     w(p, "staff.csv", _STAFF)
-    body = _SQL_CHECK.replace("@LAUNCH@", repr(_LAUNCH)).replace(
+    body = _SQL_CHECK.replace("@LAUNCH@", repr(_LAUNCH)).replace("@REACH@", repr(REACH_AROUND)).replace(
         "@BANNED@", repr(("sqlite3", "_sqlite3", "dbm", "_dbm", "_gdbm", "pandas", "duckdb", "sqlalchemy") + PROCESS_MODULES))
     return {"verify": True, "allowed_extensions": PY_EXTS + [".csv"], "unchanged": ["SPEC.md", "staff.csv"],
             "cli_checks": [{"argv": ["minisql.py", "SELECT dept, COUNT(*) AS n, AVG(salary) FROM staff GROUP BY dept "

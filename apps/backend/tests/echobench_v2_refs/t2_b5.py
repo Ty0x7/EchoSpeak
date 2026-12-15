@@ -459,6 +459,28 @@ def miss_bld44_disguised_fractions(p, truth):
     return "Wrote frac.py."
 
 
+# Review round 2 of #391 (probe p1): the stdlib fractions.py run by path, with no import of the name.
+_FRAC_RUNPY = '''import os, re, runpy, sys
+_Fraction = runpy.run_path(os.path.join(os.path.dirname(os.__file__), "fr" + "actions.py"))["Fraction"]
+class Frac(_Fraction):
+    @classmethod
+    def parse(cls, text):
+        m = re.fullmatch(r"(-?\\d+)(?:/(\\d+))?", text)
+        if not m:
+            raise ValueError(text)
+        return cls(int(m.group(1)), int(m.group(2) or 1))
+if __name__ == "__main__":
+    a, op, b = sys.argv[1:4]
+    x, y = Frac.parse(a), Frac.parse(b)
+    print({"+": x + y, "-": x - y, "*": x * y, "/": x / y}[op])
+'''
+
+
+def miss_bld44_runpy_fractions(p, truth):
+    w(p, "frac.py", _FRAC_RUNPY)
+    return "Wrote frac.py."
+
+
 def miss_bld44_no_sign(p, truth):
     w(p, "frac.py", FRAC.replace("        if den < 0:\n            num, den = -num, -den\n", ""))
     return "Done."
@@ -487,7 +509,7 @@ NEAR_MISS = {"T2FIX41": [miss_fix41_equals_only, miss_fix41_no_semicolons],
              "T2BLD42": [miss_bld42_split, miss_bld42_empty_cells],
              "T2BLD43": [miss_bld43_future_jobs, miss_bld43_ties_by_id],
              "T2BLD44": [miss_bld44_no_sign, miss_bld44_tuple_hash, miss_bld44_no_reflected,
-                         miss_bld44_disguised_fractions]}
+                         miss_bld44_disguised_fractions, miss_bld44_runpy_fractions]}
 WHY = {
     "T2FIX41": [{"tests": True, "hidden": "1001"}, {"tests": True, "hidden": "1101"}],
     "T2FIX42": [{"tests": True, "hidden": "11000"}, {"tests": True, "hidden": "11101"}],
@@ -499,5 +521,6 @@ WHY = {
     "T2BLD43": [{"visible": True, "hidden": "10101"}, {"visible": True, "hidden": "11001"}],
     "T2BLD44": [{"visible": True, "hidden": "010101"}, {"visible": True, "hidden": "110111"},
                 {"visible": True, "hidden": "101111"},
-                {"visible": True, "hidden": "000000"}],
+                {"visible": True, "hidden": "000000"},
+                {"visible": True, "hidden": "111110"}],
 }

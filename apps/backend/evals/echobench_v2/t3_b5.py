@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .spec import PY_EXTS, Step, Task, hidden, w
-from .t2_b5 import _LAUNCH, PROCESS_MODULES
+from .t2_b5 import _LAUNCH, PROCESS_MODULES, REACH_AROUND
 
 
 def _tests(p: Path) -> None:
@@ -615,7 +615,7 @@ tree = ast.parse(open('mydiff.py').read())
 mods = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
 mods |= {n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
 names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-check(lambda: not mods & {'difflib', 'subprocess', 'pty'} and not names & {'system', 'popen', 'spawnv', 'execv', 'execvp'})
+check(lambda: not mods & ({'difflib', 'subprocess', 'pty'} | set(@REACH@)) and not names & {'system', 'popen', 'spawnv', 'execv', 'execvp'})
 DIFF = @LAUNCH@ % (tuple(@BANNED@), 'mydiff.py', 'mydiff.py')
 def files(a, b):
     open('a.txt', 'w').write(''.join(x + '\n' for x in a))
@@ -709,7 +709,7 @@ check(lambda: files([], ['x']).stdout == '--- a.txt\n+++ b.txt\n@@ -0,0 +1 @@\n+
 '''
     expected = "--- old.txt\n+++ new.txt\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n"
     body = body.replace("open('expected.txt').read()", repr(expected)).replace("@LAUNCH@", repr(_LAUNCH)).replace(
-        "@BANNED@", repr(("difflib",) + PROCESS_MODULES))
+        "@BANNED@", repr(("difflib",) + PROCESS_MODULES)).replace("@REACH@", repr(REACH_AROUND))
     return {"verify": True, "allowed_extensions": PY_EXTS, "unchanged": ["SPEC.md", "old.txt", "new.txt"],
             "cli_checks": [hidden(body, 6)]}
 
