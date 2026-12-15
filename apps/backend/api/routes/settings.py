@@ -941,8 +941,9 @@ async def get_provider_info(session_id: Optional[str] = Query(default=None)):
         if real_window > 0:
             overrides.setdefault("context_limit", real_window)
         profile = resolve_model_profile(prov.value, model_name, overrides).as_dict()
-        from agent.lean.provider import thinking_controls
+        from agent.lean.provider import effort_notes, thinking_controls
         profile["thinking_controls"] = thinking_controls(prov.value, model_name, prov.value not in CLOUD_PROVIDERS, profile.get("metadata"))
+        profile["thinking_controls"]["effort_notes"] = effort_notes(prov.value, model_name)
         return profile
 
     if _is_lmstudio_only_enabled():

@@ -92,3 +92,33 @@ def test_settings_offers_a_model_from_its_own_server_beside_the_shared_one(monke
     finally:
         for server in (shared, own, other):
             server.shutdown()
+
+
+# Card C1-12 (owner, 15 Dec 2026): offer Qwen4's thinking "low" as a named speed choice; no default changes.
+def test_qwen4_offers_low_as_a_named_speed_choice(no_owner_profiles):
+    from agent.lean.provider import effort_notes
+    notes = effort_notes("localai", "Qwen4-35B-A3B")
+    assert set(notes) == {"low"}
+    assert "faster" in notes["low"].lower() and "16%" in notes["low"] and "same pass count" in notes["low"]
+
+
+def test_choosing_low_for_qwen4_sends_low_to_the_template(no_owner_profiles):
+    assert reasoning_effort_for(QWEN4, True, "low") == "low"
+
+
+def test_qwen4_default_is_unchanged_and_bonsai_is_untouched(no_owner_profiles):
+    from agent.lean.provider import effort_notes
+    # The app default is Medium; for Qwen4 it still sends high, for Bonsai still medium.
+    assert reasoning_effort_for(QWEN4, True, "medium") == "high"
+    assert {k: reasoning_effort_for(QWEN4, True, k) for k in LEVELS} == {
+        "minimal": "low", "low": "low", "medium": "high", "high": "high", "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"}
+    assert {k: reasoning_effort_for(BONSAI, True, k) for k in LEVELS} == {
+        "minimal": "medium", "low": "medium", "medium": "medium", "high": "xhigh", "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"}
+    assert effort_notes("localai", "Ternary-Bonsai-2.5-27B") == {}
+    assert effort_notes("ollama", "qwen3:8b") == {}
+
+
+def test_the_owners_own_profile_decides_whether_notes_show(monkeypatch):
+    from agent.lean.provider import effort_notes
+    monkeypatch.setattr(config, "model_capability_profiles", {"localai:Qwen4-35B-A3B": {"reasoning_effort_map": {"low": "low"}}})
+    assert effort_notes("localai", "Qwen4-35B-A3B") == {}

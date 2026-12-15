@@ -121,8 +121,19 @@ BUILTIN_LOCAL_PROFILES: dict[str, dict[str, Any]] = {
         "base_url": "http://127.0.0.1:8081", "thinking_supported": True, "thinking_toggle_supported": True,
         "vision": False,
         "reasoning_effort_map": {"minimal": "low", "low": "low", "medium": "high", "high": "high",
-                                 "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"}},
+                                 "extra_high": "xhigh", "max": "xhigh", "ultra": "xhigh"},
+        # Card C1-12 (owner, 15 Dec 2026): Low is offered as a named speed choice; Medium still sends high.
+        # Held-out set, 3 runs: Low took 16% less time and half the tokens, 19/21 passes as with High.
+        "reasoning_effort_notes": {"low": "Faster: about 16% quicker, same pass count in our test"}},
 }
+
+
+def effort_notes(provider: str, model: str) -> dict[str, str]:
+    """Short hints the Effort picker shows beside a level, from the model's profile (empty for most models)."""
+    notes = capability_profile(provider, model).get("reasoning_effort_notes")
+    if not isinstance(notes, dict):
+        return {}
+    return {str(k): v[:120] for k, v in notes.items() if isinstance(v, str) and v.strip()}
 
 
 def capability_profile(provider: str, model: str) -> dict[str, Any]:
