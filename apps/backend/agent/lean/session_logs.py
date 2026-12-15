@@ -11,7 +11,8 @@ This tool lists and reads those logs directly:
 - Claude Code: ``~/.claude/projects/<project>/<session>.jsonl``
 - Codex: ``~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-*.jsonl``
 
-It is read-only, for the owner only, and limited to those two folders. What it returns is a
+It is read-only, for the owner only, and limited to those two folders. Evaluation and test backends read an
+empty folder instead of the home folder (agent/home.py, session_logs_home). What it returns is a
 record of what was said and done, including text the other agent read from the web: it is marked
 as outside content (agent/lean/policy.py), so it informs and never instructs. A summary a session
 wrote about itself is still a summary; the result says which file it came from and when it was
@@ -20,7 +21,6 @@ last written, so a reply can tell "the log shows" from "the notes say".
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -64,7 +64,9 @@ def redact(text: str) -> str:
 
 
 def roots() -> dict[str, Path]:
-    home = Path(os.path.expanduser("~"))
+    from agent.home import session_logs_home
+
+    home = session_logs_home()  # the owner's home; an empty folder in evaluation and test backends
     return {"claude": home / ".claude" / "projects", "codex": home / ".codex" / "sessions"}
 
 

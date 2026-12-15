@@ -1287,7 +1287,8 @@ class Stack:
              "--port", str(rec_port), "--out", str(self.calls)],
             stdout=open(self.run_dir / "recorder.log", "wb"), stderr=subprocess.STDOUT))
         self.recorder, self.rec_port = self.procs[-1], rec_port
-        dirs = {name: self.run_dir / name for name in ("backend-data", "backend-logs", "backend-home", "backend-rt")}
+        dirs = {name: self.run_dir / name
+                for name in ("backend-data", "backend-logs", "backend-home", "backend-rt", "session-logs-home")}
         for d in dirs.values():
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.agents_md:
@@ -1320,6 +1321,9 @@ class Stack:
             "ALLOW_DESKTOP_AUTOMATION": "false", "MCP_SERVERS": json.dumps(self.fixture_mcp),
             # Without a project the default folder is the owner's Documents; an evaluation must never see it.
             "FILE_TOOL_ROOT": str(dirs["backend-home"]),
+            # Claude Code and Codex session logs (agent_sessions, Companion history) come from this empty folder,
+            # never the owner's ~/.claude or ~/.codex: run S13-225-r1 read a live session of his into its record.
+            "ECHOSPEAK_SESSION_LOGS_HOME": str(dirs["session-logs-home"]),
             # The credential broker's key lives in the run's own data folder, never in the owner's desktop keyring
             # (as tests/conftest.py does). After a restart the locked keyring made MCP approval fail with a 500, and
             # before that every eval backend had been reaching into the owner's keyring.

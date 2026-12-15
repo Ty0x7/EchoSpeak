@@ -45,6 +45,30 @@ def home_dir() -> Path:
     return Path(raw).expanduser() if raw else Path.home() / ".echospeak"
 
 
+def session_logs_sandboxed() -> bool:
+    """True for evaluation and test backends: they must never read the owner's real session logs."""
+    return bool(str(os.getenv("ECHOSPEAK_SESSION_LOGS_HOME") or "").strip()) or \
+        str(os.getenv("ECHOSPEAK_TESTING") or "").strip().lower() in {"1", "true", "yes"}
+
+
+def session_logs_home() -> Path:
+    """The folder whose .claude/projects and .codex/sessions hold other coding agents' session logs.
+
+    The owner's own backend reads his home folder, as before. Run S13-225-r1 (14 December 2026) ran in a sealed
+    lab and its agent_sessions tool still read one of the owner's live Claude Code sessions into the run record:
+    every reader started from the real home. ECHOSPEAK_SESSION_LOGS_HOME moves the root (scripts/harness_eval.py
+    points it at an empty folder of the run); with ECHOSPEAK_TESTING on and no override it is an empty folder under
+    the test data folder. Sandboxed, CODEX_HOME is ignored too (agent/companion/history.py).
+    """
+    raw = str(os.getenv("ECHOSPEAK_SESSION_LOGS_HOME") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    if session_logs_sandboxed():
+        data = str(os.getenv("ECHOSPEAK_DATA_DIR") or "").strip()
+        return Path(data).expanduser() / "session-logs-home" if data else Path(os.devnull)
+    return Path.home()
+
+
 def skills_dir() -> Path:
     return home_dir() / "skills"
 
