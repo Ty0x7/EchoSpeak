@@ -68,20 +68,23 @@ A scorer is software, and it can be wrong. On 12 December we tested ours.
   trial was exactly that.
 - **Limits.** 44 runs from six task families; the two blind reviewers were the same model family; the labels are
   provisional until the owner reviews them.
-- **A second fault, found on 13 December.** A run that wrote nothing and ended on an error scored **9.21** out of 10.
-  The judge had rewarded the absence of mistakes that only work can make: no broken file, no failed call, few calls.
-  After the fix that run scores **2.90** ([release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.4.md)). Every saved run from 11
-  December on was re-scored under both versions: **33 of 452** scores changed, every one downward and every one on a
-  run that failed or did no real work, and 5 verdicts went from success to failed
-  ([evidence note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/research/research-corrections-2026-12.md)).
+- **A second fault: a run that failed outright scored like a pass.** In a saved run from 13 December, nothing was
+  written, the independent test run said "10 failed" and the turn ended on an error, yet the judge scored it **9.21**
+  out of 10. Checks that pass when nothing is touched ("test file unchanged") earned completion points, and three
+  model calls earned full efficiency credit
+  ([the test that pins it](https://github.com/Ty0x7/EchoSpeak/blob/main/apps/backend/tests/test_judge_failed_run_score.py#L3-L13)). After the fix that run
+  scores **2.90** ([release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.4.md)). Every saved run from 11 December on was re-scored
+  under both versions: **33 of 452** scores changed, none upward. All 33 are runs the fixed judge scores as failed:
+  28 were already failed, and **5** moved from success to failed
+  ([the 33, run by run](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/research/research-corrections-2026-12.md#the-33-changed-scores)).
 
 [Why completion claims, scorers and guards each needed a second check](#/research/evidence-based-execution)
 
 ## Reproducibility
 
 Every result names the model file and its hash, the runtime version, the server flags, the hardware, the context
-window, the repetitions, the code revision and the judge's own file hash. The judge has changed more than once; when it
-changed on 13 December, the saved runs were re-scored under both versions (above). Raw model calls, judge output and resource measurements are saved with
+window, the repetitions, the code revision and the judge's own file hash. The judge does change; when it was fixed in
+December (#311), the saved runs were re-scored under both versions (above). Raw model calls, judge output and resource measurements are saved with
 each run, so a result can be re-scored without running a model again.
 
 **That did not hold for our first results.** The raw runs behind the November reports are no longer on the research
@@ -106,8 +109,8 @@ cases. Other recall routes, text handling and concurrent changes require separat
 
 The second, added on 14 December, is the **Rule of Two**: once a turn has read outside content, an action that
 reaches outside is never simply allowed; it asks, or it is refused when nobody can approve. A checker compares all
-**1,344** decisions from the Lean model with the Python code; they matched when the proof was merged
-([PR #354](https://github.com/Ty0x7/EchoSpeak/pull/354)). It covers one call's decision. It says nothing about "for this chat" grants,
+**1,344** cases of the Lean model with the Python code, and deliberately broken versions fail it
+([release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.5.md)). It covers one call's decision. It says nothing about "for this chat" grants,
 about outward tools missing from its list, or about outside text that does not mark the turn, such as a file read
 while file screening is off (the default).
 [The proofs and their scope](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/research/formal-verification.md)

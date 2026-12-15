@@ -9,8 +9,9 @@ evidence: [docs/research/research-audit-2026-12.md, docs/research/bonsai-vs-qwen
 ---
 
 *Corrected on 15 December 2026: this post said a reply after a Deny could still offer the denied action (8 of 17
-replies). That was fixed on 13 December: 0 of 35 replies after a denied change, 1 of 9 after a denied read. The section
-"The guard can be wrong" now says so.*
+replies). That was fixed in 11.18.3: 0 of 35 replies after a denied change (two passes over the same tasks, pooled;
+read by the session that made the change, not blind), 1 of 9 after a denied read. The section "The guard can be
+wrong" now says so.*
 
 An agent can say a task is done when it is not. EchoSpeak checks such claims against what happened. This post counts
 how often three things were wrong on our test machine, and what found each error: the model's claim, the scorer that
@@ -64,8 +65,9 @@ The app's own wording check flagged 1 of the 17. The fix was not a guard but a c
 model is told what its reply may say (it was not done because you declined, what state things are in, and at most one
 short sentence that you can ask again). Read one by one on three local models, offers after a denied delete or
 overwrite went from 8 of 17 to **0 of 35**, and after a denied read from 6 of 9 to **1 of 9**
-([release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.3.md)). It is an instruction the
-model follows, not a check that blocks a reply, and the one offer left came from the smallest model
+([release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.3.md)). The 35 are two passes over the same tasks (18 and 17
+replies), pooled, and were read by the session that made the change, not blind. It is an instruction the model
+follows, not a check that blocks a reply, and the one offer left came from the smallest model
 ([evidence note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/research/research-corrections-2026-12.md)).
 
 ## What this changes
