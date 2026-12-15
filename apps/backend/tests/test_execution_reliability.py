@@ -259,11 +259,21 @@ def test_c3_stop_kills_a_running_foreground_command(monkeypatch, tmp_path):
 
     term, t = _host_terminal(monkeypatch, tmp_path)
     stop = threading.Event()
-    threading.Timer(1.0, stop.set).start()
-    started = time.monotonic()
+    stopped_at = []
+
+    def press_stop_once_running():
+        # Press Stop once the command is really running (its pid file exists), not after a fixed 1 s: on a slow
+        # runner the shell had not started within 1 s, so Stop fired first and fg.pid was never written (#384).
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not (tmp_path / "fg.pid").exists():
+            time.sleep(0.05)
+        stopped_at.append(time.monotonic())
+        stop.set()
+
+    threading.Thread(target=press_stop_once_running, daemon=True).start()
     with progress.reporting(lambda line: None, cancel=stop):
         out = t.run({"command": "echo $$ > fg.pid; sleep 30", "timeout": 120})
-    assert time.monotonic() - started < 10
+    assert stopped_at and time.monotonic() - stopped_at[0] < 9  # was: < 10 s from start with Stop at 1 s
     assert "stopped" in out.lower()
     assert not _alive(_pid(tmp_path / "fg.pid"), wait=5)
 
