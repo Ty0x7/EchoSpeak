@@ -1,0 +1,114 @@
+# Runs the backend and terminal test suites on every pull request to main, on GitHub's machines instead of the
+# owner's (card C1-14, approved 15 Dec 2026). The repository is public, so the hosted runners cost nothing. The sealed
+# local suite before each install stays; this check replaces the second local run per merge.
+#
+# Same hardening as website.yml (docs/research/security-audit-2026-10-25.md): actions pinned to commit SHAs (a moved
+# tag can't swap the code), a read-only token that checkout doesn't keep, no secrets, nothing deployed or published.
+# Dependencies install only from the hash-checked pins (--require-hashes), so a changed package on PyPI fails the
+# install instead of running.
+#
+# The runners have no model servers on 8080/8081/11434, and apps/backend/tests/conftest.py refuses those ports while
+# ECHOSPEAK_TESTING=1 anyway, so the suites run as sealed as the local network-namespace run.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a PR replaces the run still going for its previous head.
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ECHOSPEAK_TESTING: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # requirements.lock.txt is resolved for 3.12 (its pip-compile header; build-sidecar.sh refuses any other).
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/backend/requirements.lock.txt
+      - name: Install the locked backend environment
+        env:
+          ECHOSPEAK_BASE_PYTHON: ${{ steps.python.outputs.python-path }}
+        # The repository's own Linux venv builder: every pin of requirements.lock.txt with --require-hashes, minus the
+        # Windows-only ones (pywin32, pywinpty, pywinauto), plus the hash-pinned python3-xlib that Linux needs.
+        run: apps/desktop/scripts/build-sidecar.sh --venv-only "$RUNNER_TEMP/backend-venv"
+      - name: Run the backend suite
+        working-directory: apps/backend
+        # The flags of the local sealed run (suites/*/run.sh in the campaign evidence).
+        run: '"$RUNNER_TEMP/backend-venv/bin/python" -m pytest -q -p no:cacheprovider'
+
+  terminal:
+    name: Terminal tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # apps/terminal/requirements.txt is compiled for 3.12 and install.sh creates a 3.12 venv.
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            apps/terminal/requirements.txt
+            apps/backend/requirements.lock.txt
+      - name: Install the terminal UI's pinned dependencies and pytest
+        # apps/terminal/requirements.txt has no test runner, so pytest and its dependencies come from the backend
+        # lock with their hashes (pygments is already pinned by the terminal file). One --require-hashes install:
+        # anything unpinned or unhashed fails it.
+        run: |
+          "${{ steps.python.outputs.python-path }}" -m venv "$RUNNER_TEMP/terminal-venv"
+          "$RUNNER_TEMP/terminal-venv/bin/python" -I - apps/backend/requirements.lock.txt "$RUNNER_TEMP/pytest.lock.txt" <<'PY'
+          import re, sys
+          wanted = {"pytest", "iniconfig", "pluggy", "packaging"}
+          blocks, current = [], []
+          for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
+              if line and not line[0].isspace() and not line.startswith("#"):
+                  if current:
+                      blocks.append(current)
+                  current = [line]
+              elif current:
+                  current.append(line)
+          if current:
+              blocks.append(current)
+          kept = [b for b in blocks if re.split(r"[=<>; ]", b[0], 1)[0].lower() in wanted]
+          found = {re.split(r"[=<>; ]", b[0], 1)[0].lower() for b in kept}
+          if found != wanted:
+              sys.exit(f"missing from the backend lock: {sorted(wanted - found)}")
+          open(sys.argv[2], "w", encoding="utf-8").write("\n".join("\n".join(b) for b in kept) + "\n")
+          PY
+          "$RUNNER_TEMP/terminal-venv/bin/python" -m pip install --require-hashes \
+            -r apps/terminal/requirements.txt -r "$RUNNER_TEMP/pytest.lock.txt"
+      - name: Run the terminal suite
+        working-directory: apps/terminal
+        # The flags of the local sealed run (suites/*/run.sh in the campaign evidence).
+        run: '"$RUNNER_TEMP/terminal-venv/bin/python" -m pytest -q -p no:cacheprovider tests'
