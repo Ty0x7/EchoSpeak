@@ -1131,7 +1131,9 @@
   /* Rows keep their height and the list scrolls (overflow:hidden rows would otherwise shrink to 0). */
   grid-auto-rows: max-content;
   gap: 1px;
-  padding: 1px 6px 6px 1px;
+  /* The same 1px on both sides: rows end where the box above them ends. A scrollbar, when the list overflows,
+     takes its own room (or overlays the row's 9px padding); it needs no standing gutter. */
+  padding: 1px 1px 6px 1px;
   scrollbar-width: thin;
   scrollbar-color: rgba(var(--es-edge-rgb), calc(0.12 * var(--es-edge-k))) transparent;
 }
