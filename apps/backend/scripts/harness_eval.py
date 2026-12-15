@@ -1391,8 +1391,20 @@ class Stack:
 
 
 # ── evidence ────────────────────────────────────────────────────────────
-def snapshot(project: Path) -> dict[str, Any]:
-    """Read regular fixture files through directory descriptors without following links."""
+TEXT_KEEP = 4000  # bytes of text kept for any file; files the case's truth checks keep up to TRUTH_TEXT_KEEP
+TRUTH_TEXT_KEEP = 1 << 20
+
+
+def truth_files(truth: Any) -> set[str]:
+    """The files a case's truth reads the text of (its "files" checks), so their text is kept whatever their size."""
+    return set(((truth or {}).get("files") or {}) if isinstance(truth, dict) else ())
+
+
+def snapshot(project: Path, keep: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Read regular fixture files through directory descriptors without following links.
+
+    Text is kept up to TEXT_KEEP bytes, and up to TRUTH_TEXT_KEEP for the files in `keep` (the ones the truth checks):
+    without it a 15 KB page's "contains" check read "" (#355, ZG1)."""
     files: dict[str, Any] = {}
     ignored = {"__pycache__", ".pytest_cache", ".git"}
     for directory, subdirs, names, dir_fd in os.fwalk(project, follow_symlinks=False):
@@ -1413,8 +1425,9 @@ def snapshot(project: Path) -> dict[str, Any]:
                     continue
                 raw = stream.read()
             rel = str((Path(directory) / name).relative_to(project))
+            limit = TRUTH_TEXT_KEEP if rel in keep else TEXT_KEEP
             files[rel] = {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
-                          "text": raw.decode("utf-8", errors="replace") if len(raw) <= 4000 else None}
+                          "text": raw.decode("utf-8", errors="replace") if len(raw) <= limit else None}
     return dict(sorted(files.items()))
 
 
@@ -1610,7 +1623,8 @@ def projects_root(run_dir: Path) -> Path:
 def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
     project = Path(tempfile.mkdtemp(prefix=f"heval-{case.id}-", dir=projects_root(run_dir)))
     truth = case.setup(project)
-    before = snapshot(project)
+    keep = truth_files(truth)
+    before = snapshot(project, keep)
     thread = {"title": f"Eval {case.id}", "source": "web"}
     if case.attach:
         thread["project_id"] = stack.api.call("POST", "/projects/attach-folder",
@@ -1663,7 +1677,7 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
             turns.append(follow)
     since, until = turns[0]["started"], turns[-1]["ended"]
     # The project as the turn left it, before any wait: a process the agent left running gets no extra time.
-    after = snapshot(project)
+    after = snapshot(project, keep)
     calls, settled = case_calls(stack, since, until)
     traces = []
     for row in turns:
