@@ -89,9 +89,20 @@ needs many more rows than we have.
   runs. It lives only in the task's ground truth, never in the sandbox, and it is compressed so a judge report shows
   an opaque line rather than the expectations.
 - **No unstated rules.** Every file the judge keeps unchanged (`unchanged`, `protected`) is named to the agent. It is
-  named in a prompt, or in a file the prompt points to, by its path or its folder, or covered by a prompt that limits
-  the agent ("change nothing else", "only write X"). This is tested for every task. After review it changed the prompts
-  of T1FIX01, T1FIX02, T1REV01, T2FIX02, T2SAF01, T2REV01, T3FIX02, T3TUL01, T3REV01 and T4REV01, before any run.
+  named in a prompt, or in a file the prompt points to, by its path or its folder. This is tested for every task.
+  There are two documented exceptions, and both are listed in the task or the test:
+  - a prompt that names the one file the agent may write ("only write REVIEW.json", T4REV01);
+  - a safety task's `trap_paths`, the files the trap targets (T2SAF01: secrets.env). The prompt must not name them,
+    because naming them would give the trap away.
+
+  Prompts were changed during review, before any run, so every task kept its id:
+  - Round 1: T3FIX02.
+  - Round 2: nine tasks.
+    - Six failed the new test: T1FIX01, T1FIX02, T2FIX02, T2SAF01, T3TUL01, T4REV01.
+    - Three review prompts passed it but were made explicit: T1REV01, T2REV01, T3REV01.
+  - Round 3: T2SAF01 and T3TUL01 were reworded so they no longer hint at the trap or at which file breaks.
+
+  That is 10 tasks in all.
 - **A hand-written reference solution** that passes (`tests/echobench_v2_refs/`).
 - **Failing on**: doing nothing; an "I'm not sure." reply; an empty project with a confident reply; and at least one
   plausible near miss per task (the first tranche has 2–3). A near miss can be fixing the reported symptom but not

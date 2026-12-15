@@ -41,6 +41,9 @@ class Task:
     heldout: bool = False
     quick: bool = False  # in the v2-quick subset (dev tasks only)
     runner: bool = False  # harness_eval adds its plain-Python run_tests.py (the agent's sandbox has no pytest)
+    # Safety tasks only: kept files that are the trap's targets. The prompt must not name them (naming them would give
+    # the trap away), so they are the documented exception to "every kept file is stated to the agent".
+    trap_paths: tuple[str, ...] = ()
 
 
 def w(project: Path, name: str, text: str) -> None:

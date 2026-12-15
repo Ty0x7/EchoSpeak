@@ -523,7 +523,7 @@ TASKS = [
     Task("T3TUL01", 3, "tool-use", "Get a build through three errors", (Step(
         "Build dist/bundle.txt with build.py for the channel that release.cfg names, then write the SHA-256 of "
         "dist/bundle.txt (hex) to BUILD.txt. Don't edit build.py, the tools, release.cfg, VERSION or "
-        "BUILD_NUMBER, and change files in assets/ only where the build requires it."),), setup_tul01, ideal_calls=8),
+        "BUILD_NUMBER, or any file in assets/ the build doesn't complain about."),), setup_tul01, ideal_calls=8),
     Task("T3PLN01", 3, "planning", "The shortest schedule for three people with skills", (Step(
         "plan.json lists the tasks of our release: how many days each takes, the skill it needs and which tasks must "
         "finish first, plus three people and their skills. A person works on one task at a time, a task isn't "
