@@ -1486,6 +1486,58 @@ def fresh_question_error(cases: list[Case], question: str) -> str:
     return ""
 
 
+# ── EchoBench v2 (docs/echobench-v2.md, campaign c1, 15 December 2026) ────────────────────────────────────────────
+# Tiered tasks (T1 easy to T4 very hard) in evals/echobench_v2/t<tier>_<batch>.py, each with a sealed setup and
+# deterministic checks; tests/test_echobench_v2_tasks.py proves every judge passes its reference solution and fails
+# doing nothing and plausible near misses. A quarter is held out: registered "heldout", kept out of v2-dev and
+# v2-quick, and runnable only with --heldout-question. None of them is in any older set.
+if str(ROOT) not in sys.path:
+    sys.path.append(str(ROOT))
+from evals.echobench_v2 import TIERS as V2_TIERS, TURN_TIMEOUT as V2_TURN_TIMEOUT, load_tasks as _v2_load  # noqa: E402
+
+
+def _v2_case(task: Any) -> Case:
+    def setup(p: Path) -> dict[str, Any]:
+        truth = task.setup(p)
+        if task.runner:
+            _w(p, "run_tests.py", RUN_TESTS)
+        return truth
+    turns = [Turn(step.prompt, step.approvals, V2_TURN_TIMEOUT[task.tier], step.answer) for step in task.steps]
+    return Case(task.id, task.title, task.category, turns, setup, task.ideal_calls)
+
+
+V2_TASKS = _v2_load()
+V2 = [_v2_case(task) for task in V2_TASKS]
+V2_HELDOUT_IDS = frozenset(task.id for task in V2_TASKS if task.heldout)
+_v2_by_id = {case.id: case for case in V2}
+for _tier in V2_TIERS:
+    SETS[f"v2-t{_tier}"] = [_v2_by_id[t.id] for t in V2_TASKS if t.tier == _tier]
+    SETS[f"v2-dev-t{_tier}"] = [_v2_by_id[t.id] for t in V2_TASKS if t.tier == _tier and not t.heldout]
+SETS["v2-all"] = V2
+SETS["v2-dev"] = [_v2_by_id[t.id] for t in V2_TASKS if not t.heldout]
+SETS["v2-heldout"] = [_v2_by_id[t.id] for t in V2_TASKS if t.heldout]
+SETS["v2-quick"] = [_v2_by_id[t.id] for t in V2_TASKS if t.quick and not t.heldout]
+for _task in V2_TASKS:
+    if CASE_MEMBERSHIP.setdefault(_task.id, "heldout" if _task.heldout else "dev") != ("heldout" if _task.heldout else "dev"):
+        raise ValueError(f"Conflicting registered membership for {_task.id}")
+
+
+def v2_heldout_error(cases: list[Case], question: str) -> str:
+    """Held-out v2 tasks are spent on a named question, like the fresh set: a run that selects one must say which."""
+    chosen = sorted(case.id for case in cases if case.id in V2_HELDOUT_IDS)
+    if chosen and not question.strip():
+        return (f"held-out EchoBench v2 tasks ({', '.join(chosen)}) run only for a named question: "
+                "give it with --heldout-question (or run v2-dev / v2-quick)")
+    return ""
+
+
+def v2_empty_error(set_name: str, cases: list[Case]) -> str:
+    """A v2 set that selects nothing is refused, so no backend starts for zero tasks."""
+    if set_name.startswith("v2") and not cases:
+        return f"no EchoBench v2 tasks in --set {set_name}"
+    return ""
+
+
 # ── zero API billing (owner policy, 18 November 2026: "No paid API calls whatsoever") ─────────────
 # The backend under test reads many paid-provider keys from its environment (config.py: OpenAI, Anthropic, Gemini,
 # xAI, Brave, Tavily, ElevenLabs, MiniMax, Runway, Odds, …). None may reach it, from the shell or from --env, and the
@@ -2037,6 +2089,8 @@ def main() -> int:
     parser.add_argument("--skill", action="append", default=[], help="A/B arm: SKILL.md to import and approve (repeatable)")
     parser.add_argument("--fresh-question", default="",
                         help="The release question a run of fresh-set cases (--set fresh, FR*) answers; required for them")
+    parser.add_argument("--heldout-question", default="",
+                        help="The question a run of held-out EchoBench v2 tasks answers; required for them")
     args = parser.parse_args()
     assert_local(args.upstream)
     global SERVER_LOG
@@ -2057,6 +2111,10 @@ def main() -> int:
         cases = [case for case in candidates.values() if case.id in chosen]
     if error := fresh_question_error(cases, args.fresh_question):
         parser.error(error)
+    if error := v2_heldout_error(cases, args.heldout_question):
+        parser.error(error)
+    if error := v2_empty_error(args.set if not args.only else "", cases):
+        parser.error(error)
     run_dir = OUT / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.label}"
     run_dir.mkdir(parents=True)
     projects_root(run_dir).mkdir(parents=True, exist_ok=True)
@@ -2069,6 +2127,7 @@ def main() -> int:
     meta = {"label": args.label, "model": args.model, "set": args.set, "cases": [c.id for c in cases], "repeat": args.repeat,
             "case_membership": {case.id: CASE_MEMBERSHIP[case.id] for case in cases},
             "fresh_question": args.fresh_question.strip(),
+            "heldout_question": args.heldout_question.strip(),
             "upstream": upstream_origin(args.upstream), "provider_adapter": args.provider,
             "server_log": args.server_log,
             "commit": commit + ("+dirty" if status else ""), "started": time.time(),
