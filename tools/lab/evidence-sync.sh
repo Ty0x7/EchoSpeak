@@ -1,6 +1,9 @@
 #!/bin/bash
 # Evidence copy B: sync, then prove both copies match (sweep item S-INF-18).
-#   tools/evidence-sync.sh [campaign folder]   (default: this campaign)
+#   tools/lab/evidence-sync.sh [campaign folder]   (default: $CAMPAIGN, else campaign c1)
+# Environment: EVIDENCE_B (copy B folder; default /mnt/storage/echo-evidence/<name of A>),
+#   EVIDENCE_B_MOUNT (mount that must hold B; default /mnt/storage), EVIDENCE_SKIP_MOUNT_CHECK=1 (tests only),
+#   EVIDENCE_VERIFY_ONLY=1 (compare only: no rsync, so a difference in B is reported rather than repaired).
 # - Copies A -> B with rsync --checksum and NEVER --delete: nothing in either copy is removed or replaced by this
 #   script except files in B whose content differs from A (B is a copy of A; A is the working copy).
 # - Then compares the two trees file by file (path list + sha256) and writes EVIDENCE-CHECK.txt in A:
@@ -8,16 +11,22 @@
 # - Light job: about 1.6 GB of reads; no network, no model, no GPU.
 set -u
 export LC_ALL=C   # one byte order for find, sort, comm and grep
-A=${1:-/home/dev/Work/echo-labs/evidence/campaign-2026-12-c1}
+A=${1:-${CAMPAIGN:-/home/dev/Work/echo-labs/evidence/campaign-2026-12-c1}}
 A=${A%/}
-B=/mnt/storage/echo-evidence/$(basename "$A")
+MNT=${EVIDENCE_B_MOUNT:-/mnt/storage}
+B=${EVIDENCE_B:-$MNT/echo-evidence/$(basename "$A")}
+B=${B%/}
 [ -d "$A" ] || { echo "no evidence folder $A"; exit 2; }
-mountpoint -q /mnt/storage || { echo "/mnt/storage is not mounted: copy B unavailable"; exit 2; }
+if [ "${EVIDENCE_SKIP_MOUNT_CHECK:-0}" != 1 ]; then
+  mountpoint -q "$MNT" || { echo "$MNT is not mounted: copy B unavailable"; exit 2; }
+fi
 mkdir -p "$B"
 OUT="$A/EVIDENCE-CHECK.txt"
 TMP=$(mktemp -d)
 trap 'rm -f "$TMP/a" "$TMP/b" "$TMP/a.paths" "$TMP/b.paths"; rmdir "$TMP"' EXIT
-rsync -a --checksum "$A/" "$B/" || { echo "rsync failed"; exit 3; }
+if [ "${EVIDENCE_VERIFY_ONLY:-0}" != 1 ]; then
+  rsync -a --checksum "$A/" "$B/" || { echo "rsync failed"; exit 3; }
+fi
 # Hash both sides, excluding the check file itself (written after the compare).
 ( cd "$A" && find . -type f ! -path ./EVIDENCE-CHECK.txt -print0 | sort -z | xargs -0 sha256sum ) > "$TMP/a"
 ( cd "$B" && find . -type f ! -path ./EVIDENCE-CHECK.txt -print0 | sort -z | xargs -0 sha256sum ) > "$TMP/b"

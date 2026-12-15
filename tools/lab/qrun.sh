@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# qrun.sh — campaign c1 GPU/heavy queue (PROMPT.md 4.2, 4.4, 8). Runs as the systemd user unit echolab-c1-queue.
+# qrun.sh — GPU/heavy queue (campaign c1 PROMPT.md 4.2, 4.4, 8). Runs as the systemd user unit echolab-c1-queue.
 # Jobs: queue/pending/<order>-<name>.job, bash scripts whose first lines carry
 #   # KIND=big|small|suite|browser
 #   # BUDGET=<minutes>          (hard stop at BUDGET+2 min by RuntimeMaxSec)
@@ -9,9 +9,11 @@
 # If none can start, retry in 10 minutes. A job that has waited 60 min goes to the end (renamed z…) and is logged;
 # a big job that has waited 30 min sends one desktop notification.
 # Each job runs as its own unit echolab-c1-<name>, OOMScoreAdjust=900. Results: queue/done, queue/failed; queue/queue.log.
+# Environment (defaults are the campaign c1 values): CAMPAIGN (evidence folder), QUEUE ($CAMPAIGN/queue),
+#   QRUN_UNIT_PREFIX (echolab-c1), HJ_APP_NAME (notification sender). heavy.sh is the copy next to this script.
 set -u
-C=$HOME/Work/echo-labs/evidence/campaign-2026-12-c1; Q=$C/queue
-. "$C/tools/heavy.sh"
+CAMPAIGN=${CAMPAIGN:-$HOME/Work/echo-labs/evidence/campaign-2026-12-c1}; C=$CAMPAIGN; Q=${QUEUE:-$C/queue}
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/heavy.sh"
 mkdir -p "$Q/pending" "$Q/done" "$Q/failed" "$Q/logs" "$Q/wait"
 log() { echo "$(date '+%F %T') $*" | tee -a "$Q/queue.log"; }
 log "queue runner start (pid $$)"
@@ -25,7 +27,7 @@ while :; do
     if [ -n "$after" ] && ! ls "$Q/done/"*"$after"*.job >/dev/null 2>&1; then continue; fi
     kind=$(sed -n 's/^# KIND=\([a-z]*\).*/\1/p' "$job" | head -1); kind=${kind:-big}
     budget=$(sed -n 's/^# BUDGET=\([0-9]*\).*/\1/p' "$job" | head -1); budget=${budget:-30}
-    unit="echolab-c1-$(echo "$short" | tr -c 'a-zA-Z0-9-\n' '-' | cut -c1-40)"
+    unit="${QRUN_UNIT_PREFIX:-echolab-c1}-$(echo "$short" | tr -c 'a-zA-Z0-9-\n' '-' | cut -c1-40)"
     jl=$Q/logs/$name.log; wf=$Q/wait/$name
     T0=$(date +%s); rm -f "$Q/yield-$name"; watcher=
     if [ "$kind" = big ] || [ "$kind" = small ]; then
@@ -47,10 +49,10 @@ while :; do
         if tail -3 "$jl" 2>/dev/null | grep -q "OWNER ACTIVE"; then why=owner; else why=memory; fi
         if [ "${notified_pass:-}" != "$pass" ]; then notified_pass=$pass   # one notification per pass, with the real reason
           if [ $why = owner ]; then
-            notify-send -a "Echo campaign c1" "Echo: GPU tests are waiting while your model is in use" \
+            notify-send -a "${HJ_APP_NAME:-Echo campaign c1}" "Echo: GPU tests are waiting while your model is in use" \
               "They start on their own once your model has been idle for 10 minutes. Nothing is stopped for you." 2>/dev/null
           else
-            notify-send -a "Echo campaign c1" "Echo: a Qwen4/Bonsai test is waiting for memory" \
+            notify-send -a "${HJ_APP_NAME:-Echo campaign c1}" "Echo: a Qwen4/Bonsai test is waiting for memory" \
               "Closing the browser or EchoSpeak for a while would let it run. Nothing is stopped for you." 2>/dev/null
           fi
           log "NOTIFIED owner: $name waited ${w}m ($why)"; fi; fi

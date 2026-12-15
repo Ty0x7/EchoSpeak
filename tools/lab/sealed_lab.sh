@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# sealed_lab.sh OUTDIR -- cmd...   (campaign c1; PROMPT.md 4.9, session rule 14: lab isolation is a hard gate)
+# sealed_lab.sh OUTDIR -- cmd...   (campaign c1 PROMPT.md 4.9; session rule 14: lab isolation is a hard gate)
+# No settings: the covered-folder list below is a privacy boundary and is never narrowed (tools/lab/README.md).
 # Runs cmd in a private user + network + mount namespace:
 #  - 127.0.0.1 is the namespace's own loopback: the owner's servers (8080, 8081, 11434) cannot be reached. Stand-ins
 #    on those three ports log anything that tries (OUTDIR/standin-<port>.jsonl).
