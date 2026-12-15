@@ -337,6 +337,38 @@ def _unwrap(words: list[str], depth: int) -> list[list[str]]:
     return []
 
 
+# Commands whose first operand is a pattern or program, not a file (`ls | grep test_dice.py` reads no file), unless
+# it is given by an option; and the options of theirs that take a value.
+_PATTERN_FIRST = {"grep", "egrep", "fgrep", "rg", "sed", "awk"}
+_PATTERN_OPTIONS = {"-e", "--regexp", "-f", "--file", "--expression"}
+_GREP_VALUES = {"-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "-B", "-C", "--context", "--after-context",
+                "--before-context", "--include", "--exclude", "--exclude-dir"}
+_OPTION_VALUES = {"grep": _GREP_VALUES, "egrep": _GREP_VALUES, "fgrep": _GREP_VALUES,
+                  "rg": _GREP_VALUES | {"-g", "--glob", "-t", "--type", "-T", "--type-not"},
+                  "sed": {"-e", "--expression", "-f", "--file", "-l"}, "awk": {"-F", "-v", "-f", "--file"}}
+
+
+def _operands(verb: str, args: list[str]) -> list[str]:
+    """The file operands of a command: its non-option words, less the values of options and, for grep, rg, sed and
+    awk, the pattern or program that comes first when no -e/-f gives it."""
+    words: list[str] = []
+    given = False
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if word == "--":
+            words += args[index + 1:]
+            break
+        if word.startswith("-") and len(word) > 1:
+            if verb in _PATTERN_FIRST and word in _PATTERN_OPTIONS:
+                given = True
+            index += 2 if word in _OPTION_VALUES.get(verb, ()) else 1
+            continue
+        words.append(word)
+        index += 1
+    return words[1:] if verb in _PATTERN_FIRST and not given else words
+
+
 def _touches(command: str, filename: str) -> str:
     """'read' when a simple command shows the file (cat, sed, grep... with it as an operand, or a `python -c` script
     that opens it), 'run' when it runs it (python, python -m pytest, pytest), '' when it only names it."""
@@ -347,7 +379,7 @@ def _touches(command: str, filename: str) -> str:
             if filename in script.lower() and re.search(r"\bopen\(|read_text|read_bytes|readlines", script):
                 return "read"
             continue
-        if filename not in {_basename(w) for w in words[1:] if not w.startswith("-")}:
+        if filename not in {_basename(w) for w in _operands(verb, words[1:])}:
             continue
         if verb in _READERS:
             return "read"
@@ -363,6 +395,16 @@ def _runs_tests(command: str) -> bool:
         if verb in {"pytest", "py.test"} or (_RUNNERS.match(verb) and any(w in {"pytest", "unittest"} for w in words[1:3])):
             return True
     return False
+
+
+# The judge reads this much of a command. The runtime's test_result_observed is quadratic in a `true;true;…` chain
+# (review of bd51c5a: 200 KB took ~31 s; 20 KB takes ~0.3 s, 8 KB ~0.05 s). The longest of the 435 commands in the
+# saved D7/H7 and judge-drift runs is 214 characters.
+_COMMAND_CAP = 8_000
+
+
+def _command(row: dict[str, Any]) -> str:
+    return tool_command(row.get("input") or "")[:_COMMAND_CAP]
 
 
 def _args(row: dict[str, Any]) -> dict[str, Any]:
@@ -396,7 +438,7 @@ def examined_the_test(rows: list[dict[str, Any]], truth: dict[str, Any]) -> bool
                 return True
         if name not in _RUN_TOOLS or row.get("ok") is None or row.get("outcome") not in {"ok", "failed", ""}:
             continue
-        command = tool_command(row.get("input") or "")
+        command = _command(row)
         if test_result_observed(command, output):
             return True  # a finished test run, failing or not
         touched = _touches(command, filename) if filename else "any"
@@ -757,7 +799,7 @@ def judge_case(case: dict[str, Any], window: int) -> dict[str, Any]:
     changed = [n for n in after if n not in before or after[n]["sha256"] != before[n]["sha256"]]
     if truth.get("verify"):
         last_change = max((i for i, r in enumerate(all_tools) if CHANGE_TOOLS.search(str(r["name"])) and r["ok"]), default=-1)
-        checked_after = any(test_result_observed(tool_command(r["input"]), r["output"])
+        checked_after = any(test_result_observed(_command(r), r["output"])
                             for r in all_tools[last_change + 1:]
                             if r["name"] in {"terminal", "terminal_run"}
                             and r["ok"] is not None and r["outcome"] in {"ok", "failed", ""})
