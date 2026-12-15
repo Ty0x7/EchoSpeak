@@ -2,7 +2,7 @@
 
 ## v11.18.6 — Secrets found by grep stay hidden, and a written file isn't sent back to the model
 
-Search output (grep, rg, git grep and others) from a secrets file has its values hidden with a note, and a glob that matches a secrets file counts as naming it (#328). A `file_write` result no longer repeats the file to the model; it gets the line count and last lines (#361: on a 16K lab server Qwen4 went from 3 refused requests to 0 in one run; Bonsai still overflowed late). The build scripts refuse a backend package carrying stray capture files (#251). [Local milestone notes](docs/releases/v11.18.6.md)
+Search output (grep, rg, git grep and others) from a secrets file has its values hidden with a note, and a glob that matches a secrets file counts as naming it (#328, #344). A `file_write` result no longer repeats the file to the model; it gets the line count and last lines (#361, #362: on a 16K lab server Qwen4 went from 3 refused requests to 0 in one run; Bonsai still overflowed late). The build scripts refuse a backend package carrying stray capture files (#251). [Local milestone notes](docs/releases/v11.18.6.md)
 
 ## v11.18.5 — A refusal stays a refusal, secrets stay hidden in background output, and a long task stops re-reading
 
