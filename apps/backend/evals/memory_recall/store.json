@@ -1106,6 +1106,14 @@
    "scope": "account"
   },
   {
+   "id": "c12-new",
+   "text": "I replaced my Sundial camera with a Corvo one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:camera",
+   "replaces": "c12-old"
+  },
+  {
    "id": "m0785",
    "text": "Tomasz Varga lives in Lisbon now.",
    "topic": "people",
@@ -1648,6 +1656,14 @@
    "text": "Elif Varga makes the best mapo tofu I have ever had.",
    "topic": "food",
    "scope": "account"
+  },
+  {
+   "id": "c01-new",
+   "text": "I replaced my Wexford keyboard with a Umbra one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:keyboard",
+   "replaces": "c01-old"
   },
   {
    "id": "m0763",
@@ -2495,6 +2511,14 @@
    "scope": "account"
   },
   {
+   "id": "c19-new",
+   "text": "My doctor moved my ibuprofen from 20:15 to 12:30.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:ibuprofen",
+   "replaces": "c19-old"
+  },
+  {
    "id": "m0470",
    "text": "Mateo Novak comes to water the plants every Wednesday.",
    "topic": "home",
@@ -2589,6 +2613,14 @@
    "text": "Mateo Okafor makes the best shakshuka I have ever had.",
    "topic": "food",
    "scope": "account"
+  },
+  {
+   "id": "c10-new",
+   "text": "I switched best friends: it's Dario Haddad now, not Nadia Petrov.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "best friend:me",
+   "replaces": "c10-old"
   },
   {
    "id": "m0533",
@@ -2901,166 +2933,6 @@
    "scope": "account"
   },
   {
-   "id": "c00-new",
-   "text": "Coffee with Hiro Moreau moved from Thursdays to Saturdays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Hiro Moreau",
-   "replaces": "c00-old"
-  },
-  {
-   "id": "c01-new",
-   "text": "I replaced my Wexford keyboard with a Umbra one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:keyboard",
-   "replaces": "c01-old"
-  },
-  {
-   "id": "c02-new",
-   "text": "My doctor moved my a steroid nasal spray from 20:15 to 18:05.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "med:a steroid nasal spray",
-   "replaces": "c02-old"
-  },
-  {
-   "id": "c03-new",
-   "text": "I replaced my Halden monitor with a Vesper one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:monitor",
-   "replaces": "c03-old"
-  },
-  {
-   "id": "c04-new",
-   "text": "The board game prototype deadline slipped from May to the end of November.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:board game prototype",
-   "replaces": "c04-old"
-  },
-  {
-   "id": "c05-new",
-   "text": "Priya Sato moved from Quebec City to Cork last month.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "lives:Priya Sato",
-   "replaces": "c05-old"
-  },
-  {
-   "id": "c06-new",
-   "text": "Coffee with Maya Delgado moved from Sundays to Mondays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Maya Delgado",
-   "replaces": "c06-old"
-  },
-  {
-   "id": "c07-new",
-   "text": "I replaced my Corvo drone with a Ravel one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:drone",
-   "replaces": "c07-old"
-  },
-  {
-   "id": "c08-new",
-   "text": "I replaced my Corvo headphones with a Ravel one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:headphones",
-   "replaces": "c08-old"
-  },
-  {
-   "id": "c09-new",
-   "text": "I switched dentists: it's Jonah Okafor now, not Greta Brennan.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "dentist:me",
-   "replaces": "c09-old"
-  },
-  {
-   "id": "c10-new",
-   "text": "I switched best friends: it's Dario Haddad now, not Nadia Petrov.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "best friend:me",
-   "replaces": "c10-old"
-  },
-  {
-   "id": "c11-new",
-   "text": "I switched neighbours: it's Nadia Haddad now, not Dario Rossi.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "neighbour:me",
-   "replaces": "c11-old"
-  },
-  {
-   "id": "c12-new",
-   "text": "I replaced my Sundial camera with a Corvo one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:camera",
-   "replaces": "c12-old"
-  },
-  {
-   "id": "c13-new",
-   "text": "Coffee with Maya Achebe moved from Tuesdays to Saturdays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Maya Achebe",
-   "replaces": "c13-old"
-  },
-  {
-   "id": "c14-new",
-   "text": "Coffee with Omar Achebe moved from Thursdays to Wednesdays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Omar Achebe",
-   "replaces": "c14-old"
-  },
-  {
-   "id": "c15-new",
-   "text": "I switched piano teachers: it's Zara Moreau now, not Amara Haddad.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "piano teacher:me",
-   "replaces": "c15-old"
-  },
-  {
-   "id": "c16-new",
-   "text": "The allotment plan deadline slipped from March to the end of November.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:allotment plan",
-   "replaces": "c16-old"
-  },
-  {
-   "id": "c17-new",
-   "text": "Coffee with Luis Delgado moved from Thursdays to Tuesdays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Luis Delgado",
-   "replaces": "c17-old"
-  },
-  {
-   "id": "c18-new",
-   "text": "The quilt deadline slipped from May to the end of November.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:quilt",
-   "replaces": "c18-old"
-  },
-  {
-   "id": "c19-new",
-   "text": "My doctor moved my ibuprofen from 20:15 to 12:30.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "med:ibuprofen",
-   "replaces": "c19-old"
-  },
-  {
    "id": "m0170",
    "text": "The recycling goes out on Saturday before 12:30.",
    "topic": "schedule",
@@ -3272,6 +3144,14 @@
    "scope": "account"
   },
   {
+   "id": "c39-new",
+   "text": "I replaced my Umbra 3D printer with a Sundial one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:3D printer",
+   "replaces": "c39-old"
+  },
+  {
    "id": "m0847",
    "text": "Rafael Moreau's birthday is on August 26.",
    "topic": "people",
@@ -3381,6 +3261,14 @@
    "scope": "account"
   },
   {
+   "id": "c30-new",
+   "text": "I replaced my Brightline espresso machine with a Ostra one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:espresso machine",
+   "replaces": "c30-old"
+  },
+  {
    "id": "m0055",
    "text": "The recycling goes out on Thursday before 17:20.",
    "topic": "schedule",
@@ -3421,6 +3309,14 @@
    "text": "Mateo Rossi comes to water the plants every Friday.",
    "topic": "home",
    "scope": "account"
+  },
+  {
+   "id": "c36-new",
+   "text": "I switched brothers: it's Lena Quinn now, not Emil Novak.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "brother:me",
+   "replaces": "c36-old"
   },
   {
    "id": "m0545",
@@ -3482,6 +3378,22 @@
    "text": "Elif Lindqvist comes to water the plants every Friday.",
    "topic": "home",
    "scope": "account"
+  },
+  {
+   "id": "c15-new",
+   "text": "I switched piano teachers: it's Zara Moreau now, not Amara Haddad.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "piano teacher:me",
+   "replaces": "c15-old"
+  },
+  {
+   "id": "c07-new",
+   "text": "I replaced my Corvo drone with a Ravel one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:drone",
+   "replaces": "c07-old"
   },
   {
    "id": "m0803",
@@ -3949,6 +3861,14 @@
    "scope": "account"
   },
   {
+   "id": "c09-new",
+   "text": "I switched dentists: it's Jonah Okafor now, not Greta Brennan.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "dentist:me",
+   "replaces": "c09-old"
+  },
+  {
    "id": "m0338",
    "text": "I have eczema.",
    "topic": "health",
@@ -4069,6 +3989,14 @@
    "scope": "account"
   },
   {
+   "id": "c06-new",
+   "text": "Coffee with Maya Delgado moved from Sundays to Mondays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Maya Delgado",
+   "replaces": "c06-old"
+  },
+  {
    "id": "m0738",
    "text": "I meet Amara Novak for coffee on Mondays at 17:20.",
    "topic": "schedule",
@@ -4141,6 +4069,14 @@
    "scope": "account"
   },
   {
+   "id": "c35-new",
+   "text": "Omar Lindqvist moved from Boise to Leipzig last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Omar Lindqvist",
+   "replaces": "c35-old"
+  },
+  {
    "id": "m0205",
    "text": "My sister is Mei Nakamura.",
    "topic": "people",
@@ -4151,6 +4087,14 @@
    "text": "Nadia Petrov's birthday is on May 6.",
    "topic": "people",
    "scope": "account"
+  },
+  {
+   "id": "c34-new",
+   "text": "I replaced my Wexford NAS box with a Tamsin one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:NAS box",
+   "replaces": "c34-old"
   },
   {
    "id": "m0149",
@@ -4426,6 +4370,14 @@
    "scope": "account"
   },
   {
+   "id": "c13-new",
+   "text": "Coffee with Maya Achebe moved from Tuesdays to Saturdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Maya Achebe",
+   "replaces": "c13-old"
+  },
+  {
    "id": "m0556",
    "text": "Kofi Sato makes the best ramen I have ever had.",
    "topic": "food",
@@ -4581,6 +4533,14 @@
    "text": "I'm watching a nature documentary with Bram Fischer.",
    "topic": "media",
    "scope": "account"
+  },
+  {
+   "id": "c11-new",
+   "text": "I switched neighbours: it's Nadia Haddad now, not Dario Rossi.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "neighbour:me",
+   "replaces": "c11-old"
   },
   {
    "id": "m0037",
@@ -4740,6 +4700,14 @@
    "scope": "account"
   },
   {
+   "id": "c28-new",
+   "text": "Rafael Brennan moved from Oaxaca to Porto last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Rafael Brennan",
+   "replaces": "c28-old"
+  },
+  {
    "id": "m0480",
    "text": "Anouk Okafor's birthday is on January 23.",
    "topic": "people",
@@ -4801,6 +4769,14 @@
    "scope": "account"
   },
   {
+   "id": "c29-new",
+   "text": "Coffee with Idris Petrov moved from Tuesdays to Sundays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Idris Petrov",
+   "replaces": "c29-old"
+  },
+  {
    "id": "m0901",
    "text": "Anouk Okafor lives in Quebec City now.",
    "topic": "people",
@@ -4818,6 +4794,14 @@
    "text": "My tablet is a Ravel I bought in 2022.",
    "topic": "devices",
    "scope": "account"
+  },
+  {
+   "id": "c08-new",
+   "text": "I replaced my Corvo headphones with a Ravel one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:headphones",
+   "replaces": "c08-old"
   },
   {
    "id": "c21-old",
@@ -5074,6 +5058,22 @@
    "scope": "account"
   },
   {
+   "id": "c21-new",
+   "text": "Kenji Petrov moved from Dunedin to Halifax last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Kenji Petrov",
+   "replaces": "c21-old"
+  },
+  {
+   "id": "c32-new",
+   "text": "I switched landlords: it's Emil Moreau now, not Nadia Castillo.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "landlord:me",
+   "replaces": "c32-old"
+  },
+  {
    "id": "m0721",
    "text": "Yara Varga's birthday is on May 7.",
    "topic": "people",
@@ -5154,6 +5154,14 @@
    "scope": "account"
   },
   {
+   "id": "c17-new",
+   "text": "Coffee with Luis Delgado moved from Thursdays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Luis Delgado",
+   "replaces": "c17-old"
+  },
+  {
    "id": "m0200",
    "text": "Sofia Nakamura makes the best pad see ew I have ever had.",
    "topic": "food",
@@ -5196,10 +5204,26 @@
    "scope": "account"
   },
   {
+   "id": "c26-new",
+   "text": "I replaced my Halden e-reader with a Ravel one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:e-reader",
+   "replaces": "c26-old"
+  },
+  {
    "id": "m0228",
    "text": "I painted the keyboard stand lilac.",
    "topic": "devices",
    "scope": "account"
+  },
+  {
+   "id": "c22-new",
+   "text": "The bathroom tiling deadline slipped from March to the end of October.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:bathroom tiling",
+   "replaces": "c22-old"
   },
   {
    "id": "m0569",
@@ -5245,6 +5269,14 @@
    "scope": "account"
   },
   {
+   "id": "c04-new",
+   "text": "The board game prototype deadline slipped from May to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:board game prototype",
+   "replaces": "c04-old"
+  },
+  {
    "id": "m0688",
    "text": "Kenji Okafor comes to water the plants every Tuesday.",
    "topic": "home",
@@ -5261,6 +5293,14 @@
    "text": "Lena Haddad makes the best paella I have ever had.",
    "topic": "food",
    "scope": "account"
+  },
+  {
+   "id": "c23-new",
+   "text": "Coffee with Luis Abara moved from Wednesdays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Luis Abara",
+   "replaces": "c23-old"
   },
   {
    "id": "m0629",
@@ -5311,6 +5351,14 @@
    "scope": "account"
   },
   {
+   "id": "c27-new",
+   "text": "The home studio deadline slipped from June to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:home studio",
+   "replaces": "c27-old"
+  },
+  {
    "id": "m0671",
    "text": "Freya Delgado is really into beekeeping.",
    "topic": "people",
@@ -5359,6 +5407,14 @@
    "scope": "account"
   },
   {
+   "id": "c03-new",
+   "text": "I replaced my Halden monitor with a Vesper one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:monitor",
+   "replaces": "c03-old"
+  },
+  {
    "id": "m0395",
    "text": "Hiro Tanaka lives in Lisbon now.",
    "topic": "people",
@@ -5375,6 +5431,14 @@
    "text": "I visited Bergen with Maya Varga and loved the old harbour.",
    "topic": "travel",
    "scope": "account"
+  },
+  {
+   "id": "c05-new",
+   "text": "Priya Sato moved from Quebec City to Cork last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Priya Sato",
+   "replaces": "c05-old"
   },
   {
    "id": "m0588",
@@ -5447,6 +5511,14 @@
    "text": "Maya Kowalski lives in Tucson now.",
    "topic": "people",
    "scope": "account"
+  },
+  {
+   "id": "c02-new",
+   "text": "My doctor moved my a steroid nasal spray from 20:15 to 18:05.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:a steroid nasal spray",
+   "replaces": "c02-old"
   },
   {
    "id": "m0581",
@@ -5528,6 +5600,14 @@
    "scope": "account"
   },
   {
+   "id": "c24-new",
+   "text": "The podcast deadline slipped from March to the end of May.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:podcast",
+   "replaces": "c24-old"
+  },
+  {
    "id": "m0206",
    "text": "Hiro Moreau comes to water the plants every Thursday.",
    "topic": "home",
@@ -5565,6 +5645,14 @@
    "scope": "account"
   },
   {
+   "id": "c37-new",
+   "text": "My doctor moved my magnesium from 19:40 to 17:20.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:magnesium",
+   "replaces": "c37-old"
+  },
+  {
    "id": "m0317",
    "text": "The wedding slideshow is due at the end of November.",
    "topic": "work",
@@ -5587,6 +5675,14 @@
    "text": "Ravi Delgado makes the best pho I have ever had.",
    "topic": "food",
    "scope": "account"
+  },
+  {
+   "id": "c20-new",
+   "text": "The language exchange app deadline slipped from June to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:language exchange app",
+   "replaces": "c20-old"
   },
   {
    "id": "m0013",
@@ -5617,6 +5713,14 @@
    "text": "My router is a Sundial I bought in 2022.",
    "topic": "devices",
    "scope": "account"
+  },
+  {
+   "id": "c25-new",
+   "text": "The choir website deadline slipped from October to the end of January.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:choir website",
+   "replaces": "c25-old"
   },
   {
    "id": "m0186",
@@ -5667,6 +5771,14 @@
    "scope": "account"
   },
   {
+   "id": "c14-new",
+   "text": "Coffee with Omar Achebe moved from Thursdays to Wednesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Omar Achebe",
+   "replaces": "c14-old"
+  },
+  {
    "id": "m0203",
    "text": "Mateo Moreau is really into knitting.",
    "topic": "people",
@@ -5677,6 +5789,14 @@
    "text": "I meet Talia Abara for coffee on Fridays at 7:45.",
    "topic": "schedule",
    "scope": "account"
+  },
+  {
+   "id": "c16-new",
+   "text": "The allotment plan deadline slipped from March to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:allotment plan",
+   "replaces": "c16-old"
   },
   {
    "id": "m0587",
@@ -5726,6 +5846,14 @@
    "text": "I visited Lisbon with Kofi Sato and loved the old harbour.",
    "topic": "travel",
    "scope": "account"
+  },
+  {
+   "id": "c38-new",
+   "text": "Coffee with Oskar Achebe moved from Fridays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Oskar Achebe",
+   "replaces": "c38-old"
   },
   {
    "id": "m0043",
@@ -5786,6 +5914,14 @@
    "text": "I'm watching a period drama with Ines Rossi.",
    "topic": "media",
    "scope": "account"
+  },
+  {
+   "id": "c31-new",
+   "text": "I replaced my Sundial robot vacuum with a Brightline one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:robot vacuum",
+   "replaces": "c31-old"
   },
   {
    "id": "m0585",
@@ -5854,6 +5990,14 @@
    "scope": "account"
   },
   {
+   "id": "c33-new",
+   "text": "Coffee with Lena Delgado moved from Sundays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Lena Delgado",
+   "replaces": "c33-old"
+  },
+  {
    "id": "m0495",
    "text": "I can't stand anchovies; leave it out of recipes.",
    "topic": "food",
@@ -5864,6 +6008,14 @@
    "text": "I visited Cork with Saoirse Nakamura and loved the old harbour.",
    "topic": "travel",
    "scope": "account"
+  },
+  {
+   "id": "c00-new",
+   "text": "Coffee with Hiro Moreau moved from Thursdays to Saturdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Hiro Moreau",
+   "replaces": "c00-old"
   },
   {
    "id": "m0383",
@@ -5956,170 +6108,18 @@
    "scope": "account"
   },
   {
+   "id": "c18-new",
+   "text": "The quilt deadline slipped from May to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:quilt",
+   "replaces": "c18-old"
+  },
+  {
    "id": "m0311",
    "text": "I visited Reno with Nadia Sato and loved the old harbour.",
    "topic": "travel",
    "scope": "account"
-  },
-  {
-   "id": "c20-new",
-   "text": "The language exchange app deadline slipped from June to the end of November.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:language exchange app",
-   "replaces": "c20-old"
-  },
-  {
-   "id": "c21-new",
-   "text": "Kenji Petrov moved from Dunedin to Halifax last month.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "lives:Kenji Petrov",
-   "replaces": "c21-old"
-  },
-  {
-   "id": "c22-new",
-   "text": "The bathroom tiling deadline slipped from March to the end of October.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:bathroom tiling",
-   "replaces": "c22-old"
-  },
-  {
-   "id": "c23-new",
-   "text": "Coffee with Luis Abara moved from Wednesdays to Tuesdays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Luis Abara",
-   "replaces": "c23-old"
-  },
-  {
-   "id": "c24-new",
-   "text": "The podcast deadline slipped from March to the end of May.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:podcast",
-   "replaces": "c24-old"
-  },
-  {
-   "id": "c25-new",
-   "text": "The choir website deadline slipped from October to the end of January.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:choir website",
-   "replaces": "c25-old"
-  },
-  {
-   "id": "c26-new",
-   "text": "I replaced my Halden e-reader with a Ravel one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:e-reader",
-   "replaces": "c26-old"
-  },
-  {
-   "id": "c27-new",
-   "text": "The home studio deadline slipped from June to the end of November.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "deadline:home studio",
-   "replaces": "c27-old"
-  },
-  {
-   "id": "c28-new",
-   "text": "Rafael Brennan moved from Oaxaca to Porto last month.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "lives:Rafael Brennan",
-   "replaces": "c28-old"
-  },
-  {
-   "id": "c29-new",
-   "text": "Coffee with Idris Petrov moved from Tuesdays to Sundays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Idris Petrov",
-   "replaces": "c29-old"
-  },
-  {
-   "id": "c30-new",
-   "text": "I replaced my Brightline espresso machine with a Ostra one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:espresso machine",
-   "replaces": "c30-old"
-  },
-  {
-   "id": "c31-new",
-   "text": "I replaced my Sundial robot vacuum with a Brightline one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:robot vacuum",
-   "replaces": "c31-old"
-  },
-  {
-   "id": "c32-new",
-   "text": "I switched landlords: it's Emil Moreau now, not Nadia Castillo.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "landlord:me",
-   "replaces": "c32-old"
-  },
-  {
-   "id": "c33-new",
-   "text": "Coffee with Lena Delgado moved from Sundays to Tuesdays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Lena Delgado",
-   "replaces": "c33-old"
-  },
-  {
-   "id": "c34-new",
-   "text": "I replaced my Wexford NAS box with a Tamsin one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:NAS box",
-   "replaces": "c34-old"
-  },
-  {
-   "id": "c35-new",
-   "text": "Omar Lindqvist moved from Boise to Leipzig last month.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "lives:Omar Lindqvist",
-   "replaces": "c35-old"
-  },
-  {
-   "id": "c36-new",
-   "text": "I switched brothers: it's Lena Quinn now, not Emil Novak.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "brother:me",
-   "replaces": "c36-old"
-  },
-  {
-   "id": "c37-new",
-   "text": "My doctor moved my magnesium from 19:40 to 17:20.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "med:magnesium",
-   "replaces": "c37-old"
-  },
-  {
-   "id": "c38-new",
-   "text": "Coffee with Oskar Achebe moved from Fridays to Tuesdays.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "meet:Oskar Achebe",
-   "replaces": "c38-old"
-  },
-  {
-   "id": "c39-new",
-   "text": "I replaced my Umbra 3D printer with a Sundial one.",
-   "topic": "changed",
-   "scope": "account",
-   "subject": "device:3D printer",
-   "replaces": "c39-old"
   }
  ],
  "out_of_scope": [

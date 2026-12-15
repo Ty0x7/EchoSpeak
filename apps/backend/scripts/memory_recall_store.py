@@ -158,8 +158,12 @@ def build(seed: int = 1214) -> dict:
              "replaces": f"c{n:02d}-old"} for n, (s, _old, new) in enumerate(changes)]
     order = rows + olds
     rng.shuffle(order)
-    half = len(order) // 2
-    order = order[:half] + news[:20] + order[half:] + news[20:]
+    # Each newer version goes at a random place after its old one. The places come from their own seeded generator,
+    # so the main one draws exactly what it drew before and the rows themselves (and the hidden ones) stay the same.
+    place = random.Random(f"{seed}:newer-after-old")
+    for new in news:
+        after = next(i for i, row in enumerate(order) if row["id"] == new["replaces"])
+        order.insert(place.randint(after + 1, len(order)), new)
     hidden = []
     for n in range(20):
         while True:   # a fresh template each try: some run out of distinct subjects
