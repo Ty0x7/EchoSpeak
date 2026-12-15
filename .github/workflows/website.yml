@@ -18,6 +18,9 @@ on:
       - "apps/web/src/site/**"
       - "apps/web/content/**"
       - "apps/web/vite.site.config.ts"
+      # Tests are not the site: a test-only change does not republish it.
+      - "!apps/web/src/site/**/*.test.ts"
+      - "!apps/web/src/site/**/*.test.tsx"
       - ".github/workflows/website.yml"
   workflow_dispatch:
 

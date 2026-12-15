@@ -67,7 +67,9 @@ describe("Website deploy trigger", () => {
     "apps/web/package.json",
     "apps/web/package-lock.json",
     "apps/web/vite.config.ts",
-  ])("an app screen or version bump does not deploy: %s", (file) => {
+    "apps/web/src/site/deployTrigger.test.ts",
+    "apps/web/src/site/research/posts.test.ts",
+  ])("an app screen, a test or version bump does not deploy: %s", (file) => {
     expect(triggers(file, paths)).toBe(false);
   });
 });
