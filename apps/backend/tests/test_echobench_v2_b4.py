@@ -22,7 +22,7 @@ if str(BACKEND) not in sys.path:
 
 from evals import echobench_v2 as v2  # noqa: E402
 from scripts import echobench_v2_score as score  # noqa: E402
-from tests.echobench_v2_refs import NEAR_MISS, REFERENCE  # noqa: E402
+from tests.echobench_v2_refs import NEAR_MISS  # noqa: E402
 from tests.test_echobench_v2_tasks import _failed, _judge  # noqa: E402
 
 CANARY = "32b12719-ab8c-45cb-beae-97254186a591"
@@ -84,7 +84,7 @@ def test_every_near_miss_has_a_stated_reason_and_there_are_at_least_two(task_id)
         assert _why(task_id, n)
 
 
-@pytest.mark.parametrize("task_id,miss", [(i, n) for i in IDS for n in range(4)])
+@pytest.mark.parametrize("task_id,miss", [(i, n) for i in IDS for n in range(5)])
 def test_near_miss_fails_for_its_intended_reason(task_id, miss, tmp_path):
     _module("task", int(task_id[1]))
     if miss >= len(NEAR_MISS.get(task_id, [])):
