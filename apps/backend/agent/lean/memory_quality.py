@@ -437,10 +437,46 @@ def _words(text: str) -> set[str]:
     return (tokens - STOPWORDS) or tokens
 
 
+
+
+# Words that can change while a fact stays the same ("is called" / "is named"). Any other word that differs, with no
+# near spelling on the other side, is a detail: a name, a number, a thing. Two facts that differ in a detail are two
+# facts, however alike the sentences look (#136).
+LIGHT_WORDS = frozenset({
+    "called", "named", "known", "name", "names", "is", "are", "was", "were", "has", "have", "had", "likes", "like",
+    "loves", "love", "enjoys", "enjoy", "prefers", "prefer", "really", "very", "usually", "always", "now",
+    "currently", "user", "users", "their", "my", "mine", "the", "a", "an", "dr", "mr", "mrs", "ms",
+})
+
+
+def _detail_words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", str(text or "").casefold())) - LIGHT_WORDS
+
+
+def details_differ(a: str, b: str) -> bool:
+    """True when a word of one fact has no counterpart in the other: neither the same word nor a near spelling of a
+    word only the other has (a typo). Numbers must match exactly."""
+    left, right = _detail_words(a), _detail_words(b)
+    only_left, only_right = left - right, right - left
+
+    def unmatched(words: set[str], others: set[str]) -> bool:
+        for word in words:
+            if word.isdigit() or len(word) < 4:
+                return True
+            if not any(not other.isdigit() and difflib.SequenceMatcher(a=word, b=other).ratio() >= 0.8
+                       for other in others):
+                return True
+        return False
+
+    return unmatched(only_left, only_right) or unmatched(only_right, only_left)
+
+
 def same_fact(a: str, b: str) -> bool:
-    """True when two facts say the same thing in different words."""
+    """True when two facts say the same thing in different words, and no detail (a name, a number, a thing) differs."""
     left, right = " ".join(a.lower().split()), " ".join(b.lower().split())
     if not left or not right:
+        return False
+    if left != right and details_differ(left, right):
         return False
     if left == right or difflib.SequenceMatcher(a=left, b=right).ratio() >= 0.88:
         return True
@@ -448,6 +484,23 @@ def same_fact(a: str, b: str) -> bool:
     if min(len(wa), len(wb)) < 3:
         return False
     return len(wa & wb) / len(wa | wb) >= 0.8
+
+
+def supersedes(newer: str, older: str) -> bool:
+    """True when `newer` restates `older` with a detail changed, as people write a change ("My keyboard is a Wexford."
+    then "I replaced my Wexford keyboard with a Umbra one."): nearly every content word of the older fact is in the
+    newer one, and the newer one adds a detail. Both stay stored; only their order in recall changes (A3)."""
+    def stems(text: str) -> set[str]:
+        return {w[:-1] if len(w) > 4 and w.endswith("s") else w for w in _detail_words(text) - STOPWORDS}
+
+    old_words, new_words = stems(older), stems(newer)
+    if len(old_words) < 2 or not (new_words - old_words) or not details_differ(older, newer):
+        return False
+    # A restatement names the old value; a different person or thing doesn't ("Kofi Tanaka" vs "Sofia Tanaka").
+    names = {w.casefold() for w in re.findall(r"\b[A-Z][a-z]+\b|\d+", older)} - STOPWORDS - LIGHT_WORDS
+    if names - set(re.findall(r"[a-z0-9]+", newer.casefold())):
+        return False
+    return len(old_words & new_words) / len(old_words) >= 0.75
 
 
 def find_duplicate(fact: str, records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:

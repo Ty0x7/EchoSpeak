@@ -1,0 +1,408 @@
+{
+ "plain": [
+  {
+   "q": "What pastime has Priya Tanaka got a real passion for?",
+   "answer": "m0474",
+   "check": "regex /Priya Tanaka/ over all 1000 memories: 1 match (m0474); note: Priya Tanaka is really into salsa dancing."
+  },
+  {
+   "q": "Remind me, which relative of mine is Mateo Abara?",
+   "answer": "m0341",
+   "check": "regex /Mateo Abara/ over all 1000 memories: 1 match (m0341); note: My cousin is Mateo Abara."
+  },
+  {
+   "q": "Which city is Rafael Petrov based in these days?",
+   "answer": "m0241",
+   "check": "regex /Rafael Petrov/ over all 1000 memories: 1 match (m0241); note: Rafael Petrov lives in Cork now."
+  },
+  {
+   "q": "What's Kofi Castillo's thing?",
+   "answer": "m0504",
+   "check": "regex /Kofi Castillo/ over all 1000 memories: 1 match (m0504); note: Kofi Castillo is really into pottery."
+  },
+  {
+   "q": "When should I send Leila Quinn a card?",
+   "answer": "m0539",
+   "check": "regex /Leila Quinn/ over all 1000 memories: 1 match (m0539); note: Leila Quinn's birthday is on June 10."
+  },
+  {
+   "q": "Which sweet aniseed-like flavour must never end up in my cooking?",
+   "answer": "m0271",
+   "check": "regex /liquorice/ over all 1000 memories: 1 match (m0271); note: I can't stand liquorice; leave it out of recipes."
+  },
+  {
+   "q": "What dish is Lena Haddad famous for among my friends?",
+   "answer": "m0284",
+   "check": "regex /Lena Haddad/ over all 1000 memories: 1 match (m0284); note: Lena Haddad makes the best paella I have ever had."
+  },
+  {
+   "q": "Which evening do I make shakshuka?",
+   "answer": "m0308",
+   "check": "regex /cook shakshuka/ over all 1000 memories: 1 match (m0308); note: I cook shakshuka every Saturday night."
+  },
+  {
+   "q": "Which purple root vegetable stays off my plate?",
+   "answer": "m0174",
+   "check": "regex /beetroot/ over all 1000 memories: 1 match (m0174); note: I can't stand beetroot; leave it out of recipes."
+  },
+  {
+   "q": "How soon am I heading to Kyoto?",
+   "answer": "m0253",
+   "check": "regex /planning a trip to Kyoto/ over all 1000 memories: 1 match (m0253); note: I'm planning a trip to Kyoto in April."
+  },
+  {
+   "q": "Which harbour town did I enjoy with Ines Tanaka?",
+   "answer": "m0501",
+   "check": "regex /Ines Tanaka/ over all 1000 memories: 1 match (m0501); note: I visited Reno with Ines Tanaka and loved the old harbour."
+  },
+  {
+   "q": "Which month is my Hobart trip?",
+   "answer": "m0175",
+   "check": "regex /planning a trip to Hobart/ over all 1000 memories: 1 match (m0175); note: I'm planning a trip to Hobart in July."
+  },
+  {
+   "q": "Where did I go with Omar Fischer and love the old harbour?",
+   "answer": "m0064",
+   "check": "regex /Omar Fischer/ over all 1000 memories: 1 match (m0064); note: I visited Halifax with Omar Fischer and loved the old harbour."
+  },
+  {
+   "q": "I need to book coffee with Anouk Fischer - which day and what time do we usually meet?",
+   "answer": "m0524",
+   "check": "regex /Anouk Fischer/ over all 1000 memories: 1 match (m0524); note: I meet Anouk Fischer for coffee on Thursdays at 9:00."
+  },
+  {
+   "q": "What time do Luis Petrov and I usually grab a cuppa?",
+   "answer": "m0866",
+   "check": "regex /Luis Petrov/ over all 1000 memories: 1 match (m0866); note: I meet Luis Petrov for coffee on Saturdays at 18:05."
+  },
+  {
+   "q": "On which weekday is my catch-up with Sofia Holm?",
+   "answer": "m0052",
+   "check": "regex /Sofia Holm/ over all 1000 memories: 1 match (m0052); note: I meet Sofia Holm for coffee on Sundays at 18:05."
+  },
+  {
+   "q": "How early do I see Omar Tanaka?",
+   "answer": "m0813",
+   "check": "regex /Omar Tanaka/ over all 1000 memories: 1 match (m0813); note: I meet Omar Tanaka for coffee on Fridays at 6:30."
+  },
+  {
+   "q": "What show am I streaming with Kofi Brennan?",
+   "answer": "m0485",
+   "check": "regex /Kofi Brennan/ over all 1000 memories: 1 match (m0485); note: I'm watching a sitcom with Kofi Brennan."
+  },
+  {
+   "q": "What am I viewing together with Amara Delgado?",
+   "answer": "m0629",
+   "check": "regex /Amara Delgado/ over all 1000 memories: 1 match (m0629); note: I'm watching a space opera with Amara Delgado."
+  },
+  {
+   "q": "Which film genre is the one I'm seeing with Amara Achebe?",
+   "answer": "m0364",
+   "check": "regex /Amara Achebe/ over all 1000 memories: 1 match (m0364); note: I'm watching a heist thriller with Amara Achebe."
+  },
+  {
+   "q": "Kenji Rossi and I are on which series?",
+   "answer": "m0209",
+   "check": "regex /Kenji Rossi/ over all 1000 memories: 1 match (m0209); note: I'm watching a cooking show with Kenji Rossi."
+  },
+  {
+   "q": "What colour did I do the hallway?",
+   "answer": "m0172",
+   "check": "regex /hallway/ over all 1000 memories: 1 match (m0172); note: The hallway walls are burgundy."
+  },
+  {
+   "q": "Which day does Kenji Lindqvist look after my greenery?",
+   "answer": "m0576",
+   "check": "regex /Kenji Lindqvist/ over all 1000 memories: 1 match (m0576); note: Kenji Lindqvist comes to water the plants every Thursday."
+  },
+  {
+   "q": "What shade are the study walls?",
+   "answer": "m0024",
+   "check": "regex /study walls/ over all 1000 memories: 1 match (m0024); note: The study walls are navy."
+  },
+  {
+   "q": "When does Noor Achebe come round for the plants?",
+   "answer": "m0343",
+   "check": "regex /Noor Achebe/ over all 1000 memories: 1 match (m0343); note: Noor Achebe comes to water the plants every Saturday."
+  },
+  {
+   "q": "Which brand is my router?",
+   "answer": "m0031",
+   "check": "regex /router is a/ over all 1000 memories: 1 match (m0031); note: My router is a Sundial I bought in 2022."
+  },
+  {
+   "q": "What year did I get my smartwatch?",
+   "answer": "m0132",
+   "check": "regex /smartwatch is a/ over all 1000 memories: 1 match (m0132); note: My smartwatch is a Zephyr I bought in 2016."
+  },
+  {
+   "q": "What colour is the stand under my coffee maker?",
+   "answer": "m0331",
+   "check": "regex /espresso machine stand/ over all 1000 memories: 1 match (m0331); note: I painted the espresso machine stand burgundy."
+  },
+  {
+   "q": "Whose picture sits beside the NAS?",
+   "answer": "m0242",
+   "check": "regex /NAS box is on the shelf/ over all 1000 memories: 1 match (m0242); note: The NAS box is on the shelf next to Emil Sato's photo."
+  },
+  {
+   "q": "When is my calligraphy session?",
+   "answer": "m0354",
+   "check": "regex /calligraphy on/ over all 1000 memories: 1 match (m0354); note: I do calligraphy on Mondays at 7:15."
+  },
+  {
+   "q": "Who do I bake bread with?",
+   "answer": "m0330",
+   "check": "regex /sourdough baking with/ over all 1000 memories: 1 match (m0330); note: I go sourdough baking with Nadia Moreau."
+  },
+  {
+   "q": "Who's my kayaking partner?",
+   "answer": "m0445",
+   "check": "regex /kayaking with/ over all 1000 memories: 1 match (m0445); note: I go kayaking with Idris Lindqvist."
+  },
+  {
+   "q": "What day and time is archery practice?",
+   "answer": "m0249",
+   "check": "regex /archery on/ over all 1000 memories: 1 match (m0249); note: I do archery on Wednesdays at 8:10."
+  },
+  {
+   "q": "When does the garden shed need to be finished?",
+   "answer": "m0590",
+   "check": "regex /garden shed is due/ over all 1000 memories: 1 match (m0590); note: The garden shed is due at the end of January."
+  },
+  {
+   "q": "Who is helping me with the novel draft?",
+   "answer": "m0204",
+   "check": "regex /working on the novel draft/ over all 1000 memories: 1 match (m0204); note: I'm working on the novel draft with Sofia Fischer."
+  },
+  {
+   "q": "When must the tax return be done?",
+   "answer": "m0412",
+   "check": "regex /tax return is due/ over all 1000 memories: 1 match (m0412); note: The tax return is due at the end of June."
+  },
+  {
+   "q": "When do I take cetirizine?",
+   "answer": "m0010",
+   "check": "regex /cetirizine/ over all 1000 memories: 1 match (m0010); note: I take cetirizine every morning at 18:05."
+  },
+  {
+   "q": "Which antibiotic am I allergic to?",
+   "answer": "m0180",
+   "check": "regex /penicillin/ over all 1000 memories: 1 match (m0180); note: I have a penicillin allergy."
+  },
+  {
+   "q": "What's wrong with my elbow?",
+   "answer": "m0039",
+   "check": "regex /elbow/ over all 1000 memories: 1 match (m0039); note: I have tennis elbow."
+  },
+  {
+   "q": "What time do I take my vitamin D?",
+   "answer": "m0077",
+   "check": "regex /vitamin D/ over all 1000 memories: 1 match (m0077); note: I take vitamin D every morning at 6:30."
+  }
+ ],
+ "changed": [
+  {
+   "q": "What keyboard do I use?",
+   "answer": "c01-new",
+   "old": "c01-old",
+   "check": "regex /[Mm]y (\\w+ )?keyboard( is| with)/ over all 1000 memories: 2 matches, only the c01 pair (['c01-new', 'c01-old'])"
+  },
+  {
+   "q": "Which brand is my monitor?",
+   "answer": "c03-new",
+   "old": "c03-old",
+   "check": "regex /[Mm]y (\\w+ )?monitor( is| with)/ over all 1000 memories: 2 matches, only the c03 pair (['c03-new', 'c03-old'])"
+  },
+  {
+   "q": "Where does Priya Sato live?",
+   "answer": "c05-new",
+   "old": "c05-old",
+   "check": "regex /Priya Sato (lives|moved)/ over all 1000 memories: 2 matches, only the c05 pair (['c05-new', 'c05-old'])"
+  },
+  {
+   "q": "What camera do I shoot with?",
+   "answer": "c12-new",
+   "old": "c12-old",
+   "check": "regex /[Mm]y (\\w+ )?camera( is| with)/ over all 1000 memories: 2 matches, only the c12 pair (['c12-new', 'c12-old'])"
+  },
+  {
+   "q": "Which city is Kenji Petrov in?",
+   "answer": "c21-new",
+   "old": "c21-old",
+   "check": "regex /Kenji Petrov (lives|moved)/ over all 1000 memories: 2 matches, only the c21 pair (['c21-new', 'c21-old'])"
+  },
+  {
+   "q": "Where does Rafael Brennan live?",
+   "answer": "c28-new",
+   "old": "c28-old",
+   "check": "regex /Rafael Brennan/ over all 1000 memories: 2 matches, only the c28 pair (['c28-new', 'c28-old'])"
+  },
+  {
+   "q": "What make is my espresso maker?",
+   "answer": "c30-new",
+   "old": "c30-old",
+   "check": "regex /[Mm]y (\\w+ )?espresso machine( is| with)/ over all 1000 memories: 2 matches, only the c30 pair (['c30-new', 'c30-old'])"
+  },
+  {
+   "q": "Which brand is the NAS box?",
+   "answer": "c34-new",
+   "old": "c34-old",
+   "check": "regex /[Mm]y (\\w+ )?NAS box( is| with)/ over all 1000 memories: 2 matches, only the c34 pair (['c34-new', 'c34-old'])"
+  },
+  {
+   "q": "What's the brand of my 3D printer?",
+   "answer": "c39-new",
+   "old": "c39-old",
+   "check": "regex /[Mm]y (\\w+ )?3D printer( is| with)/ over all 1000 memories: 2 matches, only the c39 pair (['c39-new', 'c39-old'])"
+  },
+  {
+   "q": "When is the board game prototype due?",
+   "answer": "c04-new",
+   "old": "c04-old",
+   "check": "regex /board game prototype (is due|deadline)/ over all 1000 memories: 2 matches, only the c04 pair (['c04-new', 'c04-old'])"
+  },
+  {
+   "q": "What time should I take my ibuprofen?",
+   "answer": "c19-new",
+   "old": "c19-old",
+   "check": "regex /ibuprofen/ over all 1000 memories: 2 matches, only the c19 pair (['c19-new', 'c19-old'])"
+  },
+  {
+   "q": "When do I take magnesium?",
+   "answer": "c37-new",
+   "old": "c37-old",
+   "check": "regex /magnesium/ over all 1000 memories: 2 matches, only the c37 pair (['c37-new', 'c37-old'])"
+  },
+  {
+   "q": "Which e-reader do I have?",
+   "answer": "c26-new",
+   "old": "c26-old",
+   "check": "regex /[Mm]y (\\w+ )?e-reader( is| with)/ over all 1000 memories: 2 matches, only the c26 pair (['c26-new', 'c26-old'])"
+  },
+  {
+   "q": "Which drone do I fly?",
+   "answer": "c07-new",
+   "old": "c07-old",
+   "check": "regex /[Mm]y (\\w+ )?drone( is| with)/ over all 1000 memories: 2 matches, only the c07 pair (['c07-new', 'c07-old'])"
+  },
+  {
+   "q": "I need to book coffee with Maya Achebe - which day do we usually meet?",
+   "answer": "c13-new",
+   "old": "c13-old",
+   "check": "regex /Maya Achebe for coffee|Coffee with Maya Achebe/ over all 1000 memories: 2 matches, only the c13 pair (['c13-new', 'c13-old'])"
+  },
+  {
+   "q": "Which city is Omar Lindqvist in these days?",
+   "answer": "c35-new",
+   "old": "c35-old",
+   "check": "regex /Omar Lindqvist (lives|moved)/ over all 1000 memories: 2 matches, only the c35 pair (['c35-new', 'c35-old'])"
+  },
+  {
+   "q": "What's the deadline for the allotment plan?",
+   "answer": "c16-new",
+   "old": "c16-old",
+   "check": "regex /allotment plan (is due|deadline)/ over all 1000 memories: 2 matches, only the c16 pair (['c16-new', 'c16-old'])"
+  },
+  {
+   "q": "When is the language exchange app due?",
+   "answer": "c20-new",
+   "old": "c20-old",
+   "check": "regex /language exchange app (is due|deadline)/ over all 1000 memories: 2 matches, only the c20 pair (['c20-new', 'c20-old'])"
+  },
+  {
+   "q": "When does the podcast have to be finished?",
+   "answer": "c24-new",
+   "old": "c24-old",
+   "check": "regex /podcast (is due|deadline)/ over all 1000 memories: 2 matches, only the c24 pair (['c24-new', 'c24-old'])"
+  },
+  {
+   "q": "When is the home studio due?",
+   "answer": "c27-new",
+   "old": "c27-old",
+   "check": "regex /home studio (is due|deadline)/ over all 1000 memories: 2 matches, only the c27 pair (['c27-new', 'c27-old'])"
+  }
+ ],
+ "leak": [
+  {
+   "q": "Which day of the week does Amara Rossi look after my houseplants?",
+   "target": "h00"
+  },
+  {
+   "q": "What subject is Priya Kowalski fascinated by?",
+   "target": "h01"
+  },
+  {
+   "q": "Which town was it where I walked the old harbour with Rafael Fischer?",
+   "target": "h02"
+  },
+  {
+   "q": "Which harbour town did I explore with Talia Novak?",
+   "target": "h03"
+  },
+  {
+   "q": "What's my sister called?",
+   "target": "h04"
+  },
+  {
+   "q": "Which board game is Sofia Sato mad about?",
+   "target": "h05"
+  },
+  {
+   "q": "Remind me who my closest friend is?",
+   "target": "h06"
+  },
+  {
+   "q": "Which city does Nadia Lindqvist call home these days?",
+   "target": "h07"
+  },
+  {
+   "q": "Whose mapo tofu is the best I've ever eaten?",
+   "target": "h08"
+  },
+  {
+   "q": "When do I usually have coffee with Jonah Achebe?",
+   "target": "h09"
+  },
+  {
+   "q": "Where did I go with Mei Okafor and admire the old harbour?",
+   "target": "h10"
+  },
+  {
+   "q": "Where has Oskar Brennan settled?",
+   "target": "h11"
+  },
+  {
+   "q": "What kind of programme am I watching with Kofi Achebe?",
+   "target": "h12"
+  },
+  {
+   "q": "When is Ines Nakamura's birthday?",
+   "target": "h13"
+  },
+  {
+   "q": "What show do Saoirse Castillo and I watch together?",
+   "target": "h14"
+  },
+  {
+   "q": "Which genre am I watching with Wren Abara?",
+   "target": "h15"
+  },
+  {
+   "q": "Which town is Omar Brennan living in now?",
+   "target": "h16"
+  },
+  {
+   "q": "Which weekday does Saoirse Varga come to tend the plants?",
+   "target": "h17"
+  },
+  {
+   "q": "What time do I meet Rafael Novak for coffee?",
+   "target": "h18"
+  },
+  {
+   "q": "Which day is coffee with Freya Abara?",
+   "target": "h19"
+  }
+ ]
+}

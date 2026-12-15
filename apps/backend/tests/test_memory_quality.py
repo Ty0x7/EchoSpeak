@@ -116,3 +116,20 @@ def test_recall_leaves_out_transcripts_and_caps_pinned():
     ids = [row["memory_id"] for row in rows]
     assert "c" not in ids and "d" in ids
     assert sum(i.startswith("p") for i in ids) == 2
+
+
+def test_facts_that_differ_in_a_detail_are_not_the_same():
+    # #136: a new fact that shares its sentence with an old one was taken for it ("Already remembered" + old text).
+    assert not mq.same_fact("My sister is Ana Lopez.", "My sister is Eva Lopez.")
+    assert not mq.same_fact("Kenji Okafor comes to water the plants every Tuesday.",
+                            "Maya Sato comes to water the plants every Tuesday.")
+    assert not mq.same_fact("I can't stand olives; leave them out of recipes.",
+                            "I can't stand anchovies; leave them out of recipes.")
+    assert not mq.same_fact("I take vitamin D every morning at 7:15.", "I take vitamin D every morning at 8:10.")
+    assert not mq.same_fact("My laptop is a Halden I bought in 2019.", "My laptop is a Halden I bought in 2021.")
+    # still the same fact: a typo, a light verb, word order
+    assert mq.same_fact("My dentist is Dr. Smith.", "My dentist is Dr Smith")
+    assert mq.same_fact("My dentist is Dr. Smtih.", "My dentist is Dr. Smith.")
+    assert mq.same_fact("The user's dog is called Biscuit.", "The user's dog is named Biscuit.")
+    records = [{"text": "My sister is Ana Lopez.", "active": True}]
+    assert mq.find_duplicate("My sister is Eva Lopez.", records) is None

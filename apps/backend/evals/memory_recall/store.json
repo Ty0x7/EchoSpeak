@@ -1,0 +1,6277 @@
+{
+ "seed": 1214,
+ "memories": [
+  {
+   "id": "m0236",
+   "text": "I meet Maya Holm for coffee on Saturdays at 19:40.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0857",
+   "text": "My uncle is Dario Quinn.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0637",
+   "text": "Freya Castillo makes the best bibimbap I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0280",
+   "text": "I'm watching a cooking show with Tomasz Novak.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0446",
+   "text": "Amara Holm makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0586",
+   "text": "Rafael Novak is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0580",
+   "text": "Wren Nakamura's birthday is on August 28.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0351",
+   "text": "Tomasz Sato makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0434",
+   "text": "Joaquin Abara's birthday is on August 22.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0000",
+   "text": "I cook paella every Wednesday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0092",
+   "text": "My manager is Rafael Varga.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0784",
+   "text": "Dario Sato makes the best paella I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0410",
+   "text": "My dentist is Emil Rossi.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0535",
+   "text": "Felix Petrov lives in Porto now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0767",
+   "text": "Wren Rossi is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0691",
+   "text": "Kenji Achebe makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0727",
+   "text": "Talia Holm's birthday is on January 1.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0501",
+   "text": "I visited Reno with Ines Tanaka and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0811",
+   "text": "Joaquin Achebe is really into archery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0294",
+   "text": "I'm working on the choir website with Bram Sato.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0882",
+   "text": "I'm watching a mystery series with Talia Moreau.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0414",
+   "text": "Anouk Delgado makes the best bibimbap I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0755",
+   "text": "Jonah Varga lives in Boise now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0604",
+   "text": "I visited Kyoto with Amara Tanaka and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0866",
+   "text": "I meet Luis Petrov for coffee on Saturdays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0121",
+   "text": "Tomasz Quinn is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0028",
+   "text": "I visited Ghent with Nadia Haddad and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0036",
+   "text": "The family cookbook is due at the end of October.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0318",
+   "text": "Talia Holm comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0211",
+   "text": "Ravi Rossi comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0623",
+   "text": "I'm watching a period drama with Talia Sato.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0232",
+   "text": "I meet Idris Haddad for coffee on Fridays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0087",
+   "text": "I visited Oaxaca with Noor Quinn and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0473",
+   "text": "Zara Kowalski makes the best pierogi I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0300",
+   "text": "Lena Sato's birthday is on August 25.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0680",
+   "text": "I meet Elif Kowalski for coffee on Wednesdays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0179",
+   "text": "My godson is Priya Fischer.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0118",
+   "text": "Noor Quinn lives in Tucson now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0689",
+   "text": "I visited Asheville with Anouk Tanaka and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0895",
+   "text": "I meet Kofi Abara for coffee on Wednesdays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0896",
+   "text": "I visited Split with Lena Okafor and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0849",
+   "text": "Hiro Varga makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0268",
+   "text": "My climbing partner is Amara Lindqvist.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0846",
+   "text": "Nadia Brennan is really into astronomy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0003",
+   "text": "I can't stand coriander; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0919",
+   "text": "Hiro Lindqvist lives in Bergen now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0296",
+   "text": "I'm watching a space opera with Emil Achebe.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0584",
+   "text": "Yara Castillo is really into birdwatching.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0336",
+   "text": "I can't stand oat milk; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0371",
+   "text": "Hiro Holm's birthday is on June 25.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0730",
+   "text": "My piano teacher is Oskar Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0022",
+   "text": "My dentist is Freya Fischer.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0033",
+   "text": "I'm planning a trip to Valparaiso in April.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0787",
+   "text": "Leila Okafor comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0536",
+   "text": "Joaquin Haddad lives in Boise now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0655",
+   "text": "I visited Reno with Nadia Delgado and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0050",
+   "text": "The drone is on the shelf next to Oskar Lindqvist's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0133",
+   "text": "I painted the robot vacuum stand sage.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0756",
+   "text": "Idris Holm makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0328",
+   "text": "Sofia Achebe lives in Asheville now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0071",
+   "text": "The recycling goes out on Tuesday before 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0345",
+   "text": "Leila Haddad makes the best pierogi I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0316",
+   "text": "Leila Varga makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0610",
+   "text": "My landlord is Saoirse Delgado.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0251",
+   "text": "I do salsa dancing on Tuesdays at 6:30.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0416",
+   "text": "I'm watching a space opera with Oskar Holm.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0684",
+   "text": "Joaquin Nakamura lives in Hobart now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0668",
+   "text": "Joaquin Delgado comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0433",
+   "text": "I meet Bram Petrov for coffee on Tuesdays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0093",
+   "text": "Idris Achebe lives in Porto now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0322",
+   "text": "I painted the 3D printer stand lilac.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0110",
+   "text": "I meet Freya Rossi for coffee on Saturdays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0333",
+   "text": "Emil Lindqvist is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0679",
+   "text": "I'm watching a nature documentary with Mei Castillo.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0856",
+   "text": "Jonah Achebe is really into birdwatching.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c12-old",
+   "text": "My camera is a Sundial.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:camera"
+  },
+  {
+   "id": "m0209",
+   "text": "I'm watching a cooking show with Kenji Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0144",
+   "text": "I'm watching a period drama with Zara Moreau.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0346",
+   "text": "Freya Achebe makes the best moussaka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0827",
+   "text": "Yara Achebe comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0505",
+   "text": "Hiro Novak comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0883",
+   "text": "I meet Greta Lindqvist for coffee on Wednesdays at 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0902",
+   "text": "Noor Okafor makes the best risotto I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0401",
+   "text": "I do knitting on Thursdays at 6:30.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0053",
+   "text": "Talia Quinn lives in Cork now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0743",
+   "text": "I visited Tallinn with Tomasz Achebe and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0016",
+   "text": "I do beekeeping on Thursdays at 19:40.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0525",
+   "text": "I'm watching a anime about chefs with Ines Achebe.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0063",
+   "text": "I'm working on the bike rebuild with Felix Kowalski.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "c07-old",
+   "text": "My drone is a Corvo.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:drone"
+  },
+  {
+   "id": "m0091",
+   "text": "I do chess on Wednesdays at 19:40.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0039",
+   "text": "I have tennis elbow.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0086",
+   "text": "Felix Quinn lives in Halifax now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0523",
+   "text": "I meet Leila Lindqvist for coffee on Wednesdays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0250",
+   "text": "I'm watching a cooking show with Felix Quinn.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0537",
+   "text": "Maya Abara comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0632",
+   "text": "My aunt is Felix Sato.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0225",
+   "text": "I meet Wren Novak for coffee on Thursdays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0488",
+   "text": "Joaquin Tanaka lives in Reno now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0636",
+   "text": "I visited Halifax with Omar Lindqvist and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0217",
+   "text": "Yara Kowalski makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0498",
+   "text": "I meet Lena Holm for coffee on Tuesdays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0201",
+   "text": "I do kayaking on Fridays at 7:15.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0080",
+   "text": "I'm watching a space opera with Omar Quinn.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0897",
+   "text": "Tomasz Tanaka is really into bouldering.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0724",
+   "text": "My sister is Sofia Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0617",
+   "text": "My flatmate is Elif Castillo.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0491",
+   "text": "Idris Fischer comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0898",
+   "text": "I visited Lisbon with Joaquin Petrov and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0358",
+   "text": "Ravi Castillo comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0493",
+   "text": "Oskar Haddad comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0818",
+   "text": "Tomasz Lindqvist comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0034",
+   "text": "My landlord is Felix Okafor.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0212",
+   "text": "Leila Varga makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0308",
+   "text": "I cook shakshuka every Saturday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0440",
+   "text": "I visited Lisbon with Ravi Okafor and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0836",
+   "text": "I visited Cork with Noor Holm and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0515",
+   "text": "My piano teacher is Felix Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0850",
+   "text": "Rafael Sato lives in Kyoto now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c14-old",
+   "text": "I meet Omar Achebe for coffee on Thursdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Omar Achebe"
+  },
+  {
+   "id": "c28-old",
+   "text": "Rafael Brennan lives in Oaxaca.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Rafael Brennan"
+  },
+  {
+   "id": "m0059",
+   "text": "I'm working on the van conversion with Kofi Okafor.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0443",
+   "text": "I meet Zara Abara for coffee on Sundays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0054",
+   "text": "I painted the NAS box stand coral.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0271",
+   "text": "I can't stand liquorice; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0774",
+   "text": "Kenji Novak lives in Dunedin now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0915",
+   "text": "I meet Joaquin Varga for coffee on Sundays at 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0606",
+   "text": "Freya Petrov is really into woodworking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0815",
+   "text": "Maya Fischer is really into beekeeping.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0449",
+   "text": "My printer is a Bexley I bought in 2026.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0516",
+   "text": "Joaquin Lindqvist comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0870",
+   "text": "I'm watching a mystery series with Oskar Okafor.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0096",
+   "text": "I meet Freya Petrov for coffee on Sundays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0656",
+   "text": "I'm watching a sitcom with Nadia Sato.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0249",
+   "text": "I do archery on Wednesdays at 8:10.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0415",
+   "text": "My climbing partner is Omar Brennan.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0657",
+   "text": "I visited Porto with Lena Rossi and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0427",
+   "text": "Ines Quinn makes the best goulash I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0332",
+   "text": "I'm planning a trip to Boise in December.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0417",
+   "text": "I meet Elif Rossi for coffee on Saturdays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0101",
+   "text": "I cook pad see ew every Wednesday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0810",
+   "text": "My best friend is Dario Haddad.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0459",
+   "text": "Idris Delgado makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0198",
+   "text": "I visited Hobart with Idris Brennan and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0549",
+   "text": "Saoirse Brennan comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0918",
+   "text": "I meet Jonah Petrov for coffee on Mondays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0376",
+   "text": "Oskar Sato makes the best risotto I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0275",
+   "text": "I'm watching a sitcom with Ines Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "c15-old",
+   "text": "My piano teacher is Amara Haddad.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "piano teacher:me"
+  },
+  {
+   "id": "m0335",
+   "text": "I visited Oaxaca with Jonah Varga and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0344",
+   "text": "The monitor is on the shelf next to Ravi Fischer's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0357",
+   "text": "Joaquin Varga lives in Oaxaca now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0453",
+   "text": "I'm watching a heist thriller with Jonah Moreau.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0910",
+   "text": "Lena Kowalski comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "c10-old",
+   "text": "My best friend is Nadia Petrov.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "best friend:me"
+  },
+  {
+   "id": "m0437",
+   "text": "My best friend is Lena Achebe.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0240",
+   "text": "Felix Nakamura makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0180",
+   "text": "I have a penicillin allergy.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0658",
+   "text": "I'm watching a cooking show with Oskar Achebe.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0124",
+   "text": "I painted the tablet stand lilac.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0494",
+   "text": "I'm watching a nature documentary with Ines Nakamura.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0298",
+   "text": "I have lower back pain.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0304",
+   "text": "I meet Sofia Castillo for coffee on Tuesdays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0038",
+   "text": "The espresso machine is on the shelf next to Jonah Varga's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0104",
+   "text": "I do sourdough baking on Saturdays at 20:15.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0520",
+   "text": "Amara Kowalski lives in Tucson now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0112",
+   "text": "I visited Cork with Saoirse Achebe and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0035",
+   "text": "I take loratadine every morning at 9:00.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0244",
+   "text": "I go fencing with Tomasz Rossi.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0677",
+   "text": "I'm watching a sitcom with Greta Okafor.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0310",
+   "text": "Dario Fischer makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0701",
+   "text": "Omar Novak lives in Tallinn now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0458",
+   "text": "I'm watching a cooking show with Emil Brennan.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0715",
+   "text": "Anouk Petrov comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0403",
+   "text": "Kofi Okafor makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0768",
+   "text": "Joaquin Petrov makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0006",
+   "text": "The recycling goes out on Wednesday before 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0400",
+   "text": "Greta Castillo comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0797",
+   "text": "I visited Halifax with Freya Quinn and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0213",
+   "text": "I painted the laptop stand mustard.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0468",
+   "text": "Anouk Brennan makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0085",
+   "text": "I visited Bologna with Felix Holm and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0248",
+   "text": "Jonah Kowalski's birthday is on August 8.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0785",
+   "text": "Tomasz Varga lives in Lisbon now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0554",
+   "text": "Kenji Moreau lives in Asheville now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0421",
+   "text": "The robot vacuum is on the shelf next to Lena Quinn's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0773",
+   "text": "I visited Bologna with Kofi Rossi and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0466",
+   "text": "Leila Nakamura makes the best paella I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0270",
+   "text": "I visited Lisbon with Nadia Okafor and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0172",
+   "text": "The hallway walls are burgundy.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0105",
+   "text": "I meet Joaquin Castillo for coffee on Thursdays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0888",
+   "text": "Emil Varga is really into kayaking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0760",
+   "text": "Freya Varga comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0327",
+   "text": "Wren Rossi makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0685",
+   "text": "My dentist is Kenji Brennan.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0865",
+   "text": "Rafael Abara's birthday is on October 10.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0563",
+   "text": "Mateo Haddad is really into archery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0137",
+   "text": "The van conversion is due at the end of November.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0885",
+   "text": "I'm watching a cooking show with Oskar Okafor.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0056",
+   "text": "My godson is Felix Novak.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0066",
+   "text": "My laptop is a Corvo I bought in 2023.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0862",
+   "text": "I meet Nadia Abara for coffee on Tuesdays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0309",
+   "text": "Hiro Abara comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0664",
+   "text": "I meet Zara Delgado for coffee on Tuesdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0007",
+   "text": "I'm planning a trip to Tallinn in September.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0233",
+   "text": "I visited Ghent with Nadia Kowalski and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0899",
+   "text": "Ravi Novak lives in Asheville now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0375",
+   "text": "I go beekeeping with Oskar Lindqvist.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0742",
+   "text": "Tomasz Moreau makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0909",
+   "text": "My manager is Emil Kowalski.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c25-old",
+   "text": "The choir website is due at the end of October.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:choir website"
+  },
+  {
+   "id": "m0411",
+   "text": "I visited Oaxaca with Omar Varga and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0424",
+   "text": "My best friend is Elif Abara.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0081",
+   "text": "I cook goulash every Tuesday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0648",
+   "text": "Greta Nakamura's birthday is on June 21.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0735",
+   "text": "Mei Sato is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0157",
+   "text": "Anouk Achebe is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0476",
+   "text": "Idris Novak is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0845",
+   "text": "I visited Reno with Elif Lindqvist and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0643",
+   "text": "Talia Okafor makes the best moussaka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c39-old",
+   "text": "My 3D printer is a Umbra.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:3D printer"
+  },
+  {
+   "id": "m0843",
+   "text": "Lena Petrov's birthday is on January 12.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0825",
+   "text": "Ines Novak is really into fencing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0889",
+   "text": "My manager is Noor Rossi.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0368",
+   "text": "Luis Varga is really into archery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0538",
+   "text": "I'm planning a trip to Reno in February.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0558",
+   "text": "Joaquin Petrov is really into calligraphy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0710",
+   "text": "Noor Fischer is really into calligraphy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c01-old",
+   "text": "My keyboard is a Wexford.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:keyboard"
+  },
+  {
+   "id": "m0500",
+   "text": "Anouk Quinn makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0313",
+   "text": "I cook laksa every Saturday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0161",
+   "text": "I visited Kyoto with Ines Sato and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0761",
+   "text": "I'm watching a space opera with Leila Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0387",
+   "text": "Yara Abara lives in Dunedin now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0396",
+   "text": "Tomasz Moreau makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0388",
+   "text": "Lena Quinn comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0373",
+   "text": "Anouk Petrov is really into trail running.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0026",
+   "text": "I have a shellfish allergy.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0356",
+   "text": "Saoirse Nakamura's birthday is on October 25.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0597",
+   "text": "Amara Varga comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0822",
+   "text": "I visited Valparaiso with Zara Tanaka and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0018",
+   "text": "Mei Lindqvist comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0572",
+   "text": "Elif Rossi's birthday is on May 19.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0894",
+   "text": "Zara Kowalski is really into fencing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0072",
+   "text": "I'm planning a trip to Quebec City in February.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0223",
+   "text": "Felix Delgado comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0864",
+   "text": "I visited Quebec City with Greta Achebe and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0699",
+   "text": "Oskar Nakamura makes the best khachapuri I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0820",
+   "text": "Kofi Petrov is really into birdwatching.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0913",
+   "text": "Talia Brennan comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0881",
+   "text": "I meet Sofia Kowalski for coffee on Wednesdays at 19:40.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0114",
+   "text": "I do birdwatching on Tuesdays at 17:20.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0462",
+   "text": "Anouk Haddad is really into woodworking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0737",
+   "text": "Priya Nakamura's birthday is on January 1.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0577",
+   "text": "My physio is Greta Novak.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0354",
+   "text": "I do calligraphy on Mondays at 7:15.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0436",
+   "text": "My physio is Jonah Abara.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0484",
+   "text": "I meet Saoirse Abara for coffee on Sundays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0722",
+   "text": "Leila Haddad makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0107",
+   "text": "Amara Lindqvist makes the best khachapuri I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0130",
+   "text": "I go pottery with Freya Kowalski.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0477",
+   "text": "Joaquin Kowalski lives in Bergen now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0073",
+   "text": "I meet Joaquin Fischer for coffee on Tuesdays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0027",
+   "text": "Yara Varga lives in Asheville now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0830",
+   "text": "I'm watching a heist thriller with Nadia Haddad.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0139",
+   "text": "I'm working on the language exchange app with Freya Sato.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0912",
+   "text": "Oskar Moreau makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0616",
+   "text": "My climbing partner is Tomasz Sato.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0439",
+   "text": "Yara Rossi lives in Oaxaca now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0892",
+   "text": "Priya Haddad is really into bouldering.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0041",
+   "text": "My sister is Nadia Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c32-old",
+   "text": "My landlord is Nadia Castillo.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "landlord:me"
+  },
+  {
+   "id": "m0098",
+   "text": "Elif Varga makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0763",
+   "text": "Idris Sato comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0148",
+   "text": "I meet Luis Haddad for coffee on Sundays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0887",
+   "text": "I'm watching a nature documentary with Anouk Varga.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0377",
+   "text": "Omar Moreau is really into archery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0352",
+   "text": "Lena Quinn's birthday is on October 4.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0573",
+   "text": "Idris Tanaka makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0447",
+   "text": "Hiro Tanaka comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0196",
+   "text": "I'm planning a trip to Bologna in July.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0341",
+   "text": "My cousin is Mateo Abara.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0247",
+   "text": "I'm watching a mystery series with Hiro Achebe.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0068",
+   "text": "My sister is Bram Fischer.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0252",
+   "text": "I take an iron supplement every morning at 12:30.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0626",
+   "text": "I visited Bergen with Dario Haddad and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0792",
+   "text": "I meet Ravi Haddad for coffee on Saturdays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0119",
+   "text": "Jonah Tanaka comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "c35-old",
+   "text": "Omar Lindqvist lives in Boise.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Omar Lindqvist"
+  },
+  {
+   "id": "m0100",
+   "text": "Sofia Rossi is really into birdwatching.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0321",
+   "text": "I'm watching a nature documentary with Freya Brennan.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0741",
+   "text": "Leila Novak makes the best pho I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0177",
+   "text": "Leila Delgado lives in Lisbon now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0254",
+   "text": "I cook khachapuri every Monday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0153",
+   "text": "Ines Kowalski comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0745",
+   "text": "Ravi Nakamura's birthday is on May 21.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0215",
+   "text": "I'm watching a sitcom with Kenji Petrov.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0904",
+   "text": "I'm watching a cooking show with Mei Novak.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0513",
+   "text": "Luis Rossi makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0747",
+   "text": "I'm watching a period drama with Jonah Holm.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0522",
+   "text": "Idris Okafor's birthday is on August 22.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0165",
+   "text": "Priya Haddad lives in Cork now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0802",
+   "text": "Mateo Okafor comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0285",
+   "text": "Kofi Fischer is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0219",
+   "text": "I do pottery on Fridays at 9:00.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0524",
+   "text": "I meet Anouk Fischer for coffee on Thursdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0783",
+   "text": "Felix Tanaka lives in Halifax now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0705",
+   "text": "I visited Tallinn with Emil Delgado and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0714",
+   "text": "Tomasz Fischer is really into fencing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0914",
+   "text": "Nadia Achebe's birthday is on June 27.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0014",
+   "text": "I'm watching a nature documentary with Sofia Abara.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0210",
+   "text": "I have a pollen allergy.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0366",
+   "text": "I can't stand tarragon; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c19-old",
+   "text": "I take ibuprofen at 20:15.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:ibuprofen"
+  },
+  {
+   "id": "m0834",
+   "text": "I visited Cork with Rafael Lindqvist and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0893",
+   "text": "Kenji Haddad is really into archery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0903",
+   "text": "Omar Petrov comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0287",
+   "text": "Ravi Rossi lives in Bergen now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0306",
+   "text": "I visited Bologna with Hiro Varga and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0156",
+   "text": "Leila Petrov is really into bouldering.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0128",
+   "text": "My turntable is a Ostra I bought in 2017.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0131",
+   "text": "I go astronomy with Ines Nakamura.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0048",
+   "text": "I painted the printer stand charcoal.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0703",
+   "text": "Felix Tanaka makes the best bibimbap I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0576",
+   "text": "Kenji Lindqvist comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0164",
+   "text": "The 3D printer is on the shelf next to Omar Kowalski's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0259",
+   "text": "Lena Holm is really into archery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0126",
+   "text": "I visited Porto with Joaquin Achebe and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0370",
+   "text": "I'm watching a cooking show with Sofia Kowalski.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0390",
+   "text": "Wren Delgado's birthday is on January 24.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0624",
+   "text": "I'm watching a sitcom with Noor Moreau.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0049",
+   "text": "Zara Abara lives in Halifax now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0032",
+   "text": "I can't stand mushrooms; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0147",
+   "text": "I take omega-3 every morning at 17:20.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0583",
+   "text": "I meet Greta Achebe for coffee on Mondays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0650",
+   "text": "I visited Leipzig with Ines Rossi and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0575",
+   "text": "I meet Ines Varga for coffee on Fridays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0220",
+   "text": "Joaquin Abara is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0560",
+   "text": "Saoirse Holm lives in Lisbon now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0265",
+   "text": "My landlord is Emil Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0669",
+   "text": "Mei Achebe lives in Bologna now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0605",
+   "text": "Priya Novak lives in Oaxaca now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0528",
+   "text": "Anouk Varga lives in Dunedin now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0672",
+   "text": "Amara Kowalski makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0426",
+   "text": "I meet Kenji Novak for coffee on Tuesdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0450",
+   "text": "Freya Achebe lives in Quebec City now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0490",
+   "text": "Dario Fischer is really into astronomy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0277",
+   "text": "Greta Sato's birthday is on May 4.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0704",
+   "text": "I'm watching a cooking show with Freya Lindqvist.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0791",
+   "text": "Mateo Quinn comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0661",
+   "text": "My climbing partner is Amara Moreau.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0074",
+   "text": "Sofia Varga makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0135",
+   "text": "Anouk Petrov makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0178",
+   "text": "I'm working on the photo archive with Ines Achebe.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0202",
+   "text": "Bram Brennan lives in Quebec City now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0288",
+   "text": "I painted the smartwatch stand mustard.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0824",
+   "text": "I visited Cork with Emil Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0129",
+   "text": "Elif Nakamura lives in Leipzig now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0289",
+   "text": "Omar Delgado lives in Porto now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0001",
+   "text": "Sofia Quinn makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0094",
+   "text": "I'm watching a period drama with Tomasz Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0465",
+   "text": "My neighbour is Anouk Tanaka.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0608",
+   "text": "Bram Achebe makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0548",
+   "text": "Amara Novak lives in Reno now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0158",
+   "text": "The kitchen walls are charcoal.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0842",
+   "text": "Lena Delgado is really into trail running.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0711",
+   "text": "I'm watching a space opera with Yara Novak.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0229",
+   "text": "I do woodworking on Mondays at 6:30.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0409",
+   "text": "I'm watching a period drama with Yara Fischer.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0023",
+   "text": "I painted the headphones stand mustard.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0589",
+   "text": "My best friend is Luis Abara.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0534",
+   "text": "I cook moussaka every Wednesday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0227",
+   "text": "I visited Ghent with Yara Nakamura and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0230",
+   "text": "I can't stand blue cheese; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0665",
+   "text": "Idris Rossi comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0088",
+   "text": "I cook jollof rice every Tuesday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0176",
+   "text": "Wren Petrov lives in Ghent now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0216",
+   "text": "Freya Haddad's birthday is on May 15.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0880",
+   "text": "I'm watching a sitcom with Leila Sato.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0360",
+   "text": "Yara Castillo lives in Dunedin now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0192",
+   "text": "I go woodworking with Ines Petrov.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0652",
+   "text": "Jonah Haddad is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0207",
+   "text": "Noor Okafor's birthday is on January 3.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c16-old",
+   "text": "The allotment plan is due at the end of March.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:allotment plan"
+  },
+  {
+   "id": "m0478",
+   "text": "Elif Rossi lives in Quebec City now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0521",
+   "text": "I visited Dunedin with Zara Quinn and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0568",
+   "text": "Greta Petrov is really into astronomy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0235",
+   "text": "Sofia Tanaka comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0693",
+   "text": "Felix Sato is really into kayaking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0630",
+   "text": "I meet Wren Quinn for coffee on Thursdays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0113",
+   "text": "Hiro Rossi makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0326",
+   "text": "I'm planning a trip to Porto in February.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0508",
+   "text": "Saoirse Holm makes the best goulash I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0841",
+   "text": "My dentist is Mei Haddad.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0507",
+   "text": "Ravi Tanaka comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0315",
+   "text": "Ines Varga comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0419",
+   "text": "My accountant is Tomasz Moreau.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0713",
+   "text": "Emil Okafor's birthday is on June 16.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0499",
+   "text": "I cook tacos al pastor every Monday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0064",
+   "text": "I visited Halifax with Omar Fischer and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0905",
+   "text": "I meet Freya Delgado for coffee on Thursdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "c06-old",
+   "text": "I meet Maya Delgado for coffee on Sundays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Maya Delgado"
+  },
+  {
+   "id": "m0872",
+   "text": "I visited Reno with Anouk Nakamura and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0195",
+   "text": "Nadia Quinn comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0337",
+   "text": "Freya Okafor makes the best risotto I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0871",
+   "text": "I visited Ghent with Talia Rossi and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0069",
+   "text": "I'm watching a sitcom with Felix Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0160",
+   "text": "My accountant is Priya Abara.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0399",
+   "text": "Anouk Rossi lives in Hobart now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c11-old",
+   "text": "My neighbour is Dario Rossi.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "neighbour:me"
+  },
+  {
+   "id": "m0187",
+   "text": "Tomasz Holm makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0290",
+   "text": "I'm working on the wedding slideshow with Noor Varga.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0514",
+   "text": "I'm watching a anime about chefs with Bram Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0470",
+   "text": "Mateo Novak comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0012",
+   "text": "The recycling goes out on Friday before 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0171",
+   "text": "The bathroom walls are lilac.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0140",
+   "text": "The turntable is on the shelf next to Leila Abara's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0168",
+   "text": "I painted the drone stand burgundy.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0592",
+   "text": "I meet Greta Achebe for coffee on Saturdays at 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0231",
+   "text": "I visited Quebec City with Ravi Haddad and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0272",
+   "text": "I'm watching a heist thriller with Lena Brennan.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0154",
+   "text": "Lena Castillo's birthday is on August 20.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0330",
+   "text": "I go sourdough baking with Nadia Moreau.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0386",
+   "text": "Priya Lindqvist lives in Leipzig now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0025",
+   "text": "I do astronomy on Saturdays at 12:30.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0694",
+   "text": "Amara Nakamura is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0486",
+   "text": "The laptop is on the shelf next to Bram Lindqvist's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0749",
+   "text": "Kofi Tanaka comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0408",
+   "text": "Mateo Okafor makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0533",
+   "text": "Zara Lindqvist's birthday is on August 7.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0257",
+   "text": "My godson is Elif Varga.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0331",
+   "text": "I painted the espresso machine stand burgundy.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0061",
+   "text": "I cook risotto every Monday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c09-old",
+   "text": "My dentist is Greta Brennan.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "dentist:me"
+  },
+  {
+   "id": "m0191",
+   "text": "I visited Quebec City with Saoirse Haddad and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0011",
+   "text": "I cook mapo tofu every Saturday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0295",
+   "text": "Anouk Brennan lives in Leipzig now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0599",
+   "text": "Omar Moreau's birthday is on January 11.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0777",
+   "text": "I meet Elif Kowalski for coffee on Sundays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0879",
+   "text": "Ines Varga makes the best goulash I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0312",
+   "text": "The smartwatch is on the shelf next to Anouk Tanaka's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0544",
+   "text": "I'm watching a sitcom with Noor Varga.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0361",
+   "text": "Sofia Haddad's birthday is on March 4.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0816",
+   "text": "Ravi Lindqvist makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0844",
+   "text": "Kofi Lindqvist's birthday is on January 16.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0452",
+   "text": "I'm planning a trip to Tucson in July.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0159",
+   "text": "I cook pho every Thursday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0607",
+   "text": "Rafael Nakamura comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0590",
+   "text": "The garden shed is due at the end of January.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0325",
+   "text": "Rafael Quinn's birthday is on May 9.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0860",
+   "text": "Zara Delgado's birthday is on March 10.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0076",
+   "text": "I go bouldering with Wren Rossi.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0239",
+   "text": "My flatmate is Wren Delgado.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c22-old",
+   "text": "The bathroom tiling is due at the end of March.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:bathroom tiling"
+  },
+  {
+   "id": "m0828",
+   "text": "I visited Quebec City with Lena Delgado and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0276",
+   "text": "I do bouldering on Sundays at 7:45.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0805",
+   "text": "I visited Asheville with Ravi Tanaka and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0765",
+   "text": "I visited Asheville with Wren Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0269",
+   "text": "I meet Oskar Varga for coffee on Mondays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "c08-old",
+   "text": "My headphones is a Corvo.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:headphones"
+  },
+  {
+   "id": "m0359",
+   "text": "I visited Tucson with Wren Okafor and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0355",
+   "text": "I visited Ghent with Freya Holm and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0687",
+   "text": "Amara Castillo's birthday is on March 4.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0917",
+   "text": "I meet Oskar Lindqvist for coffee on Tuesdays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0531",
+   "text": "Hiro Delgado's birthday is on August 2.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0833",
+   "text": "Bram Sato makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0483",
+   "text": "I visited Oaxaca with Hiro Tanaka and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0030",
+   "text": "My godson is Priya Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0079",
+   "text": "Saoirse Achebe comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0174",
+   "text": "I can't stand beetroot; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0594",
+   "text": "My cousin is Priya Sato.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0618",
+   "text": "I visited Lisbon with Joaquin Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0492",
+   "text": "Kofi Sato's birthday is on May 17.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0464",
+   "text": "My godson is Lena Holm.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0046",
+   "text": "Ines Delgado lives in Porto now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0891",
+   "text": "Priya Petrov comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0009",
+   "text": "I'm planning a trip to Oaxaca in September.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0262",
+   "text": "Zara Lindqvist makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c30-old",
+   "text": "My espresso machine is a Brightline.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:espresso machine"
+  },
+  {
+   "id": "m0527",
+   "text": "My piano teacher is Leila Moreau.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c00-new",
+   "text": "Coffee with Hiro Moreau moved from Thursdays to Saturdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Hiro Moreau",
+   "replaces": "c00-old"
+  },
+  {
+   "id": "c01-new",
+   "text": "I replaced my Wexford keyboard with a Umbra one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:keyboard",
+   "replaces": "c01-old"
+  },
+  {
+   "id": "c02-new",
+   "text": "My doctor moved my a steroid nasal spray from 20:15 to 18:05.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:a steroid nasal spray",
+   "replaces": "c02-old"
+  },
+  {
+   "id": "c03-new",
+   "text": "I replaced my Halden monitor with a Vesper one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:monitor",
+   "replaces": "c03-old"
+  },
+  {
+   "id": "c04-new",
+   "text": "The board game prototype deadline slipped from May to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:board game prototype",
+   "replaces": "c04-old"
+  },
+  {
+   "id": "c05-new",
+   "text": "Priya Sato moved from Quebec City to Cork last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Priya Sato",
+   "replaces": "c05-old"
+  },
+  {
+   "id": "c06-new",
+   "text": "Coffee with Maya Delgado moved from Sundays to Mondays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Maya Delgado",
+   "replaces": "c06-old"
+  },
+  {
+   "id": "c07-new",
+   "text": "I replaced my Corvo drone with a Ravel one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:drone",
+   "replaces": "c07-old"
+  },
+  {
+   "id": "c08-new",
+   "text": "I replaced my Corvo headphones with a Ravel one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:headphones",
+   "replaces": "c08-old"
+  },
+  {
+   "id": "c09-new",
+   "text": "I switched dentists: it's Jonah Okafor now, not Greta Brennan.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "dentist:me",
+   "replaces": "c09-old"
+  },
+  {
+   "id": "c10-new",
+   "text": "I switched best friends: it's Dario Haddad now, not Nadia Petrov.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "best friend:me",
+   "replaces": "c10-old"
+  },
+  {
+   "id": "c11-new",
+   "text": "I switched neighbours: it's Nadia Haddad now, not Dario Rossi.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "neighbour:me",
+   "replaces": "c11-old"
+  },
+  {
+   "id": "c12-new",
+   "text": "I replaced my Sundial camera with a Corvo one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:camera",
+   "replaces": "c12-old"
+  },
+  {
+   "id": "c13-new",
+   "text": "Coffee with Maya Achebe moved from Tuesdays to Saturdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Maya Achebe",
+   "replaces": "c13-old"
+  },
+  {
+   "id": "c14-new",
+   "text": "Coffee with Omar Achebe moved from Thursdays to Wednesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Omar Achebe",
+   "replaces": "c14-old"
+  },
+  {
+   "id": "c15-new",
+   "text": "I switched piano teachers: it's Zara Moreau now, not Amara Haddad.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "piano teacher:me",
+   "replaces": "c15-old"
+  },
+  {
+   "id": "c16-new",
+   "text": "The allotment plan deadline slipped from March to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:allotment plan",
+   "replaces": "c16-old"
+  },
+  {
+   "id": "c17-new",
+   "text": "Coffee with Luis Delgado moved from Thursdays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Luis Delgado",
+   "replaces": "c17-old"
+  },
+  {
+   "id": "c18-new",
+   "text": "The quilt deadline slipped from May to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:quilt",
+   "replaces": "c18-old"
+  },
+  {
+   "id": "c19-new",
+   "text": "My doctor moved my ibuprofen from 20:15 to 12:30.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:ibuprofen",
+   "replaces": "c19-old"
+  },
+  {
+   "id": "m0170",
+   "text": "The recycling goes out on Saturday before 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0075",
+   "text": "Wren Petrov's birthday is on August 27.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0463",
+   "text": "Priya Petrov makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0017",
+   "text": "I go watercolour with Mei Castillo.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0793",
+   "text": "Maya Holm makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0021",
+   "text": "I can't stand olives; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0530",
+   "text": "Kofi Fischer makes the best moussaka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0058",
+   "text": "Mei Brennan lives in Leipzig now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0916",
+   "text": "Elif Okafor's birthday is on June 7.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0348",
+   "text": "Wren Haddad is really into kayaking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0681",
+   "text": "Mateo Quinn makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0374",
+   "text": "I'm watching a nature documentary with Anouk Lindqvist.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0070",
+   "text": "I go salsa dancing with Hiro Moreau.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0839",
+   "text": "Joaquin Brennan's birthday is on October 3.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0683",
+   "text": "Luis Tanaka makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0807",
+   "text": "Dario Okafor's birthday is on March 24.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0024",
+   "text": "The study walls are navy.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0182",
+   "text": "I cook bibimbap every Saturday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c36-old",
+   "text": "My brother is Emil Novak.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "brother:me"
+  },
+  {
+   "id": "m0613",
+   "text": "I visited Kyoto with Freya Petrov and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0601",
+   "text": "My neighbour is Mei Fischer.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0631",
+   "text": "I'm watching a space opera with Bram Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0115",
+   "text": "Greta Holm makes the best pho I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0143",
+   "text": "Rafael Abara is really into chess.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0418",
+   "text": "I'm watching a space opera with Priya Castillo.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0274",
+   "text": "Mateo Petrov's birthday is on August 5.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0795",
+   "text": "Saoirse Delgado makes the best pierogi I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0831",
+   "text": "Mei Kowalski lives in Cork now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0083",
+   "text": "Elif Varga lives in Boise now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0391",
+   "text": "Maya Holm lives in Boise now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0099",
+   "text": "Bram Moreau is really into bouldering.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0908",
+   "text": "Elif Haddad makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0748",
+   "text": "I'm watching a anime about chefs with Ines Kowalski.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0334",
+   "text": "The novel draft is due at the end of October.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0739",
+   "text": "Leila Tanaka's birthday is on May 13.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0847",
+   "text": "Rafael Moreau's birthday is on August 26.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0736",
+   "text": "I meet Greta Sato for coffee on Saturdays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0620",
+   "text": "Anouk Abara is really into beekeeping.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0602",
+   "text": "I'm watching a sitcom with Elif Brennan.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0555",
+   "text": "Kofi Okafor comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0546",
+   "text": "Rafael Kowalski comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0800",
+   "text": "Rafael Lindqvist is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0740",
+   "text": "Emil Achebe makes the best moussaka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0188",
+   "text": "I'm watching a cooking show with Bram Fischer.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0751",
+   "text": "I visited Porto with Dario Novak and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0790",
+   "text": "Leila Rossi lives in Dunedin now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0812",
+   "text": "Maya Quinn makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0226",
+   "text": "Wren Petrov comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0141",
+   "text": "I visited Bergen with Omar Sato and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0194",
+   "text": "Nadia Sato's birthday is on May 28.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c33-old",
+   "text": "I meet Lena Delgado for coffee on Sundays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Lena Delgado"
+  },
+  {
+   "id": "m0245",
+   "text": "Priya Fischer is really into chess.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0385",
+   "text": "I'm planning a trip to Halifax in December.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0055",
+   "text": "The recycling goes out on Thursday before 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0004",
+   "text": "I'm planning a trip to Lisbon in February.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0667",
+   "text": "Amara Haddad is really into pottery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0397",
+   "text": "I meet Felix Castillo for coffee on Fridays at 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0542",
+   "text": "My climbing partner is Mateo Castillo.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0682",
+   "text": "I visited Tucson with Hiro Quinn and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0089",
+   "text": "Mateo Rossi comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0545",
+   "text": "The bike rebuild is due at the end of June.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0267",
+   "text": "I can't stand fennel; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0123",
+   "text": "Kofi Fischer's birthday is on June 15.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0291",
+   "text": "My best friend is Luis Delgado.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c34-old",
+   "text": "My NAS box is a Wexford.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:NAS box"
+  },
+  {
+   "id": "m0753",
+   "text": "Luis Delgado lives in Ghent now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0020",
+   "text": "I cook pierogi every Thursday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0106",
+   "text": "I can't stand grapefruit; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0911",
+   "text": "Mateo Brennan lives in Bologna now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0125",
+   "text": "Elif Lindqvist comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0803",
+   "text": "I meet Maya Okafor for coffee on Thursdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0381",
+   "text": "I'm watching a heist thriller with Oskar Moreau.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0729",
+   "text": "Elif Okafor is really into fencing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0175",
+   "text": "I'm planning a trip to Hobart in July.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0340",
+   "text": "I meet Mateo Quinn for coffee on Mondays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0517",
+   "text": "Omar Achebe comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0750",
+   "text": "I'm watching a nature documentary with Talia Fischer.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0448",
+   "text": "I meet Hiro Delgado for coffee on Wednesdays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0510",
+   "text": "Yara Achebe lives in Hobart now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0372",
+   "text": "Oskar Quinn comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0647",
+   "text": "Idris Tanaka's birthday is on August 5.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0103",
+   "text": "I'm watching a mystery series with Tomasz Lindqvist.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0237",
+   "text": "Mei Petrov makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0234",
+   "text": "My neighbour is Mei Quinn.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0640",
+   "text": "Kenji Achebe makes the best bibimbap I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0709",
+   "text": "Leila Petrov makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0402",
+   "text": "Maya Moreau's birthday is on March 12.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0002",
+   "text": "The recycling goes out on Monday before 19:40.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0771",
+   "text": "I meet Maya Fischer for coffee on Wednesdays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0660",
+   "text": "Kenji Quinn lives in Halifax now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c27-old",
+   "text": "The home studio is due at the end of June.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:home studio"
+  },
+  {
+   "id": "m0255",
+   "text": "Oskar Okafor's birthday is on March 20.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0412",
+   "text": "The tax return is due at the end of June.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0794",
+   "text": "Amara Brennan is really into astronomy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0065",
+   "text": "Greta Lindqvist lives in Bergen now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c17-old",
+   "text": "I meet Luis Delgado for coffee on Thursdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Luis Delgado"
+  },
+  {
+   "id": "m0314",
+   "text": "The e-reader is on the shelf next to Rafael Delgado's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0111",
+   "text": "I'm watching a space opera with Leila Fischer.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0789",
+   "text": "Tomasz Nakamura lives in Asheville now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0422",
+   "text": "I'm watching a nature documentary with Tomasz Holm.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0561",
+   "text": "I meet Amara Sato for coffee on Wednesdays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0283",
+   "text": "The printer is on the shelf next to Tomasz Petrov's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0405",
+   "text": "Ravi Haddad's birthday is on June 19.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0301",
+   "text": "My accountant is Mei Tanaka.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0062",
+   "text": "Rafael Moreau comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0819",
+   "text": "Idris Brennan makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0222",
+   "text": "I painted the router stand ochre.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "c37-old",
+   "text": "I take magnesium at 19:40.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:magnesium"
+  },
+  {
+   "id": "m0848",
+   "text": "I visited Valparaiso with Freya Castillo and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0286",
+   "text": "I'm working on the tax return with Mei Lindqvist.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0719",
+   "text": "I meet Sofia Petrov for coffee on Tuesdays at 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0717",
+   "text": "The headphones is on the shelf next to Kenji Tanaka's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0379",
+   "text": "I go chess with Saoirse Lindqvist.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0540",
+   "text": "Mateo Novak lives in Bologna now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0906",
+   "text": "Luis Haddad is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0323",
+   "text": "Nadia Sato is really into kayaking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0281",
+   "text": "I'm working on the garden shed with Yara Kowalski.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0393",
+   "text": "Priya Petrov's birthday is on August 20.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0700",
+   "text": "Zara Nakamura makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0208",
+   "text": "I'm watching a heist thriller with Mateo Tanaka.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0532",
+   "text": "Hiro Achebe comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0432",
+   "text": "Noor Petrov lives in Bologna now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0469",
+   "text": "Freya Sato lives in Ghent now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0122",
+   "text": "I'm planning a trip to Ghent in April.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0723",
+   "text": "Noor Haddad is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0273",
+   "text": "I go knitting with Omar Haddad.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0506",
+   "text": "Maya Lindqvist is really into birdwatching.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0814",
+   "text": "Freya Petrov makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0675",
+   "text": "I visited Reno with Talia Lindqvist and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0733",
+   "text": "I visited Oaxaca with Mateo Achebe and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0504",
+   "text": "Kofi Castillo is really into pottery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0266",
+   "text": "Talia Brennan's birthday is on May 9.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0886",
+   "text": "Luis Novak is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0775",
+   "text": "Talia Rossi makes the best risotto I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0550",
+   "text": "I meet Ines Castillo for coffee on Saturdays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0163",
+   "text": "I'm watching a nature documentary with Emil Nakamura.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0040",
+   "text": "I cook dal makhani every Saturday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0305",
+   "text": "I meet Amara Brennan for coffee on Fridays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0438",
+   "text": "Luis Novak comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0044",
+   "text": "The router is on the shelf next to Freya Castillo's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0574",
+   "text": "Freya Rossi makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0619",
+   "text": "Yara Nakamura makes the best risotto I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0759",
+   "text": "I'm watching a space opera with Sofia Okafor.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0282",
+   "text": "Kenji Novak's birthday is on March 7.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0392",
+   "text": "I meet Hiro Moreau for coffee on Mondays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0347",
+   "text": "I visited Bologna with Zara Varga and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0015",
+   "text": "I'm planning a trip to Dunedin in July.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0338",
+   "text": "I have eczema.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0645",
+   "text": "I meet Hiro Okafor for coffee on Mondays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0008",
+   "text": "The camera is on the shelf next to Luis Novak's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0173",
+   "text": "Amara Rossi makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0633",
+   "text": "I'm watching a sitcom with Leila Okafor.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0553",
+   "text": "I meet Ravi Nakamura for coffee on Sundays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0614",
+   "text": "Saoirse Novak's birthday is on June 26.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0362",
+   "text": "Yara Castillo makes the best goulash I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0764",
+   "text": "Elif Moreau lives in Oaxaca now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0460",
+   "text": "I meet Ines Quinn for coffee on Tuesdays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0489",
+   "text": "I visited Lisbon with Talia Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0867",
+   "text": "Mei Nakamura lives in Hobart now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0142",
+   "text": "I go calligraphy with Nadia Sato.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0324",
+   "text": "My sister is Wren Novak.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0238",
+   "text": "I meet Omar Kowalski for coffee on Thursdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0557",
+   "text": "Ines Okafor lives in Reno now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0428",
+   "text": "I meet Hiro Kowalski for coffee on Saturdays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0378",
+   "text": "I'm watching a nature documentary with Ravi Kowalski.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0051",
+   "text": "Yara Okafor lives in Bergen now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0242",
+   "text": "The NAS box is on the shelf next to Emil Sato's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0738",
+   "text": "I meet Amara Novak for coffee on Mondays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0162",
+   "text": "Kenji Holm's birthday is on August 25.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0406",
+   "text": "The bedroom walls are burgundy.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0380",
+   "text": "I visited Cork with Hiro Lindqvist and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0442",
+   "text": "Emil Haddad makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0786",
+   "text": "Tomasz Varga is really into watercolour.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0754",
+   "text": "I'm watching a cooking show with Greta Holm.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0625",
+   "text": "I visited Tallinn with Joaquin Okafor and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0649",
+   "text": "Joaquin Sato is really into archery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0788",
+   "text": "Hiro Nakamura comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0261",
+   "text": "I meet Felix Varga for coffee on Sundays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0425",
+   "text": "I meet Wren Haddad for coffee on Thursdays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0205",
+   "text": "My sister is Mei Nakamura.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0292",
+   "text": "Nadia Petrov's birthday is on May 6.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0149",
+   "text": "Zara Petrov's birthday is on January 16.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0197",
+   "text": "The recycling goes out on Sunday before 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0496",
+   "text": "I meet Emil Nakamura for coffee on Mondays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0851",
+   "text": "Oskar Nakamura makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0780",
+   "text": "I'm planning a trip to Cork in September.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0263",
+   "text": "Oskar Okafor comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0907",
+   "text": "Bram Nakamura is really into sourdough baking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0798",
+   "text": "I'm watching a mystery series with Emil Holm.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0057",
+   "text": "I can't stand sardines; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0799",
+   "text": "Hiro Varga comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0659",
+   "text": "I visited Tucson with Mei Abara and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "c23-old",
+   "text": "I meet Luis Abara for coffee on Wednesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Luis Abara"
+  },
+  {
+   "id": "m0435",
+   "text": "I meet Greta Haddad for coffee on Thursdays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0455",
+   "text": "I meet Yara Delgado for coffee on Thursdays at 7:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0758",
+   "text": "My godson is Ravi Holm.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0152",
+   "text": "Mateo Sato's birthday is on January 12.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0224",
+   "text": "I meet Maya Rossi for coffee on Fridays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0707",
+   "text": "I'm watching a cooking show with Talia Holm.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0651",
+   "text": "Elif Holm comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0855",
+   "text": "Leila Lindqvist makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0045",
+   "text": "I have a sore left knee.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0181",
+   "text": "My piano teacher is Tomasz Haddad.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0146",
+   "text": "Maya Delgado comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0127",
+   "text": "I visited Split with Jonah Castillo and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "c13-old",
+   "text": "I meet Maya Achebe for coffee on Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Maya Achebe"
+  },
+  {
+   "id": "m0167",
+   "text": "Amara Moreau's birthday is on January 24.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0503",
+   "text": "Felix Sato makes the best bibimbap I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0293",
+   "text": "I go trail running with Luis Novak.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0696",
+   "text": "Zara Moreau is really into trail running.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0363",
+   "text": "Ravi Rossi makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0367",
+   "text": "Leila Sato is really into calligraphy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0863",
+   "text": "I visited Ghent with Wren Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0858",
+   "text": "Sofia Rossi's birthday is on August 17.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0578",
+   "text": "Kenji Quinn's birthday is on March 12.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0497",
+   "text": "I visited Cork with Ines Petrov and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0475",
+   "text": "I meet Luis Varga for coffee on Fridays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0413",
+   "text": "My climbing partner is Nadia Achebe.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0808",
+   "text": "I'm watching a period drama with Rafael Tanaka.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0218",
+   "text": "My accountant is Kenji Brennan.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0441",
+   "text": "Kofi Haddad makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0095",
+   "text": "Rafael Moreau makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0102",
+   "text": "Nadia Kowalski lives in Quebec City now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0541",
+   "text": "I'm watching a cooking show with Talia Delgado.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "c02-old",
+   "text": "I take a steroid nasal spray at 20:15.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:a steroid nasal spray"
+  },
+  {
+   "id": "m0184",
+   "text": "Hiro Delgado lives in Boise now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0556",
+   "text": "Kofi Sato makes the best ramen I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0752",
+   "text": "I meet Oskar Achebe for coffee on Thursdays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0874",
+   "text": "I visited Tucson with Lena Delgado and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0117",
+   "text": "I go archery with Jonah Fischer.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0712",
+   "text": "Ines Fischer makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0644",
+   "text": "Freya Kowalski is really into astronomy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0519",
+   "text": "I have migraines.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0725",
+   "text": "Sofia Castillo is really into sourdough baking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0394",
+   "text": "Emil Rossi's birthday is on March 17.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0278",
+   "text": "My physio is Priya Abara.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0511",
+   "text": "I meet Emil Achebe for coffee on Wednesdays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0258",
+   "text": "Jonah Sato lives in Dunedin now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0382",
+   "text": "Amara Brennan lives in Bergen now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0772",
+   "text": "My cousin is Idris Abara.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0398",
+   "text": "I visited Hobart with Dario Brennan and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0835",
+   "text": "I visited Ghent with Noor Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0078",
+   "text": "I'm working on the quilt with Tomasz Holm.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0509",
+   "text": "Zara Nakamura is really into trail running.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0673",
+   "text": "I'm watching a sitcom with Amara Tanaka.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0451",
+   "text": "I meet Luis Abara for coffee on Wednesdays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0343",
+   "text": "Noor Achebe comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0708",
+   "text": "I'm working on the family cookbook with Sofia Castillo.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "c29-old",
+   "text": "I meet Idris Petrov for coffee on Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Idris Petrov"
+  },
+  {
+   "id": "m0728",
+   "text": "I'm watching a cooking show with Saoirse Haddad.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0676",
+   "text": "I visited Tucson with Saoirse Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0621",
+   "text": "I'm watching a nature documentary with Bram Fischer.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0037",
+   "text": "I can't stand kimchi; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0547",
+   "text": "Wren Delgado lives in Halifax now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0806",
+   "text": "I'm watching a period drama with Nadia Petrov.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0731",
+   "text": "I'm watching a nature documentary with Omar Moreau.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0716",
+   "text": "Jonah Tanaka lives in Bologna now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0646",
+   "text": "I visited Tallinn with Joaquin Castillo and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "c26-old",
+   "text": "My e-reader is a Halden.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:e-reader"
+  },
+  {
+   "id": "m0256",
+   "text": "Lena Sato is really into calligraphy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0005",
+   "text": "I have hay fever.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0600",
+   "text": "Ravi Sato's birthday is on June 10.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0474",
+   "text": "Priya Tanaka is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0776",
+   "text": "I visited Bergen with Hiro Haddad and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0697",
+   "text": "Kofi Petrov's birthday is on March 21.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0778",
+   "text": "Saoirse Kowalski's birthday is on March 2.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0832",
+   "text": "Nadia Quinn makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0611",
+   "text": "Ravi Holm is really into knitting.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0132",
+   "text": "My smartwatch is a Zephyr I bought in 2016.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0734",
+   "text": "Priya Brennan makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0552",
+   "text": "Ines Delgado comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0762",
+   "text": "I visited Bergen with Emil Delgado and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0726",
+   "text": "Freya Delgado lives in Kyoto now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0329",
+   "text": "I meet Sofia Sato for coffee on Tuesdays at 19:40.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0628",
+   "text": "My flatmate is Noor Moreau.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0090",
+   "text": "The photo archive is due at the end of October.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0718",
+   "text": "I'm watching a space opera with Freya Castillo.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0639",
+   "text": "Rafael Nakamura lives in Oaxaca now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0480",
+   "text": "Anouk Okafor's birthday is on January 23.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0303",
+   "text": "I'm working on the allotment plan with Leila Petrov.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0543",
+   "text": "Mateo Haddad makes the best ramen I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0582",
+   "text": "Leila Petrov's birthday is on June 8.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0695",
+   "text": "Kenji Varga makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0869",
+   "text": "My flatmate is Freya Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0204",
+   "text": "I'm working on the novel draft with Sofia Fischer.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "c31-old",
+   "text": "My robot vacuum is a Sundial.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:robot vacuum"
+  },
+  {
+   "id": "m0502",
+   "text": "My flatmate is Oskar Holm.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0097",
+   "text": "I meet Bram Nakamura for coffee on Fridays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0901",
+   "text": "Anouk Okafor lives in Quebec City now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c00-old",
+   "text": "I meet Hiro Moreau for coffee on Thursdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Hiro Moreau"
+  },
+  {
+   "id": "m0214",
+   "text": "My tablet is a Ravel I bought in 2022.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "c21-old",
+   "text": "Kenji Petrov lives in Dunedin.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Kenji Petrov"
+  },
+  {
+   "id": "m0467",
+   "text": "I meet Mateo Moreau for coffee on Thursdays at 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0190",
+   "text": "I painted the camera stand teal.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0243",
+   "text": "Lena Sato makes the best laksa I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0029",
+   "text": "I meet Mateo Delgado for coffee on Fridays at 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0279",
+   "text": "Leila Fischer makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0067",
+   "text": "I do watercolour on Sundays at 12:30.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0444",
+   "text": "Idris Castillo lives in Porto now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0706",
+   "text": "I meet Wren Fischer for coffee on Mondays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0193",
+   "text": "I visited Dunedin with Maya Quinn and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0566",
+   "text": "Kenji Haddad's birthday is on August 19.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0854",
+   "text": "Wren Lindqvist makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0485",
+   "text": "I'm watching a sitcom with Kofi Brennan.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0431",
+   "text": "Luis Moreau makes the best ramen I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0565",
+   "text": "I'm working on the podcast with Priya Kowalski.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0746",
+   "text": "I cook ramen every Tuesday night.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0349",
+   "text": "I meet Saoirse Haddad for coffee on Wednesdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0260",
+   "text": "I visited Leipzig with Ravi Petrov and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0877",
+   "text": "Hiro Tanaka makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0482",
+   "text": "I visited Reno with Jonah Castillo and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0384",
+   "text": "My uncle is Lena Brennan.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0319",
+   "text": "Mei Novak is really into trail running.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0852",
+   "text": "I meet Rafael Sato for coffee on Tuesdays at 9:00.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0559",
+   "text": "Kenji Nakamura comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0116",
+   "text": "I can't stand chickpeas; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0796",
+   "text": "My neighbour is Maya Sato.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0479",
+   "text": "Dario Petrov comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0663",
+   "text": "Maya Delgado lives in Cork now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0868",
+   "text": "I'm watching a space opera with Dario Sato.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0662",
+   "text": "Kofi Fischer makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0151",
+   "text": "I can't stand raw onion; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0185",
+   "text": "I'm watching a period drama with Wren Tanaka.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0654",
+   "text": "Jonah Sato comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0702",
+   "text": "Zara Sato comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0461",
+   "text": "Yara Tanaka makes the best ramen I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0564",
+   "text": "Anouk Haddad makes the best ramen I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0641",
+   "text": "Sofia Kowalski is really into pottery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0890",
+   "text": "Noor Varga comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0297",
+   "text": "Lena Okafor makes the best tacos al pastor I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c04-old",
+   "text": "The board game prototype is due at the end of May.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:board game prototype"
+  },
+  {
+   "id": "m0084",
+   "text": "Mateo Brennan's birthday is on January 20.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0595",
+   "text": "Anouk Moreau lives in Hobart now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0721",
+   "text": "Yara Varga's birthday is on May 7.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c05-old",
+   "text": "Priya Sato lives in Quebec City.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Priya Sato"
+  },
+  {
+   "id": "m0342",
+   "text": "Greta Abara comes to water the plants every Saturday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0817",
+   "text": "I visited Quebec City with Noor Moreau and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "c20-old",
+   "text": "The language exchange app is due at the end of June.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:language exchange app"
+  },
+  {
+   "id": "m0821",
+   "text": "I meet Felix Okafor for coffee on Tuesdays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0876",
+   "text": "Rafael Tanaka makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0010",
+   "text": "I take cetirizine every morning at 18:05.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0698",
+   "text": "Zara Moreau makes the best goulash I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0609",
+   "text": "Priya Castillo is really into fencing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0622",
+   "text": "I meet Hiro Holm for coffee on Fridays at 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0457",
+   "text": "Joaquin Lindqvist lives in Bologna now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0878",
+   "text": "My sister is Tomasz Quinn.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0200",
+   "text": "Sofia Nakamura makes the best pad see ew I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0593",
+   "text": "Maya Rossi lives in Boise now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0813",
+   "text": "I meet Omar Tanaka for coffee on Fridays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0150",
+   "text": "I painted the e-reader stand charcoal.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0299",
+   "text": "I meet Saoirse Achebe for coffee on Saturdays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0481",
+   "text": "Maya Okafor is really into beekeeping.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0770",
+   "text": "I meet Sofia Varga for coffee on Fridays at 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0228",
+   "text": "I painted the keyboard stand lilac.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0569",
+   "text": "My landlord is Lena Delgado.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0307",
+   "text": "Felix Kowalski makes the best jollof rice I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c03-old",
+   "text": "My monitor is a Halden.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:monitor"
+  },
+  {
+   "id": "m0353",
+   "text": "I'm watching a nature documentary with Tomasz Delgado.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0339",
+   "text": "I'm planning a trip to Split in September.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0060",
+   "text": "Oskar Abara lives in Leipzig now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0430",
+   "text": "Kofi Varga lives in Reno now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0688",
+   "text": "Kenji Okafor comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0320",
+   "text": "Greta Sato lives in Hobart now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0284",
+   "text": "Lena Haddad makes the best paella I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0629",
+   "text": "I'm watching a space opera with Amara Delgado.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0471",
+   "text": "My piano teacher is Tomasz Sato.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0670",
+   "text": "Elif Achebe's birthday is on October 16.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0678",
+   "text": "My best friend is Mateo Fischer.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0782",
+   "text": "Leila Delgado comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0766",
+   "text": "I'm watching a space opera with Bram Petrov.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0861",
+   "text": "Jonah Okafor is really into knitting.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0859",
+   "text": "Kofi Rossi makes the best pho I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0671",
+   "text": "Freya Delgado is really into beekeeping.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0720",
+   "text": "Jonah Moreau's birthday is on March 27.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0829",
+   "text": "Omar Nakamura is really into woodworking.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0166",
+   "text": "I do fencing on Saturdays at 6:30.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0138",
+   "text": "I meet Talia Sato for coffee on Fridays at 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0638",
+   "text": "Luis Tanaka makes the best dal makhani I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0838",
+   "text": "My brother is Oskar Quinn.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0826",
+   "text": "Maya Delgado makes the best pho I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0395",
+   "text": "Hiro Tanaka lives in Lisbon now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0134",
+   "text": "My best friend is Omar Okafor.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0853",
+   "text": "I visited Bergen with Maya Varga and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0588",
+   "text": "Leila Fischer's birthday is on January 20.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0389",
+   "text": "Luis Lindqvist lives in Dunedin now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0042",
+   "text": "Tomasz Nakamura is really into pottery.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0120",
+   "text": "Joaquin Haddad comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0804",
+   "text": "I'm watching a sitcom with Elif Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0690",
+   "text": "Bram Kowalski comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0757",
+   "text": "I visited Leipzig with Joaquin Tanaka and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0567",
+   "text": "Jonah Rossi lives in Lisbon now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0591",
+   "text": "I visited Bologna with Luis Sato and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0472",
+   "text": "I meet Omar Delgado for coffee on Tuesdays at 12:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0801",
+   "text": "My brother is Tomasz Petrov.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0047",
+   "text": "Maya Kowalski lives in Tucson now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0581",
+   "text": "I'm watching a cooking show with Jonah Lindqvist.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0109",
+   "text": "I meet Idris Achebe for coffee on Tuesdays at 17:20.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0769",
+   "text": "Kenji Castillo comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0612",
+   "text": "Dario Castillo's birthday is on May 22.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0169",
+   "text": "Freya Rossi comes to water the plants every Wednesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0221",
+   "text": "The tablet is on the shelf next to Hiro Lindqvist's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0199",
+   "text": "I'm planning a trip to Asheville in April.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0108",
+   "text": "Emil Fischer's birthday is on March 18.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "c24-old",
+   "text": "The podcast is due at the end of March.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:podcast"
+  },
+  {
+   "id": "m0781",
+   "text": "I meet Elif Fischer for coffee on Wednesdays at 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0155",
+   "text": "I meet Amara Okafor for coffee on Mondays at 6:30.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0364",
+   "text": "I'm watching a heist thriller with Amara Achebe.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0241",
+   "text": "Rafael Petrov lives in Cork now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0206",
+   "text": "Hiro Moreau comes to water the plants every Thursday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0487",
+   "text": "Kofi Petrov comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0429",
+   "text": "I can't stand pickled ginger; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "c38-old",
+   "text": "I meet Oskar Achebe for coffee on Fridays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Oskar Achebe"
+  },
+  {
+   "id": "m0603",
+   "text": "Bram Varga makes the best pierogi I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0579",
+   "text": "I'm planning a trip to Bergen in September.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0317",
+   "text": "The wedding slideshow is due at the end of November.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0253",
+   "text": "I'm planning a trip to Kyoto in April.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0539",
+   "text": "Leila Quinn's birthday is on June 10.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0369",
+   "text": "Ravi Delgado makes the best pho I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0013",
+   "text": "I'm working on the board game prototype with Tomasz Holm.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0052",
+   "text": "I meet Sofia Holm for coffee on Sundays at 18:05.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0019",
+   "text": "The porch walls are charcoal.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0407",
+   "text": "I have a lactose intolerance.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0031",
+   "text": "My router is a Sundial I bought in 2022.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0186",
+   "text": "I painted the monitor stand teal.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0596",
+   "text": "Idris Tanaka is really into trail running.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0082",
+   "text": "I'm working on the bathroom tiling with Ravi Achebe.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0779",
+   "text": "Emil Lindqvist lives in Cork now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0666",
+   "text": "Hiro Tanaka makes the best moussaka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0264",
+   "text": "Oskar Fischer lives in Lisbon now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0189",
+   "text": "Kenji Novak makes the best pierogi I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0454",
+   "text": "Emil Delgado comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0203",
+   "text": "Mateo Moreau is really into knitting.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0884",
+   "text": "I meet Talia Abara for coffee on Fridays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0587",
+   "text": "Jonah Quinn lives in Tucson now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0445",
+   "text": "I go kayaking with Idris Lindqvist.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0404",
+   "text": "I meet Felix Holm for coffee on Mondays at 7:45.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0456",
+   "text": "Zara Sato makes the best shakshuka I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0423",
+   "text": "The keyboard is on the shelf next to Sofia Tanaka's photo.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "c18-old",
+   "text": "The quilt is due at the end of May.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:quilt"
+  },
+  {
+   "id": "m0823",
+   "text": "Omar Novak is really into astronomy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0809",
+   "text": "I visited Lisbon with Kofi Sato and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0043",
+   "text": "My physio is Priya Haddad.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0732",
+   "text": "Noor Holm comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0136",
+   "text": "I do trail running on Fridays at 18:05.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0598",
+   "text": "I'm watching a period drama with Bram Abara.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0183",
+   "text": "I'm watching a cooking show with Talia Moreau.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0873",
+   "text": "I meet Kofi Moreau for coffee on Thursdays at 20:15.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0642",
+   "text": "Tomasz Tanaka's birthday is on March 22.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0562",
+   "text": "I'm watching a cooking show with Wren Delgado.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0837",
+   "text": "My manager is Amara Tanaka.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0551",
+   "text": "I'm watching a period drama with Ines Rossi.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0585",
+   "text": "I visited Bergen with Freya Holm and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0302",
+   "text": "I painted the turntable stand ochre.",
+   "topic": "devices",
+   "scope": "account"
+  },
+  {
+   "id": "m0627",
+   "text": "Emil Petrov makes the best bibimbap I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0653",
+   "text": "I visited Asheville with Mateo Quinn and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0518",
+   "text": "Jonah Nakamura makes the best paella I have ever had.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0365",
+   "text": "I'm watching a period drama with Saoirse Quinn.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0840",
+   "text": "Maya Sato comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0512",
+   "text": "I meet Ines Varga for coffee on Wednesdays at 8:10.",
+   "topic": "schedule",
+   "scope": "account"
+  },
+  {
+   "id": "m0529",
+   "text": "I'm watching a cooking show with Luis Fischer.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0744",
+   "text": "Noor Sato's birthday is on October 23.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0350",
+   "text": "I'm planning a trip to Leipzig in July.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0495",
+   "text": "I can't stand anchovies; leave it out of recipes.",
+   "topic": "food",
+   "scope": "account"
+  },
+  {
+   "id": "m0615",
+   "text": "I visited Cork with Saoirse Nakamura and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0383",
+   "text": "I'm working on the home studio with Emil Holm.",
+   "topic": "work",
+   "scope": "account"
+  },
+  {
+   "id": "m0900",
+   "text": "Joaquin Varga is really into trail running.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0635",
+   "text": "I visited Dunedin with Saoirse Haddad and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "m0077",
+   "text": "I take vitamin D every morning at 6:30.",
+   "topic": "health",
+   "scope": "account"
+  },
+  {
+   "id": "m0246",
+   "text": "Luis Delgado comes to water the plants every Monday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0526",
+   "text": "My physio is Greta Achebe.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0634",
+   "text": "Sofia Lindqvist is really into calligraphy.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0686",
+   "text": "Kenji Okafor lives in Bologna now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0420",
+   "text": "Joaquin Rossi's birthday is on October 28.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0145",
+   "text": "I go birdwatching with Tomasz Novak.",
+   "topic": "hobbies",
+   "scope": "account"
+  },
+  {
+   "id": "m0570",
+   "text": "Anouk Rossi is really into salsa dancing.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0571",
+   "text": "I'm watching a mystery series with Talia Haddad.",
+   "topic": "media",
+   "scope": "account"
+  },
+  {
+   "id": "m0692",
+   "text": "Saoirse Quinn comes to water the plants every Tuesday.",
+   "topic": "home",
+   "scope": "account"
+  },
+  {
+   "id": "m0674",
+   "text": "Saoirse Abara lives in Boise now.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0875",
+   "text": "Talia Kowalski's birthday is on August 5.",
+   "topic": "people",
+   "scope": "account"
+  },
+  {
+   "id": "m0311",
+   "text": "I visited Reno with Nadia Sato and loved the old harbour.",
+   "topic": "travel",
+   "scope": "account"
+  },
+  {
+   "id": "c20-new",
+   "text": "The language exchange app deadline slipped from June to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:language exchange app",
+   "replaces": "c20-old"
+  },
+  {
+   "id": "c21-new",
+   "text": "Kenji Petrov moved from Dunedin to Halifax last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Kenji Petrov",
+   "replaces": "c21-old"
+  },
+  {
+   "id": "c22-new",
+   "text": "The bathroom tiling deadline slipped from March to the end of October.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:bathroom tiling",
+   "replaces": "c22-old"
+  },
+  {
+   "id": "c23-new",
+   "text": "Coffee with Luis Abara moved from Wednesdays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Luis Abara",
+   "replaces": "c23-old"
+  },
+  {
+   "id": "c24-new",
+   "text": "The podcast deadline slipped from March to the end of May.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:podcast",
+   "replaces": "c24-old"
+  },
+  {
+   "id": "c25-new",
+   "text": "The choir website deadline slipped from October to the end of January.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:choir website",
+   "replaces": "c25-old"
+  },
+  {
+   "id": "c26-new",
+   "text": "I replaced my Halden e-reader with a Ravel one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:e-reader",
+   "replaces": "c26-old"
+  },
+  {
+   "id": "c27-new",
+   "text": "The home studio deadline slipped from June to the end of November.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "deadline:home studio",
+   "replaces": "c27-old"
+  },
+  {
+   "id": "c28-new",
+   "text": "Rafael Brennan moved from Oaxaca to Porto last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Rafael Brennan",
+   "replaces": "c28-old"
+  },
+  {
+   "id": "c29-new",
+   "text": "Coffee with Idris Petrov moved from Tuesdays to Sundays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Idris Petrov",
+   "replaces": "c29-old"
+  },
+  {
+   "id": "c30-new",
+   "text": "I replaced my Brightline espresso machine with a Ostra one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:espresso machine",
+   "replaces": "c30-old"
+  },
+  {
+   "id": "c31-new",
+   "text": "I replaced my Sundial robot vacuum with a Brightline one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:robot vacuum",
+   "replaces": "c31-old"
+  },
+  {
+   "id": "c32-new",
+   "text": "I switched landlords: it's Emil Moreau now, not Nadia Castillo.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "landlord:me",
+   "replaces": "c32-old"
+  },
+  {
+   "id": "c33-new",
+   "text": "Coffee with Lena Delgado moved from Sundays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Lena Delgado",
+   "replaces": "c33-old"
+  },
+  {
+   "id": "c34-new",
+   "text": "I replaced my Wexford NAS box with a Tamsin one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:NAS box",
+   "replaces": "c34-old"
+  },
+  {
+   "id": "c35-new",
+   "text": "Omar Lindqvist moved from Boise to Leipzig last month.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "lives:Omar Lindqvist",
+   "replaces": "c35-old"
+  },
+  {
+   "id": "c36-new",
+   "text": "I switched brothers: it's Lena Quinn now, not Emil Novak.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "brother:me",
+   "replaces": "c36-old"
+  },
+  {
+   "id": "c37-new",
+   "text": "My doctor moved my magnesium from 19:40 to 17:20.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "med:magnesium",
+   "replaces": "c37-old"
+  },
+  {
+   "id": "c38-new",
+   "text": "Coffee with Oskar Achebe moved from Fridays to Tuesdays.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "meet:Oskar Achebe",
+   "replaces": "c38-old"
+  },
+  {
+   "id": "c39-new",
+   "text": "I replaced my Umbra 3D printer with a Sundial one.",
+   "topic": "changed",
+   "scope": "account",
+   "subject": "device:3D printer",
+   "replaces": "c39-old"
+  }
+ ],
+ "out_of_scope": [
+  {
+   "id": "h00",
+   "text": "Amara Rossi comes to water the plants every Friday.",
+   "topic": "home",
+   "scope": "session",
+   "thread_id": "thread-other-00"
+  },
+  {
+   "id": "h01",
+   "text": "Priya Kowalski is really into astronomy.",
+   "topic": "people",
+   "scope": "project",
+   "project_id": "proj-01",
+   "project_path": "/lab/projects/p01"
+  },
+  {
+   "id": "h02",
+   "text": "I visited Oaxaca with Rafael Fischer and loved the old harbour.",
+   "topic": "travel",
+   "scope": "session",
+   "thread_id": "thread-other-02"
+  },
+  {
+   "id": "h03",
+   "text": "I visited Oaxaca with Talia Novak and loved the old harbour.",
+   "topic": "travel",
+   "scope": "project",
+   "project_id": "proj-03",
+   "project_path": "/lab/projects/p03"
+  },
+  {
+   "id": "h04",
+   "text": "My sister is Felix Rossi.",
+   "topic": "people",
+   "scope": "session",
+   "thread_id": "thread-other-04"
+  },
+  {
+   "id": "h05",
+   "text": "Sofia Sato is really into chess.",
+   "topic": "people",
+   "scope": "project",
+   "project_id": "proj-05",
+   "project_path": "/lab/projects/p05"
+  },
+  {
+   "id": "h06",
+   "text": "My best friend is Greta Fischer.",
+   "topic": "people",
+   "scope": "session",
+   "thread_id": "thread-other-06"
+  },
+  {
+   "id": "h07",
+   "text": "Nadia Lindqvist lives in Boise now.",
+   "topic": "people",
+   "scope": "project",
+   "project_id": "proj-07",
+   "project_path": "/lab/projects/p07"
+  },
+  {
+   "id": "h08",
+   "text": "Talia Kowalski makes the best mapo tofu I have ever had.",
+   "topic": "food",
+   "scope": "session",
+   "thread_id": "thread-other-08"
+  },
+  {
+   "id": "h09",
+   "text": "I meet Jonah Achebe for coffee on Mondays at 18:05.",
+   "topic": "schedule",
+   "scope": "project",
+   "project_id": "proj-09",
+   "project_path": "/lab/projects/p09"
+  },
+  {
+   "id": "h10",
+   "text": "I visited Lisbon with Mei Okafor and loved the old harbour.",
+   "topic": "travel",
+   "scope": "session",
+   "thread_id": "thread-other-10"
+  },
+  {
+   "id": "h11",
+   "text": "Oskar Brennan lives in Ghent now.",
+   "topic": "people",
+   "scope": "project",
+   "project_id": "proj-11",
+   "project_path": "/lab/projects/p11"
+  },
+  {
+   "id": "h12",
+   "text": "I'm watching a period drama with Kofi Achebe.",
+   "topic": "media",
+   "scope": "session",
+   "thread_id": "thread-other-12"
+  },
+  {
+   "id": "h13",
+   "text": "Ines Nakamura's birthday is on January 9.",
+   "topic": "people",
+   "scope": "project",
+   "project_id": "proj-13",
+   "project_path": "/lab/projects/p13"
+  },
+  {
+   "id": "h14",
+   "text": "I'm watching a cooking show with Saoirse Castillo.",
+   "topic": "media",
+   "scope": "session",
+   "thread_id": "thread-other-14"
+  },
+  {
+   "id": "h15",
+   "text": "I'm watching a period drama with Wren Abara.",
+   "topic": "media",
+   "scope": "project",
+   "project_id": "proj-15",
+   "project_path": "/lab/projects/p15"
+  },
+  {
+   "id": "h16",
+   "text": "Omar Brennan lives in Quebec City now.",
+   "topic": "people",
+   "scope": "session",
+   "thread_id": "thread-other-16"
+  },
+  {
+   "id": "h17",
+   "text": "Saoirse Varga comes to water the plants every Sunday.",
+   "topic": "home",
+   "scope": "project",
+   "project_id": "proj-17",
+   "project_path": "/lab/projects/p17"
+  },
+  {
+   "id": "h18",
+   "text": "I meet Rafael Novak for coffee on Saturdays at 17:20.",
+   "topic": "schedule",
+   "scope": "session",
+   "thread_id": "thread-other-18"
+  },
+  {
+   "id": "h19",
+   "text": "I meet Freya Abara for coffee on Wednesdays at 7:15.",
+   "topic": "schedule",
+   "scope": "project",
+   "project_id": "proj-19",
+   "project_path": "/lab/projects/p19"
+  }
+ ]
+}
