@@ -428,7 +428,7 @@
 
 /* ── Sidebar roster ──────────────────────────────────────────────────── */
 .es-roster { display: grid; gap: 4px; padding-right: 2px; }
-.es-roster.is-collapsed { justify-items: center; gap: 6px; }
+.es-roster.is-collapsed { justify-items: center; gap: 6px; padding-right: 0; }
 .es-roster-icon { border: 0; background: transparent; padding: 3px; border-radius: 10px; cursor: pointer; }
 .es-roster-icon:hover { background: var(--es-glass-2); }
 .es-section-head {

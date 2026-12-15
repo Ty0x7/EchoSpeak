@@ -374,7 +374,12 @@ export function ProjectSidebar(props: SidebarProps) {
     alignItems: "center",
     justifyContent: iconOnly ? "center" : "flex-start",
     gap: 8,
-    padding: iconOnly ? 0 : "0 8px",
+    // Each side on its own, never the shorthand: a row below overrides paddingLeft, and when React clears a
+    // longhand on an update the browser's default button padding (6px left) would show and push the icon off centre.
+    paddingTop: 0,
+    paddingBottom: 0,
+    paddingLeft: iconOnly ? 0 : 8,
+    paddingRight: iconOnly ? 0 : 8,
     cursor: "pointer",
     fontFamily: "'Inter', 'Segoe UI Variable', 'Segoe UI', sans-serif",
     fontSize: 12,
@@ -426,7 +431,7 @@ export function ProjectSidebar(props: SidebarProps) {
           minWidth: 0,
           width: "auto",
           // Nested: slightly less left pad so label still reads as indented under project
-          paddingLeft: !iconOnly && nested ? 4 : undefined,
+          paddingLeft: iconOnly ? 0 : nested ? 4 : 8,
         }}
         onClick={() => props.onSelectSession(session.id)}
         title={session.name}
@@ -658,14 +663,15 @@ export function ProjectSidebar(props: SidebarProps) {
         display: flex;
         flex-direction: column;
         gap: ${iconOnly ? 8 : 12}px;
-        /* Content inset only — scrollbar stays on the sidebar's right edge */
-        padding-right: ${iconOnly ? 2 : 6}px;
-        scrollbar-width: thin;
+        /* Icon rail: the same 6px inset as the left side, and no scrollbar, so every icon shares one centre line
+           whether or not the list overflows (it still scrolls by wheel, touch and keyboard). */
+        padding-right: 6px;
+        scrollbar-width: ${iconOnly ? "none" : "thin"};
         scrollbar-color: rgba(var(--es-edge-rgb), calc(0.12 * var(--es-edge-k))) transparent;
         scrollbar-gutter: auto;
       }
       .echo-sidebar-scroll::-webkit-scrollbar {
-        width: 4px;
+        width: ${iconOnly ? 0 : 4}px;
       }
       .echo-sidebar-scroll::-webkit-scrollbar-track {
         background: transparent;
