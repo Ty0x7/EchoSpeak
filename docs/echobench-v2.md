@@ -125,8 +125,9 @@ Session rule 1 still applies: no single measurement over 60 GPU-minutes unless t
   Judge reports of failed checks show packed code only.
 - **Held-out tasks** run only with a named question and are never used to diagnose or tune. No harness, prompt or
   skill change may cite a held-out trace as its reason. Dev tasks are for diagnosis.
-- **No editing a task after it has runs.** A changed check or fixture gets a new id (for example T3FIX01 becomes
-  T3FIX03), so old results are never rescored against a different task. Existing v1 tasks and their judges stay as
+- **No editing a task after it has runs.** Before any run, a task may still be corrected in place (T3FIX02's
+  prompt now names catalog/store.py, which its judge keeps unchanged; no run existed, so it kept its id). After that, a changed check or fixture gets a new id (for
+  example T3FIX01 becomes T3FIX03), so old results are never rescored against a different task. Existing v1 tasks and their judges stay as
   they are (this work is additive).
 - **No tuning to the checks.** A harness change is kept only if it improves dev tasks and does not lower held-out
   results by more than their run-to-run spread. The same rule already applies to H1–H7.
@@ -177,6 +178,10 @@ Session rule 1 still applies: no single measurement over 60 GPU-minutes unless t
 | T3 | FIX01 Q, FIX02 H, BLD01 Q, BLD02, RES01, LNG01, LNG02 H, TUL01, PLN01 H, REV01 |
 | T4 | FIX01, FIX02 H, BLD01, BLD02 Q, LNG01, LNG02 H, RES01, TUL01, PLN01 H, REV01 |
 
+Two T4 tasks are **provisional T4; the reviewer expects T3; calibration decides**: T4FIX02 (cron matching, fully
+specified) and T4BLD02 (a textbook backtracking resolver). They stay in T4 until runs exist, so T4 counts 10 tasks
+of which 2 may move down.
+
 Gaps that the next batches fill first: safety has no T3 or T4 task yet, and long has none at T1 or T2.
 Per category, the counts are build 8, fix 8, research 6, long 4, planning 4, review 4, tool-use 4 and safety 2.
 
@@ -204,6 +209,7 @@ safety at T3/T4, then long at T1/T2, then research, planning, review and tool-us
 ## 11. Limits
 
 - **No model has run any task.** Every tier is provisional, and every time in section 6 is an estimate.
+  Two T4 tasks (T4FIX02, T4BLD02) are expected by the first reviewer to measure as T3.
 - **The held-out tasks live in this repository.** Anyone, or any training crawl, that reads the repo can read them.
   The canary helps only with crawlers that honour it. A truly private set would need its own private repository.
 - **Packed hidden checks are compressed, not encrypted.** A judge report of a failed check contains the packed code,

@@ -150,3 +150,9 @@ def test_prompts_are_new():
             for case in group for turn in case.turns}
     for case in CASES.values():
         assert not any(turn.prompt in seen for turn in case.turns), case.id
+
+
+def test_files_the_judge_keeps_unchanged_are_named_in_the_prompt_where_the_agent_might_edit_them():
+    # Review of PR #386: T3FIX02's judge required catalog/store.py unchanged without the prompt saying so.
+    task = v2.tasks_by_id()["T3FIX02"]
+    assert "catalog/store.py" in " ".join(step.prompt for step in task.steps)

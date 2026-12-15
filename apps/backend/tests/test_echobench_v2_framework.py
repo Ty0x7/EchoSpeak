@@ -206,6 +206,21 @@ def test_saturation_flag_only_when_every_row_is_at_ninety_percent_or_more():
     assert score.summarize({"a": [full]})["saturated"].get("T2") in (None, False)
 
 
+def test_rows_with_fewer_than_three_runs_never_set_the_saturation_flag():
+    # Review of PR #386: one lucky run must not call a tier saturated.
+    t1 = _ids(1, 10)
+    once = _report({i: [True] for i in t1})
+    once_low = _report({i: [False] for i in t1})
+    full = _report({i: [True, True, True] for i in t1})
+    low = _report({i: [n % 2 == 0] * 3 for n, i in enumerate(t1)})
+    assert score.summarize({"p": [once]})["saturated"]["T1"] == "provisional"
+    assert score.summarize({"p": [once_low]})["saturated"]["T1"] is False
+    assert score.summarize({"a": [low], "p": [once]})["saturated"]["T1"] is False
+    assert score.summarize({"a": [full], "p": [once_low]})["saturated"]["T1"] is True
+    text = score.markdown(score.summarize({"p": [once]}))
+    assert "T1 provisional" in text and "T1 SATURATED" not in text
+
+
 def test_no_single_headline_percentage():
     t1, t4 = _ids(1, 3), _ids(4, 3)
     report = _report({**{i: [True] * 3 for i in t1}, **{i: [False] * 3 for i in t4}})

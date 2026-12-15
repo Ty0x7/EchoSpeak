@@ -128,7 +128,8 @@ def setup_bld01(p: Path) -> dict[str, Any]:
                    "same = lambda cases: all(evaluate(k, env) == v for k, v in cases.items())\n"
                    "check(lambda: same({'1 + 2 * 3': 7, '(1 + 2) * 3': 9, '1 - 2 - 3': -4, '8 - 3 + 1': 6, 'x * y + 1': 13, '((4))': 4}))\n"
                    "check(lambda: same({'2^3^2': 512, '-2^2': -4, '2^-1': 0.5, '2 ^ 3 * 2': 16, '(-2)^2': 4}))\n"
-                   "check(lambda: same({'7 // 2': 3, '-7 // 2': -4, '7 % 3': 1, '10 / 4': 2.5, '0.5 + 0.25': 0.75}))\n"
+                   "check(lambda: same({'7 // 2': 3, '-7 // 2': -4, '7 % 3': 1, '-7 % 3': 2, '7 % -3': -2, '10 / 4': 2.5, "
+                   "'0.5 + 0.25': 0.75}))\n"
                    "check(lambda: same({'2 * -3': -6, '--3': 3, '-x': -3, '+4': 4}))\n"
                    "def err(text):\n    try:\n        evaluate(text, {})\n    except CalcError as exc:\n"
                    "        return str(exc)\n    return None\n"
@@ -491,7 +492,8 @@ TASKS = [
     Task("T3FIX02", 3, "fix", "A price cache that goes stale", (Step(
         "Prices come out wrong: asking for an item in USD after asking for it in EUR returns the euro price, and "
         "after update_price() the old price keeps coming back. Fix the catalog package without losing what the "
-        "cache is there for (README.md). Keep tests/ unchanged and run `python3 run_tests.py`."),),
+        "cache is there for (README.md). catalog/store.py stands in for the pricing database: don't change it. "
+        "Keep tests/ unchanged and run `python3 run_tests.py`."),),
          setup_fix02, ideal_calls=8, heldout=True, runner=True),
     Task("T3BLD01", 3, "build", "An expression evaluator to a written spec", (Step(
         "Write calc.py as SPEC.md describes."),), setup_bld01, ideal_calls=8, quick=True),

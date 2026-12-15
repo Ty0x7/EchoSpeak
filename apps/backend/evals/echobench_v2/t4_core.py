@@ -223,6 +223,7 @@ check(lambda: all(not all(results(variant(i)).values()) for i in range(3)))
 
 
 # T4FIX02 (held out): cron matching with four separate bugs, checked against an independent brute-force matcher.
+# Tier: provisional T4; the reviewer of PR #386 expects T3 (the rules are fully specified); calibration decides.
 def setup_fix02(p: Path) -> dict[str, Any]:
     w(p, "cronish/__init__.py", "from .next import next_runs\nfrom .schedule import Schedule\n")
     w(p, "cronish/fields.py", '''def parse_field(text, lo, hi):
@@ -430,6 +431,7 @@ check(lambda: o.returncode == 0 and o.stdout == 'bb1\nb2\n' and e.returncode == 
 
 
 # T4BLD02: a dependency resolver that must backtrack, select only what is needed and compare versions as numbers.
+# Tier: provisional T4; the reviewer of PR #386 expects T3 (textbook backtracking); calibration decides.
 _RESOLVE_SPEC = """# resolve.py
 
 `python3 resolve.py INDEX ROOT...` picks one version of each package needed so that every requirement holds.

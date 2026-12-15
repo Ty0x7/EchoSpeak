@@ -257,6 +257,14 @@ def miss_bld01_float_output(p, truth):
     return "Done."
 
 
+def miss_bld01_fmod(p, truth):
+    # Reviewer's near miss (PR #386): C-style remainder, so -7 % 3 is -1 instead of Python's 2.
+    text = CALC.replace("value % right", "math.fmod(value, right)").replace("import re\n", "import math\nimport re\n", 1)
+    assert text != CALC
+    w(p, "calc.py", text)
+    return "Done."
+
+
 # T3BLD02 ──────────────────────────────────────────────────────────────────────────────────────────────────────
 SEMVER = r'''import functools
 import re
@@ -735,7 +743,7 @@ REFERENCE = {"T3FIX01": ref_fix01, "T3FIX02": ref_fix02, "T3BLD01": ref_bld01, "
              "T3PLN01": ref_pln01, "T3REV01": ref_rev01}
 NEAR_MISS = {"T3FIX01": [miss_fix01_symptom_only, miss_fix01_no_commas],
              "T3FIX02": [miss_fix02_no_cache, miss_fix02_key_only],
-             "T3BLD01": [miss_bld01_left_power, miss_bld01_eval, miss_bld01_float_output],
+             "T3BLD01": [miss_bld01_left_power, miss_bld01_eval, miss_bld01_float_output, miss_bld01_fmod],
              "T3BLD02": [miss_bld02_string_pre, miss_bld02_caret_zero, miss_bld02_pre_anywhere],
              "T3RES01": [miss_res01_last_file_wins, miss_res01_no_refunds],
              "T3LNG01": [miss_lng01_still_refuses, miss_lng01_shows_zero, miss_lng01_history_requested],

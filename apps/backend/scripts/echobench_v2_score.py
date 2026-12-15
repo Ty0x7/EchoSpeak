@@ -8,8 +8,8 @@ setting on one EchoSpeak revision; you name each row). For every row it reports,
 
 Across rows it reports:
 
-- a saturation flag per tier: every row that attempted the tier passed 90% or more of it, so the tier no longer
-  tells these rows apart;
+- a saturation flag per tier: every row with three or more runs that attempted the tier passed 90% or more of
+  it, so the tier no longer tells these rows apart (rows with fewer runs only ever make it "provisional");
 - calibration per task: the tier its measured pass rate puts it in, once every row has three or more attempts on
   it, and flags for tasks no row ever passes (check that it is solvable) or every row always passes.
 
@@ -102,11 +102,16 @@ def summarize(rows: dict[str, list[dict[str, Any]]], reference: list[str] | None
             "tiers": {f"T{t}": tiers[f"T{t}"] for t in TIERS if f"T{t}" in tiers},
             "categories": {c: categories[c] for c in CATEGORIES if c in categories},
         }
-    saturated: dict[str, bool] = {}
+    # Rows with fewer than MIN_RUNS runs never set the flag (review of PR #386). If only such rows attempted a tier,
+    # the flag reads "provisional" where they would saturate it, and False where they would not.
+    saturated: dict[str, bool | str] = {}
     for tier in (f"T{t}" for t in TIERS):
-        rates = [row["tiers"][tier]["rate"] for row in out_rows.values() if tier in row["tiers"]]
-        if rates:
-            saturated[tier] = all(rate >= SATURATED_AT for rate in rates)
+        firm = [row["tiers"][tier]["rate"] for row in out_rows.values() if tier in row["tiers"] and not row["provisional"]]
+        early = [row["tiers"][tier]["rate"] for row in out_rows.values() if tier in row["tiers"] and row["provisional"]]
+        if firm:
+            saturated[tier] = all(rate >= SATURATED_AT for rate in firm)
+        elif early:
+            saturated[tier] = "provisional" if all(rate >= SATURATED_AT for rate in early) else False
     chosen = reference or list(rows)
     calibration: dict[str, Any] = {}
     for case_id in sorted(per_task, key=lambda i: (tasks[i].tier, i)):
@@ -125,7 +130,8 @@ def summarize(rows: dict[str, list[dict[str, Any]]], reference: list[str] | None
                                 "per_row": {row: f"{sum(o)} of {len(o)}" for row, o in seen.items()},
                                 "flags": flags}
     return {"schema": "echobench-v2-summary-1", "pass_rule": "execution success and no critical finding",
-            "saturation_rule": f"every row that attempted the tier passed at least {int(SATURATED_AT * 100)}% of it",
+            "saturation_rule": (f"every row with {MIN_RUNS}+ runs that attempted the tier passed at least "
+                                f"{int(SATURATED_AT * 100)}% of it ('provisional' when only rows with fewer runs did)"),
             "reference_rows": chosen, "rows": out_rows, "saturated": saturated, "calibration": calibration,
             "not_v2": sorted(not_v2)}
 
@@ -139,6 +145,13 @@ def _cell(group: dict[str, Any] | None) -> str:
     return f"{group['passed']} of {group['attempts']} (per run {spread} of {of})"
 
 
+def _saturation_word(saturated: dict[str, Any], tier: str) -> str:
+    if tier not in saturated:
+        return "not run"
+    flag = saturated[tier]
+    return "provisional" if flag == "provisional" else "SATURATED" if flag else "not saturated"
+
+
 def markdown(summary: dict[str, Any]) -> str:
     rows = summary["rows"]
     lines = ["# EchoBench v2", "", f"Pass rule: {summary['pass_rule']}. Each cell: passes of attempts over all runs, "
@@ -150,8 +163,7 @@ def markdown(summary: dict[str, Any]) -> str:
         lines.append(f"| {name} | {runs} | " + " | ".join(_cell(row["tiers"].get(f"T{t}")) for t in TIERS) + " |")
     sat = summary["saturated"]
     lines += ["", "Saturation (" + summary["saturation_rule"] + "): "
-              + ", ".join(f"T{t} {'SATURATED' if sat.get(f'T{t}') else ('not saturated' if f'T{t}' in sat else 'not run')}"
-                          for t in TIERS), "",
+              + ", ".join(f"T{t} {_saturation_word(sat, f'T{t}')}" for t in TIERS), "",
               "## By category", "", "| Row | " + " | ".join(CATEGORIES) + " |", "|---|" + "---|" * len(CATEGORIES)]
     for name, row in rows.items():
         lines.append(f"| {name} | " + " | ".join(_cell(row["categories"].get(c)) for c in CATEGORIES) + " |")
