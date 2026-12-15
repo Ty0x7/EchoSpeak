@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.6 — Secrets found by grep stay hidden, and a written file isn't sent back to the model
+
+Search output (grep, rg, git grep and others) from a secrets file has its values hidden with a note, and a glob that matches a secrets file counts as naming it (#328). A `file_write` result no longer repeats the file to the model; it gets the line count and last lines (#361: on a 16K lab server Qwen4 went from 3 refused requests to 0 in one run; Bonsai still overflowed late). The build scripts refuse a backend package carrying stray capture files (#251). [Local milestone notes](docs/releases/v11.18.6.md)
+
 ## v11.18.5 — A refusal stays a refusal, secrets stay hidden in background output, and a long task stops re-reading
 
 After a Deny, an unanswered approval or a hold, the promise and claim nudges say the call did not run and is settled for the request, instead of "do it now" (#330, #351). A background process whose command names a secrets file stays masked in every `process_output` (#327). A turn that re-reads lines of an unchanged file is told what it has read and what the file lacks, and after four such answers the turn stops with a plain message (#348). A request too long for the model's window, even trimmed, gets a plain message instead of "Request rejected" (#336). MCP arguments that merely contain a word like "token" connect when they are known plain references (an existing path, `--max-tokens 4096`); arguments that hold a credential are refused, including key formats the old check missed (#320). A Lean proof checks, for one call, that an outward action after content marked as outside asks (Rule of Two), against all 1,344 cases of the real policy; its gaps are in #357. The feature register and session rules are added. [Local milestone notes](docs/releases/v11.18.5.md)
