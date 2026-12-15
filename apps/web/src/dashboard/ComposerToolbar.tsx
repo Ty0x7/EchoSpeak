@@ -52,9 +52,9 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
         onChoose={(provider, model, models) => { p.setProviderModels(models); p.setProviderDraft(old => ({ ...old, provider, model })); setOpen(null); modelButton.current?.focus(); }}
         onConfigure={p.onProviderSettings ? () => { setOpen(null); p.onProviderSettings?.(); } : undefined} />
     </WorkspacePopover> : null}
-    {open === "effort" ? <WorkspacePopover anchor={effortButton} label="Reasoning" width={174} onClose={() => setOpen(null)}>
+    {open === "effort" ? <WorkspacePopover anchor={effortButton} label="Reasoning" width={thinking?.effort_notes && Object.keys(thinking.effort_notes).length ? 260 : 174} onClose={() => setOpen(null)}>
       <div className="es-picker-heading">Reasoning</div><div role="menu" aria-label="Reasoning effort">{EFFORTS.map(effort => <button className="es-picker-option" type="button" role="menuitemradio" aria-checked={p.reasoningEffort === effort} key={effort}
-        onClick={() => { p.setReasoningEffort(effort); setOpen(null); effortButton.current?.focus(); }}>{effortLabel(effort)}{effort === "medium" ? <small>Default</small> : null}{p.reasoningEffort === effort ? <span aria-hidden>✓</span> : null}</button>)}</div>
+        onClick={() => { p.setReasoningEffort(effort); setOpen(null); effortButton.current?.focus(); }}>{effortLabel(effort)}{effort === "medium" ? <small>Default</small> : thinking?.effort_notes?.[effort] ? <small>{thinking.effort_notes[effort]}</small> : null}{p.reasoningEffort === effort ? <span aria-hidden>✓</span> : null}</button>)}</div>
     </WorkspacePopover> : null}
     {open === "options" ? <WorkspacePopover anchor={optionsButton} label="Conversation options" width={250} onClose={() => setOpen(null)}>
       <div className="es-picker-heading">Conversation</div>
