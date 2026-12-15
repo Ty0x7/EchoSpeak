@@ -201,6 +201,28 @@ def unbacked_claim(text: str, succeeded: set[str]) -> str:
     return ""
 
 
+# Done-verbs a memory save can make true: "I've saved that", "I've updated your appointment" (#356).
+_MEMORY_VERBS = re.compile(r"(?i)(?:saved|stored|recorded|updated|changed|replaced|added|corrected)")
+_DONE_VERB = re.compile(rf"(?i)\b(?:{_DONE_VERBS})\b")
+
+
+def beyond_memory(text: str) -> str:
+    """The clauses of a reply that claim more than a memory save could make true, one per line, or '' (#356).
+
+    The memory repair keeps an answer whose only untrue claim is a save it can still make. "I've downloaded notes.md
+    and saved it to memory." after a denied download keeps "I've downloaded notes.md" here: a save never makes that
+    true. A clause cut from its subject ("… and downloaded notes.md") is read as "I downloaded notes.md".
+    """
+    kept = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(text or "")):
+        for clause in re.split(r",?\s+and\s+|;\s*", sentence):
+            if not any(not _MEMORY_VERBS.fullmatch(verb) for verb in _DONE_VERB.findall(clause)):
+                continue  # no claim, or only claims a memory save makes true
+            clause = clause.strip()
+            kept.append(f"I {clause}" if _DONE_VERB.match(clause) else clause)
+    return "\n".join(kept)
+
+
 # The check step: code changed in this reply must be run before it's called done.
 CHANGE_TOOLS = {"file_write", "file_edit", "file_move", "file_copy"}
 CHECK_TOOLS = {"terminal", "terminal_run", "process_start"}
@@ -562,6 +584,21 @@ def denial_claim_nudge(claim: str, not_run: Any) -> str:
         f"{_not_run_text(not_run)[1:]} did not run, and that is settled for this request: do not make {_calls(not_run)} "
         "again or try another way to get the same result. Rewrite your reply so it says only what actually happened, "
         f"including that {_it(not_run)} did not run and why. Work that doesn't need {_calls(not_run)} may still go ahead."
+    )
+
+
+def memory_repair_after_claim(claim: str, not_run: Any) -> str:
+    """The memory repair when the reply also claimed something a save can't make true (#356): that reply was taken
+    back, so the note asks for the save of a true fact and a new reply, never for the answer to stay."""
+    stopped = (f" {_not_run_text(not_run)[0].upper()}{_not_run_text(not_run)[1:]} did not run, and that is settled "
+               f"for this request: do not make {_calls(not_run)} again or try another way to get the same result."
+               if not_run else "")
+    return (
+        f"Your reply was taken back: it said \"{claim[:200]}\", but no tool call in this turn did that, so it isn't "
+        f"true.{stopped} Nothing was saved to memory either: memory_save was not called. If the user asked you to keep "
+        "a fact, call memory_save now with it, in their words, with a short key naming its subject; save only what is "
+        "true, never something that didn't happen. Then reply again, saying only what actually happened"
+        + (f", including that {_it(not_run)} did not run and why." if not_run else ".")
     )
 
 
