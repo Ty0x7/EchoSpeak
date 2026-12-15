@@ -62,11 +62,21 @@ def add_event(event: AdapterEvent):
     return {"added": added}
 
 
+# The hook files live in the owner's real ~/.claude and ~/.codex. A test or evaluation backend (agent/home.py,
+# session_logs_sandboxed) must neither read nor edit them (#368).
+_HOOKS_SANDBOXED = ("Not available in a test or evaluation backend: the hook files are in the owner's home folder, "
+                    "which this backend may not read or change.")
+
+
 @router.get("/hooks/status")
 def hooks_status():
     import os
 
+    from agent.home import session_logs_sandboxed
     from agent.companion.install import status
+    if session_logs_sandboxed():
+        return {"available": False, "reason": _HOOKS_SANDBOXED, "hook_installed": False, "claude_code": False,
+                "codex_hooks": False, "codex_notify": False, "scope": {}, "spool_pending": 0}
     return status(claude_dir=Path(os.path.expanduser("~/.claude")),
                   codex_dir=Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")))
 
@@ -280,7 +290,10 @@ def hooks_action(request: HooksAction):
     """The owner adds or removes the observer hook for one agent (backs files up first)."""
     import os
 
+    from agent.home import session_logs_sandboxed
     from agent.companion import install
+    if session_logs_sandboxed():
+        raise HTTPException(409, _HOOKS_SANDBOXED)
     claude, codex = Path(os.path.expanduser("~/.claude")), Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
     roots = install.read_scope()["roots"]
     if request.action == "install" and not roots:

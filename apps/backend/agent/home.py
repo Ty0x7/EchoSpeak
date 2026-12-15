@@ -58,15 +58,64 @@ def session_logs_home() -> Path:
     lab and its agent_sessions tool still read one of the owner's live Claude Code sessions into the run record:
     every reader started from the real home. ECHOSPEAK_SESSION_LOGS_HOME moves the root (scripts/harness_eval.py
     points it at an empty folder of the run); with ECHOSPEAK_TESTING on and no override it is an empty folder under
-    the test data folder. Sandboxed, CODEX_HOME is ignored too (agent/companion/history.py).
+    the test data folder. Sandboxed, CODEX_HOME is ignored too (agent/companion/history.py), and an override that
+    is the real home, holds it, or links into its log folders is refused for that sealed folder.
     """
+    if not session_logs_sandboxed():
+        try:
+            return Path.home().resolve()
+        except (OSError, RuntimeError):
+            return Path.home()
+    data = str(os.getenv("ECHOSPEAK_DATA_DIR") or "").strip()
     raw = str(os.getenv("ECHOSPEAK_SESSION_LOGS_HOME") or "").strip()
-    if raw:
-        return Path(raw).expanduser()
-    if session_logs_sandboxed():
-        data = str(os.getenv("ECHOSPEAK_DATA_DIR") or "").strip()
-        return Path(data).expanduser() / "session-logs-home" if data else Path(os.devnull)
-    return Path.home()
+    candidates = ([Path(raw).expanduser()] if raw else []) + ([Path(data).expanduser() / "session-logs-home"] if data else [])
+    for candidate in candidates:
+        try:
+            candidate = candidate.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not _reaches_real_session_logs(candidate):
+            return candidate
+    return Path(os.devnull)
+
+
+_SESSION_LOG_DIRS = (Path(".claude") / "projects", Path(".codex") / "sessions")
+
+
+def _real_homes() -> list[Path]:
+    """The real home folder, by HOME and by the account database (an inherited HOME may already be moved)."""
+    raws = [os.path.expanduser("~")]
+    try:
+        import pwd
+
+        raws.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, AttributeError, OSError):
+        pass
+    homes: list[Path] = []
+    for raw in raws:
+        try:
+            homes.append(Path(raw).resolve())
+        except (OSError, RuntimeError):
+            continue
+    return homes
+
+
+def _reaches_real_session_logs(root: Path) -> bool:
+    """Whether a sandboxed root is a real home, holds one, or leads into a real home's session logs."""
+    forbidden: list[Path] = []
+    for home in _real_homes():
+        if root == home or root in home.parents:
+            return True
+        forbidden += [home / rel for rel in _SESSION_LOG_DIRS]
+    codex = str(os.getenv("CODEX_HOME") or "").strip()
+    if codex:
+        forbidden.append(Path(codex).expanduser() / "sessions")
+    try:
+        real = [path.resolve() for path in forbidden]
+        targets = [(root / rel).resolve() for rel in _SESSION_LOG_DIRS]
+    except (OSError, RuntimeError):
+        return True
+    return any(target == logs or logs in target.parents for target in targets for logs in real)
 
 
 def skills_dir() -> Path:

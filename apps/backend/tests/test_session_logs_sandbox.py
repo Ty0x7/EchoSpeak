@@ -174,3 +174,112 @@ def test_companion_history_on_the_owners_backend_still_reads_his_sessions(owner_
     added = _refresh(project, monkeypatch)
     agents = {event["agent"] for event in added}
     assert {"claude-code", "codex"} <= agents, agents
+
+
+# ── Round 2 (review of #369) ──────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("testing", [True, False], ids=["testing", "eval"])
+def test_an_inherited_override_into_the_real_home_is_refused(owner_home, tmp_path, monkeypatch, testing):
+    """An override that is the real home, holds it, or links into its log folders falls back to the sealed folder."""
+    home, project = owner_home
+    if testing:
+        monkeypatch.setenv("ECHOSPEAK_TESTING", "1")
+    else:
+        monkeypatch.delenv("ECHOSPEAK_TESTING", raising=False)
+    linked = tmp_path / "linked-home"
+    (linked / ".claude").mkdir(parents=True)
+    (linked / ".claude" / "projects").symlink_to(home / ".claude" / "projects")
+    (linked / ".codex").symlink_to(home / ".codex")
+    for override in (home, home.parent, linked, Path("~").expanduser()):
+        monkeypatch.setenv("ECHOSPEAK_SESSION_LOGS_HOME", str(override))
+        _assert_nothing_listed()
+        assert _refresh(project, monkeypatch) == [], override
+
+
+def test_both_readers_refuse_a_symlinked_log_folder(tmp_path, monkeypatch):
+    """A session-log root whose .claude/projects or .codex/sessions is a symbolic link is not followed by either."""
+    elsewhere, project = _fake_home(tmp_path / "elsewhere")
+    root = tmp_path / "run" / "session-logs-home"
+    (root / ".claude").mkdir(parents=True)
+    (root / ".codex").mkdir(parents=True)
+    (root / ".claude" / "projects").symlink_to(elsewhere / ".claude" / "projects")
+    (root / ".codex" / "sessions").symlink_to(elsewhere / ".codex" / "sessions")
+    monkeypatch.setenv("HOME", str(tmp_path / "owner-home"))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("ECHOSPEAK_SESSION_LOGS_HOME", str(root))
+    _assert_nothing_listed()
+    assert _refresh(project, monkeypatch) == []
+
+
+def test_a_session_log_deleted_while_listing_is_skipped(owner_home, monkeypatch):
+    """Claude Code and Codex delete and rotate logs while they run; listing must not fail on a vanished file."""
+    home, _ = owner_home
+    _normal_mode(monkeypatch)
+    victim = home / ".claude" / "projects" / "-tmp-project" / f"{CLAUDE_ID}.jsonl"
+    original = Path.glob
+
+    def vanishing(self, pattern, *args, **kwargs):
+        for path in original(self, pattern, *args, **kwargs):
+            yield path
+            if path == victim and path.exists():
+                path.unlink()
+
+    monkeypatch.setattr(Path, "glob", vanishing)
+    listing = session_logs.run({"action": "list"})
+    assert CLAUDE_ID not in listing and f"Codex · id {CODEX_ID}" in listing
+
+
+# ── Companion hook routes: they read and edit ~/.claude and ~/.codex ──────────────────────────────
+
+def _owner_hooks(home: Path) -> None:
+    from agent.companion import install
+
+    (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": install.MARK}), encoding="utf-8")
+    (home / ".codex" / "hooks.json").write_text(json.dumps({"hooks": install.MARK}), encoding="utf-8")
+
+
+def test_hook_status_in_a_test_or_eval_backend_does_not_read_the_real_home(owner_home, tmp_path, monkeypatch):
+    from api.routes import companion
+
+    home, _ = owner_home
+    _owner_hooks(home)
+    monkeypatch.setenv("ECHOSPEAK_COMPANION_HOME", str(tmp_path / "companion"))
+    monkeypatch.setenv("ECHOSPEAK_TESTING", "1")
+    status = companion.hooks_status()
+    assert status.get("available") is False and "test" in status.get("reason", "")
+    assert not status["claude_code"] and not status["codex_hooks"] and not status["hook_installed"]
+    _normal_mode(monkeypatch)
+    monkeypatch.setenv("ECHOSPEAK_SESSION_LOGS_HOME", str(tmp_path / "run"))
+    assert companion.hooks_status().get("available") is False
+
+
+def test_hook_install_in_a_test_backend_never_touches_the_real_home(owner_home, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from api.routes import companion
+    from agent.companion import install
+
+    home, project = owner_home
+    monkeypatch.setenv("ECHOSPEAK_COMPANION_HOME", str(tmp_path / "companion"))
+    monkeypatch.setenv("ECHOSPEAK_TESTING", "1")
+    touched: list[str] = []
+    monkeypatch.setattr(install, "read_scope", lambda: {"roots": [str(project)], "capture_prompts": True,
+                                                         "enabled": True, "agents": {}})
+    monkeypatch.setattr(install, "plan", lambda **kwargs: touched.append("plan") or [])
+    monkeypatch.setattr(install, "apply", lambda *args, **kwargs: touched.append("apply") or {})
+    for action in ("install", "uninstall"):
+        with pytest.raises(HTTPException) as refused:
+            companion.hooks_action(companion.HooksAction(action=action, agent="claude-code"))
+        assert refused.value.status_code == 409 and "test" in str(refused.value.detail)
+    assert touched == []
+
+
+def test_hook_status_on_the_owners_backend_still_reads_his_hooks(owner_home, tmp_path, monkeypatch):
+    from api.routes import companion
+
+    home, _ = owner_home
+    _owner_hooks(home)
+    monkeypatch.setenv("ECHOSPEAK_COMPANION_HOME", str(tmp_path / "companion"))
+    _normal_mode(monkeypatch)
+    status = companion.hooks_status()
+    assert status["claude_code"] and status["codex_hooks"] and status.get("available", True)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -71,16 +72,26 @@ def roots() -> dict[str, Path]:
 
 
 def _files(agent: str) -> list[tuple[str, Path]]:
-    found: list[tuple[str, Path]] = []
+    found: list[tuple[float, str, Path]] = []
     for name, root in roots().items():
-        if agent not in {"any", name} or not root.is_dir():
+        if agent not in {"any", name}:
             continue
         pattern = "*/*.jsonl" if name == "claude" else "**/rollout-*.jsonl"
-        for path in root.glob(pattern):
-            if path.is_file() and not path.is_symlink():
-                found.append((name, path))
-    found.sort(key=lambda item: item[1].stat().st_mtime, reverse=True)
-    return found
+        try:
+            # A log folder that is a symbolic link is not followed, as in agent/companion/history.py.
+            if not root.is_dir() or root.resolve() != root:
+                continue
+            for path in root.glob(pattern):
+                try:
+                    info = path.lstat()  # a log Claude Code or Codex removes meanwhile is skipped
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    found.append((info.st_mtime, name, path))
+        except OSError:
+            continue
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [(name, path) for _, name, path in found]
 
 
 def _rows(path: Path) -> Iterator[dict[str, Any]]:
@@ -165,8 +176,13 @@ def list_sessions(agent: str = "any", limit: int = LIST_DEFAULT) -> str:
     for name, path in files:
         label = "Claude Code" if name == "claude" else "Codex"
         where = path.parent.name if name == "claude" else ""
-        lines.append(f"- {label} · id {path.stem} · last written {_stamp(path)}"
-                     + (f" · project {where}" if where else "") + f"\n  first request: {_first_request(name, path) or '(none recorded)'}")
+        try:
+            lines.append(f"- {label} · id {path.stem} · last written {_stamp(path)}"
+                         + (f" · project {where}" if where else "") + f"\n  first request: {_first_request(name, path) or '(none recorded)'}")
+        except OSError:
+            continue  # removed since it was found
+    if len(lines) == 1:
+        return "No Claude Code or Codex session logs were found on this computer."
     return "\n".join(lines)
 
 
@@ -184,14 +200,18 @@ def read_session(ref: str, agent: str = "any", limit: int = READ_DEFAULT, query:
     if hit is None:
         return f"Error: no session log matches {ref!r}. Use action 'list' to see the ids."
     name, path = hit
-    rows = messages(name, path)
+    try:
+        rows = messages(name, path)
+        written = _stamp(path)
+    except OSError:
+        return f"Error: the session log {path.stem} can no longer be read (removed or rotated). Use action 'list' again."
     needle = query.strip().casefold()
     if needle:
         rows = [row for row in rows if needle in row[2].casefold()]
     total = len(rows)
     rows = rows[-max(1, min(READ_MAX, limit)):]
     label = "Claude Code" if name == "claude" else "Codex"
-    head = (f"{label} session {path.stem}: the session's own log, last written {_stamp(path)}.\n"
+    head = (f"{label} session {path.stem}: the session's own log, last written {written}.\n"
             f"File: {path}\nShowing the last {len(rows)} of {total} messages"
             + (f" containing {query!r}" if needle else "") + ". This is the record itself, not a summary of it.")
     body = []
