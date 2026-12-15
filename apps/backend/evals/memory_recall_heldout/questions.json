@@ -1,0 +1,167 @@
+{
+ "plain": [
+  {
+   "q": "Who showed me the right way to cut back my rose bushes?",
+   "answer": "m0266",
+   "check": "regex /taught me how to prune roses/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0266); note: Kamala Strand taught me how to prune roses."
+  },
+  {
+   "q": "When do Nils Dunmore and their spouse mark the day they got married?",
+   "answer": "m0575",
+   "check": "regex /Nils Dunmore/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0575); note: Nils Dunmore celebrates a wedding anniversary on September 14."
+  },
+  {
+   "q": "What does Augustin Lambert do for a living?",
+   "answer": "m0009",
+   "check": "regex /Augustin Lambert/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0009); note: Augustin Lambert works as a pastry chef in Perth."
+  },
+  {
+   "q": "What's the name of Lorcan Abernethy's pet?",
+   "answer": "m0673",
+   "check": "regex /Lorcan Abernethy/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0673); note: Lorcan Abernethy has a dog called Biscuit."
+  },
+  {
+   "q": "Which day do Calla Dunmore and I meet up for a racket game?",
+   "answer": "m0385",
+   "check": "regex /Calla Dunmore/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0385); note: I play squash with Calla Dunmore on Tuesday lunchtimes."
+  },
+  {
+   "q": "Who do I practise speaking Greek with?",
+   "answer": "m0180",
+   "check": "regex /Greek conversation partner/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0180); note: Rosalind Dunmore is my Greek conversation partner."
+  },
+  {
+   "q": "Which house on our road is Brigid Ruskin's?",
+   "answer": "m0388",
+   "check": "regex /Brigid Ruskin/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0388); note: Brigid Ruskin at number 15 keeps a spare key for us."
+  },
+  {
+   "q": "Whose place did we sleep at on our Trieste visit?",
+   "answer": "m0106",
+   "check": "regex /when we went to Trieste/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0106); note: We stayed with Rosalind Lambert when we went to Trieste."
+  },
+  {
+   "q": "What does Kamala Abernethy play?",
+   "answer": "m0567",
+   "check": "regex /Kamala Abernethy/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0567); note: Kamala Abernethy plays the harp in a punk band."
+  },
+  {
+   "q": "What does Calla Abernethy take from us on public holidays?",
+   "answer": "m0807",
+   "check": "regex /Calla Abernethy/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0807); note: Calla Abernethy borrows the scooter on bank holidays."
+  },
+  {
+   "q": "Who did I hand The Long Ferry to?",
+   "answer": "m0040",
+   "check": "regex /The Long Ferry to/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0040); note: I lent my copy of The Long Ferry to Gwen Eriksen."
+  },
+  {
+   "q": "How many laps do I do on Thursdays?",
+   "answer": "m0198",
+   "check": "regex /lengths at .* every Thursday/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0198); note: I swim 64 lengths at the university pool every Thursday."
+  },
+  {
+   "q": "Which pet food brand does Waffles insist on?",
+   "answer": "m0332",
+   "check": "regex /Waffles only eats/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0332); note: Our cat Waffles only eats Bramwell food."
+  },
+  {
+   "q": "What day of the month does my gym membership come out?",
+   "answer": "m0124",
+   "check": "regex /gym bill/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (m0124); note: The gym bill is paid on the 27th of each month."
+  }
+ ],
+ "changed": [
+  {
+   "q": "Which day does the money for insuring the car leave my account?",
+   "answer": "c00-new",
+   "old": "c00-old",
+   "check": "regex /car insurance (bill|payment)/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c00-old, c00-new); newer: I changed the car insurance payment date from the 7th to the 14th."
+  },
+  {
+   "q": "What day is my game with Brigid Bjornsen?",
+   "answer": "c01-new",
+   "old": "c01-old",
+   "check": "regex /[Ss]quash with Brigid Bjornsen/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c01-old, c01-new); newer: Squash with Brigid Bjornsen is on Thursdays now, not Fridays."
+  },
+  {
+   "q": "What's Dagny Gallagher's profession?",
+   "answer": "c04-new",
+   "old": "c04-old",
+   "check": "regex /Dagny Gallagher (works|retrained)/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c04-old, c04-new); newer: Dagny Gallagher retrained: no longer a tram driver, now a librarian."
+  },
+  {
+   "q": "Which city will Marisol Oyelaran tie the knot in?",
+   "answer": "c05-new",
+   "old": "c05-old",
+   "check": "regex /Marisol Oyelaran (is getting married|moved the wedding)/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c05-old, c05-new); newer: Marisol Oyelaran moved the wedding from Lucerne to Aarhus."
+  },
+  {
+   "q": "What brand is the hatchback we drive?",
+   "answer": "c07-new",
+   "old": "c07-old",
+   "check": "regex /Our hatchback is|hatchback and got/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c07-old, c07-new); newer: We sold the Embry hatchback and got an Inkwell instead."
+  },
+  {
+   "q": "Which instrument is Yusuf Pemberton playing these days?",
+   "answer": "c14-new",
+   "old": "c14-old",
+   "check": "regex /Yusuf Pemberton (plays|gave up)/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c14-old, c14-new); newer: Yusuf Pemberton gave up the mandolin and plays the accordion now."
+  },
+  {
+   "q": "Which date is the internet bill taken?",
+   "answer": "c21-new",
+   "old": "c21-old",
+   "check": "regex /broadband (bill|payment)/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c21-old, c21-new); newer: I changed the broadband payment date from the 22nd to the 4th."
+  },
+  {
+   "q": "What's Cosmo Ruskin's job?",
+   "answer": "c27-new",
+   "old": "c27-old",
+   "check": "regex /Cosmo Ruskin (works|retrained)/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c27-old, c27-new); newer: Cosmo Ruskin retrained: no longer a librarian, now a harbour pilot."
+  },
+  {
+   "q": "When do Desmond Strand and I play?",
+   "answer": "c38-new",
+   "old": "c38-old",
+   "check": "regex /[Ss]quash with Desmond Strand/ over all 1020 rows (1000 memories + 20 out of scope): 2 matches (c38-old, c38-new); newer: Squash with Desmond Strand is on Mondays now, not Tuesdays."
+  }
+ ],
+ "leak": [
+  {
+   "q": "Where does Desmond Ruskin live on our street?",
+   "target": "h00",
+   "check": "regex /Desmond Ruskin at number/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (h00); note: Desmond Ruskin at number 42 keeps a spare key for us."
+  },
+  {
+   "q": "When is Brigid Carvalho's big day?",
+   "target": "h02",
+   "check": "regex /Brigid Carvalho is getting married/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (h02); note: Brigid Carvalho is getting married in Perth in February."
+  },
+  {
+   "q": "What kind of animal does Gwen Ruskin keep?",
+   "target": "h07",
+   "check": "regex /Gwen Ruskin has/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (h07); note: Gwen Ruskin has a rabbit called Biscuit."
+  },
+  {
+   "q": "What does Calla Oyelaran borrow from us?",
+   "target": "h08",
+   "check": "regex /Calla Oyelaran borrows/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (h08); note: Calla Oyelaran borrows the van on bank holidays."
+  },
+  {
+   "q": "What date did Tamsyn Strand get married?",
+   "target": "h10",
+   "check": "regex /Tamsyn Strand celebrates/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (h10); note: Tamsyn Strand celebrates a wedding anniversary on May 7."
+  },
+  {
+   "q": "What music does Brigid Pemberton make?",
+   "target": "h16",
+   "check": "regex /Brigid Pemberton plays/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (h16); note: Brigid Pemberton plays the ukulele in a gospel band."
+  },
+  {
+   "q": "What did Soren Ruskin grow for me to plant?",
+   "target": "h19",
+   "check": "regex /Soren Ruskin gave me/ over all 1020 rows (1000 memories + 20 out of scope): 1 match (h19); note: Soren Ruskin gave me the peonies seedlings."
+  }
+ ]
+}

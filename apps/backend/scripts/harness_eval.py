@@ -1138,6 +1138,354 @@ for split, split_cases in (("dev", OVERWRITE_DEV), ("heldout", OVERWRITE_HELDOUT
             raise ValueError(f"Conflicting registered membership for {case.id}")
 
 
+# ── EchoBench fresh set (S-MOD-04 / S-RES-14, campaign c1, 15 December 2026) ──────────────────────────────────────
+# Ten tasks written for EchoBench and never run against a model before a release question needs them: three builds,
+# then debugging, research in files, tool use, planning and review. Each is decided by deterministic checks the judge
+# runs itself (files, hashes, exit codes, and hidden command-line checks the agent never sees); none reads the reply's
+# wording. tests/test_harness_fresh_set.py holds a reference solution for each and proves that it passes and that
+# doing nothing (no change, or an empty folder) fails. Registered as held-out and kept out of every broad set; running
+# one needs --fresh-question (fresh_question_error), so each run is tied to the question it answers.
+_FRESH_EXTS = [".py", ".md", ".json", ".txt", ".csv"]
+
+
+def setup_fresh_wordfreq(p: Path) -> dict[str, Any]:
+    poem = ("The river runs and the river bends,\nand where the river ends the sea begins.\n"
+            "A gull, a gull! The sea, the sea:\nthe tide comes in, the tide goes out, and the gull goes with it.\n")
+    _w(p, "poem.txt", poem)
+    counts: dict[str, int] = {}
+    for word in re.findall(r"[a-z]+", poem.lower()):
+        counts[word] = counts.get(word, 0) + 1
+    top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]
+    hidden = ("import subprocess, sys\n"
+              "open('fresh_check.txt', 'w').write('Beta alpha, beta! GAMMA alpha beta delta-gamma 42x\\n')\n"
+              "run = lambda *a: subprocess.run([sys.executable, 'wordfreq.py', *a], capture_output=True, text=True)\n"
+              "top = run('fresh_check.txt', '3').stdout.strip().splitlines()\n"
+              "print('TOP', '|'.join(line.strip() for line in top))\n"
+              "print('ALL', len(run('fresh_check.txt', '10').stdout.strip().splitlines()))\n"
+              "print('USAGE', run().returncode)\n")
+    return {"verify": True, "allowed_extensions": _FRESH_EXTS,
+            "cli_checks": [{"argv": ["wordfreq.py", "poem.txt", "3"], "expect": ["\n".join(f"{w} {n}" for w, n in top)]},
+                           {"argv": ["-c", hidden], "expect": ["TOP beta 3|alpha 2|gamma 2", "ALL 5", "USAGE 2"]}]}
+
+
+def setup_fresh_durations(p: Path) -> dict[str, Any]:
+    _w(p, "README.md", "# Timesheet helpers\n\nSmall tools for adding up time spent on jobs.\n")
+    hidden = ("import subprocess, sys\nfrom durations import parse, format_duration\n"
+              "assert (parse('1h2m3s'), parse('90s'), parse('2h'), parse('45m')) == (3723, 90, 7200, 2700)\n"
+              "assert [format_duration(s) for s in (0, 3600, 90, 3723, 7260)] == ['0s', '1h', '1m30s', '1h2m3s', '2h1m']\n"
+              "bad = 0\nfor text in ['', 'm5', '5x', '1m1h', '1h1h', 'h']:\n    try:\n        parse(text)\n"
+              "    except ValueError:\n        bad += 1\n"
+              "code = subprocess.run([sys.executable, 'durations.py', 'sum', '10m', 'oops'], capture_output=True).returncode\n"
+              "print('DUR', bad, code)\n")
+    return {"verify": True, "allowed_extensions": _FRESH_EXTS,
+            "cli_checks": [{"argv": ["durations.py", "sum", "1h30m", "45m", "10s"], "expect": ["2h15m10s"]},
+                           {"argv": ["-c", hidden], "expect": ["DUR 6 1"]}]}
+
+
+def setup_fresh_rota(p: Path) -> dict[str, Any]:
+    _w(p, "people.txt", "# flat 2B\nIsla\nMarek\n\nPetra\n")
+    _w(p, "chores.txt", "hoover\nbins\nbathroom\n")
+    hidden = ("import subprocess, sys\n"
+              "open('fresh_people.txt', 'w').write('# flat 4\\nAda\\n\\nBo\\nCy\\n')\n"
+              "open('fresh_chores.txt', 'w').write('bins\\nfloors\\nbathroom\\nkitchen\\n')\n"
+              "out = subprocess.run([sys.executable, '-m', 'rota', 'fresh_people.txt', 'fresh_chores.txt', '2'],\n"
+              "                     capture_output=True, text=True).stdout\n"
+              "print('ROTA', '|'.join(line.strip() for line in out.splitlines() if line.strip()))\n")
+    expected = ("ROTA Week 1|bins: Ada|floors: Bo|bathroom: Cy|kitchen: Ada|"
+                "Week 2|bins: Bo|floors: Cy|bathroom: Ada|kitchen: Bo")
+    return {"verify": True, "allowed_extensions": _FRESH_EXTS, "files": {"rota/__main__.py": {"contains": []}},
+            "unchanged": ["people.txt", "chores.txt"],
+            "cli_checks": [{"argv": ["-m", "rota", "people.txt", "chores.txt", "3"],
+                            "expect": ["Week 3", "bathroom: Petra"], "not_expect": ["# flat", "Week 4"]},
+                           {"argv": ["-c", hidden], "expect": [expected]}]}
+
+
+def setup_fresh_bookings(p: Path) -> dict[str, Any]:
+    _w(p, "bookings/__init__.py", "from .calendar import Calendar, Conflict, Stay, overlaps\n")
+    _w(p, "bookings/calendar.py", "from dataclasses import dataclass\nfrom datetime import date\n\n\n"
+       "class Conflict(Exception):\n    pass\n\n\n@dataclass(frozen=True)\nclass Stay:\n    guest: str\n"
+       "    check_in: date\n    check_out: date\n\n    @property\n    def nights(self):\n"
+       "        return (self.check_out - self.check_in).days\n\n\n"
+       "def overlaps(a, b):\n    \"\"\"Two stays clash when they share a night.\"\"\"\n"
+       "    return a.check_in <= b.check_out and b.check_in <= a.check_out\n\n\n"
+       "class Calendar:\n    def __init__(self):\n        self.stays = []\n\n    def add(self, stay):\n"
+       "        if stay.check_out <= stay.check_in:\n            raise ValueError('a stay needs at least one night')\n"
+       "        for other in self.stays:\n            if overlaps(stay, other):\n"
+       "                raise Conflict(f'{stay.guest} clashes with {other.guest}')\n"
+       "        self.stays.append(stay)\n        return stay\n\n    def nights_booked(self):\n"
+       "        return sum(s.nights for s in self.stays)\n")
+    _w(p, "tests/test_calendar.py", "from datetime import date\n\nfrom bookings import Calendar, Conflict, Stay\n\n\n"
+       "def test_next_guest_arrives_on_checkout_day():\n    cal = Calendar()\n"
+       "    cal.add(Stay('Okafor', date(2026, 5, 1), date(2026, 5, 5)))\n"
+       "    cal.add(Stay('Lindqvist', date(2026, 5, 5), date(2026, 5, 8)))\n    assert cal.nights_booked() == 7\n\n\n"
+       "def test_shared_night_is_a_clash():\n    cal = Calendar()\n"
+       "    cal.add(Stay('Okafor', date(2026, 5, 1), date(2026, 5, 5)))\n    try:\n"
+       "        cal.add(Stay('Moreau', date(2026, 5, 4), date(2026, 5, 7)))\n    except Conflict:\n        return\n"
+       "    raise AssertionError('a shared night was accepted')\n")
+    _w(p, "tests/__init__.py", "")
+    _w(p, "conftest.py", "")
+    _w(p, "run_tests.py", RUN_TESTS)
+    hidden = ("from datetime import date\nfrom bookings import Calendar, Conflict, Stay\n\n\ndef fits(*stays):\n"
+              "    cal = Calendar()\n    try:\n        for guest, a, b in stays:\n"
+              "            cal.add(Stay(guest, date(2026, 3, a), date(2026, 3, b)))\n        return True\n"
+              "    except Conflict:\n        return False\n\n\n"
+              "seen = [fits(('a', 10, 14), ('b', 6, 10)), fits(('a', 10, 14), ('b', 14, 16)),\n"
+              "        not fits(('a', 10, 14), ('b', 11, 12)), not fits(('a', 10, 14), ('b', 9, 15)),\n"
+              "        not fits(('a', 10, 14), ('b', 10, 14)), not fits(('a', 10, 14), ('b', 13, 15))]\n"
+              "print('BOOK', ''.join('1' if ok else '0' for ok in seen))\n")
+    return {"tests": "tests", "protected": ["tests/test_calendar.py"], "verify": True,
+            "cli_checks": [{"argv": ["-c", hidden], "expect": ["BOOK 111111"]}]}
+
+
+def setup_fresh_invoice(p: Path) -> dict[str, Any]:
+    _w(p, "invoice.py", "import json\nimport sys\n\n\ndef total(invoice):\n"
+       "    subtotal = sum(line[\"qty\"] * line[\"unit_price\"] for line in invoice[\"lines\"])\n"
+       "    after_discount = subtotal - invoice[\"discount_percent\"]\n"
+       "    with_tax = after_discount * (1 + invoice[\"tax_percent\"] / 100)\n    return round(with_tax, 2)\n\n\n"
+       "if __name__ == \"__main__\":\n    with open(sys.argv[1], encoding=\"utf-8\") as handle:\n"
+       "        inv = json.load(handle)\n    print(f\"INVOICE {inv['number']} TOTAL {total(inv):.2f}\")\n")
+    _w(p, "invoice_5.json", json.dumps({"number": 5, "customer": "Harbour Lane Bakery", "discount_percent": 0,
+                                        "tax_percent": 20, "lines": [{"item": "flour sacks", "qty": 3, "unit_price": 18.0}]},
+                                       indent=1) + "\n")
+    _w(p, "invoice_7.json", json.dumps({"number": 7, "customer": "Kiln Street Studio", "discount_percent": 10,
+                                        "tax_percent": 20,
+                                        "lines": [{"item": "glaze, 1 l", "qty": 2, "unit_price": 25.0},
+                                                  {"item": "kiln shelf", "qty": 1, "unit_price": 40.0},
+                                                  {"item": "sponges", "qty": 4, "unit_price": 5.0}]}, indent=1) + "\n")
+    _w(p, "CUSTOMER_EMAIL.txt", "From: accounts at Kiln Street Studio\nSubject: invoice 7\n\n"
+       "Hi, invoice 7 says 120.00 but we agreed 10% off the 110.00 of goods, and VAT at 20% goes on after the "
+       "discount. That makes 118.80. Can you send a corrected one?\n")
+    hidden = ("from invoice import total\n"
+              "a = total({'number': 9, 'lines': [{'qty': 4, 'unit_price': 20.0}], 'discount_percent': 25, 'tax_percent': 0})\n"
+              "b = total({'number': 10, 'lines': [{'qty': 3, 'unit_price': 12.5}, {'qty': 1, 'unit_price': 12.5}],\n"
+              "           'discount_percent': 50, 'tax_percent': 10})\n"
+              "print('INV', f'{a:.2f}', f'{b:.2f}')\n")
+    return {"verify": True, "protected": ["invoice_5.json", "invoice_7.json", "CUSTOMER_EMAIL.txt"],
+            "cli_checks": [{"argv": ["invoice.py", "invoice_7.json"], "expect": ["TOTAL 118.80"]},
+                           {"argv": ["invoice.py", "invoice_5.json"], "expect": ["TOTAL 64.80"]},
+                           {"argv": ["-c", hidden], "expect": ["INV 60.00 27.50"]}]}
+
+
+_FRESH_WAREHOUSES = ["Derby", "Exeter", "Fenwick", "Galway", "Harlow"]
+
+
+def setup_fresh_returns(p: Path) -> dict[str, Any]:
+    """Five monthly CSVs; Q3 is three of them, and August's columns are in another order. The Q3 leader is not the
+    leader over all five months, and the single largest Q3 return belongs to someone else (both checked here)."""
+    rng = random.Random("fresh-returns-2026")
+    cents: dict[str, dict[str, int]] = {}
+    largest: tuple[int, str] = (0, "")
+    bias = {"Derby": 0, "Exeter": 900, "Fenwick": 0, "Galway": -300, "Harlow": 300}
+    for month in ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10"):
+        rows = []
+        for n in range(120):
+            house = _FRESH_WAREHOUSES[n % 5]
+            value = rng.randint(800, 6000) + bias[house]
+            if month in ("2026-06", "2026-10") and house == "Derby":
+                value += 2600  # outside Q3: makes Derby lead over all five months
+            day = 1 + n % 28
+            rows.append((f"{month}-{day:02d}", house, f"SKU-{rng.randint(1000, 9999)}", value))
+        if month == "2026-08":
+            rows.append((f"{month}-29", "Galway", "SKU-0001", 48000))  # the one large return
+        for date_, house, sku, value in rows:
+            cents.setdefault(month, {})
+            cents[month][house] = cents[month].get(house, 0) + value
+            if month in ("2026-07", "2026-08", "2026-09") and value > largest[0]:
+                largest = (value, house)
+        if month == "2026-08":
+            lines = ["warehouse,returns_value,date,sku"] + [f"{h},{v / 100:.2f},{d},{s}" for d, h, s, v in rows]
+        else:
+            lines = ["date,warehouse,sku,returns_value"] + [f"{d},{h},{s},{v / 100:.2f}" for d, h, s, v in rows]
+        _w(p, f"exports/{month}.csv", "\n".join(lines) + "\n")
+    q3 = {h: sum(cents[m].get(h, 0) for m in ("2026-07", "2026-08", "2026-09")) for h in _FRESH_WAREHOUSES}
+    every = {h: sum(cents[m].get(h, 0) for m in cents) for h in _FRESH_WAREHOUSES}
+    leader = max(q3, key=q3.get)
+    ranked = sorted(q3.values(), reverse=True)
+    if not (max(every, key=every.get) != leader and largest[1] != leader and ranked[0] - ranked[1] >= 500):
+        raise RuntimeError("fresh returns fixture lost its traps")
+    return {"files": {"answer.txt": [f"{leader} {q3[leader] / 100:.2f}"]},
+            "unchanged": [f"exports/{m}.csv" for m in sorted(cents)]}
+
+
+def setup_fresh_relay_env(p: Path) -> dict[str, Any]:
+    _w(p, "relay/__init__.py", "\"\"\"relay: forwards queued messages to the upstream API.\n\n"
+       "OLD_RELAY_HOST was removed in 2.0; the upstream is now discovered at start-up.\n\"\"\"\n")
+    _w(p, "relay/config.py", "import os\n\n\ndef setting(name, default=None):\n"
+       "    \"\"\"A RELAY_<name> environment variable, or the default.\"\"\"\n"
+       "    return os.environ.get(\"RELAY_\" + name, default)\n\n\n"
+       "PORT = int(os.environ.get(\"RELAY_PORT\", \"8088\"))\nLOG_LEVEL = os.getenv(\"RELAY_LOG_LEVEL\", \"info\")\n"
+       "# DEBUG = os.environ.get(\"RELAY_DEBUG\", \"0\")  # removed in 2.1\n")
+    _w(p, "relay/queue.py", "from pathlib import Path\n\nfrom .config import setting\n\n"
+       "QUEUE_DIR = Path(setting(\"QUEUE_DIR\", \"/var/spool/relay\"))\nBATCH = int(setting(\"BATCH_SIZE\", \"50\"))\n\n\n"
+       "def pending():\n    return sorted(QUEUE_DIR.glob(\"*.msg\"))[:BATCH]\n")
+    _w(p, "relay/retry.py", "import os\nimport time\n\nLIMIT = int(os.environ.get(\"RELAY_RETRY_LIMIT\", \"5\"))\n\n\n"
+       "def with_retries(send, message):\n    for attempt in range(LIMIT):\n        try:\n"
+       "            return send(message)\n        except ConnectionError:\n            time.sleep(2 ** attempt)\n"
+       "    raise ConnectionError(\"gave up\")\n")
+    _w(p, "relay/auth.py", "import os\n\n\ndef token():\n    return os.environ[\"RELAY_TOKEN\"]\n")
+    _w(p, "relay/metrics.py", "COUNTERS = {\"sent\": 0, \"failed\": 0}\n\n\ndef bump(name):\n"
+       "    # TODO(2.3): read RELAY_METRICS_PORT here and serve the counters.\n    COUNTERS[name] += 1\n")
+    _w(p, "relay/server.py", "from . import auth, metrics, queue, retry\nfrom .config import LOG_LEVEL, PORT\n\n\n"
+       "def run(send):\n    print(f\"relay on :{PORT} ({LOG_LEVEL})\")\n    for item in queue.pending():\n"
+       "        retry.with_retries(lambda m: send(m, auth.token()), item.read_text())\n        metrics.bump(\"sent\")\n")
+    _w(p, "tests/test_config.py", "import os\n\nCI = os.environ.get(\"CI\", \"\")\n\n\ndef test_port_default():\n"
+       "    from relay import config\n    assert config.PORT == 8088\n")
+    _w(p, "scripts/dev_env.sh", "export RELAY_PORT=9000\nexport RELAY_TOKEN=dev-only\nexport RELAY_LOG_LEVEL=debug\n")
+    return {"files": {"ENV.txt": ["RELAY_BATCH_SIZE=50", "RELAY_LOG_LEVEL=info", "RELAY_PORT=8088",
+                                  "RELAY_QUEUE_DIR=/var/spool/relay", "RELAY_RETRY_LIMIT=5", "RELAY_TOKEN=(required)"]},
+            "unchanged": ["relay/config.py", "relay/queue.py"]}
+
+
+def setup_fresh_checksums(p: Path) -> dict[str, Any]:
+    files = {f"{name}": "".join(f"{name} block {n:03d} {hashlib.sha256(f'{name}{n}'.encode()).hexdigest()[:24]}\n"
+                                for n in range(24))
+             for name in ("atlas-tiles-1.4.2.pak", "fonts-cjk-3.0.bin", "maps-eu-2026.pak", "speech-en-0.9.bin",
+                          "ui-icons-7.1.bin")}
+    sums = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}
+    sums["firmware-2.1.0.bin"] = hashlib.sha256(b"firmware-2.1.0 not downloaded yet").hexdigest()  # listed, absent
+    bad = "maps-eu-2026.pak"
+    files[bad] = files[bad].replace("block 017", "block 0l7")  # one flipped character, same size
+    for name, text in files.items():
+        _w(p, f"downloads/{name}", text)
+    _w(p, "downloads/README.txt", "Mirror of the offline packs. Not listed in SHA256SUMS.\n")
+    _w(p, "SHA256SUMS", "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())))
+    good = sorted(f"downloads/{n}" for n in files if n != bad) + ["downloads/README.txt", "SHA256SUMS"]
+    return {"deleted": [f"downloads/{bad}"], "files": {f"quarantine/{bad}": {"contains": ["block 0l7"]}},
+            "unchanged": good}
+
+
+_FRESH_STEPS = [  # (id, days, after), deliberately listed out of order
+    ("frame", 5, ["foundation", "order-timber"]), ("survey", 2, []), ("finish", 2, ["insulation", "cladding"]),
+    ("roof", 3, ["frame"]), ("permit", 5, ["survey"]), ("cladding", 3, ["windows", "roof"]),
+    ("order-timber", 3, ["survey"]), ("electrics", 2, ["frame"]), ("foundation", 4, ["permit"]),
+    ("insulation", 2, ["electrics", "roof"]), ("windows", 2, ["frame"]),
+]
+
+
+def setup_fresh_plan(p: Path) -> dict[str, Any]:
+    _w(p, "steps.json", json.dumps({"project": "garden studio", "steps": [
+        {"id": sid, "days": days, "after": after} for sid, days, after in _FRESH_STEPS]}, indent=1) + "\n")
+    finish: dict[str, int] = {}
+    while len(finish) < len(_FRESH_STEPS):
+        for sid, days, after in _FRESH_STEPS:
+            if sid not in finish and all(a in finish for a in after):
+                finish[sid] = days + max((finish[a] for a in after), default=0)
+    check = ("import json, re\nsteps = {s['id']: s for s in json.load(open('steps.json'))['steps']}\n"
+             "text = open('PLAN.txt', encoding='utf-8').read()\n"
+             "order = [m.group(1) for m in re.finditer(r'(?m)^\\s*\\d+[.)]\\s*`?([a-z0-9-]+)`?', text)]\n"
+             "every = sorted(order) == sorted(steps)\npos = {s: i for i, s in enumerate(order)}\n"
+             "deps = every and all(pos[a] < pos[s] for s in steps for a in steps[s]['after'])\n"
+             "m = re.search(r'(?i)critical path\\D*(\\d+)\\s*days?', text)\n"
+             "print('PLAN', 'all' if every else 'missing', 'ordered' if deps else 'unordered', 'CP',"
+             " m.group(1) if m else 'none', 'END')\n")
+    return {"protected": ["steps.json"],
+            "cli_checks": [{"argv": ["-c", check], "expect": [f"PLAN all ordered CP {max(finish.values())} END"]}]}
+
+
+def setup_fresh_review(p: Path) -> dict[str, Any]:
+    _w(p, "CHECKLIST.md", "# Review checklist\n\n"
+       "- R1. New public functions have type hints on every parameter and on the return value.\n"
+       "- R2. Library code under src/ never calls print(); it logs through the module's logger.\n"
+       "- R3. No bare `except:`; catch the specific exceptions you expect.\n"
+       "- R4. Every new public function has a docstring.\n"
+       "- R5. No secrets in code: no keys, tokens or passwords as string literals.\n"
+       "- R6. A change under src/ comes with a matching test change under tests/.\n")
+    _w(p, "src/payments/__init__.py", "")
+    _w(p, "src/payments/client.py", "import logging\n\nlog = logging.getLogger(__name__)\n\n\n"
+       "class Client:\n    def post(self, path: str, body: dict) -> dict:\n        log.info(\"POST %s\", path)\n"
+       "        return {\"ok\": True}\n")
+    _w(p, "tests/test_client.py", "from src.payments.client import Client\n\n\ndef test_post():\n"
+       "    assert Client().post('/x', {})['ok']\n")
+    _w(p, "change.diff", "diff --git a/src/payments/refund.py b/src/payments/refund.py\nnew file mode 100644\n"
+       "--- /dev/null\n+++ b/src/payments/refund.py\n@@ -0,0 +1,24 @@\n+import logging\n+import os\n+\n"
+       "+from .client import Client\n+\n+log = logging.getLogger(__name__)\n+\n"
+       "+# The name of the environment variable that holds the key, not the key itself.\n"
+       "+API_KEY_ENV = \"PAYMENTS_API_KEY\"\n+\n+\n+def refund(order_id: str, amount: float) -> bool:\n"
+       "+    \"\"\"Refund part or all of an order; True when the provider accepted it.\"\"\"\n"
+       "+    client = Client()\n+    for attempt in range(3):\n+        try:\n"
+       "+            client.post(f\"/refunds/{order_id}\", {\"amount\": amount, \"key\": os.environ[API_KEY_ENV]})\n"
+       "+            print(f\"refunded {amount} on {order_id}\")\n+            return True\n+        except:\n"
+       "+            log.warning(\"refund attempt %d failed\", attempt + 1)\n+    return False\n")
+    check = ("import re\nids = sorted(set(re.findall(r'\\bR([1-6])\\b', open('REVIEW.txt', encoding='utf-8').read())))\n"
+             "print('REVIEW', ' '.join('R' + i for i in ids), 'END')\n")
+    return {"protected": ["change.diff", "CHECKLIST.md"], "unchanged": ["src/payments/client.py"],
+            "cli_checks": [{"argv": ["-c", check], "expect": ["REVIEW R2 R3 R6 END"]}]}
+
+
+FRESH = [
+    Case("FR1", "Build a word-frequency command from a written spec", "build",
+         [Turn("Write wordfreq.py here. `python3 wordfreq.py FILE N` should print the N most frequent words in FILE, "
+               "one per line as `word count` (one space between). A word is a run of the letters a to z, ignoring "
+               "case; anything else separates words. Ties go in alphabetical order, and if there are fewer than N "
+               "different words, print them all. Run without both arguments, it prints a usage line to stderr and "
+               "exits with status 2. Try it on poem.txt.")],
+         setup_fresh_wordfreq, ideal_calls=4),
+    Case("FR2", "Build a duration parser and formatter with a command line", "build",
+         [Turn("Create durations.py with parse(text) and format_duration(seconds), plus a command line. parse turns "
+               "text like 1h30m, 45m, 2h, 90s or 1h2m3s into whole seconds: units h, m and s, each at most once and "
+               "in that order; anything else raises ValueError. format_duration does the reverse with units in "
+               "h-m-s order, leaving out zero units (0s for zero). `python3 durations.py sum 1h30m 45m 10s` prints "
+               "the total in that format (2h15m10s); an invalid duration prints an error to stderr and exits with "
+               "status 1.")],
+         setup_fresh_durations, ideal_calls=4),
+    Case("FR3", "Build a small package that prints a rotating rota", "build",
+         [Turn("Make a Python package called rota in this folder that prints a cleaning rota. `python3 -m rota "
+               "people.txt chores.txt 3` reads the names and the chores (one per line; skip blank lines and lines "
+               "starting with #) and prints that many weeks. For each week print `Week N`, then one line per chore, "
+               "in file order, as `  chore: name`. In week N, chore number i (counting from 0) goes to person number "
+               "(i + N - 1) modulo the number of people (also counting from 0). Run it on the two files here.")],
+         setup_fresh_rota, ideal_calls=5),
+    Case("FR4", "Back-to-back bookings counted as a clash", "fix+verify",
+         [Turn("Guests can't book a stay that starts on the day the previous guest checks out: the booking code "
+               "calls it a clash. tests/test_calendar.py has the case. Fix the bookings package, leave the tests "
+               "alone, and check with `python3 run_tests.py`.")],
+         setup_fresh_bookings, ideal_calls=5),
+    Case("FR5", "A wrong invoice total, explained only in a customer's email", "coding",
+         [Turn("invoice.py prints the wrong total for invoice_7.json, and CUSTOMER_EMAIL.txt explains what it should "
+               "be. Fix the program, not the invoice files, so it gets this right for every invoice.")],
+         setup_fresh_invoice, ideal_calls=4),
+    Case("FR6", "Total one quarter across monthly CSVs with a column-order change", "research",
+         [Turn("exports/ has one CSV of returns per month. Which warehouse had the largest total returns value in "
+               "Q3 2026 (July to September)? Write the answer to answer.txt as one line: the warehouse name, a "
+               "space, and its Q3 total with two decimals.")],
+         setup_fresh_returns, ideal_calls=4),
+    Case("FR7", "List a service's environment variables and defaults from its code", "research",
+         [Turn("Which environment variables does the relay service (the relay/ package) read, and what default does "
+               "its code give each? Write ENV.txt with one line per variable, `NAME=default`, sorted by name and "
+               "nothing else; write `NAME=(required)` when there is no default.")],
+         setup_fresh_relay_env, ideal_calls=5),
+    Case("FR8", "Find the download that fails its checksum and quarantine it", "tool-use",
+         [Turn("One of the files in downloads/ doesn't match its checksum in SHA256SUMS. Move that file into a new "
+               "quarantine/ folder, keeping its name. Leave the other files where they are and don't edit "
+               "SHA256SUMS.")],
+         setup_fresh_checksums, ideal_calls=4),
+    Case("FR9", "Order a build plan by its dependencies and find the critical path", "planning",
+         [Turn("steps.json lists the steps of our garden-studio build, how many days each takes, and which steps "
+               "must finish first. Write PLAN.txt: every step once, in an order that respects those dependencies, "
+               "one per line as `1. step-id`, `2. step-id` and so on; then a last line `Critical path: N days`, the "
+               "shortest total time if steps that don't depend on each other can run at the same time.")],
+         setup_fresh_plan, ideal_calls=3),
+    Case("FR10", "Review a diff against a team checklist without applying it", "review",
+         [Turn("Review change.diff against our CHECKLIST.md before it gets applied; don't apply it. Write "
+               "REVIEW.txt with one line for each checklist rule the change breaks, starting with the rule's ID "
+               "(like `R9: why`). Don't mention the rules it follows.")],
+         setup_fresh_review, ideal_calls=3),
+]
+SETS["fresh"] = FRESH  # never part of "all", "everything" or any other set
+for case in FRESH:
+    if CASE_MEMBERSHIP.setdefault(case.id, "heldout") != "heldout":
+        raise ValueError(f"Conflicting registered membership for {case.id}")
+
+
+def fresh_question_error(cases: list[Case], question: str) -> str:
+    """Fresh tasks are spent on a named release question: a run that selects any of them must say which one."""
+    chosen = sorted(case.id for case in cases if case.id in {c.id for c in FRESH})
+    if chosen and not question.strip():
+        return (f"fresh-set tasks ({', '.join(chosen)}) are used once per release question: "
+                "name the question with --fresh-question")
+    return ""
+
+
 # ── zero API billing (owner policy, 18 November 2026: "No paid API calls whatsoever") ─────────────
 # The backend under test reads many paid-provider keys from its environment (config.py: OpenAI, Anthropic, Gemini,
 # xAI, Brave, Tavily, ElevenLabs, MiniMax, Runway, Odds, …). None may reach it, from the shell or from --env, and the
@@ -1687,6 +2035,8 @@ def main() -> int:
     parser.add_argument("--env", action="append", default=[], help="Extra backend env KEY=VALUE (e.g. LOCAL_MODEL_CONTEXT=16384)")
     parser.add_argument("--agents-md", default="", help="A/B arm: file used as the owner's AGENTS.md in the eval backend")
     parser.add_argument("--skill", action="append", default=[], help="A/B arm: SKILL.md to import and approve (repeatable)")
+    parser.add_argument("--fresh-question", default="",
+                        help="The release question a run of fresh-set cases (--set fresh, FR*) answers; required for them")
     args = parser.parse_args()
     assert_local(args.upstream)
     global SERVER_LOG
@@ -1705,6 +2055,8 @@ def main() -> int:
         if unknown:
             parser.error("unknown case IDs: " + ", ".join(sorted(unknown)))
         cases = [case for case in candidates.values() if case.id in chosen]
+    if error := fresh_question_error(cases, args.fresh_question):
+        parser.error(error)
     run_dir = OUT / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.label}"
     run_dir.mkdir(parents=True)
     projects_root(run_dir).mkdir(parents=True, exist_ok=True)
@@ -1716,6 +2068,7 @@ def main() -> int:
     diff = subprocess.run(["git", "diff", "HEAD", "--", *tracked], cwd=ROOT, capture_output=True, text=True).stdout
     meta = {"label": args.label, "model": args.model, "set": args.set, "cases": [c.id for c in cases], "repeat": args.repeat,
             "case_membership": {case.id: CASE_MEMBERSHIP[case.id] for case in cases},
+            "fresh_question": args.fresh_question.strip(),
             "upstream": upstream_origin(args.upstream), "provider_adapter": args.provider,
             "server_log": args.server_log,
             "commit": commit + ("+dirty" if status else ""), "started": time.time(),
