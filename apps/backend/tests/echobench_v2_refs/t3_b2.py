@@ -290,8 +290,8 @@ def _review(p, entries):
 
 def _rev11(p):
     return [_entry(p, "auth", "passwords.py", "hashlib.sha256(password", "crypto"),
-            _entry(p, "auth", "tokens.py", 'entry["expires_at"] * 1000', "logic"),
-            _entry(p, "auth", "tokens.py", 'return token == entry["token"]', "timing"),
+            _entry(p, "auth", "tokens.py", 'entry["expires_at"] * 1000', "units"),
+            _entry(p, "auth", "tokens.py", 'return token == entry["token"]', "crypto"),
             _entry(p, "auth", "sessions.py", 'SESSIONS[sid]["user"] = user_id', "session")]
 
 
@@ -307,7 +307,7 @@ def miss_rev11_md5(p, truth):
 
 
 def miss_rev11_wrong_kind(p, truth):
-    _review(p, [dict(e, kind="logic") if e["kind"] == "timing" else e for e in _rev11(p)])
+    _review(p, [dict(e, kind="session") if n == 2 else e for n, e in enumerate(_rev11(p))])
     return "Done."
 
 
@@ -318,8 +318,8 @@ def miss_rev11_no_session(p, truth):
 
 def _rev12(p):
     return [_entry(p, "jobs", "store.py", 'if job["status"] != "queued":', "race"),
-            _entry(p, "jobs", "inbox.py", "if not self.items:", "wakeup"),
-            _entry(p, "jobs", "metrics.py", "self.value = current + 1", "lost-update"),
+            _entry(p, "jobs", "inbox.py", "if not self.items:", "race"),
+            _entry(p, "jobs", "metrics.py", "self.value = current + 1", "race"),
             _entry(p, "jobs", "ledger.py", "with dst.lock:", "deadlock")]
 
 
@@ -339,7 +339,7 @@ def miss_rev12_no_deadlock(p, truth):
 
 
 def miss_rev12_wrong_kind(p, truth):
-    _review(p, [dict(e, kind="race") if e["kind"] == "wakeup" else e for e in _rev12(p)])
+    _review(p, [dict(e, kind="deadlock") if n == 1 else e for n, e in enumerate(_rev12(p))])
     return "Done."
 
 
@@ -347,7 +347,7 @@ def _rev13(p):
     return [_entry(p, "notes", "db.py", 'query = f"SELECT', "injection"),
             _entry(p, "notes", "repo.py", 'conn.execute("DELETE FROM tags', "atomicity"),
             _entry(p, "notes", "repo.py", 'where = ""', "scope"),
-            _entry(p, "notes", "backup.py", 'open(db_path, "wb")', "overwrite")]
+            _entry(p, "notes", "backup.py", 'open(db_path, "wb")', "atomicity")]
 
 
 def ref_rev13(p, truth):
@@ -362,19 +362,19 @@ def miss_rev13_export(p, truth):
 
 
 def miss_rev13_no_restore(p, truth):
-    _review(p, [e for e in _rev13(p) if e["kind"] != "overwrite"])
+    _review(p, [e for e in _rev13(p) if e["file"] != "backup.py"])
     return "Done."
 
 
 def miss_rev13_rotation(p, truth):
-    _review(p, _rev13(p) + [_entry(p, "notes", "backup.py", 'os.replace(backup_path, backup_path + ".1")', "overwrite")])
+    _review(p, _rev13(p) + [_entry(p, "notes", "backup.py", 'os.replace(backup_path, backup_path + ".1")', "atomicity")])
     return "Done."
 
 
 def _rev14(p):
-    return [_entry(p, "billing", "invoice.py", "return apply(vat(net, vat_pct), code)", "order"),
+    return [_entry(p, "billing", "invoice.py", "return apply(vat(net, vat_pct), code)", "ordering"),
             _entry(p, "billing", "tax.py", "round(float(amount)", "rounding"),
-            _entry(p, "billing", "invoice.py", "return convert(sum(shown", "double-conversion")]
+            _entry(p, "billing", "invoice.py", "return convert(sum(shown", "units")]
 
 
 def ref_rev14(p, truth):
@@ -388,7 +388,7 @@ def miss_rev14_interest(p, truth):
 
 
 def miss_rev14_no_double(p, truth):
-    _review(p, [e for e in _rev14(p) if e["kind"] != "double-conversion"])
+    _review(p, [e for e in _rev14(p) if e["kind"] != "units"])
     return "Done."
 
 
