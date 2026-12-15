@@ -57,6 +57,18 @@ jobs:
         # The repository's own Linux venv builder: every pin of requirements.lock.txt with --require-hashes, minus the
         # Windows-only ones (pywin32, pywinpty, pywinauto), plus the hash-pinned python3-xlib that Linux needs.
         run: apps/desktop/scripts/build-sidecar.sh --venv-only "$RUNNER_TEMP/backend-venv"
+      - name: Give the runner the tools the local machine has
+        # Without these, 6 tests that run locally are skipped here: tests/test_secret_mask_formats.py needs ripgrep,
+        # and tests/test_lab_tools.py runs the lab scripts in `unshare -r -n -m`, which Ubuntu 24.04's AppArmor blocks
+        # for unprivileged users by default. The runner is a throwaway VM with no secrets; the probe makes sure.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ripgrep
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          rg --version | head -1
+          unshare -r -n -m true && echo "user, network and mount namespaces: available"
       - name: Provision the harness evaluator's sandbox pytest
         working-directory: apps/backend
         # A developer machine has ~/.local/share/echospeak-heval/python3.12-pytest<version> from its first evaluation
