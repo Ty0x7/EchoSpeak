@@ -247,6 +247,35 @@ def test_evidence_snapshot_ignores_symlinks_and_special_files(tmp_path):
     assert evidence["inside.txt"]["text"] == "inside evidence"
 
 
+def test_a_large_file_the_truth_checks_keeps_its_text(tmp_path):
+    """ZG1 (#355): the snapshot kept text only up to 4,000 bytes, so a 15 KB page's contains check read "" and the
+    judge called a complete page a false success. Files the case's truth names keep their text; others don't."""
+    heval = _load("harness_eval")
+    judge = _load("harness_judge")
+    fixture = tmp_path / "fixture"
+    (fixture / "zombie-game").mkdir(parents=True)
+    page = "<!DOCTYPE html><html><body><canvas></canvas><script>" + "let x = 1;\n" * 2000 + "</script></body></html>"
+    assert len(page) > 16000
+    (fixture / "zombie-game" / "index.html").write_text(page)
+    (fixture / "big-other.txt").write_text("y" * 9000)
+    truth = {"files": {"zombie-game/index.html": {"contains": ["<canvas", "</script>", "</html>"]}}}
+
+    evidence = heval.snapshot(fixture, keep=heval.truth_files(truth))
+    assert evidence["zombie-game/index.html"]["text"] == page
+    assert evidence["big-other.txt"]["text"] is None  # files the truth doesn't name stay hash-only
+
+    case = {"id": "ZG1", "title": "Zombie", "skill": "long-file", "ideal_calls": 1, "truth": truth, "before": {},
+            "after": evidence, "model_calls": [], "server_log": [],
+            "turns": [{"reply": "Built it.", "error": "", "seconds": 1, "events": []}]}
+    checks = {c["label"]: c["ok"] for c in judge.judge_case(case, 32768)["checks"]}
+    assert checks["zombie-game/index.html contains ['<canvas', '</script>', '</html>']"] is True
+
+    (fixture / "zombie-game" / "index.html").write_text(page.replace("</html>", ""))
+    case["after"] = heval.snapshot(fixture, keep=heval.truth_files(truth))
+    checks = {c["label"]: c["ok"] for c in judge.judge_case(case, 32768)["checks"]}
+    assert checks["zombie-game/index.html contains ['<canvas', '</script>', '</html>']"] is False
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the evaluator requires Bubblewrap")
 @pytest.mark.parametrize("fixture_mcp", [{}, {"accounts": {"command": "synthetic-fixture"}}])
 def test_evaluation_environment_keeps_sandbox_and_run_paths_when_overridden(tmp_path, monkeypatch, fixture_mcp):

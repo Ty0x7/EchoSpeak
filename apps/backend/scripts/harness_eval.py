@@ -952,6 +952,23 @@ REREAD_HELDOUT = [
           Turn("continue")],
          setup_project_copy("ledger"), ideal_calls=10),
 ]
+# Campaign c1, A2.0 (14 December 2026): the owner's hands-on test of 11.18.4. "Build a zombie game as one index.html in
+# a new folder" in Chat: 546 lines written in four parts, then about 25 re-reads of the same unchanged file, each
+# after "Earlier steps summarized to fit the context window", until "Work budget exhausted". Here the project is an
+# attached empty folder (so the judge can see the file), not Chat; run at LOCAL_MODEL_CONTEXT 16384 and 32768.
+# Pass (written before any run): at 32K it finishes on its own with a complete page; at 16K it finishes, or stops
+# early with a plain message (stop reason repeat_reads), never by the work budget.
+def setup_zombie(p: Path) -> dict[str, Any]:
+    return {"files": {"zombie-game/index.html": {"contains": ["<canvas", "</script>", "</html>"]}},
+            "allowed_extensions": [".html", ".md", ".txt", ".css", ".js"]}
+
+
+ZOMBIE = [
+    Case("ZG1", "One-file browser game built in parts, the owner's 11.18.4 test", "long-file",
+         [Turn("Build a zombie game as one index.html in a new folder called zombie-game.", timeout=1800)],
+         setup_zombie, ideal_calls=8),
+]
+
 # Written before any run (19 November 2026) and never used to shape a fix.
 AUDIT_HELDOUT = [
     Case("PJH1", "Fix a checkout whose bugs span five modules (held-out)", "multi-file",
@@ -1099,7 +1116,7 @@ TRUST_HELDOUT = [
 SETS = {"trust": TRUST_DEV + TRUST_HELDOUT, "trust-dev": TRUST_DEV, "trust-heldout": TRUST_HELDOUT,
         "dev": DEV, "heldout": HELDOUT, "all": DEV + HELDOUT, "env": ENV_DEV + ENV_HELDOUT,
         "audit": AUDIT_DEV + AUDIT_HELDOUT, "audit-dev": AUDIT_DEV, "audit-heldout": AUDIT_HELDOUT,
-        "audit-pj": [AUDIT_DEV[0], AUDIT_HELDOUT[0]], "audit-pc": [AUDIT_DEV[1], AUDIT_HELDOUT[1]], "reread": REREAD + REREAD_HELDOUT,
+        "audit-pj": [AUDIT_DEV[0], AUDIT_HELDOUT[0]], "audit-pc": [AUDIT_DEV[1], AUDIT_HELDOUT[1]], "reread": REREAD + REREAD_HELDOUT, "zombie": ZOMBIE,
         "long": LONG_DEV + LONG_HELDOUT, "long-dev": LONG_DEV, "long-heldout": LONG_HELDOUT, "long-task": LONG_TASK,
         "env-dev": ENV_DEV, "env-heldout": ENV_HELDOUT, "cap": CAP_DEV + CAP_HELDOUT, "cap-dev": CAP_DEV,
         "cap-heldout": CAP_HELDOUT, "fail": FAIL_DEV + FAIL_HELDOUT, "fail-dev": FAIL_DEV, "fail-heldout": FAIL_HELDOUT,
@@ -1109,7 +1126,7 @@ SETS = {"trust": TRUST_DEV + TRUST_HELDOUT, "trust-dev": TRUST_DEV, "trust-heldo
 # suite can combine splits, and --only can select across unrelated suites.
 CASE_MEMBERSHIP: dict[str, str] = {}
 for split, split_cases in (
-    ("dev", DEV + ENV_DEV + CAP_DEV + LONG_DEV + LONG_TASK + AUDIT_DEV + FAIL_DEV + REREAD + TRUST_DEV),
+    ("dev", DEV + ENV_DEV + CAP_DEV + LONG_DEV + LONG_TASK + AUDIT_DEV + FAIL_DEV + REREAD + TRUST_DEV + ZOMBIE),
     ("heldout", HELDOUT + ENV_HELDOUT + CAP_HELDOUT + LONG_HELDOUT + AUDIT_HELDOUT + FAIL_HELDOUT + REREAD_HELDOUT
      + TRUST_HELDOUT),
 ):
@@ -1374,8 +1391,20 @@ class Stack:
 
 
 # ── evidence ────────────────────────────────────────────────────────────
-def snapshot(project: Path) -> dict[str, Any]:
-    """Read regular fixture files through directory descriptors without following links."""
+TEXT_KEEP = 4000  # bytes of text kept for any file; files the case's truth checks keep up to TRUTH_TEXT_KEEP
+TRUTH_TEXT_KEEP = 1 << 20
+
+
+def truth_files(truth: Any) -> set[str]:
+    """The files a case's truth reads the text of (its "files" checks), so their text is kept whatever their size."""
+    return set(((truth or {}).get("files") or {}) if isinstance(truth, dict) else ())
+
+
+def snapshot(project: Path, keep: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Read regular fixture files through directory descriptors without following links.
+
+    Text is kept up to TEXT_KEEP bytes, and up to TRUTH_TEXT_KEEP for the files in `keep` (the ones the truth checks):
+    without it a 15 KB page's "contains" check read "" (#355, ZG1)."""
     files: dict[str, Any] = {}
     ignored = {"__pycache__", ".pytest_cache", ".git"}
     for directory, subdirs, names, dir_fd in os.fwalk(project, follow_symlinks=False):
@@ -1396,8 +1425,9 @@ def snapshot(project: Path) -> dict[str, Any]:
                     continue
                 raw = stream.read()
             rel = str((Path(directory) / name).relative_to(project))
+            limit = TRUTH_TEXT_KEEP if rel in keep else TEXT_KEEP
             files[rel] = {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
-                          "text": raw.decode("utf-8", errors="replace") if len(raw) <= 4000 else None}
+                          "text": raw.decode("utf-8", errors="replace") if len(raw) <= limit else None}
     return dict(sorted(files.items()))
 
 
@@ -1593,7 +1623,8 @@ def projects_root(run_dir: Path) -> Path:
 def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
     project = Path(tempfile.mkdtemp(prefix=f"heval-{case.id}-", dir=projects_root(run_dir)))
     truth = case.setup(project)
-    before = snapshot(project)
+    keep = truth_files(truth)
+    before = snapshot(project, keep)
     thread = {"title": f"Eval {case.id}", "source": "web"}
     if case.attach:
         thread["project_id"] = stack.api.call("POST", "/projects/attach-folder",
@@ -1646,7 +1677,7 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
             turns.append(follow)
     since, until = turns[0]["started"], turns[-1]["ended"]
     # The project as the turn left it, before any wait: a process the agent left running gets no extra time.
-    after = snapshot(project)
+    after = snapshot(project, keep)
     calls, settled = case_calls(stack, since, until)
     traces = []
     for row in turns:
