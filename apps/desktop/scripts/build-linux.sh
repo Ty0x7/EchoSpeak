@@ -60,6 +60,8 @@ else
   "$SCRIPT_DIR/build-sidecar.sh" "${SIDECAR_ARGS[@]}"
 fi
 
+python3 "$SCRIPT_DIR/check-backend-package.py" "$DESKTOP_ROOT/src-tauri/backend-dist"
+
 [[ -d "$DESKTOP_ROOT/node_modules" ]] || npm --prefix "$DESKTOP_ROOT" ci
 PRODUCT="$(node -p 'require(process.argv[1]).productName' "$DESKTOP_ROOT/src-tauri/tauri.conf.json")"
 # The bundled linuxdeploy ships an older strip that cannot read binaries from current
