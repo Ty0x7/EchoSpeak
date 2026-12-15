@@ -170,6 +170,10 @@ def test_direct_client_holds_gpu_until_its_stream_ends(monkeypatch):
 
     monkeypatch.setattr(client, "_prepare_window", prepare)
     monkeypatch.setattr(client, "_stream", stream)
+    # The output budget reads the served window from Ollama's /api/ps; answer "not loaded" instead of asking
+    # 127.0.0.1:11434, the owner's real Ollama (S-INF-06).
+    from agent.lean import window
+    monkeypatch.setattr(window, "_fetch_ollama", lambda base, model: 0)
     try:
         client.stream_turn([{"role": "user", "content": "test"}])
     finally:

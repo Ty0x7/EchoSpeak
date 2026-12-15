@@ -6,14 +6,24 @@ durable paths beneath a disposable session root rather than apps/backend/data.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
 
 _TEST_STATE_ROOT = Path(tempfile.mkdtemp(prefix="echospeak-pytest-state-"))
 Path(__file__).resolve().parents[3].joinpath(".test-state").mkdir(parents=True, exist_ok=True)
+# tmp_path folders stay in the repository's ignored .test-state/ folder, as the old fixed --basetemp kept them
+# (8f4c258), but each run gets its own numbered folder: .test-state/pytest-runs/pytest-of-<user>/pytest-<N>.
+# A fixed --basetemp is emptied when a run starts, so a second run in the same tree deleted the first run's files
+# and failed it at random (S-INF-05). Pytest numbers these folders with a lock per live run and keeps the last
+# three. An explicit --basetemp still wins. (Not pytest-tmp/: a run of an older branch in this tree empties that.)
+_PYTEST_TMP_ROOT = Path(__file__).resolve().parents[3].joinpath(".test-state", "pytest-runs")
+_PYTEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(_PYTEST_TMP_ROOT))
 os.environ["ECHOSPEAK_TESTING"] = "1"
 os.environ["ECHOSPEAK_DATA_DIR"] = str(_TEST_STATE_ROOT)
 # ~/.echospeak (agent/home.py): the owner's real AGENTS.md must not reach test prompts.
@@ -56,6 +66,62 @@ def _isolated_tool_context():  # type: ignore[no-untyped-def]
     token = _tool_execution_context.set(_tool_execution_context.get())
     yield
     _tool_execution_context.reset(token)
+
+
+# ── the owner's model servers are out of bounds (S-INF-06) ─────────────────────────────────────────────────────
+# His llama-server routers listen on 127.0.0.1:8080 and 8081 and Ollama on 11434. The sealed lab answers those ports
+# with stand-ins that count what reaches them, but a stand-in also answers a real leak (the sealed suite made 3
+# GET /api/ps requests to 11434 until December 2026). So every connection to them from this process is refused
+# with a clear error, and a test that tried one fails even when the code under test swallowed the error, as most
+# model probes do. An audit hook sees every socket connect (urllib, httpx, asyncio, raw sockets); it can't be
+# removed, so it only acts while ECHOSPEAK_TESTING is "1". Test servers belong on a free port (bind to port 0).
+OWNER_PORTS = frozenset({8080, 8081, 11434})
+_owner_port_attempts: list[str] = []
+
+
+class OwnerPortRefused(ConnectionRefusedError):
+    """A test reached for one of the owner's model servers."""
+
+
+def _owner_port_audit(event: str, args: tuple) -> None:
+    if event != "socket.connect" or os.environ.get("ECHOSPEAK_TESTING") != "1":
+        return
+    address = args[1] if len(args) > 1 else None
+    if not isinstance(address, tuple) or len(address) < 2 or address[1] not in OWNER_PORTS:
+        return
+    host = str(address[0])
+    if host.casefold() != "localhost":
+        try:
+            ip = ipaddress.ip_address(host.split("%", 1)[0])
+        except ValueError:
+            return
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_loopback:
+            return
+    _owner_port_attempts.append(f"{host}:{address[1]}")
+    raise OwnerPortRefused(
+        f"tests must not connect to {host}:{address[1]}, the owner's model server port {address[1]} "
+        "(8080/8081 llama-server, 11434 Ollama). Mock the call, or start a stand-in on a free port.")
+
+
+sys.addaudithook(_owner_port_audit)
+
+
+@pytest.fixture
+def owner_port_attempts() -> list[str]:
+    """The refused attempts so far in this test; a test that makes one on purpose clears it after checking."""
+    return _owner_port_attempts
+
+
+@pytest.fixture(autouse=True)
+def _owner_ports_refused():  # type: ignore[no-untyped-def]
+    _owner_port_attempts.clear()
+    yield
+    if _owner_port_attempts:
+        tried = ", ".join(_owner_port_attempts)
+        _owner_port_attempts.clear()
+        pytest.fail(f"this test tried to connect to the owner's model servers ({tried}); the connection was "
+                    "refused. Mock the call, or start a stand-in on a free port.", pytrace=False)
 
 
 def pytest_sessionfinish(session, exitstatus):  # type: ignore[no-untyped-def]
