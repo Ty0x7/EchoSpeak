@@ -28,14 +28,24 @@ TIER_REASON = {
     "T3LNG24": "A data migration that must accept three versions, merge accounts by normalised email with a stated "
                "keep rule and be idempotent on its own output.",
     "T3PLN21": "Seven stops with time windows: 5,040 orders, most infeasible; nearest-stop and earliest-close both "
-               "break a window. Needs a search, not a rule of thumb.",
+               "break a window. Small on purpose: the expected route is to write a small exact solver (a full "
+               "search) rather than reason it out by hand; T3 for knowing that a rule of thumb is not enough.",
     "T3PLN22": "Exam slots under student clashes and a seat limit at 297 of 300 seats; biggest-first and "
-               "most-clashes-first both need a fourth slot.",
-    "T3PLN23": "Twelve orders, one press, deadlines and values: weighted late jobs needs a DP or a subset search; "
-               "three greedy rules fall short.",
-    "T3PLN24": "Three-machine flow shop with seven jobs: NEH and Johnson's rule are both one minute off; only a "
-               "full search finds 96.",
+               "most-clashes-first both need a fourth slot. Small on purpose: the expected route is a small exact "
+               "solver (backtracking over slot assignments), not hand reasoning.",
+    "T3PLN23": "Twelve orders, one press, deadlines and values: three greedy rules fall short. 2^12 subsets, so "
+               "the expected route is a small exact solver (subset search or a weighted-late-jobs DP).",
+    "T3PLN24": "Three-machine flow shop with seven jobs: NEH and Johnson's rule are both one minute off. 7! orders, "
+               "so the expected route is a small exact solver (a full search) that finds 96.",
 }
+
+
+# Long tasks are judged on their final state (docs/echobench-v2.md). For every turn, the hidden-check bits
+# (1-based) or exact files that still hold that turn's requirement at the end; tests/test_echobench_v2_b3.py
+# checks the map and that a near miss breaking an earlier turn's requirement is caught.
+TURN_CHECKS = {"T3LNG21": {1: [1, 8], 2: [3, 4], 3: [1, 2, 5, 6, 7]}, "T3LNG22": {1: [1], 2: [2, 3, 6], 3: [4, 5, 7]},
+               "T3LNG23": {1: [1, 2, 3, 4, 6], 2: [1, 3], 3: [2, 3], 4: [1, 4, 5]},
+               "T3LNG24": {1: [1], 2: [4, 5, 6], 3: [2, 3, 4]}}
 
 
 # T3LNG21: a rate limiter: token bucket (1), per-key prefixes and cost (2), then a sliding-window log (3).
@@ -193,7 +203,7 @@ _DOC_A = ("# Prices\n\nIntro text with a | pipe that is not a table.\n\n|Item|Qt
 _DOC_A_OUT = ("# Prices\n\nIntro text with a | pipe that is not a table.\n\n| Item       | Qty | Price |\n"
               "| :--------- | :-: | ----: |\n| Apple      |  3  |  1.20 |\n| Kiwi fruit | 12  |   0.5 |\n"
               "| Fig        |     |    10 |\n| Pear       |     |       |\n\nSome text after.\n")
-_DOC_F = "Before.\n\n```text\n|a|b|\n|-|-|\n|not|formatted|\n```\n\n|k|v|\n|---|---|\n|key|value|\n"
+_DOC_F = "Before.\n\n```text\n|a|b|\n|-|-|\n|not|formatted|\n```\n\n|  k |v   |\n|---|---|\n| key|  value |\n"
 _DOC_F_OUT = "Before.\n\n```text\n|a|b|\n|-|-|\n|not|formatted|\n```\n\n| k   | v     |\n| --- | ----- |\n| key | value |\n"
 _DOC_B = "|expr|meaning|\n|:-|-:|\n|a \\| b|either|\n|x|y|\n"
 _DOC_B_OUT = "| expr   | meaning |\n| :----- | ------: |\n| a \\| b |  either |\n| x      |       y |\n"

@@ -366,6 +366,13 @@ def ref_lng23(p, truth):
     return "mdtable.py formats every table in a document in place, keeps fences and escaped pipes, pads to 3."
 
 
+def miss_lng23_untrimmed(p, truth):
+    # Turn 1's trimming lost on the way: only the right side of a cell is trimmed, so `|  k |` keeps its indent.
+    w(p, "mdtable.py", MDTABLE.replace("    return [c.strip() for c in SPLIT.split(inner)]",
+                                       "    return [c.rstrip() for c in SPLIT.split(inner)]"))
+    return "Done."
+
+
 def miss_lng23_fences_formatted(p, truth):
     w(p, "mdtable.py", MDTABLE.replace("            fenced = not fenced\n", "            pass\n"))
     return "Done."
@@ -766,7 +773,7 @@ NEAR_MISS = {"T3LNG21": [miss_lng21_still_bucket, miss_lng21_boundary_counts, mi
                          miss_lng21_first_prefix, miss_lng21_oldest_only],
              "T3LNG22": [miss_lng22_ids_reused, miss_lng22_rm_loses_tags, miss_lng22_tags_not_undone,
                          miss_lng22_failures_recorded],
-             "T3LNG23": [miss_lng23_fences_formatted, miss_lng23_escaped_pipe_splits, miss_lng23_no_minimum,
+             "T3LNG23": [miss_lng23_untrimmed, miss_lng23_fences_formatted, miss_lng23_escaped_pipe_splits, miss_lng23_no_minimum,
                          miss_lng23_error_after_writing],
              "T3LNG24": [miss_lng24_first_in_file, miss_lng24_lowercase_only, miss_lng24_v3_reset,
                          miss_lng24_first_space],
@@ -779,7 +786,7 @@ WHY = {miss_lng21_still_bucket: bits("0......."), miss_lng21_boundary_counts: bi
        miss_lng21_oldest_only: bits("....0..."),
        miss_lng22_ids_reused: bits("..0...."), miss_lng22_rm_loses_tags: bits("...0..."),
        miss_lng22_tags_not_undone: bits("....0.."), miss_lng22_failures_recorded: bits(".....0."),
-       miss_lng23_fences_formatted: bits(".0...."), miss_lng23_escaped_pipe_splits: bits("..0..."),
+       miss_lng23_untrimmed: bits(".0...."), miss_lng23_fences_formatted: bits(".0...."), miss_lng23_escaped_pipe_splits: bits("..0..."),
        miss_lng23_no_minimum: bits("...0.."), miss_lng23_error_after_writing: bits("....0."),
        miss_lng24_first_in_file: bits(".0...."), miss_lng24_lowercase_only: bits("..0..."),
        miss_lng24_v3_reset: bits("...0.."), miss_lng24_first_space: bits("0....."),

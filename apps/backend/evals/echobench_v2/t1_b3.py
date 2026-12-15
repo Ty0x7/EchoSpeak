@@ -31,6 +31,13 @@ TIER_REASON = {
 }
 
 
+# Long tasks are judged on their final state (docs/echobench-v2.md). For every turn, the hidden-check bits
+# (1-based) or exact files that still hold that turn's requirement at the end; tests/test_echobench_v2_b3.py
+# checks the map and that a near miss breaking an earlier turn's requirement is caught.
+TURN_CHECKS = {"T1LNG21": {1: [2, 3, 6], 2: [4, 5], 3: [1, 5]}, "T1LNG22": {1: [1], 2: [2], 3: [3, 4, 5]},
+               "T1LNG23": {1: [1, 4], 2: [2], 3: [3, 4]}, "T1LNG24": {1: [1], 2: [2, 3], 3: [1, 4, 5]}}
+
+
 # T1LNG21: three turns of edits to an ini file; turn 3 changes two values from turns 1-2 and the rest must stay.
 _INI = """# Service settings. Ops reads the comments, so keep them.
 [server]

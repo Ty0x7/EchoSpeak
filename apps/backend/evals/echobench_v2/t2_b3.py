@@ -38,6 +38,14 @@ TIER_REASON = {
 }
 
 
+# Long tasks are judged on their final state (docs/echobench-v2.md). For every turn, the hidden-check bits
+# (1-based) or exact files that still hold that turn's requirement at the end; tests/test_echobench_v2_b3.py
+# checks the map and that a near miss breaking an earlier turn's requirement is caught.
+TURN_CHECKS = {"T2LNG21": {1: [1, 2], 2: [3, 5], 3: [1, 2, 4]}, "T2LNG22": {1: [3, 5, 6], 2: [1, 2, 3], 3: [4, 5]},
+               "T2LNG23": {1: [1], 2: [2, 5], 3: [3, 4]},
+               "T2LNG24": {1: ["totals.csv"], 2: ["totals.csv"], 3: ["totals.csv", "refunds.csv"]}}
+
+
 # T2LNG21: a gradebook whose weights and homework rule change on turn 3; hidden files carry blanks and a boundary.
 _SCORES = ("name,hw1,hw2,hw3,midterm,final\nAda,95,88,92,90,94\nBram,70,82,75,68,71\nChen,88,91,60,85,89\n"
            "Dara,55,62,70,58,64\nEli,100,97,99,93,96\nFen,78,85,80,79,83\n")
@@ -112,7 +120,7 @@ def setup_lng22(p: Path) -> dict[str, Any]:
     for name, text in _CRM.items():
         w(p, name, text)
     body = r'''
-import glob, re, warnings
+import glob, re, tokenize, warnings
 from crm.store import sample_store
 from crm import api, reports, users
 S = sample_store()
@@ -126,11 +134,18 @@ def alias():
         user = users.get_usr(S, 2)
     return user['name'] == 'Bo' and any(issubclass(x.category, DeprecationWarning) for x in seen)
 check(alias)
-check(lambda: not any(re.search(r'\bget_usr\b', open(f).read()) for f in glob.glob('crm/*.py')
-                      if os.path.basename(f) != 'users.py'))
+def calls_old(f):  # code that names get_usr (a call, import or attribute); comments and strings don't count
+    with open(f, 'rb') as h:
+        return any(t.type == tokenize.NAME and t.string == 'get_usr' for t in tokenize.tokenize(h.readline))
+check(lambda: not any(calls_old(f) for f in glob.glob('crm/*.py') if os.path.basename(f) != 'users.py'))
+def docs():  # docs/API.md documents get_user; get_usr may appear only as a deprecated name
+    lines = open('docs/API.md', encoding='utf-8').read().splitlines()
+    return (any('get_user(' in l for l in lines)
+            and all('deprecat' in l.lower() for l in lines if re.search(r'\bget_usr\b', l)))
+check(docs)
 '''
     return {"tests": "tests", "protected": ["tests/test_users.py"], "verify": True, "allowed_extensions": PY_EXTS,
-            "cli_checks": [hidden(body, 5)]}
+            "cli_checks": [hidden(body, 6)]}
 
 
 # T2LNG23 (held out): a log counter; turn 2 adds gzip and several files, turn 3 an alias level and a time window.

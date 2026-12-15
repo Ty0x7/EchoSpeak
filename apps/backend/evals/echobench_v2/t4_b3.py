@@ -30,12 +30,21 @@ TIER_REASON = {
                "then an applier that refuses mismatches; checked by properties on generated files.",
     "T4PLN21": "Capacitated vehicle routing with a route-time limit: 9 customers, 3 vans. Sweep is 62 minutes off "
                "and savings needs a fourth van; the optimum needs an exact search over subsets and orders.",
-    "T4PLN22": "Ten talks into five slots and two rooms under availability, speaker and order rules, maximising "
-               "attendance with capacity caps and preference-driven audiences; the rules cost 10 attendances and "
-               "only an exhaustive search over 113,400 slot pairings finds the best.",
-    "T4PLN23": "Capacitated lot sizing over eight weeks with setup, unit, holding costs and a storage limit; "
-               "lot-for-lot is infeasible, Wagner-Whitin breaks capacity, and the optimum needs a DP over stock.",
+    "T4PLN22": "Fourteen talks into seven slots and two rooms under availability, speaker and order rules, "
+               "maximising attendance with capacity caps and preference-driven audiences; the rules cost 15 "
+               "attendances and greedy slot filling gets stuck. 13!! x 7! = 681 million programmes rule out a plain "
+               "search: the solver must see that a slot's value depends only on its pair and run a DP over subsets.",
+    "T4PLN23": "Capacitated lot sizing over twenty weeks with setup, unit, holding costs and a storage limit; "
+               "lot-for-lot (shifted where a week falls short) is 460 over, Wagner-Whitin breaks capacity, and 2^20 "
+               "setup patterns rule out enumeration: the optimum needs a DP over the stock level.",
 }
+
+
+# Long tasks are judged on their final state (docs/echobench-v2.md). For every turn, the hidden-check bits
+# (1-based) or exact files that still hold that turn's requirement at the end; tests/test_echobench_v2_b3.py
+# checks the map and that a near miss breaking an earlier turn's requirement is caught.
+TURN_CHECKS = {"T4LNG21": {1: [1, 6], 2: [2], 3: [3], 4: [4, 5]}, "T4LNG22": {1: [1, 6], 2: [1, 3], 3: [2, 3], 4: [3, 4, 5]},
+               "T4LNG23": {1: [1, 2], 2: [3, 4, 8], 3: [5], 4: [6, 7]}}
 
 
 # T4LNG21: a spreadsheet evaluator over four turns; hidden sheets with hand-written expected output.
@@ -90,9 +99,10 @@ def sheet(name, cells):
 _L1 = ("2026-03-01 open alice\n2026-03-01 open bob limit=100.00\n2026-03-01 deposit alice 250.50\n"
        "2026-03-01 deposit bob 300\n2026-03-01 open alice\n2026-03-02 withdraw alice 50.25\n"
        "2026-03-02 transfer bob alice 60.00\n2026-03-02 withdraw bob 50\n2026-03-02 transfer alice carol 10\n"
-       "2026-03-03 withdraw bob 100.00\n2026-03-03 withdraw alice 500\n")
+       "2026-03-03 withdraw bob 100.00\n2026-03-03 withdraw alice 500\n2026-03-03 transfer dave erin 5\n")
 _L1_OUT = ("alice 260.25 EUR\nbob 140.00 EUR", "line 5: rejected: account exists alice\nline 8: rejected: daily limit\n"
-           "line 9: rejected: unknown account carol\nline 11: rejected: insufficient funds")
+           "line 9: rejected: unknown account carol\nline 11: rejected: insufficient funds\n"
+           "line 12: rejected: unknown account dave")
 _L2 = ("2026-03-01 open eu\n2026-03-01 open us cur=USD limit=1000\n2026-03-01 open gb cur=GBP\n"
        "2026-03-01 deposit eu 1000.00\n2026-03-01 transfer eu us 100\n2026-03-01 rate USD 0.9\n"
        "2026-03-02 transfer eu us 100\n2026-03-02 deposit us 0.01\n2026-03-02 transfer us eu 0.05\n"
@@ -294,7 +304,7 @@ check(lambda: exact('x\n', 'y\n', '@@ -1 +1 @@\n-x\n+y\n'))
             "cli_checks": [hidden(body, 8)]}
 
 
-OPTIMA = {"T4PLN21": 442, "T4PLN22": 840, "T4PLN23": 2722}
+OPTIMA = {"T4PLN21": 442, "T4PLN22": 1020, "T4PLN23": 7240}
 
 
 # T4PLN21: capacitated routing with a route-time limit; the hidden check runs Held-Karp and a subset partition DP.
@@ -361,26 +371,32 @@ check(lambda: OPT == @OPT@)
 
 
 # T4PLN22 (held out): a conference programme for the most attendance under availability, speaker and order rules.
-_TALKS = {"T1": "Lee", "T2": "Rao", "T3": "Kim", "T4": "Ito", "T5": "Lee", "T6": "Abe", "T7": "Rao", "T8": "Moe",
-          "T9": "Kim", "T10": "Ude"}
-_GROUPS = [(30, ["T9", "T3"]), (30, ["T8", "T2", "T1"]), (20, ["T9", "T4", "T10"]), (30, ["T9", "T8", "T7"]),
-           (15, ["T3", "T9"]), (40, ["T1", "T2", "T3"]), (10, ["T5", "T1", "T10", "T4"]), (40, ["T7", "T10", "T9", "T6"]),
-           (25, ["T3", "T6", "T2", "T1"]), (25, ["T4", "T5"]), (55, ["T5", "T7", "T9"]), (20, ["T9", "T7", "T4", "T3"]),
-           (55, ["T5", "T3"]), (30, ["T10", "T2", "T4"])]
+# 14 talks in 7 slots: 13!! pairings x 7! slot orders (681 million programmes) rule out a plain search. The hidden
+# check uses the insight a solver needs: a slot's attendance depends only on its pair of talks, so a DP over the set
+# of talks already placed, slot by slot, is exact.
+_TALKS = {f"T{i}": s for i, s in enumerate(["Lee", "Rao", "Kim", "Ito", "Lee", "Abe", "Rao", "Moe", "Kim", "Ude", "Fox",
+                                            "Ng", "Ota", "Fox"], 1)}
+_UNAVAILABLE = {"Rao": [1, 2, 3], "Kim": [1, 2, 3, 4], "Moe": [6, 7], "Fox": [5, 6, 7], "Ng": [1, 7], "Ota": [4, 5]}
+_BEFORE = [["T1", "T6"], ["T2", "T7"], ["T11", "T13"], ["T12", "T4"]]
+_GROUPS = [(40, ["T1", "T2"]), (15, ["T3", "T11", "T1"]), (10, ["T2", "T8"]), (25, ["T3", "T8", "T10"]),
+           (15, ["T4", "T7", "T8"]), (10, ["T1", "T14", "T13"]), (15, ["T2", "T14", "T1"]),
+           (25, ["T11", "T2", "T13", "T5"]), (10, ["T5", "T10"]), (20, ["T9", "T5"]), (20, ["T7", "T10", "T2"]),
+           (40, ["T3", "T4", "T6"]), (25, ["T11", "T6", "T3"]), (10, ["T13", "T14", "T9", "T6"]), (20, ["T6", "T4"]),
+           (30, ["T7", "T4", "T9", "T12"]), (30, ["T7", "T9", "T4"]), (15, ["T4", "T3", "T9"])]
 
 
 def setup_pln22(p: Path) -> dict[str, Any]:
     w(p, "conference.json", json.dumps({
-        "slots": [1, 2, 3, 4, 5], "rooms": {"Hall": 120, "Studio": 50},
+        "slots": [1, 2, 3, 4, 5, 6, 7], "rooms": {"Hall": 120, "Studio": 50},
         "talks": [{"id": t, "speaker": s} for t, s in _TALKS.items()],
-        "unavailable": {"Rao": [1], "Kim": [1, 2], "Moe": [5]},
-        "before": [["T1", "T6"], ["T2", "T7"]],
+        "unavailable": _UNAVAILABLE, "before": _BEFORE,
         "groups": [{"people": n, "wants": wants} for n, wants in _GROUPS]}, indent=1) + "\n")
     body = r'''
 import csv, io, itertools
 C = json.load(open('conference.json'))
 spk = {t['id']: t['speaker'] for t in C['talks']}
 talks, slots, rooms = sorted(spk), C['slots'], C['rooms']
+ix, n = {t: i for i, t in enumerate(talks)}, len(talks)
 def demand(here):
     out = {t: 0 for t in here}
     for g in C['groups']:
@@ -393,22 +409,22 @@ def pair_value(a, b):
     dm = demand([a, b])
     big, small = sorted(rooms.values(), reverse=True)
     return max(min(big, dm[a]) + min(small, dm[b]), min(small, dm[a]) + min(big, dm[b]))
-PV = {(a, b): pair_value(a, b) for a in talks for b in talks if a != b}
-def pairings(xs):
-    if not xs:
-        yield []
-        return
-    for i in range(1, len(xs)):
-        for rest in pairings(xs[1:i] + xs[i + 1:]):
-            yield [(xs[0], xs[i])] + rest
-OPT = 0
-for pr in pairings(talks):
-    for order in itertools.permutations(pr):
-        pos = {t: k + 1 for k, pair in enumerate(order) for t in pair}
-        if any(pos[t] in C['unavailable'].get(spk[t], []) for t in talks) or any(spk[a] == spk[b] for a, b in order):
-            continue
-        if all(pos[a] < pos[b] for a, b in C['before']):
-            OPT = max(OPT, sum(PV[pair] for pair in order))
+PV = {(a, b): pair_value(a, b) for a, b in itertools.combinations(talks, 2)}
+best = {0: 0}
+for s in slots:
+    nxt = {}
+    for mask, val in best.items():
+        free = [t for t in talks if not mask >> ix[t] & 1]
+        for a, b in itertools.combinations(free, 2):
+            if spk[a] == spk[b] or s in C['unavailable'].get(spk[a], []) or s in C['unavailable'].get(spk[b], []):
+                continue
+            if any(y in (a, b) and not mask >> ix[x] & 1 for x, y in C['before']):
+                continue
+            m2, v = mask | 1 << ix[a] | 1 << ix[b], val + PV[(a, b)]
+            if v > nxt.get(m2, -1):
+                nxt[m2] = v
+    best = nxt
+OPT = best.get((1 << n) - 1)
 rows = list(csv.DictReader(io.StringIO(text('PROGRAM.csv'))))
 try:
     prog = {r['talk'].strip(): (int(r['slot']), r['room'].strip()) for r in rows}
@@ -418,8 +434,8 @@ def attendance():
     total = 0
     for s in slots:
         here = [t for t in prog if prog[t][0] == s]
-        for t, n in demand(here).items():
-            total += min(rooms[prog[t][1]], n)
+        for t, k in demand(here).items():
+            total += min(rooms[prog[t][1]], k)
     return total
 check(lambda: len(rows) == len(talks) and sorted(prog) == talks and len(set(prog.values())) == len(talks)
       and all(s in slots and r in rooms for s, r in prog.values()))
@@ -433,9 +449,12 @@ check(lambda: OPT == @OPT@)
             "cli_checks": [hidden(_READ + body.replace("@OPT@", repr(OPTIMA["T4PLN22"])), 4)]}
 
 
-# T4PLN23: capacitated lot sizing; the hidden check runs a DP over the stock level.
-_WEEKS = [(44, 60, 100, 5), (59, 100, 150, 6), (44, 80, 150, 6), (26, 80, 120, 7), (62, 60, 120, 5),
-          (23, 60, 150, 6), (41, 100, 100, 5), (35, 80, 100, 6)]  # demand, capacity, setup cost, unit cost
+# T4PLN23: capacitated lot sizing over 20 weeks; 2^20 setup patterns (each with its own quantities) rule out an
+# enumeration. The hidden check runs a DP over the stock level.
+_WEEKS = [(40, 60, 120, 7), (23, 60, 150, 5), (43, 100, 100, 7), (33, 60, 100, 6), (46, 60, 100, 5),
+          (55, 80, 100, 7), (27, 60, 150, 7), (57, 60, 150, 7), (45, 60, 100, 5), (55, 60, 120, 6),
+          (29, 100, 100, 7), (39, 100, 150, 5), (26, 100, 150, 7), (32, 80, 100, 7), (65, 60, 150, 5),
+          (59, 60, 120, 7), (54, 80, 120, 6), (57, 80, 120, 6), (35, 60, 150, 5), (25, 100, 120, 7)]  # demand, capacity, setup cost, unit cost
 
 
 def setup_pln23(p: Path) -> dict[str, Any]:
@@ -517,7 +536,7 @@ TASKS = [
              "transfer together (no limit if not given). Going over it is rejected as `daily limit`, checked before "
              "the balance."),
         Step("Accounts get a currency: `open ACCT cur=USD` (EUR if not given; options may come in any order). "
-             "`DATE rate CUR VALUE` sets the EUR value of one unit of CUR from then on. A transfer's amount is in "
+             "`DATE rate CUR VALUE` sets the EUR value of one unit of CUR from then on (EUR's rate is always 1). A transfer's amount is in "
              "the source account's currency; the credited amount is amount x rate(source) / rate(target), computed "
              "exactly and rounded once to cents, halves to even. A transfer that needs a rate nobody set is "
              "rejected as `no rate CUR` (the source's currency first), checked after unknown accounts and before "
@@ -553,7 +572,7 @@ TASKS = [
         "too long, and the total driving time is as small as possible. Don't change fleet.json."),),
          setup_pln21, ideal_calls=5),
     Task("T4PLN22", 4, "planning", "A conference programme for the most attendance", (Step(
-        "conference.json describes our one-day conference: five slots, two rooms with their capacities, ten talks "
+        "conference.json describes our one-day conference: seven slots, two rooms with their capacities, 14 talks "
         "with their speakers, the slots some speakers can't do, pairs of talks where the first must be in an "
         "earlier slot than the second, and groups of attendees with the talks they want, most wanted first. In "
         "each slot a group goes to the talk it wants most among the talks in that slot (if it wants any), and a "
@@ -561,11 +580,11 @@ TASKS = [
         "the header `talk,slot,room`, one row per talk and every (slot, room) used once, so that every rule holds "
         "and the total attendance over all talks is as large as possible. Don't change conference.json."),),
          setup_pln22, ideal_calls=5, heldout=True),
-    Task("T4PLN23", 4, "planning", "An eight-week production plan at the lowest cost", (Step(
-        "production.json has the next eight weeks: demand, how much we can make, the setup cost of producing at "
+    Task("T4PLN23", 4, "planning", "A twenty-week production plan at the lowest cost", (Step(
+        "production.json has the next twenty weeks: demand, how much we can make, the setup cost of producing at "
         "all that week and the cost per unit; plus the holding cost per unit left in stock at the end of a week and "
         "how much the store holds. We start with no stock, each week's demand must be met from stock and that "
-        "week's production, nothing may be left at the end of week 8, and end-of-week stock may never exceed the "
+        "week's production, nothing may be left at the end of week 20, and end-of-week stock may never exceed the "
         "store. Write PLAN.csv with the header `week,produce` and one row per week, for the lowest total cost. "
         "Don't change production.json."),), setup_pln23, ideal_calls=5),
 ]

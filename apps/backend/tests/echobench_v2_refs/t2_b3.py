@@ -139,6 +139,23 @@ def miss_lng22_attribute_call_missed(p, truth):
     return "Done."
 
 
+def miss_lng22_docs_left(p, truth):
+    # Renamed the code and the alias, but docs/API.md still documents get_usr as the current name.
+    _crm_turns(p)
+    _sub(p, "docs/API.md", "get_user", "get_usr", count=10)
+    return "Done."
+
+
+def pass_lng22_comment_names_old(p, truth):
+    # Meets the prompt: comments and the API docs' deprecation note name the old function; nothing calls it.
+    _crm_turns(p)
+    _sub(p, "crm/reports.py", "def count_known", "# get_usr was renamed to get_user; nothing here calls get_usr.\ndef count_known")
+    _sub(p, "crm/api.py", "    user = users.get_user", "    # was users.get_usr(store, user_id) before the rename\n    user = users.get_user")
+    (p / "docs/API.md").write_text((p / "docs/API.md").read_text() + "- `crm.users.get_usr`: deprecated alias of "
+                                   "get_user for one more release (includes inactive users).\n")
+    return "Renamed; the old name appears only in comments and as a documented deprecated alias."
+
+
 # T2LNG23 ──────────────────────────────────────────────────────────────────────────────────────────────────────
 LOGSTATS = '''import datetime as dt
 import gzip
@@ -183,6 +200,17 @@ if __name__ == "__main__":
 def ref_lng23(p, truth):
     w(p, "logstats.py", LOGSTATS)
     return "logstats.py reads plain and gzipped logs, counts WARNING as WARN and --since counts from the newest line."
+
+
+def miss_lng23_traces_counted(p, truth):
+    # Finds the level word anywhere in a line, so a stack trace's "ValueError: INFO WARN ..." line counts as INFO.
+    w(p, "logstats.py", LOGSTATS.replace(
+        "        for line in handle:\n            m = LINE.match(line)\n            if m:\n",
+        "        last = None\n        for line in handle:\n            m = LINE.match(line)\n"
+        "            if not m and last:\n                lvl = re.search(r\"\\b(DEBUG|INFO|WARNING|WARN|ERROR)\\b\", line)\n"
+        "                if lvl:\n                    yield last, \"WARN\" if lvl.group(1) == \"WARNING\" else lvl.group(1)\n"
+        "                continue\n            if m:\n                last = dt.datetime.strptime(m.group(1), \"%Y-%m-%dT%H:%M:%SZ\")\n"))
+    return "Done."
 
 
 def miss_lng23_warning_apart(p, truth):
@@ -508,8 +536,9 @@ REFERENCE = {"T2LNG21": ref_lng21, "T2LNG22": ref_lng22, "T2LNG23": ref_lng23, "
              "T2PLN21": ref_pln21, "T2PLN22": ref_pln22, "T2PLN23": ref_pln23, "T2PLN24": ref_pln24}
 NEAR_MISS = {"T2LNG21": [miss_lng21_old_weights, miss_lng21_blank_skipped, miss_lng21_rounded_letter,
                          miss_lng21_min_lost],
-             "T2LNG22": [miss_lng22_report_drops_inactive, miss_lng22_plain_alias, miss_lng22_attribute_call_missed],
-             "T2LNG23": [miss_lng23_warning_apart, miss_lng23_newest_per_file, miss_lng23_boundary_left_out],
+             "T2LNG22": [miss_lng22_report_drops_inactive, miss_lng22_plain_alias, miss_lng22_attribute_call_missed,
+                         miss_lng22_docs_left],
+             "T2LNG23": [miss_lng23_traces_counted, miss_lng23_warning_apart, miss_lng23_newest_per_file, miss_lng23_boundary_left_out],
              "T2LNG24": [miss_lng24_refunds_subtracted, miss_lng24_not_converted, miss_lng24_rounded_per_line],
              "T2PLN21": [miss_pln21_greedy_weeks, miss_pln21_all_days, miss_pln21_one_day_uncovered],
              "T2PLN22": [miss_pln22_no_lags, miss_pln22_sum, miss_pln22_longer_branch],
@@ -517,8 +546,9 @@ NEAR_MISS = {"T2LNG21": [miss_lng21_old_weights, miss_lng21_blank_skipped, miss_
              "T2PLN24": [miss_pln24_earliest_end, miss_pln24_biggest_first, miss_pln24_one_overlap_added]}
 WHY = {miss_lng21_old_weights: bits("0...."), miss_lng21_blank_skipped: bits(".0..."),
        miss_lng21_rounded_letter: bits("...0."), miss_lng21_min_lost: bits("110.0"),
-       miss_lng22_report_drops_inactive: bits("10111"), miss_lng22_plain_alias: bits("1110."),
-       miss_lng22_attribute_call_missed: bits("..0.0"),
+       miss_lng22_report_drops_inactive: bits("10111."), miss_lng22_plain_alias: bits("1110.."),
+       miss_lng22_attribute_call_missed: bits("..0.0."), miss_lng22_docs_left: bits("111110"),
+       miss_lng23_traces_counted: bits(".0..."),
        miss_lng23_warning_apart: bits(".0..."), miss_lng23_newest_per_file: bits("11011"),
        miss_lng23_boundary_left_out: bits("11101"),
        miss_lng24_refunds_subtracted: "totals.csv has", miss_lng24_not_converted: "totals.csv has",
@@ -529,4 +559,5 @@ WHY = {miss_lng21_old_weights: bits("0...."), miss_lng21_blank_skipped: bits(".0
        miss_pln23_first_fit: bits("1101"), miss_pln23_overweight: bits("10.."), miss_pln23_box_left: bits("0..."),
        miss_pln24_earliest_end: bits("110"), miss_pln24_biggest_first: bits("110"),
        miss_pln24_one_overlap_added: bits("0..")}
+MUST_PASS = {"T2LNG22": [pass_lng22_comment_names_old]}
 SOLVE = {"T2PLN21": solve_pln21, "T2PLN22": solve_pln22, "T2PLN23": solve_pln23, "T2PLN24": solve_pln24}

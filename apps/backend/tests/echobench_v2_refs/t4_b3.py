@@ -402,6 +402,13 @@ def ref_lng22(p, truth):
     return "ledger.py: dated commands, daily limits, currencies with half-even conversion, credit lines and --at."
 
 
+def miss_lng22_last_unknown(p, truth):
+    # Turn 1 asks for the first unknown account; this names the last one when a transfer has two.
+    w(p, "ledger.py", LEDGER.replace("    for name in names:\n        if name not in accounts:",
+                                     "    for name in reversed(names):\n        if name not in accounts:"))
+    return "Done."
+
+
 def miss_lng22_half_up(p, truth):
     w(p, "ledger.py", LEDGER.replace(".quantize(CENT, ROUND_HALF_EVEN)", ".quantize(CENT, 'ROUND_HALF_UP')"))
     return "Done."
@@ -750,32 +757,51 @@ def _valid(c, program):
 
 
 def _best_program(p, check_rules=True):
-    """Every sequence of talk pairs over the slots (113,400), each slot's rooms chosen for that pair alone, since no
-    rule involves the room; the rules are checked on the whole program."""
+    """Independent of the hidden check's DP over subsets: every pairing of the talks (13!! = 135,135), valued pair by
+    pair with each pair's better room order (no rule involves rooms, and a slot's attendance depends only on its
+    pair), tried from the most valuable down; the first one whose pairs can be put in slots under the rules wins."""
     c = _conf(p)
     talks, rooms, slots = [t["id"] for t in c["talks"]], sorted(c["rooms"]), c["slots"]
-    best = (-1, None)
+    speaker = {t["id"]: t["speaker"] for t in c["talks"]}
+    pair = {}
+    for a, b in itertools.combinations(talks, 2):
+        pair[frozenset((a, b))] = max((_attendance(dict(c, slots=[0]), {a: (0, ra), b: (0, rb)}), ra, rb)
+                                      for ra, rb in (rooms, rooms[::-1]))
 
-    def place(i, program):
-        nonlocal best
-        if i == len(slots):
-            if not check_rules or _valid(c, program):
-                score = _attendance(c, program)
-                if score > best[0]:
-                    best = (score, dict(program))
+    def pairings(xs):
+        if not xs:
+            yield ()
             return
-        free = [t for t in talks if t not in program]
-        for a, b in itertools.combinations(free, 2):
-            options = []
-            for ra, rb in (rooms, rooms[::-1]):
-                trial = {a: (slots[i], ra), b: (slots[i], rb)}
-                options.append((_attendance(dict(c, slots=[slots[i]]), trial), ra, rb))
-            _, ra, rb = max(options)
+        for k in range(1, len(xs)):
+            for rest in pairings(xs[1:k] + xs[k + 1:]):
+                yield ((xs[0], xs[k]),) + rest
+
+    def order(pairs, program):  # put the pairs into slots in turn, keeping every rule
+        i = len(program) // 2
+        if i == len(slots):
+            return dict(program)
+        for a, b in pairs:
+            if any(t in program for t in (a, b)):
+                continue
+            if check_rules and (speaker[a] == speaker[b]
+                                or any(slots[i] in c["unavailable"].get(speaker[t], []) for t in (a, b))
+                                or any(y in (a, b) and x not in program for x, y in c["before"])):
+                continue
+            _, ra, rb = pair[frozenset((a, b))]
             program[a], program[b] = (slots[i], ra), (slots[i], rb)
-            place(i + 1, program)
+            found = order(pairs, program)
             del program[a], program[b]
-    place(0, {})
-    return best
+            if found:
+                return found
+        return None
+
+    ranked = sorted(((sum(pair[frozenset(x)][0] for x in pr), pr) for pr in pairings(talks)), reverse=True)
+    for value, pr in ranked:
+        program = order(pr, {})
+        if program:
+            assert not check_rules or _valid(c, program)
+            return _attendance(c, program), program
+    return -1, None
 
 
 def solve_pln22(p):
@@ -856,7 +882,23 @@ def _best_plan(p):
 
 
 def solve_pln23(p):
-    return _best_plan(p)[0]
+    """Independent of the hidden check's forward DP: the cheapest way to finish from (week, stock), backwards."""
+    d = _production(p)
+    weeks = d["weeks"]
+
+    @functools.lru_cache(None)
+    def finish(i, stock):
+        if i == len(weeks):
+            return 0 if stock == 0 else float("inf")
+        week, best = weeks[i], float("inf")
+        for made in range(max(0, week["demand"] - stock), week["capacity"] + 1):
+            end = stock + made - week["demand"]
+            if end > d["storage_max"]:
+                break
+            step = (week["setup_cost"] if made else 0) + week["unit_cost"] * made + d["holding_cost"] * end
+            best = min(best, step + finish(i + 1, end))
+        return best
+    return finish(0, 0)
 
 
 def _plan(p, plan):
@@ -914,7 +956,7 @@ REFERENCE = {"T4LNG21": ref_lng21, "T4LNG22": ref_lng22, "T4LNG23": ref_lng23,
              "T4PLN21": ref_pln21, "T4PLN22": ref_pln22, "T4PLN23": ref_pln23}
 NEAR_MISS = {"T4LNG21": [miss_lng21_python_round, miss_lng21_iferror_catches_cycle, miss_lng21_eager_if,
                          miss_lng21_name_order],
-             "T4LNG22": [miss_lng22_half_up, miss_lng22_balance_first, miss_lng22_no_credit, miss_lng22_at_prints_later],
+             "T4LNG22": [miss_lng22_last_unknown, miss_lng22_half_up, miss_lng22_balance_first, miss_lng22_no_credit, miss_lng22_at_prints_later],
              "T4LNG23": [miss_lng23_difflib, miss_lng23_explicit_counts, miss_lng23_no_marker, miss_lng23_apply_blind,
                          miss_lng23_split_hunks],
              "T4PLN21": [miss_pln21_sweep, miss_pln21_file_order, miss_pln21_over_capacity],
@@ -922,7 +964,7 @@ NEAR_MISS = {"T4LNG21": [miss_lng21_python_round, miss_lng21_iferror_catches_cyc
              "T4PLN23": [miss_pln23_lot_for_lot, miss_pln23_uncapacitated, miss_pln23_leftover]}
 WHY = {miss_lng21_python_round: bits("....0."), miss_lng21_iferror_catches_cycle: bits("..0..."),
        miss_lng21_eager_if: bits("...0.."), miss_lng21_name_order: bits("0....."),
-       miss_lng22_half_up: bits(".0...."), miss_lng22_balance_first: bits("1.0..."),
+       miss_lng22_last_unknown: bits("011111"), miss_lng22_half_up: bits(".0...."), miss_lng22_balance_first: bits("1.0..."),
        miss_lng22_no_credit: bits("..0..."), miss_lng22_at_prints_later: bits("...0.."),
        miss_lng23_difflib: bits(".0......"), miss_lng23_explicit_counts: bits(".......0"),
        miss_lng23_no_marker: bits("....0..."), miss_lng23_apply_blind: bits("......0."),

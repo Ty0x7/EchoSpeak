@@ -25,6 +25,7 @@ if str(BACKEND) not in sys.path:
 
 from evals import echobench_v2 as v2  # noqa: E402
 from scripts import echobench_v2_score as score  # noqa: E402
+from tests import test_echobench_v2_tasks as shared  # noqa: E402
 from tests.test_echobench_v2_tasks import _failed, _judge  # noqa: E402
 
 CANARY = "32b12719-ab8c-45cb-beae-97254186a591"
@@ -102,3 +103,86 @@ def test_planning_optima_match_an_independent_solver(tier, tmp_path):
         project.mkdir()
         next(t for t in module.TASKS if t.id == task_id).setup(project)
         assert refs.SOLVE[task_id](project) == value, task_id
+
+
+# ── review of #389 (round 1) ──────────────────────────────────────────────────────────────────────────────────
+
+def _hidden_bits(truth: dict) -> int:
+    return max(len(e.split()[1]) for c in truth.get("cli_checks", []) for e in c.get("expect", [])
+               if e.startswith("HIDDEN "))
+
+
+def _zero_bits(why: str) -> set[int]:
+    """The 1-based bits a near miss's WHY pattern (built by bits()) requires to be 0."""
+    tokens = re.findall(r"\[01\]|[01]", why.split("HIDDEN ", 1)[1]) if why.startswith("HIDDEN ") else []
+    return {i + 1 for i, tok in enumerate(tokens) if tok == "0"}
+
+
+@pytest.mark.parametrize("tier", v2.TIERS)
+def test_every_turn_of_a_long_task_is_still_checked_at_the_end(tier, tmp_path):
+    # The judge sees only the final state, so each turn's requirement must have a hidden-check bit that still
+    # holds it at the end (docs/echobench-v2.md, "Long tasks are judged on the final state").
+    module = _module(tier)
+    by_id = v2.tasks_by_id()
+    for task_id in B3[tier][0]:
+        turns = module.TURN_CHECKS[task_id]
+        assert sorted(turns) == list(range(1, len(by_id[task_id].steps) + 1)), task_id
+        project = tmp_path / task_id
+        project.mkdir()
+        truth = by_id[task_id].setup(project)
+        n = _hidden_bits(truth) if truth.get("cli_checks") else 0
+        for t, checks in turns.items():  # hidden-check bits (1-based) or exact files the judge compares
+            assert checks and all(1 <= c <= n if isinstance(c, int) else c in truth["files"] for c in checks), (task_id, t)
+        # ... and a near miss that breaks only an earlier turn's requirement in its final state is caught by it.
+        earlier = {c for t, checks in turns.items() if t < len(turns) for c in checks}
+        whys = [REFS[tier].WHY[fn] for fn in REFS[tier].NEAR_MISS[task_id]]
+        assert any(_zero_bits(why) & earlier or any(isinstance(c, str) and c in why for c in earlier)
+                   for why in whys), f"{task_id}: no near miss breaks a requirement from before the last turn"
+
+
+@pytest.mark.parametrize("task_id", ["T2LNG22"])
+def test_variants_that_meet_the_prompt_pass(task_id, tmp_path):
+    # e.g. a comment that still names get_usr is not a call: the hidden check must not fail it.
+    refs = REFS[int(task_id[1])]
+    for k, fn in enumerate(refs.MUST_PASS[task_id]):
+        project = tmp_path / f"v{k}"
+        project.mkdir()
+        case = shared.CASES[task_id]
+        truth = case.setup(project)
+        before = shared.heval.snapshot(project)
+        reply, events = shared._apply(fn, project, truth)
+        verdict = shared.judge.judge_case(shared._record(case, project, truth, before, reply, events), window=32768)
+        assert score.v2_passed(verdict), (fn.__name__, _failed(verdict))
+
+
+def test_t3_planning_reasons_say_a_small_exact_solver_is_the_route():
+    reasons = _module(3).TIER_REASON
+    assert all("small exact solver" in reasons[i] for i in B3[3][1])
+
+
+def test_t4_planning_instances_are_beyond_brute_force():
+    m = _module(4)
+    # 14 talks in 7 slots: 13!! pairings x 7! slot orders = 681 million programmes, so a DP over subsets, not a loop;
+    # 20 weeks: 2^20 setup patterns, each with its own quantities, so a DP over the stock, not an enumeration.
+    assert len(m._TALKS) >= 14 and len(m._TALKS) % 2 == 0
+    assert len(m._WEEKS) >= 20
+
+
+def test_t4lng22_says_what_eur_is_worth():
+    task = v2.tasks_by_id()["T4LNG22"]
+    assert any("EUR's rate is always 1" in step.prompt for step in task.steps)
+
+
+@pytest.mark.parametrize("task_id", ["T4PLN21", "T4PLN22", "T4PLN23"])
+def test_t4_hidden_exact_solver_is_fast(task_id, tmp_path):
+    # The hidden check solves the instance itself; it must stay well inside the judge's 20 s, under 2 s here.
+    import subprocess
+    import time
+    case = shared.CASES[task_id]
+    truth = case.setup(tmp_path)
+    shared._apply(REFS[4].REFERENCE[task_id], tmp_path, truth)
+    argv = truth["cli_checks"][0]["argv"]
+    start = time.monotonic()
+    out = subprocess.run([sys.executable, *argv], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert time.monotonic() - start < 2.0, f"{task_id}: hidden check took {time.monotonic() - start:.2f} s"
+    assert out.stdout.strip() == truth["cli_checks"][0]["expect"][0]
