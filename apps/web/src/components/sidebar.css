@@ -104,6 +104,8 @@
 .es-sidebar-refined .sidebar-update-notice { flex-basis:100%; }
 .echo-root .es-sidebar-refined .echo-sidebar-footer:has(.sidebar-update-notice) { flex-wrap:wrap; }
 .es-sidebar-refined.is-collapsed .wb-sidebar-actions { display:contents; }
+/* The rail's footer buttons are a fixed 32px: centre them on the rail's line, not at its left edge. */
+.es-sidebar-refined.is-collapsed .echo-sidebar-edge-pad { justify-items:center; }
 .es-sidebar-refined.is-collapsed .stop-all { width:32px; padding:8px; justify-content:center; }
 .ec-inbox-toolbar-label { flex:1; font-size:11px; color:var(--es-text-3); }
 
