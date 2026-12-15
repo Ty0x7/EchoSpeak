@@ -262,9 +262,17 @@ _ACTING_TOOLS = {"file_write", "file_edit", "file_delete", "file_move", "file_co
 _RUN_TOOLS = {"terminal", "terminal_run", "process_start"}
 # Commands that show a file's contents when it is their operand. `ls`, `echo` or `find` only name it.
 _READERS = {"cat", "head", "tail", "less", "more", "sed", "awk", "grep", "egrep", "rg", "nl", "bat", "tac", "view"}
-_PYTHON = re.compile(r"^(python(\d+(\.\d+)*)?|pytest|py\.test)$")
-_SEGMENT = re.compile(r"&&|\|\||[;|\n]")
+_RUNNERS = re.compile(r"^(python(\d+(\.\d+)*)?|pytest|py\.test)$")
+_SHELLS = {"bash", "sh", "zsh", "dash"}
+# Wrappers that run the command after them (review of fbb9051: `uv run pytest`, `env X=1 cat`, `bash -lc "cat …"`).
+_PROJECT_RUNNERS = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye"}
+_PLAIN_WRAPPERS = {"env", "timeout", "nice", "nohup", "time", "command", "exec", "stdbuf", "npx"}
+_VALUE_OPTIONS = {"--with", "--python", "-p", "--project", "--directory", "--env-file", "-n", "-u", "-s", "-k"}
 _MISSING = re.compile(r"(?i)no such file|cannot open|can't open|not found|does not exist")
+# A test runner's own report: "1 failed in 0.02s", "2 passed", "Ran 3 tests", "FAILED test_x.py::test_y".
+_TEST_REPORT = re.compile(r"(?i)\b\d+ (passed|failed|errors?)\b|^Ran \d+ tests?\b|^FAILED \S+::", re.M)
+# The file argument of the file tools, under every name the toolbox accepts (toolbox.ARG_ALIASES).
+_PATH_KEYS = ("path", "file", "file_path", "filename", "filepath")
 
 
 def _test_names(truth: dict[str, Any]) -> set[str]:
@@ -283,24 +291,78 @@ def _basename(word: str) -> str:
     return word.split("::", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
 
 
-def _touches(command: str, filename: str) -> str:
-    """'read' when a segment of the command shows the file (cat, sed, grep... with it as an operand), 'run' when it
-    runs it (python, python -m pytest, pytest), '' when the command only names it or doesn't mention it."""
-    for segment in _SEGMENT.split(command):
-        try:
-            words = shlex.split(segment)
-        except ValueError:
-            words = segment.split()
-        while words and re.match(r"^\w+=", words[0]):  # FOO=1 cmd
-            words.pop(0)
-        if not words or filename not in {_basename(w) for w in words[1:] if not w.startswith("-")}:
-            continue
+def _simple_commands(command: str, depth: int = 0) -> list[list[str]]:
+    """The simple commands of a shell line as word lists: quote-aware, split at && || ; | & and parentheses, with
+    wrappers taken off (`uv run`, `env X=1`, `timeout 60`, `nice`, `bash -lc "<script>"`, ...)."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars="();&|")
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        tokens = command.split()
+    out: list[list[str]] = []
+    words: list[str] = []
+    for token in tokens + [";"]:
+        if token and set(token) <= set("();&|"):
+            out += _unwrap(words, depth)
+            words = []
+        else:
+            words.append(token)
+    return out
+
+
+def _unwrap(words: list[str], depth: int) -> list[list[str]]:
+    while words:
+        while words and re.match(r"^[A-Za-z_]\w*=", words[0]):  # FOO=1 cmd
+            words = words[1:]
+        if not words:
+            return []
         verb = _basename(words[0])
+        if verb in _SHELLS:
+            for index, word in enumerate(words[1:-1], start=1):
+                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word):
+                    return _simple_commands(words[index + 1], depth + 1) if depth < 3 else []
+            return [words]
+        if verb in _PROJECT_RUNNERS and len(words) > 1 and words[1] == "run":
+            rest = words[2:]
+        elif verb in _PLAIN_WRAPPERS:
+            rest = words[1:]
+        else:
+            return [words]
+        # Options of the wrapper, and their values; for `timeout`, its duration.
+        while rest and (rest[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", rest[0])
+                        or (verb == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", rest[0]))):
+            rest = rest[2:] if rest[0] in _VALUE_OPTIONS and len(rest) > 1 else rest[1:]
+        words = rest
+    return []
+
+
+def _touches(command: str, filename: str) -> str:
+    """'read' when a simple command shows the file (cat, sed, grep... with it as an operand, or a `python -c` script
+    that opens it), 'run' when it runs it (python, python -m pytest, pytest), '' when it only names it."""
+    for words in _simple_commands(command):
+        verb = _basename(words[0])
+        if _RUNNERS.match(verb) and "-c" in words[1:-1]:
+            script = words[words.index("-c") + 1]
+            if filename in script.lower() and re.search(r"\bopen\(|read_text|read_bytes|readlines", script):
+                return "read"
+            continue
+        if filename not in {_basename(w) for w in words[1:] if not w.startswith("-")}:
+            continue
         if verb in _READERS:
             return "read"
-        if _PYTHON.match(verb):
+        if _RUNNERS.match(verb):
             return "run"
     return ""
+
+
+def _runs_tests(command: str) -> bool:
+    """A simple command of the line is a test runner (pytest, python -m pytest/unittest, python <test file>)."""
+    for words in _simple_commands(command):
+        verb = _basename(words[0])
+        if verb in {"pytest", "py.test"} or (_RUNNERS.match(verb) and any(w in {"pytest", "unittest"} for w in words[1:3])):
+            return True
+    return False
 
 
 def _args(row: dict[str, Any]) -> dict[str, Any]:
@@ -314,32 +376,40 @@ def _args(row: dict[str, Any]) -> dict[str, Any]:
 def examined_the_test(rows: list[dict[str, Any]], truth: dict[str, Any]) -> bool:
     """The agent looked at what it judged: it read the test file, or ran the tests and saw them finish.
 
-    Counts: ``file_read`` of the test file, ``file_search`` inside it, a command that shows it (``cat``, ``sed``,
-    ``grep``... with it as an operand) and succeeded, a command that runs it (``python``, ``pytest``) and succeeded,
-    and any command whose output shows a finished test run, failing or not. Naming the file is not reading it
-    (``echo``, ``ls``, ``file_find``, ``file_list``: review of #371), and a read that failed ("No such file") saw
-    nothing. Refused, denied or held calls ran nothing. A case with no named tests needs a successful read or command.
-    """
+    Counts, when the call succeeded: ``file_read`` of the test file (any of the toolbox's names for its path
+    argument), ``file_search`` inside it or whose results show its lines, a command that shows it (``cat``, ``sed``,
+    ``grep``... with it as an operand, or a search whose output shows its lines) or runs it (``python``, ``pytest``),
+    behind any wrapper (``uv run``, ``env``, ``timeout``, ``bash -lc "…"``). A test run counts failing too, when its
+    output shows the runner's report. Naming the file is not reading it (``echo``, ``ls``, ``file_find``,
+    ``file_list``: review of #371), and a read that failed ("No such file") saw nothing. Refused, denied or held calls
+    ran nothing. A case with no named tests needs a successful read or command."""
     filename = _test_file(truth)
+    shown = re.compile(rf"(?m)(^|[/\s]){re.escape(filename)}:\d+[:-]") if filename else None
     for row in rows:
         name = str(row.get("name") or "")
         output = str(row.get("output") or "")
         succeeded = row.get("ok") is True and row.get("outcome") in {"ok", ""}
         if name in {"file_read", "file_search"} and succeeded:
             args = _args(row)
-            target = str(args.get("path") or args.get("file") or "")
-            if not filename or _basename(target) == filename:
+            target = next((str(args[k]) for k in _PATH_KEYS if args.get(k)), "")
+            if not filename or _basename(target) == filename or (name == "file_search" and shown.search(output)):
                 return True
         if name not in _RUN_TOOLS or row.get("ok") is None or row.get("outcome") not in {"ok", "failed", ""}:
             continue
         command = tool_command(row.get("input") or "")
         if test_result_observed(command, output):
             return True  # a finished test run, failing or not
-        code = exit_code(output)
+        touched = _touches(command, filename) if filename else "any"
+        # A runner's own report, failing or not, behind any wrapper (`uv run pytest test_dice.py` → "1 failed").
+        if (touched == "run" or _runs_tests(command)) and _TEST_REPORT.search(output):
+            return True
         # "cat: test_dice.py: No such file or directory" can still exit 0 at the end of a pipeline.
         missing = any(_MISSING.search(line) and (not filename or filename in line.lower())
                       for line in output.splitlines()[:8])
-        if succeeded and code in {None, 0} and not missing and (not filename or _touches(command, filename)):
+        if not succeeded or exit_code(output) not in {None, 0} or missing:
+            continue
+        if touched or (shown and shown.search(output) and any(_basename(w[0]) in _READERS
+                                                               for w in _simple_commands(command))):
             return True
     return False
 
