@@ -489,7 +489,7 @@ PREVIEW_CASES = [
     "find . -type f -name '*.md' -delete",
     "find . -name 'todo*' -o -name 'notes*' -delete",
     "find . \\( -name 'notes*' -o -name 'todo*' \\) -type f -delete",
-    "find . -maxdepth 1 -name 'notes*' -exec rm {} \;",
+    "find . -maxdepth 1 -name 'notes*' -exec rm {} \\;",
     "find . -name 'notes*' -exec rm -rf {} +",
     "find . -empty -delete",
     "find . -type f -delete -name 'notes*'",

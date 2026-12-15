@@ -17,8 +17,16 @@ import threading
 import httpx
 import pytest
 
+from agent.lean import window
 from agent.lean.provider import ChatClient, Endpoint
 from tests.test_lean_runtime import _toolbox, _turn
+
+
+@pytest.fixture(autouse=True)
+def _no_served_window_probe(monkeypatch):
+    """The context-window check asks Ollama's /api/ps what it serves; the replayed stream is the whole server here,
+    so it answers "not loaded" instead of 127.0.0.1:11434, the owner's real Ollama (S-INF-06)."""
+    monkeypatch.setattr(window, "_fetch_ollama", lambda base, model: 0)
 
 DRIFT = "".join(
     f"Actually, option {i} could work if the helper keeps its current signature and the tests stay as written.\n\n"

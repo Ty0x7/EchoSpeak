@@ -147,7 +147,11 @@ def _turn(client: ScriptedClient, toolbox: Toolbox, events: list[dict[str, Any]]
 
 
 @pytest.mark.parametrize("mode", ["prose", "single", "persistent", "fenced", "quote", "expanding", "tool", "cancel"])
-def test_repeated_stream_closes_and_retries_only_for_plain_prose(mode):
+def test_repeated_stream_closes_and_retries_only_for_plain_prose(mode, monkeypatch):
+    # The context-window check asks Ollama's /api/ps what it serves; the scripted stream below is the whole server
+    # here, so it answers "not loaded" instead of 127.0.0.1:11434, the owner's real Ollama (S-INF-06).
+    from agent.lean import window
+    monkeypatch.setattr(window, "_fetch_ollama", lambda base, model: 0)
     cycle = "I will read the configuration again.\n\nI should check the inputs first.\n\n"
     text = cycle * 12
     if mode == "fenced":
