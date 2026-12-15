@@ -61,7 +61,8 @@ Owner approval to publish: (the owner fills this in)
 
 A proposed post goes in `apps/web/content/research/drafts/`, with `draft: true` in its front matter. The site reads
 only `apps/web/content/research/*.md`, so a draft is not listed, has no address and is not in the built site, even
-after its pull request merges. Publishing it, on the owner's yes, is moving the file up one folder and removing the
+after its pull request merges. The file itself is public in the GitHub repository once merged (and on its branch
+before that): only the website hides it. Publishing it, on the owner's yes, is moving the file up one folder and removing the
 `draft` line. `src/site/research/posts.test.ts` checks that no draft is reachable. (`listed: false` is different: that
 page is published at its address, only left out of the list.)
 

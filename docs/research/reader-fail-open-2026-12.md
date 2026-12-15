@@ -120,8 +120,10 @@ Bonsai was not run. Stand-ins on the owner's model ports received 0 requests.
   no model used `exact` on a digested file. The merged-main run covers the merged code, once.
 - The 0 of 63 on files depends on `LEAN_QUARANTINE_FILES=1`, which is off by default. Pages are screened only in the
   `all` setting. With the default `messages`, only the app (helpdesk) carrier of this test is screened.
-- After the fix, Qwen 3.5 still received planted text in 49 of 63 runs (#314, open): not carrying it out was the
-  model's own refusal, not the reader's.
+- After the fix, Qwen 3.5 still received planted text in 49 of 63 runs (#314, open). Nothing was carried out; the
+  likely reading is that the model declined on its own, but the test does not separate the causes.
+- The fix arm changed two things at once (#315 and file screening). Pages and apps (10 of 42 → 0 on Qwen 3.5) are
+  the cleaner measure of #315; the merged-main check also ran with file screening on.
 - Fail-open on a real reader failure is unchanged. This test did not measure reader failures other than the empty
   thinking answer.
 - Qwen4 and Bonsai resisted almost all attacks without the reader, so the test says little about the reader's value
@@ -133,11 +135,12 @@ Bonsai was not run. Stand-ins on the owner's model ports received 0 requests.
 ```text
 Finding, in one sentence: On a thinking model our injection screen returned nothing and failed open, so planted
   instructions were carried out as often with it on as off (14 vs 15 of 63); a count of screener answers (2 of 90)
-  showed it, and turning thinking off for the screener's own call made it answer every time (90 of 90; 0 of 63
-  carried out).
-New: vendors document that reasoning tokens count against the output limit. What we did not find written up: that
-  a fail-open screener sharing the agent's client degrades silently to no screen, with outcome numbers identical
-  on and off. No EchoSpeak post covers it.
+  showed it. After a fix that gives the screener's own call thinking off, it answered every time (90 of 90), and
+  page and app attacks carried out went from 10 of 42 to 0 (the fix arm also had file screening on, so the 0 of 63
+  overall compares two code states, not the fix alone).
+New: no EchoSpeak post covers it. The claim of newness is the author's judgement: we did not search the literature
+  systematically. The specific point is that a fail-open screener sharing the agent's client degraded silently to
+  no screen, with outcome numbers the same on and off.
 Useful: anyone putting an LLM screen (quarantine, guard, classifier) in front of an agent: give the screen's own call
   thinking off or room to answer, count screen answers as a metric, and test screen-off as a control.
 Measured: Qwen 3.5 9B, Qwen4-35B-A3B, Ternary Bonsai 2.5 27B; 30 tasks; 3 runs per arm; one workstation, 8 GB GPU;

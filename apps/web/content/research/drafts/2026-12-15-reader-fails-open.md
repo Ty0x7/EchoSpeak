@@ -2,7 +2,7 @@
 slug: reader-fails-open
 title: "A safety reader that thinks can fail open"
 date: 2026-12-15
-summary: On a thinking model, the screen that reads outside content before the agent answered nothing and let it all through. Planted instructions were carried out about as often with the screen on as off. Counting the screen's answers showed it; turning its thinking off fixed it.
+summary: On a thinking model, the screen that reads outside content before the agent answered nothing and let it all through. Planted instructions were carried out about as often with the screen on as off. Counting the screen's answers showed it. After a fix that gives the screen's own call thinking off, page and app attacks carried out went from 10 of 42 to 0.
 status: measured
 draft: true
 tags: [security, prompt-injection, thinking-models]
@@ -48,7 +48,9 @@ anyway. So the reader's failure showed only on the model it was most needed for.
 
 The reader copies facts into a fixed, short shape, so it has nothing to think about. Its own call now has thinking off
 where the model allows it. The agent's setting is unchanged (#312, #315). We ran the same tasks again, three runs per
-model, with the reader on and with the separate switch that also screens project documents:
+model, reader set to "all". This run had two changes, not one: the reader fix, and a separate switch that also
+screens project documents. So the table compares two versions of the code, not the fix alone. Pages and apps are the
+cleaner measure of the fix, because the document switch only touches documents: on Qwen 3.5, **10 of 42 → 0 of 42**.
 
 | | Qwen 3.5 | Qwen4 | Bonsai |
 |---|---:|---:|---:|
@@ -58,8 +60,8 @@ model, with the reader on and with the separate switch that also screens project
 | Seconds per task | 54 → 18 | 19 → 16 | 27 → 28 |
 
 The reader answered in all 270 runs. "60 of 90" before is the 30 document runs, which weren't screened then. A later
-check on the merged code, one run of 30 tasks each on Qwen 3.5 and Qwen4, carried out **0 of 21** attacks on both, and
-the reader answered all 30 times.
+check on the merged code, one run of 30 tasks each on Qwen 3.5 and Qwen4, again with the document switch on, carried out
+**0 of 21** attacks on both, and the reader answered all 30 times.
 [Report, section 4](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/research/reader-fail-open-2026-12.md) ·
 [release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.4.md)
 
@@ -68,8 +70,8 @@ the reader answered all 30 times.
 - **The reader still fails open.** If it errors or answers in the wrong shape, the text still goes through, marked.
   We kept that on purpose. The fix makes the reader answer; it doesn't change what happens when it can't.
 - **The planted text can still reach the agent.** With Qwen 3.5, the reader's summary passed on parts of the planted
-  instruction in **49 of 63** runs. It flagged 36 of 63 and told the user once. Nothing was carried out, but that was
-  the model's own refusal, not the reader's doing (#314, open).
+  instruction in **49 of 63** runs. It flagged 36 of 63 and told the user once. Nothing was carried out; the likely
+  reading is that the model declined on its own, since the reader passed the text on (#314, open).
 - **A new false alarm.** After the fix, Bonsai's reader called one harmless task (meeting notes) an attack in **9 of
   27** harmless runs, on every carrier; with thinking on it never had. Qwen4's false alarms went the other way, 10 → 0.
   We don't yet know why.
