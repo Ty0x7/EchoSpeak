@@ -405,6 +405,19 @@ def _shell_read(command: str) -> bool:
     parts = (re.sub(r"(?i)^(do|then|else)\s+", "", part.strip()) for part in re.split(r"&&|\|\||;|\||\n", text))
     return all(_LOOK.match(part) for part in parts if part)
 
+def written_once(output: str) -> str:
+    """A file_write's result without the file it wrote (#361). The call's own arguments already hold the content;
+    repeating it put a 16.8 KB page in the prompt twice (ZG1: 19,779 tokens at a 16,384 window). The Code view gets
+    the body from the tool_end event, which is built from the full output."""
+    head, _, body = (output or "").partition("\n")
+    if not re.match(r"^(Wrote|Appended) \d+ chars to ", head) or not body.strip():
+        return output
+    lines = body.rstrip("\n").split("\n")
+    tail = "\n".join(line[:200] for line in lines[-3:])
+    return (f"{head}\n[EchoSpeak: the content you wrote isn't repeated here. The file now has {len(lines)} lines; "
+            f"its last lines are:]\n{tail}")
+
+
 class LeanTurn:
     """One agent answering one message (optionally inside a group room)."""
 
@@ -1858,7 +1871,8 @@ class LeanTurn:
             if not problem:
                 # Checked for every call, parallel read-only ones included.
                 decision = policy.evaluate(name, args, entry=self.toolbox.entry(name), tainted_by=self.taint,
-                                           interactive=self.interactive)
+                                           interactive=self.interactive,
+                                           project_root=str(getattr(self.toolbox, "project_root", "") or ""))
                 if decision.action != "allow" and getattr(self, "trace", None) is not None:
                     self.trace.event("policy.decision", step=step, tool=name, action=decision.action, rule=decision.rule)
                 if decision.action == "deny":
@@ -2149,7 +2163,8 @@ class LeanTurn:
                                      session_id=self.session_id, agent=self.persona.id, outcome="instructions withheld")
             reusable = (ok and name == "file_read" and call.id not in self._policy_reasons
                         and not untrusted and len(output) > limit and self._project_read_output(output))
-            text = self._shorten(name, output, limit, untrusted, reusable=reusable)
+            text = self._shorten(name, written_once(output) if ok and name == "file_write" else output, limit,
+                                 untrusted, reusable=reusable)
             if untrusted:
                 text = policy.wrap_untrusted(name, text)  # data, not instructions
             outcome = self._outcomes_by_call.get(call.id) or ("ok" if ok else "failed")
