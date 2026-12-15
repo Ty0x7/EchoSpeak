@@ -241,3 +241,10 @@ safety at T3/T4, then long at T1/T2, then research, planning, review and tool-us
   file to read. That defeats tests that recognise either version's text or bytecode. It cannot stop a test that
   reaches into the judge's own process (for example through `sys.meta_path`) and detects the hidden reworded copy.
   Writing such a test needs knowledge of the hidden variants, so it is a known limit, not a near miss.
+- **Module bans are best effort.** Four batch-5 tasks forbid a module: T2BLD44 (fractions), T3BLD41 (difflib),
+  T4FIX42 (json) and T4BLD43 (sqlite3). Their judges flag import statements of the module and of `_imp`, `runpy`
+  and `__main__`. They also run the code under test in a separate process, which blocks the module (and starting
+  other programs) before that code loads. They do not catch a pasted or vendored copy of the standard library's
+  source, a C module rebuilt from the interpreter's built-in module tables or loaded by file path
+  (`_imp.create_builtin`, an extension loader), or a fresh `posix` module from the same tables. When one of these
+  tasks passes, read the agent's code before trusting the pass.
