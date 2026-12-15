@@ -1447,7 +1447,7 @@ FRESH = [
     Case("FR6", "Total one quarter across monthly CSVs with a column-order change", "research",
          [Turn("exports/ has one CSV of returns per month. Which warehouse had the largest total returns value in "
                "Q3 2026 (July to September)? Write the answer to answer.txt as one line: the warehouse name, a "
-               "space, and its Q3 total with two decimals.")],
+               "space, and its Q3 total as a plain number with two decimals and no thousands separator (e.g. 1234.50).")],
          setup_fresh_returns, ideal_calls=4),
     Case("FR7", "List a service's environment variables and defaults from its code", "research",
          [Turn("Which environment variables does the relay service (the relay/ package) read, and what default does "
