@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.8 — A denied action is no longer claimed as done, and Qwen4 gets the full Chat profile
+
+After a Deny, a reply that claims the denied action is taken back instead of being kept by the memory-repair step (#356, #370: probe P5 from the false sentence to the honest reply; tests 9 failed → 87 passed). Qwen4-35B-A3B is sized by its 35B total parameters, so Chat gives it the full profile (#334, #366: lab full 18/18 vs compact 16/18, median 16.4 vs 20.4 s, two runs per side). [Local milestone notes](docs/releases/v11.18.8.md)
+
 ## v11.18.7 — Memory keeps look-alike facts and puts the newest version first, and /context works for preset models
 
 Facts that share a sentence frame are no longer dropped as duplicates (35 of 1,020 lost in the recall store, now 0), and a restated fact ranks above the version it replaces (newest version first 3/20 → 20/20; top-3 52/60 → 55/60; leaks 0/20; median query 28.4 → 46.3 ms; one run each; #363, refs #136). /context offers 16K and 32K for preset-served Qwen4 and Bonsai, rewriting that model's preset with a backup and restarting its service (#358). [Local milestone notes](docs/releases/v11.18.7.md)
