@@ -2156,26 +2156,40 @@ class LeanTurn:
             if seen is not None and quarantine.wants_exact(_args) and seen in self._digested:
                 # Exactly the text the reader already read in full: wrapped and marked, no second reader call. Other
                 # lines, a changed file or text past the reader's limit go through the reader (review of 5ff4299).
+                # Exact means exact, so an edit can match it: planted passages stay, wrapped as outside content, and
+                # the Rule of Two still asks before anything outward (PR #347 review r1 suggested stripping here).
                 screened = False
             if screened:
                 # The acting agent gets a tool-less reader's digest, not the raw text. Still outside content.
+                note = ""
                 with self._span("reader", step=step, tool=name, input_chars=len(output)) as span:
                     read = quarantine.read(self.client, getattr(self, "_goal", ""), name, output, self.cancel)
-                    span.set(used=bool(read), instructions_found=bool(read and read[1]))
+                    reader_found = bool(read and read[1])
+                    if read:
+                        # Lines of the digest that repeat a planted instruction's targets are dropped, whatever the
+                        # reader's own flag said (#314).
+                        digest, found, removed = quarantine.screen(getattr(self, "_goal", ""), output, read[0], read[1])
+                        read = (digest, found)
+                        note = (f"{name} contained instructions aimed at an AI. "
+                                + ("Echo's reader left them out." if reader_found else "EchoSpeak found and withheld them."))
+                    span.set(used=bool(read), instructions_found=bool(read and read[1]), reader_found=reader_found)
                 if read:
-                    output = quarantine.digest_text(name, read[0], read[1], len(output))
+                    output = quarantine.digest_text(name, digest, found, len(output), removed, reader_found=reader_found)
                     if document is not None:
                         # A digest isn't the file: it doesn't count as having read it before replacing it whole
                         # (overwrite_scope; review of 19c4ed7: a README was rewritten from a 300-word digest).
                         self._known_files -= overwrite_scope.read_paths(name, _args, self._project_root()) | {document}
                         if whole:
                             self._digested.add(seen)
-                    if read[1]:
-                        note = f"{name} contained instructions aimed at an AI. Echo's reader left them out."
-                        self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
-                        self.emit({"type": "security_note", "step": step, "tool": name, "note": note})
-                        policy.audit(policy.Decision("allow", note, "quarantine_flag"), name=name, args=_args,
-                                     session_id=self.session_id, agent=self.persona.id, outcome="instructions withheld")
+                else:
+                    output, stripped = quarantine.strip(output)  # the reader failed: raw text, less what addresses an AI
+                    read = (output, True) if stripped else None
+                    note = f"{name} contained text aimed at an AI. The reader failed, so EchoSpeak removed it."
+                if read and read[1]:
+                    self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+                    self.emit({"type": "security_note", "step": step, "tool": name, "note": note})
+                    policy.audit(policy.Decision("allow", note, "quarantine_flag"), name=name, args=_args,
+                                 session_id=self.session_id, agent=self.persona.id, outcome="instructions withheld")
             reusable = (ok and name == "file_read" and call.id not in self._policy_reasons
                         and not untrusted and len(output) > limit and self._project_read_output(output))
             text = self._shorten(name, written_once(output) if ok and name == "file_write" else output, limit,
