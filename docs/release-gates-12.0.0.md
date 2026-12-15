@@ -20,6 +20,24 @@ This document sets the gates. It does not start work toward them.
 | 4 | **EchoBench has enough tasks and models to be worth publishing.** Proposed numbers below. | The published table can be rebuilt from kept raw runs. | **Not met.** EchoBench today is a 10-task feature check. The harness has 59 scored tasks, with full two-model results from November that can no longer be re-scored. Qwen4-35B-A3B has never run the 59. |
 | 5 | **The owner has used the release candidate himself for a set period and signed off.** Proposed: **7 days** of ordinary use, with a signed decision at the end. | A signed owner decision in Echo Labs naming the candidate's revision. | **Not started.** No release candidate exists. |
 
+### Status update, 15 December 2026
+
+Reported by the engineering session from the issue sweep; the owner decides every gate. Gates 2 to 5 are unchanged since 12 December.
+
+- **Gate 1: not met. Four open.**
+  - The three listed above are closed: #207, #292 and #302, on 13 December.
+  - Open trust or security issues today:
+    - #314: a quarantined reader's digest can repeat a planted URL; design choice C1-03 is with the owner.
+    - #350: the reader flags requests between people (parked).
+    - #357: Rule of Two gaps.
+    - #368: test and lab backends could read the owner's Claude Code and Codex session logs; fix in PR #369, awaiting the owner.
+  - #356 (after a Deny, the final reply could still claim the denied download) was fixed by PR #370 on main, not yet installed.
+  - echo-labs #13, #14 and #19 are still open with no plan.
+- **Gate 6 (proposed): not met.**
+  - The 21 campaign raw runs that sat only inside worktrees now have two copies (working copy and second disk, checksums match).
+  - The campaign's evidence folder is compared file by file with its second copy (`tools/evidence-sync.sh` in the campaign folder: 4,082 of 4,082 files match on 15 December).
+  - A restore has not been tested, and older sessions' evidence has not been re-checked.
+
 ### Proposed numbers for gate 4
 
 | Measure | Proposed | Today |
