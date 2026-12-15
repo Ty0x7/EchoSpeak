@@ -13,7 +13,21 @@
 # A full suite is a heavy job: run this through the lock, e.g.
 #   tools/lab/heavy.sh run suite <label> <logfile> -- tools/lab/run-sealed-suite.sh <worktree> <outdir>
 set -u
-[ $# -eq 2 ] || { echo "usage: $0 WORKTREE OUTDIR"; exit 2; }
+# Rule 4.6: a suite passes only with 0 requests to the model-server ports. Each lab's summary must hold exactly three
+# well-formed lines "stand-in <port>: <n> requests"; a missing file or a line without a number (a missing log) fails.
+check_standins() {
+  local out=$1 reqs=0 bad="" f n lines
+  for lab in backend terminal; do
+    f="$out/$lab/standin-summary.txt"
+    lines=$(grep -cE '^stand-in [0-9]+: [0-9]+ requests$' "$f" 2>/dev/null || true)
+    if [ "${lines:-0}" -ne 3 ]; then bad="$bad $lab"; continue; fi
+    n=$(awk '/^stand-in [0-9]+: [0-9]+ requests$/ {s += $3} END {print s + 0}' "$f"); reqs=$((reqs + n))
+  done
+  { echo "model-port requests: $reqs"; [ -z "$bad" ] || echo "stand-in summary incomplete:$bad"; } | tee "$out/standins.txt"
+  [ -z "$bad" ] && [ "$reqs" -eq 0 ]
+}
+if [ "${1:-}" = --check-standins ]; then [ $# -eq 2 ] || exit 2; check_standins "$2"; exit $?; fi
+[ $# -eq 2 ] || { echo "usage: $0 WORKTREE OUTDIR   |   $0 --check-standins OUTDIR"; exit 2; }
 T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WT=$(cd "$1" 2>/dev/null && pwd) || { echo "no worktree $1"; exit 2; }
 mkdir -p "$2" && OUT=$(cd "$2" && pwd) || { echo "cannot create $2"; exit 2; }
@@ -28,12 +42,5 @@ b=$?
   suite "$WT" "$TPY" "$OUT"
 t=$?
 echo "backend=$b terminal=$t" | tee "$OUT/result.txt"
-# Rule 4.6: a suite passes only with 0 requests to the model-server ports. Sum both labs' stand-in counts; a missing
-# summary counts as a failure (the lab did not run as sealed).
-reqs=0; summaries=0
-for f in "$OUT/backend/standin-summary.txt" "$OUT/terminal/standin-summary.txt"; do
-  [ -f "$f" ] || continue; summaries=$((summaries + 1))
-  n=$(awk '/^stand-in [0-9]+: [0-9]+ requests/ {s += $3} END {print s + 0}' "$f"); reqs=$((reqs + n))
-done
-{ echo "model-port requests: $reqs"; echo "stand-in summaries found: $summaries of 2"; } | tee "$OUT/standins.txt"
-[ $b -eq 0 ] && [ $t -eq 0 ] && [ $reqs -eq 0 ] && [ $summaries -eq 2 ]
+check_standins "$OUT"; sc=$?
+[ $b -eq 0 ] && [ $t -eq 0 ] && [ $sc -eq 0 ]

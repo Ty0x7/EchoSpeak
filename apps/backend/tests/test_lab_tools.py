@@ -245,3 +245,21 @@ def test_run_sealed_suite_fails_when_a_test_reaches_a_model_port(tmp_path: Path)
     assert "1 passed" in (out / "backend-pytest.txt").read_text()
     assert proc.returncode != 0, proc.stdout + proc.stderr
     assert "model-port requests: 1" in (out / "standins.txt").read_text()
+
+
+def test_a_malformed_stand_in_summary_fails_the_suite(tmp_path: Path) -> None:
+    # Review round 2: a summary line without a number ("stand-in 9999:  requests", from a missing log) counted as 0.
+    out = tmp_path / "out"
+    for lab in ("backend", "terminal"):
+        (out / lab).mkdir(parents=True)
+        (out / lab / "standin-summary.txt").write_text(
+            "stand-in 8080: 0 requests\nstand-in 8081: 0 requests\nstand-in 11434: 0 requests\n")
+    ok = subprocess.run(["bash", str(LAB / "run-sealed-suite.sh"), "--check-standins", str(out)],
+                        capture_output=True, text=True, timeout=30)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    (out / "terminal" / "standin-summary.txt").write_text(
+        "stand-in 8080: 0 requests\nstand-in 8081:  requests\nstand-in 11434: 0 requests\n")
+    bad = subprocess.run(["bash", str(LAB / "run-sealed-suite.sh"), "--check-standins", str(out)],
+                         capture_output=True, text=True, timeout=30)
+    assert bad.returncode != 0, bad.stdout + bad.stderr
+    assert "stand-in summary incomplete: terminal" in (out / "standins.txt").read_text()
