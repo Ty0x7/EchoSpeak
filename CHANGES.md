@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.9 — A tidy sidebar, a named faster setting for Qwen4, and EchoBench v2
+
+The collapsed sidebar's icons sit on one centre line (#390), and the composer row and conversation list edges are fixed (#392), measured at 645×712, 1342×712 and 1886×1024. Qwen4's Low thinking level is labelled as the faster choice (16% less time, 19/21 passes as with High, 7 tasks × 3 runs, lab), and no default changes (card C1-12, #394). EchoBench v2 adds tiered tasks, T1 easy to T4 very hard, each judge proven against its reference, doing nothing and near misses (#386, #388, #389, #391). The website republishes only for website files (#393), and pull requests run the test suites (#380). [Local milestone notes](docs/releases/v11.18.9.md)
+
 ## v11.18.8 — A denied action is no longer claimed as done, and Qwen4 gets the full Chat profile
 
 After a Deny, a reply that claims the denied action is taken back instead of being kept by the memory-repair step (#356, #370: probe P5 from the false sentence to the honest reply; tests 9 failed → 87 passed). Qwen4-35B-A3B is sized by its 35B total parameters, so Chat gives it the full profile (#334, #366: lab full 18/18 vs compact 16/18, median 16.4 vs 20.4 s, two runs per side). Test and lab backends can no longer read your Claude Code/Codex session logs (#369). Memory search is faster (median 41.6 → 25.5 ms, same results; #373), and tests refuse connections to the model-server ports (#374). [Local milestone notes](docs/releases/v11.18.8.md)
