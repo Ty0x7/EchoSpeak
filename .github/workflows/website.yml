@@ -1,5 +1,5 @@
 # Builds the public website (apps/web/site) and publishes it to GitHub Pages:
-# https://ty0x7.github.io/EchoSpeak/ — runs on every change to main that touches the web app.
+# https://ty0x7.github.io/EchoSpeak/ — runs on every change to main that touches the web app, except a version bump.
 #
 # Hardened against the 2025-26 supply-chain attacks (docs/research/security-audit-2026-10-25.md):
 # actions are pinned to commit SHAs (a moved tag can't swap the code), only the deploy job can
@@ -11,6 +11,10 @@ on:
     branches: [main]
     paths:
       - "apps/web/**"
+      # A release's version bump touches only these two files; it must not republish the site (publishing needs the
+      # owner's approval). A dependency-only change deploys with the next site change, or by hand (workflow_dispatch).
+      - "!apps/web/package.json"
+      - "!apps/web/package-lock.json"
       - ".github/workflows/website.yml"
   workflow_dispatch:
 
