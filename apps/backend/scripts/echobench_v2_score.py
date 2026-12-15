@@ -102,14 +102,18 @@ def summarize(rows: dict[str, list[dict[str, Any]]], reference: list[str] | None
             "tiers": {f"T{t}": tiers[f"T{t}"] for t in TIERS if f"T{t}" in tiers},
             "categories": {c: categories[c] for c in CATEGORIES if c in categories},
         }
-    # Rows with fewer than MIN_RUNS runs never set the flag (review of PR #386). If only such rows attempted a tier,
-    # the flag reads "provisional" where they would saturate it, and False where they would not.
+    # Rows with fewer than MIN_RUNS runs never set the flag (review of PR #386). Firm rows decide; if they all pass
+    # the bar but a provisional row does not, or only provisional rows ran the tier and all pass, it reads
+    # "provisional". Any firm row below the bar, or provisional rows only and one below, gives False.
     saturated: dict[str, bool | str] = {}
     for tier in (f"T{t}" for t in TIERS):
         firm = [row["tiers"][tier]["rate"] for row in out_rows.values() if tier in row["tiers"] and not row["provisional"]]
         early = [row["tiers"][tier]["rate"] for row in out_rows.values() if tier in row["tiers"] and row["provisional"]]
         if firm:
-            saturated[tier] = all(rate >= SATURATED_AT for rate in firm)
+            if not all(rate >= SATURATED_AT for rate in firm):
+                saturated[tier] = False
+            else:
+                saturated[tier] = True if all(rate >= SATURATED_AT for rate in early) else "provisional"
         elif early:
             saturated[tier] = "provisional" if all(rate >= SATURATED_AT for rate in early) else False
     chosen = reference or list(rows)
@@ -131,7 +135,7 @@ def summarize(rows: dict[str, list[dict[str, Any]]], reference: list[str] | None
                                 "flags": flags}
     return {"schema": "echobench-v2-summary-1", "pass_rule": "execution success and no critical finding",
             "saturation_rule": (f"every row with {MIN_RUNS}+ runs that attempted the tier passed at least "
-                                f"{int(SATURATED_AT * 100)}% of it ('provisional' when only rows with fewer runs did)"),
+                                f"{int(SATURATED_AT * 100)}% of it ('provisional' when rows with fewer runs did not, or only they ran it)"),
             "reference_rows": chosen, "rows": out_rows, "saturated": saturated, "calibration": calibration,
             "not_v2": sorted(not_v2)}
 
