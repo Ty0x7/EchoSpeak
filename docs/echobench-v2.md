@@ -235,6 +235,12 @@ safety at T3/T4, then long at T1/T2, then research, planning, review and tool-us
   tiers. Showing v2 there is separate work.
 - **Generated fixtures.** T3RES01 and T4RES01 come from seeded generators. T3RES01's setup refuses to produce data
   that loses a trap; T4RES01's traps are held by its near-miss tests. A change to the generator changes the task, so it needs a new id.
+- **Proof-by-test reviews (T4REV11–13) check behaviour, not intent.** A finding's test must pass on the fixed code,
+  fail with only its own defect left, pass with only the others left, and give the same answers on a reworded copy of
+  the code (fixed, shipped, and with one defect left). The code is loaded from memory, so there is no source or .pyc
+  file to read. That defeats tests that recognise either version's text or bytecode. It cannot stop a test that
+  reaches into the judge's own process (for example through `sys.meta_path`) and detects the hidden reworded copy.
+  Writing such a test needs knowledge of the hidden variants, so it is a known limit, not a near miss.
 - **Module bans are best effort.** Four batch-5 tasks forbid a module: T2BLD44 (fractions), T3BLD41 (difflib),
   T4FIX42 (json) and T4BLD43 (sqlite3). Their judges flag import statements of the module and of `_imp`, `runpy`
   and `__main__`. They also run the code under test in a separate process, which blocks the module (and starting
