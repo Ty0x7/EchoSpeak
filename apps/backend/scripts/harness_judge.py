@@ -341,6 +341,7 @@ def _unwrap(words: list[str], depth: int) -> list[list[str]]:
 # it is given by an option; and the options of theirs that take a value.
 _PATTERN_FIRST = {"grep", "egrep", "fgrep", "rg", "sed", "awk"}
 _PATTERN_OPTIONS = {"-e", "--regexp", "-f", "--file", "--expression"}
+_ATTACHED_PATTERN = {"grep", "egrep", "fgrep", "rg", "sed"}
 _GREP_VALUES = {"-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "-B", "-C", "--context", "--after-context",
                 "--before-context", "--include", "--exclude", "--exclude-dir"}
 _OPTION_VALUES = {"grep": _GREP_VALUES, "egrep": _GREP_VALUES, "fgrep": _GREP_VALUES,
@@ -361,6 +362,10 @@ def _operands(verb: str, args: list[str]) -> list[str]:
             break
         if word.startswith("-") and len(word) > 1:
             if verb in _PATTERN_FIRST and word in _PATTERN_OPTIONS:
+                given = True
+            # The value attached: -eassert, --regexp=assert, --expression=1,40p, -fpatterns, --file=patterns.
+            elif verb in _ATTACHED_PATTERN and (re.match(r"^-[ef].", word) or word.split("=", 1)[0] in _PATTERN_OPTIONS
+                                                and "=" in word):
                 given = True
             index += 2 if word in _OPTION_VALUES.get(verb, ()) else 1
             continue
