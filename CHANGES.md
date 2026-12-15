@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.7 — Memory keeps look-alike facts and puts the newest version first, and /context works for preset models
+
+Facts that share a sentence frame are no longer dropped as duplicates (35 of 1,020 lost in the recall store, now 0), and a restated fact ranks above the version it replaces (newest version first 3/20 → 20/20; top-3 52/60 → 55/60; leaks 0/20; median query 28.4 → 46.3 ms; one run each; #363, refs #136). /context offers 16K and 32K for preset-served Qwen4 and Bonsai, rewriting that model's preset with a backup and restarting its service (#358). [Local milestone notes](docs/releases/v11.18.7.md)
+
 ## v11.18.6 — Secrets found by grep stay hidden, and a written file isn't sent back to the model
 
 Search output (grep, rg, git grep and others) from a secrets file has its values hidden with a note, and a glob that matches a secrets file counts as naming it (#328, #344). A `file_write` result no longer repeats the file to the model; it gets the line count and last lines (#361, #362: on a 16K lab server Qwen4 went from 3 refused requests to 0 in one run; Bonsai still overflowed late). The build scripts refuse a backend package carrying stray capture files (#251). [Local milestone notes](docs/releases/v11.18.6.md)
