@@ -201,6 +201,8 @@ The workstation has 16 GB of memory. On 13 December 2026 a local model run, a fu
 - **Check memory before each one starts.** Run `free -m` and record its output in the job's log. Start only if `available` is at least 6,000 MiB and swap `used` is under 12,000 MiB. Otherwise, stop your own idle jobs and lab servers and check again. If memory is still short, wait for your running job to end or tell the owner. Stop only your own processes, never another agent's or the owner's. During a run, the [model-harness-testing skill](../.agents/skills/model-harness-testing/SKILL.md#memory-on-a-16-gb-machine) keeps its own memory watchdog.
 - **Light work can go alongside:** reading, editing, targeted tests, Git and GitHub.
 - **Stop your own lab servers when their run ends.** An idle server still holds memory.
+- **Never sit idle on a heavy job.** Start it in the background (its own unit, through the lock) and do light work while it runs: reviews, records, small edits, research, the next card. Wait with nothing else to do only when nothing else is left. (Owner, 15 December 2026.)
+- **Keep tests short, overnight too.** Size every measurement as runs × minutes before it starts and pick the smallest set that decides the question; a long, repeated run needs a decision that depends on it.
 
 ## Session rules
 
