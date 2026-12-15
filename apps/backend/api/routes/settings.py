@@ -1150,8 +1150,23 @@ async def context_windows_info():
     provider = str(getattr(raw, "value", raw))
     configured = int(getattr(config.local, "context_length", 0) or 0)
     if provider != "ollama":
+        from agent import preset_windows
+
         endpoint = resolve_endpoint(provider)
         served = await asyncio.to_thread(window.served, endpoint)
+        model = str(config.local.model_name or "")
+        preset = await asyncio.to_thread(preset_windows.preset_file, model)
+        if preset is not None:
+            # A model served from an EchoSpeak preset (Qwen4, Bonsai): its window is the preset's ctx-size. Choosing
+            # one rewrites the preset and restarts the service (POST /settings/context-window/preset).
+            text = await asyncio.to_thread(preset.read_text, "utf-8")
+            served_by_preset = preset_windows.window(text, model)
+            state = "served" if served and served == served_by_preset else ("different" if served else "not_loaded")
+            return {"provider": provider, "model": model, "configured": served_by_preset, "saved": configured,
+                    "served": served, "state": state, "preset": str(preset), "choices": preset_windows.choices(model),
+                    "default": context_windows.DEFAULT_TOKENS,
+                    "note": "Served from an EchoSpeak preset: choosing a size rewrites the preset (a backup is kept) "
+                            "and restarts the model's service; the next message loads it at that size."}
         return {"provider": provider, "model": str(config.local.model_name or ""), "configured": configured,
                 "served": served, "choices": [], "default": context_windows.DEFAULT_TOKENS,
                 "note": "This provider sets its own window; EchoSpeak reads what it serves."}
@@ -1174,6 +1189,34 @@ async def context_windows_info():
                 "choices": context_windows.choices(endpoint.base_url, endpoint.model),
                 "default": context_windows.DEFAULT_TOKENS}
     return await asyncio.to_thread(_read)
+
+
+@router.post("/settings/context-window/preset")
+async def set_preset_context_window(req: Request):
+    """Give a preset-served model (Qwen4, Bonsai) another window: rewrite its preset, keep a backup, restart its
+    service, and save the same size as ``local.context_length`` so the two agree (agent/preset_windows.py)."""
+    from agent import context_windows, preset_windows
+
+    try:
+        body = await req.json()
+        tokens = int((body or {}).get("tokens"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Send {\"tokens\": N}")
+    model = str(config.local.model_name or "")
+    try:
+        result = await asyncio.to_thread(preset_windows.apply, model, tokens)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    try:
+        _apply_settings_patch({"local": {"context_length": tokens}})
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"The preset changed, but saving the setting failed: {exc}")
+    context_windows.forget()
+    return {"success": True, **result}
 
 
 @router.get("/provider/models")

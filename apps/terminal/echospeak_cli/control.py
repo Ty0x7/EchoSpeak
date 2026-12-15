@@ -390,6 +390,11 @@ def save_context_length(client: Client, tokens: int) -> dict:
     return client.request("PUT", "/settings", body={"local": {"context_length": int(tokens)}})
 
 
+def set_preset_window(client: Client, tokens: int) -> dict:
+    """POST /settings/context-window/preset: rewrite a preset-served model's window and restart its service."""
+    return client.post("/settings/context-window/preset", {"tokens": int(tokens)})
+
+
 def switch_session_model(client: Client, session_id: str, provider: str, model: str, base_url: str = "") -> dict:
     """POST /provider/switch with the session's current binding revision (CAS)."""
     info = client.get("/provider", session_id=session_id) or {}

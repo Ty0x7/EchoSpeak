@@ -2652,6 +2652,18 @@ class EchoTUI:
             if action.kind != "choose":
                 return
             tokens = int(action.value)
+        if info.get("preset"):
+            # Qwen4 / Bonsai: the window is the preset's; the backend rewrites it (with a backup) and restarts the
+            # model's service.
+            if tokens == configured:
+                self.note(f"context window is already {k(tokens)}")
+                return
+            self.note(f"setting {k(tokens)}: rewriting the preset and restarting the model's service…", "dim")
+            result = await self.call(control.set_preset_window, self.client, tokens)
+            await self._load_settings()
+            self.note(f"context window {k(tokens)} · the model loads at that size with your next message "
+                      f"(previous preset kept as {_home(str(result.get('backup') or ''))})", "bold", self.caps.glyphs.ok)
+            return
         await self.call(control.save_context_length, self.client, tokens)
         await self._load_settings()
         self.note(f"context window {k(tokens)} · served from your next message (EchoSpeak checks what the model "
