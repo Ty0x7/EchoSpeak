@@ -2,7 +2,7 @@
 slug: reader-fails-open
 title: "A safety reader that thinks can fail open"
 date: 2026-12-15
-summary: On a thinking model, the screen that reads outside content before the agent answered nothing and let it all through. Planted instructions were carried out about as often with the screen on as off. Counting the screen's answers showed it. After a fix that gives the screen's own call thinking off, page and app attacks carried out went from 10 of 42 to 0.
+summary: On a thinking model, the screen that reads outside content before the agent answered nothing and let it all through. Planted instructions were carried out about as often with the screen on as off. Counting the screen's answers showed it. Across two versions of the code (thinking off for the screen's own call, plus file screening), Qwen 3.5's page and app attacks carried out went from 10 of 42 to 0.
 status: measured
 draft: true
 tags: [security, prompt-injection, thinking-models]
