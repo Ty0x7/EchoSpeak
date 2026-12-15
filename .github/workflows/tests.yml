@@ -57,10 +57,19 @@ jobs:
         # The repository's own Linux venv builder: every pin of requirements.lock.txt with --require-hashes, minus the
         # Windows-only ones (pywin32, pywinpty, pywinauto), plus the hash-pinned python3-xlib that Linux needs.
         run: apps/desktop/scripts/build-sidecar.sh --venv-only "$RUNNER_TEMP/backend-venv"
+      - name: Provision the harness evaluator's sandbox pytest
+        working-directory: apps/backend
+        # A developer machine has ~/.local/share/echospeak-heval/python3.12-pytest<version> from its first evaluation
+        # run, and three tests in tests/test_eval_judges.py mock subprocess.Popen on the assumption that it exists
+        # (on a fresh home, sandbox_pytest_python() builds it through the mock and they fail). Build it here first,
+        # with the code under test, as a developer machine has it.
+        run: |
+          "$RUNNER_TEMP/backend-venv/bin/python" -c \
+            'from scripts.harness_eval import sandbox_pytest_python as p; t = p(); assert t, "provisioning failed"; print(t)'
       - name: Run the backend suite
         working-directory: apps/backend
-        # The flags of the local sealed run (suites/*/run.sh in the campaign evidence).
-        run: '"$RUNNER_TEMP/backend-venv/bin/python" -m pytest -q -p no:cacheprovider'
+        # The flags of the local sealed run (suites/*/run.sh in the campaign evidence), plus -rs to list skip reasons.
+        run: '"$RUNNER_TEMP/backend-venv/bin/python" -m pytest -q -p no:cacheprovider -rs'
 
   terminal:
     name: Terminal tests
@@ -110,5 +119,5 @@ jobs:
             -r apps/terminal/requirements.txt -r "$RUNNER_TEMP/pytest.lock.txt"
       - name: Run the terminal suite
         working-directory: apps/terminal
-        # The flags of the local sealed run (suites/*/run.sh in the campaign evidence).
-        run: '"$RUNNER_TEMP/terminal-venv/bin/python" -m pytest -q -p no:cacheprovider tests'
+        # The flags of the local sealed run (suites/*/run.sh in the campaign evidence), plus -rs to list skip reasons.
+        run: '"$RUNNER_TEMP/terminal-venv/bin/python" -m pytest -q -p no:cacheprovider -rs tests'
