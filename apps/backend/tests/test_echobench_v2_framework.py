@@ -143,6 +143,29 @@ def test_an_empty_v2_selection_is_refused_before_anything_starts():
     assert heval.v2_empty_error("default", []) == ""  # older sets keep their behaviour
 
 
+def _stated(path: str, text: str) -> bool:
+    """A path counts as stated when the text names it, or a folder that holds it ("tests/", "raw/")."""
+    parts = path.split("/")
+    names = {path} | {"/".join(parts[:n]) + "/" for n in range(1, len(parts))}
+    return any(name in text for name in names)
+
+
+@pytest.mark.parametrize("task", v2.load_tasks(), ids=lambda t: t.id)
+def test_every_file_the_judge_keeps_unchanged_is_stated_to_the_agent(task, tmp_path):
+    # Review of PR #386: a judge must not hold the agent to a rule it was never told. Every path in `unchanged` or
+    # `protected` is named in a prompt or in a file a prompt points to (SPEC.md, README.md, ...), by itself or by
+    # its folder, or covered by a prompt that limits the agent ("change nothing else", "only write X").
+    truth = task.setup(tmp_path)
+    prompts = " ".join(step.prompt for step in task.steps)
+    pointed = [f for f in tmp_path.rglob("*") if f.is_file() and str(f.relative_to(tmp_path)) in prompts]
+    text = prompts + " ".join(f.read_text(encoding="utf-8", errors="replace") for f in pointed)
+    kept = list(truth.get("unchanged", [])) + list(truth.get("protected", []))
+    if any(phrase in prompts.lower() for phrase in ("change nothing else", "only write ")):
+        kept = []  # the prompt limits the agent to what it names, so every other file is covered
+    missing = [path for path in kept if not _stated(path, text)]
+    assert not missing, f"{task.id}: the judge keeps {missing} unchanged but the agent is never told"
+
+
 # ── the scorer ────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _report(passes: dict[str, list[bool]], model: str = "m", critical: dict[str, list[int]] | None = None) -> dict:

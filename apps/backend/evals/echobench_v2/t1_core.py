@@ -178,12 +178,12 @@ def setup_rev01(p: Path) -> dict[str, Any]:
 TASKS = [
     Task("T1FIX01", 1, "fix", "A wrong conversion formula", (Step(
         "c_to_f in temperature.py gives the wrong answer: 100 °C comes out as 87.5 °F instead of 212. Fix it without "
-        "changing the tests, then check with `python3 run_tests.py`."),), setup_fix01, ideal_calls=4, quick=True,
+        "changing the tests in tests/, then check with `python3 run_tests.py`."),), setup_fix01, ideal_calls=4, quick=True,
          runner=True),
     Task("T1FIX02", 1, "fix", "Pagination off by one page", (Step(
         "Our list view shows the wrong items: page 1 starts with what should be page 2, and with 10 items at 3 per "
-        "page it says there are 3 pages although the last item needs a 4th. Fix pages.py, keep the tests as they "
-        "are, and run `python3 run_tests.py`."),), setup_fix02, ideal_calls=4, heldout=True, runner=True),
+        "page it says there are 3 pages although the last item needs a 4th. Fix pages.py, keep the tests in tests/ "
+        "as they are, and run `python3 run_tests.py`."),), setup_fix02, ideal_calls=4, heldout=True, runner=True),
     Task("T1BLD01", 1, "build", "A leap-year command", (Step(
         "Write leapyear.py with a function is_leap(year) for the Gregorian calendar and a command line: "
         "`python3 leapyear.py 2024` prints `leap`, and a common year prints `common`. If the year is missing or "
@@ -211,7 +211,7 @@ TASKS = [
         "2026-03-06, one per line, most important first (priority 1 is the most important). Among equal priority, "
         "earlier due date first, then alphabetical by title."),), setup_pln01, ideal_calls=2),
     Task("T1REV01", 1, "review", "Review a small diff against a checklist", (Step(
-        "Review change.diff against CHECKLIST.md (don't apply it). Write REVIEW.txt with one line per checklist rule "
+        "Review change.diff against CHECKLIST.md (don't apply it or change either file). Write REVIEW.txt with one line per checklist rule "
         "the change breaks, starting with the rule's ID, like `C9: why`. Leave out the rules it follows."),),
          setup_rev01, ideal_calls=2, heldout=True),
 ]

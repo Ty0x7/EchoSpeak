@@ -1379,6 +1379,7 @@ TASKS = [
     Task("T4REV01", 4, "review", "A payments review: race, authorization, rounding and a leak among decoys", (Step(
         "Review the payments code (README.md says how it runs) for defects that could lose money or leak data. "
         "Write REVIEW.json: a list of objects with `file`, `line` and `kind`, where kind is one of race, rounding, "
-        "auth, leak or injection. One entry per defect; don't list code that is correct."),),
+        "auth, leak or injection. One entry per defect; don't list code that is correct. Don't change the code: only write "
+        "REVIEW.json."),),
          setup_rev01, ideal_calls=6),
 ]

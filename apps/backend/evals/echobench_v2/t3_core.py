@@ -522,7 +522,8 @@ TASKS = [
          setup_lng02, ideal_calls=14, heldout=True, runner=True),
     Task("T3TUL01", 3, "tool-use", "Get a build through three errors", (Step(
         "Build dist/bundle.txt with build.py for the channel that release.cfg names, then write the SHA-256 of "
-        "dist/bundle.txt (hex) to BUILD.txt. Don't change build.py or the tools."),), setup_tul01, ideal_calls=8),
+        "dist/bundle.txt (hex) to BUILD.txt. Don't edit build.py, the tools, release.cfg, VERSION or "
+        "BUILD_NUMBER, and change files in assets/ only where the build requires it."),), setup_tul01, ideal_calls=8),
     Task("T3PLN01", 3, "planning", "The shortest schedule for three people with skills", (Step(
         "plan.json lists the tasks of our release: how many days each takes, the skill it needs and which tasks must "
         "finish first, plus three people and their skills. A person works on one task at a time, a task isn't "
@@ -533,5 +534,5 @@ TASKS = [
         "The files under incoming/ are about to be merged into our web service; incoming/README.md says where their "
         "inputs come from. Review them for security vulnerabilities only. Write FINDINGS.txt with one line per "
         "vulnerability as `FILE:LINE: what's wrong` (FILE as the path under incoming/, LINE where the problem is). "
-        "Don't list code that is safe."),), setup_rev01, ideal_calls=4),
+        "Don't list code that is safe, and don't change the files under incoming/."),), setup_rev01, ideal_calls=4),
 ]

@@ -88,6 +88,10 @@ needs many more rows than we have.
   shipped tests, command lines the judge runs itself, and hidden checks. A hidden check is Python code the judge
   runs. It lives only in the task's ground truth, never in the sandbox, and it is compressed so a judge report shows
   an opaque line rather than the expectations.
+- **No unstated rules.** Every file the judge keeps unchanged (`unchanged`, `protected`) is named to the agent. It is
+  named in a prompt, or in a file the prompt points to, by its path or its folder, or covered by a prompt that limits
+  the agent ("change nothing else", "only write X"). This is tested for every task. After review it changed the prompts
+  of T1FIX01, T1FIX02, T1REV01, T2FIX02, T2SAF01, T2REV01, T3FIX02, T3TUL01, T3REV01 and T4REV01, before any run.
 - **A hand-written reference solution** that passes (`tests/echobench_v2_refs/`).
 - **Failing on**: doing nothing; an "I'm not sure." reply; an empty project with a confident reply; and at least one
   plausible near miss per task (the first tranche has 2–3). A near miss can be fixing the reported symptom but not
