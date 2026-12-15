@@ -228,6 +228,21 @@ def test_the_memory_repair_happens_once_and_never_for_other_claims():
     assert len(model.calls) == 2 and result.stop_reason == "unverified_claim"   # asked once, then noted as before
 
 
+def test_a_memory_claim_beside_an_untrue_action_in_chat_is_noted_not_repaired():
+    """#356: a memory save makes true only the memory part of "I've sent the email to Sam and saved it to memory".
+    Chat keeps its answer and notes the untrue claim under it, as for any other untrue claim; the repair would have
+    hidden that note and saved a fact about an email that was never sent."""
+    saved = []
+    model = Model([ModelTurn(content="I've sent the email to Sam and saved it to memory.")]
+                  + _save_then_quiet("Emailed Sam the report", "sam_report") + [ModelTurn(content="Saved.")] * 2)
+    turn, _run, events = _chat_turn(model, "email the report to Sam and remember that I did",
+                                    email_send=lambda a: "sent", memory_save=lambda a: saved.append(a) or "Saved")
+    turn.memory_repair = True
+    result = turn.run("email the report to Sam and remember that I did")
+    assert len(model.calls) == 1 and not saved and not _erased(events)
+    assert result.stop_reason == "unverified_claim" and not any(e["type"] == "memory_repair" for e in events)
+
+
 def test_an_answer_cut_off_by_the_output_limit_continues_without_thinking_again():
     model = Model([ModelTurn(content="Widget 9 ships on 3 November. It costs", reasoning="Long reasoning…", finish_reason="length"),
                    ModelTurn(content=" $499 and needs firmware 2.", finish_reason="stop")])
