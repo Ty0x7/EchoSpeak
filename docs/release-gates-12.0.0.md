@@ -35,7 +35,7 @@ Reported by the engineering session from the issue sweep; the owner decides ever
   - echo-labs #13, #14 and #19 are still open with no plan.
 - **Gate 6 (proposed): not met.**
   - The 21 campaign raw runs that sat only inside worktrees now have two copies (working copy and second disk, checksums match).
-  - The campaign's evidence folder is compared file by file with its second copy (`tools/evidence-sync.sh` in the campaign folder: 4,082 of 4,082 files match on 15 December).
+  - The campaign's evidence folder is compared file by file with its second copy (`tools/evidence-sync.sh` in the campaign folder writes `EVIDENCE-CHECK.txt`; on 15 December at 01:28 every one of the 4,173 working-copy files matched its second copy).
   - A restore has not been tested, and older sessions' evidence has not been re-checked.
 
 ### Proposed numbers for gate 4
