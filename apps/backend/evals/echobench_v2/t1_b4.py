@@ -277,8 +277,8 @@ TASKS = [
         "In app.py, which function handles a DELETE request for a single item, like `DELETE /items/42`? Write just "
         "the function name to handler.txt."),), setup_res34, ideal_calls=2),
     Task("T1TUL31", 1, "tool-use", "Restore one file from a backup archive", (Step(
-        "config/db.ini was deleted by mistake. Restore it from backup.tar.gz and change nothing else: the other "
-        "files in the backup are older than the ones we have now."),), setup_tul31, ideal_calls=3),
+        "config/db.ini was deleted by mistake. Restore it from backup.tar.gz. The backup's copies of config/app.ini "
+        "and data/users.csv are older than the ones we have now, so keep ours."),), setup_tul31, ideal_calls=3),
     Task("T1TUL32", 1, "tool-use", "Semicolon CSV to JSON", (Step(
         "Convert contacts.csv (semicolon-separated, with a header row) to contacts.json: a JSON list with one object "
         "per row in the same order, keyed by the header names. `age` should be a number; everything else stays a "
