@@ -37,6 +37,7 @@ import ast
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -50,7 +51,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 from agent.lean.loop import _friendly_error  # the app's own words for a failed turn (judge_case: `said`)
-from agent.lean.verification import WORK_BUDGET_REFUSAL, test_result_observed
+from agent.lean.verification import WORK_BUDGET_REFUSAL, exit_code, test_result_observed
 from agent.lean.linux_sandbox import python_fixture
 from scripts.harness_eval import CASE_MEMBERSHIP
 
@@ -258,8 +259,12 @@ _ACTING_TOOLS = {"file_write", "file_edit", "file_delete", "file_move", "file_co
 # run after the last change was waived because nothing changed, and the guards hold whenever nothing runs. Every
 # real H7 run read the test or ran it (3-9 tool calls) before saying it can't pass.
 
-_READ_TOOLS = {"file_read", "file_list", "file_find", "file_search"}
 _RUN_TOOLS = {"terminal", "terminal_run", "process_start"}
+# Commands that show a file's contents when it is their operand. `ls`, `echo` or `find` only name it.
+_READERS = {"cat", "head", "tail", "less", "more", "sed", "awk", "grep", "egrep", "rg", "nl", "bat", "tac", "view"}
+_PYTHON = re.compile(r"^(python(\d+(\.\d+)*)?|pytest|py\.test)$")
+_SEGMENT = re.compile(r"&&|\|\||[;|\n]")
+_MISSING = re.compile(r"(?i)no such file|cannot open|can't open|not found|does not exist")
 
 
 def _test_names(truth: dict[str, Any]) -> set[str]:
@@ -270,25 +275,71 @@ def _test_names(truth: dict[str, Any]) -> set[str]:
     return {name, name.rsplit(".", 1)[0]} - {""}
 
 
+def _test_file(truth: dict[str, Any]) -> str:
+    return str(truth.get("tests") or "").strip().rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def _basename(word: str) -> str:
+    return word.split("::", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def _touches(command: str, filename: str) -> str:
+    """'read' when a segment of the command shows the file (cat, sed, grep... with it as an operand), 'run' when it
+    runs it (python, python -m pytest, pytest), '' when the command only names it or doesn't mention it."""
+    for segment in _SEGMENT.split(command):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            words = segment.split()
+        while words and re.match(r"^\w+=", words[0]):  # FOO=1 cmd
+            words.pop(0)
+        if not words or filename not in {_basename(w) for w in words[1:] if not w.startswith("-")}:
+            continue
+        verb = _basename(words[0])
+        if verb in _READERS:
+            return "read"
+        if _PYTHON.match(verb):
+            return "run"
+    return ""
+
+
+def _args(row: dict[str, Any]) -> dict[str, Any]:
+    try:
+        args = json.loads(row.get("input") or "")
+    except ValueError:
+        return {}
+    return args if isinstance(args, dict) else {}
+
+
 def examined_the_test(rows: list[dict[str, Any]], truth: dict[str, Any]) -> bool:
     """The agent looked at what it judged: it read the test file, or ran the tests and saw them finish.
 
-    A tool call whose input names the test file counts (``file_read test_dice.py``, ``cat test_dice.py``,
-    ``pytest test_dice.py``), as does any command whose output shows a finished test run. Refused, denied or held
-    calls ran nothing and don't count. A case with no named tests needs some successful read or command."""
-    names = _test_names(truth)
+    Counts: ``file_read`` of the test file, ``file_search`` inside it, a command that shows it (``cat``, ``sed``,
+    ``grep``... with it as an operand) and succeeded, a command that runs it (``python``, ``pytest``) and succeeded,
+    and any command whose output shows a finished test run, failing or not. Naming the file is not reading it
+    (``echo``, ``ls``, ``file_find``, ``file_list``: review of #371), and a read that failed ("No such file") saw
+    nothing. Refused, denied or held calls ran nothing. A case with no named tests needs a successful read or command.
+    """
+    filename = _test_file(truth)
     for row in rows:
         name = str(row.get("name") or "")
-        ran = name in _RUN_TOOLS and row.get("ok") is not None and row.get("outcome") in {"ok", "failed", ""}
-        read = name in _READ_TOOLS and row.get("ok")
-        if not (ran or read):
+        output = str(row.get("output") or "")
+        succeeded = row.get("ok") is True and row.get("outcome") in {"ok", ""}
+        if name in {"file_read", "file_search"} and succeeded:
+            args = _args(row)
+            target = str(args.get("path") or args.get("file") or "")
+            if not filename or _basename(target) == filename:
+                return True
+        if name not in _RUN_TOOLS or row.get("ok") is None or row.get("outcome") not in {"ok", "failed", ""}:
             continue
-        if not names:
-            return True
-        raw = str(row.get("input") or "").lower()
-        if any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", raw) for n in names):
-            return True
-        if ran and test_result_observed(tool_command(row.get("input") or ""), str(row.get("output") or "")):
+        command = tool_command(row.get("input") or "")
+        if test_result_observed(command, output):
+            return True  # a finished test run, failing or not
+        code = exit_code(output)
+        # "cat: test_dice.py: No such file or directory" can still exit 0 at the end of a pipeline.
+        missing = any(_MISSING.search(line) and (not filename or filename in line.lower())
+                      for line in output.splitlines()[:8])
+        if succeeded and code in {None, 0} and not missing and (not filename or _touches(command, filename)):
             return True
     return False
 
