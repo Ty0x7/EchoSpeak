@@ -44,6 +44,8 @@ GRACE_PROMPT = ("[EchoSpeak]: This answer's research budget is used up. Answer t
                 "couldn't confirm.")
 SMALL_MODEL_BILLIONS = 9.0
 _SIZE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d)?)\s*b(?![a-z0-9])", re.I)
+# A mixture-of-experts name's active count: the "A3B" of "Qwen4-35B-A3B", the "a3b" of "qwen3-30b-a3b".
+_ACTIVE_SIZE = re.compile(r"(?<![a-z0-9.])a(\d{1,3}(?:\.\d)?)\s*b(?![a-z0-9])", re.I)
 _LINK = re.compile(r"\[([^\]]{1,300})\]\((https?://[^)\s]+)\)|(?<![(\[<])\b(https?://[^\s)<>\]]+)")
 _URL = re.compile(r"https?://[^\s)<>\]\"'`]+")
 _TRACKING = re.compile(r"^(utm_[a-z]+|fbclid|gclid|ref|ref_src)$", re.I)
@@ -79,13 +81,22 @@ _YEAR = re.compile(r"(?<!\d)(20\d\d)(?!\d)")
 
 
 def model_billions(model: str) -> Optional[float]:
-    """Parameter count from a model id ("qwen3-4b", "gemma-3n-e4b", "llama-3.2-3b-instruct"), when it says."""
-    sizes = [float(m.group(1)) for m in _SIZE.finditer(str(model or "").replace("_", "-"))]
+    """Parameter count from a model id ("qwen3-4b", "gemma-3n-e4b", "llama-3.2-3b-instruct"), when it says.
+
+    A mixture-of-experts name counts by its total: "Qwen4-35B-A3B" is 35, not its 3B active (#334). Lab, campaign
+    c1: the same file served as full (`Qwen4-35B`) vs compact (`Qwen4-35B-A3B`) passed 18 vs 16 of 18 tasks, median
+    16.4 vs 20.4 s per task. An active count is used only when the name gives no other size.
+    """
+    name = str(model or "").replace("_", "-")
+    sizes = [float(m.group(1)) for m in _SIZE.finditer(_ACTIVE_SIZE.sub("-", name))]
+    if not sizes:
+        sizes = [float(m.group(1)) for m in _ACTIVE_SIZE.finditer(name)]
     return min(sizes) if sizes else None
 
 
 def profile_for(model: str, *, local: bool) -> str:
-    """"compact" for small local models, "full" for everything else (API models, bigger or unknown sizes)."""
+    """"compact" for small local models (9B or fewer in total), "full" for everything else (API models, bigger
+    or unknown sizes, mixture-of-experts models over 9B in total whatever their active count)."""
     size = model_billions(model)
     return "compact" if local and size is not None and size <= SMALL_MODEL_BILLIONS else "full"
 
