@@ -4,7 +4,9 @@
 # (suites/release-11.18.7-076c8af/run.sh).
 #   OUTDIR/backend-pytest.txt, OUTDIR/terminal-pytest.txt   pytest output
 #   OUTDIR/backend/, OUTDIR/terminal/                       stand-in logs and standin-summary.txt of each lab
-#   OUTDIR/result.txt                                       "backend=<rc> terminal=<rc>"; exit 0 only if both are 0
+#   OUTDIR/result.txt                                       "backend=<rc> terminal=<rc>"
+#   OUTDIR/standins.txt                                     requests to 8080/8081/11434 in both labs
+#   Exit 0 only if both suites pass AND the stand-ins got 0 requests.
 # Python comes from ECHO_BACKEND_PY and ECHO_TERMINAL_PY (defaults: the c1 venvs under ~/.cache/echo), never from the
 # worktree's .venv: that links into ~/.local/share/echospeak/installs/, which the sealed lab covers (owner data), so
 # inside the lab it points at nothing and the suite exits 127 (campaign c1 DECISIONS rows 24 and 27).
@@ -26,4 +28,12 @@ b=$?
   suite "$WT" "$TPY" "$OUT"
 t=$?
 echo "backend=$b terminal=$t" | tee "$OUT/result.txt"
-[ $b -eq 0 ] && [ $t -eq 0 ]
+# Rule 4.6: a suite passes only with 0 requests to the model-server ports. Sum both labs' stand-in counts; a missing
+# summary counts as a failure (the lab did not run as sealed).
+reqs=0; summaries=0
+for f in "$OUT/backend/standin-summary.txt" "$OUT/terminal/standin-summary.txt"; do
+  [ -f "$f" ] || continue; summaries=$((summaries + 1))
+  n=$(awk '/^stand-in [0-9]+: [0-9]+ requests/ {s += $3} END {print s + 0}' "$f"); reqs=$((reqs + n))
+done
+{ echo "model-port requests: $reqs"; echo "stand-in summaries found: $summaries of 2"; } | tee "$OUT/standins.txt"
+[ $b -eq 0 ] && [ $t -eq 0 ] && [ $reqs -eq 0 ] && [ $summaries -eq 2 ]

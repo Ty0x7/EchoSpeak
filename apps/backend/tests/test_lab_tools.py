@@ -201,3 +201,47 @@ def test_run_sealed_suite_reports_each_suite(tmp_path: Path) -> None:
     assert "1 passed" in (out / "backend-pytest.txt").read_text()
     assert "1 failed" in (out / "terminal-pytest.txt").read_text()
     assert "stand-in 8081: 0 requests" in (out / "backend" / "standin-summary.txt").read_text()
+
+
+# Review round 1 (15 Dec) -------------------------------------------------------------------------------------------
+
+
+def test_evidence_sync_refuses_a_second_copy_that_is_the_first(tmp_path: Path) -> None:
+    a, _ = _evidence(tmp_path)
+    proc = _sync(a, a, tmp_path)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "copy B is the same folder as A" in proc.stdout
+    link = tmp_path / "alias"
+    link.symlink_to(a)
+    proc = _sync(a, link, tmp_path)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+
+
+def test_evidence_sync_says_when_the_mount_check_was_skipped(tmp_path: Path) -> None:
+    a, b = _evidence(tmp_path)
+    proc = _sync(a, b, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "mount check SKIPPED" in (a / "EVIDENCE-CHECK.txt").read_text()
+
+
+@needs_namespaces
+def test_run_sealed_suite_fails_when_a_test_reaches_a_model_port(tmp_path: Path) -> None:
+    wt = tmp_path / "worktree"
+    (wt / "apps" / "backend" / "tests").mkdir(parents=True)
+    (wt / "apps" / "terminal" / "tests").mkdir(parents=True)
+    (wt / "apps" / "backend" / "tests" / "test_reach.py").write_text(
+        "import urllib.request\n"
+        "def test_reach():\n"
+        "    try:\n"
+        "        urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).read()\n"
+        "    except Exception:\n"
+        "        pass\n")
+    (wt / "apps" / "terminal" / "tests" / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+    out = tmp_path / "suite-out"
+    (tmp_path / "home").mkdir()
+    env = _env(tmp_path / "home", ECHO_BACKEND_PY=sys.executable, ECHO_TERMINAL_PY=sys.executable)
+    proc = subprocess.run(["bash", str(LAB / "run-sealed-suite.sh"), str(wt), str(out)], env=env,
+                          capture_output=True, text=True, timeout=180)
+    assert "1 passed" in (out / "backend-pytest.txt").read_text()
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "model-port requests: 1" in (out / "standins.txt").read_text()

@@ -72,3 +72,13 @@ The six campaign files were committed unchanged first. The diff in the next comm
 
 Not moved yet: `install-accepted-linux.sh` and `build-release.sh`, which S-INF-09 also lists. The campaign is still
 running from its own copies. Switching it to this folder is a separate step.
+
+## Known limits (review, 15 December)
+
+- `sealed_lab.sh` covers folders under `$HOME`. Run with a different `HOME`, it covers that folder instead of the real
+  one (the tests rely on this). Run it with your normal environment.
+- Give `run-sealed-suite.sh` an output folder outside the covered folders (not under `~/Desktop` or `~/.claude/...`):
+  inside the lab those are empty in-memory folders, so the logs would be lost.
+- `run-sealed-suite.sh` fails the run when the model-port stand-ins got any request (`standins.txt`), even if every
+  test passed. `evidence-sync.sh` refuses a copy B that is copy A, a link to it, or a folder inside it, and records in
+  `EVIDENCE-CHECK.txt` when the mount check was skipped.

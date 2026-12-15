@@ -17,10 +17,16 @@ MNT=${EVIDENCE_B_MOUNT:-/mnt/storage}
 B=${EVIDENCE_B:-$MNT/echo-evidence/$(basename "$A")}
 B=${B%/}
 [ -d "$A" ] || { echo "no evidence folder $A"; exit 2; }
+MOUNT_NOTE="mount check: $MNT is mounted"
 if [ "${EVIDENCE_SKIP_MOUNT_CHECK:-0}" != 1 ]; then
   mountpoint -q "$MNT" || { echo "$MNT is not mounted: copy B unavailable"; exit 2; }
+else
+  MOUNT_NOTE="mount check SKIPPED (EVIDENCE_SKIP_MOUNT_CHECK=1): B may not be on a second disk"
 fi
 mkdir -p "$B"
+# A second copy that is the first one (same folder, a link to it, or inside it) proves nothing: refuse.
+RA=$(realpath "$A"); RB=$(realpath "$B")
+case "$RB/" in "$RA/"*) echo "copy B is the same folder as A, or inside it ($RB): refusing"; exit 2;; esac
 OUT="$A/EVIDENCE-CHECK.txt"
 TMP=$(mktemp -d)
 trap 'rm -f "$TMP/a" "$TMP/b" "$TMP/a.paths" "$TMP/b.paths"; rmdir "$TMP"' EXIT
@@ -43,10 +49,11 @@ nm=$(printf '%s' "$missing" | grep -c . ); ne=$(printf '%s' "$extra" | grep -c .
   echo "B (second disk):  $B  files: $nb"
   echo "missing from B: $nm   extra in B (kept, never deleted): $ne   content differs: $nd"
   if [ "$nm" -eq 0 ] && [ "$nd" -eq 0 ]; then echo "RESULT: every file in A exists in B with the same sha256."; else echo "RESULT: MISMATCH (listed below)"; fi
+  echo "$MOUNT_NOTE"
   [ "$nm" -gt 0 ] && { echo; echo "Missing from B:"; printf '%s\n' "$missing"; }
   [ "$nd" -gt 0 ] && { echo; echo "Different content:"; printf '%s\n' "$differ"; }
   [ "$ne" -gt 0 ] && { echo; echo "Only in B (older copies or files removed from A with a receipt):"; printf '%s\n' "$extra" | head -200; }
 } > "$OUT"
 cp "$OUT" "$B/EVIDENCE-CHECK.txt"
-head -5 "$OUT"
+head -6 "$OUT"
 [ "$nm" -eq 0 ] && [ "$nd" -eq 0 ]
