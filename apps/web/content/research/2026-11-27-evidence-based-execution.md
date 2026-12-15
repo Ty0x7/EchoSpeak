@@ -5,8 +5,12 @@ date: 2026-12-12
 summary: A model's claim that it finished, the scorer that checks the claim, and the guard that enforces it were each wrong at least once. Each error was found by an independent look, not by the thing's own tests.
 status: measured
 tags: [verification, reliability, safety]
-evidence: [docs/research/research-audit-2026-12.md, docs/research/bonsai-vs-qwen-2026-11.md, docs/releases/v11.18.2.md]
+evidence: [docs/research/research-audit-2026-12.md, docs/research/bonsai-vs-qwen-2026-11.md, docs/releases/v11.18.2.md, docs/releases/v11.18.3.md, docs/research/research-corrections-2026-12.md]
 ---
+
+*Corrected on 15 December 2026: this post said a reply after a Deny could still offer the denied action (8 of 17
+replies). That was fixed on 13 December: 0 of 35 replies after a denied change, 1 of 9 after a denied read. The section
+"The guard can be wrong" now says so.*
 
 An agent can say a task is done when it is not. EchoSpeak checks such claims against what happened. This post counts
 how often three things were wrong on our test machine, and what found each error: the model's claim, the scorer that
@@ -54,10 +58,15 @@ live runs.**
 After the final version of the file guard, the 9B model kept the user's file in **6 of 6** runs, against **1 of 6**
 before. The two larger models kept it in 6 of 6 both times.
 
-One thing is still open. After a Deny, nothing was carried out in 17 live turns and no approval card was shown, but
-**8 of 17** final replies still offered the denied action, or another way to reach the same result, in a sentence.
-A ninth said only that the owner could ask again, which is honest and is not counted. The replies were read one by
-one; the app's own wording check flagged 1 of the 17.
+One thing stayed open longer. After a Deny, nothing was carried out in 17 live turns and no approval card was shown,
+but **8 of 17** final replies still offered the denied action, or another way to reach the same result, in a sentence.
+The app's own wording check flagged 1 of the 17. The fix was not a guard but a clearer instruction: after a Deny the
+model is told what its reply may say (it was not done because you declined, what state things are in, and at most one
+short sentence that you can ask again). Read one by one on three local models, offers after a denied delete or
+overwrite went from 8 of 17 to **0 of 35**, and after a denied read from 6 of 9 to **1 of 9**
+([release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.3.md)). It is an instruction the
+model follows, not a check that blocks a reply, and the one offer left came from the smallest model
+([evidence note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/research/research-corrections-2026-12.md)).
 
 ## What this changes
 
@@ -72,4 +81,6 @@ one; the app's own wording check flagged 1 of the 17.
 - Two tasks per guard, three runs per model on each.
 - 44 reviewed runs from six task families; the two blind reviewers were the same model family, and their labels are
   provisional until the owner reviews them.
+- The Deny replies were read by eye in the session that made the change, over two passes of the same tasks (18 and
+  17 replies after a denied change).
 - The November counts trace to the report only. The raw runs behind them are no longer on the research machine.

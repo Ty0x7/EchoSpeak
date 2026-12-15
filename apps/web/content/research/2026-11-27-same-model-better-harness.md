@@ -5,8 +5,11 @@ date: 2026-11-27
 summary: With the model held fixed, changes to the surrounding software raised our judge's score from 7.94 to 8.95 and overall execution success from 48% to 83%.
 status: measured
 tags: [harness, evaluation, reliability]
-evidence: [docs/research/harness-evaluation.md, docs/research/environment-access.md, docs/research/context-strategy.md, docs/research/check-integrity-experiment.md, docs/research/research-audit-2026-12.md]
+evidence: [docs/research/harness-evaluation.md, docs/research/environment-access.md, docs/research/context-strategy.md, docs/research/check-integrity-experiment.md, docs/research/research-audit-2026-12.md, docs/releases/v11.18.7.md]
 ---
+
+*Corrected on 15 December 2026: added a limit to the memory result. The 60-of-60 suite did not cover different facts
+that look alike; a later test found 35 of 1,020 such facts lost, fixed in 11.18.7.*
 
 An agent is a model inside a loop: something has to choose tools, run them, read results, keep context and decide
 when the work is finished. We call that the **harness**. This post collects what we measured when we changed only the
@@ -43,7 +46,9 @@ Three smaller experiments, each with its own tasks:
   (five tasks run three times each at a 16K window: 3 of 15 succeeded before, 14 of 15 after).
 - **Memory:** a check at the end of each turn (did the agent actually save what you asked it to?) took a memory suite
   from 51 of 56 trials (that run was cut short) to **60 of 60**. The fix is in the harness; the model alone still
-  forgets.
+  forgets. That suite checked that what you asked to keep was saved. It did not cover two different facts written in
+  the same sentence frame: a later recall test with 1,020 stored facts found 35 lost that way, saved as duplicates of
+  another fact. That was fixed in 11.18.7 ([release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.7.md)).
 - **Speed:** keeping things that change every turn (the time, recalled memories) out of the start of the prompt let the
   server reuse its work. In one measured pair of turns at 13K tokens, a follow-up turn's preparation dropped from
   **5.73 s to 0.31 s**.

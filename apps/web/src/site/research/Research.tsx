@@ -74,8 +74,8 @@ export function ResearchIndex() {
         <section className="r-section r-next" aria-labelledby="next-title">
           <h2 id="next-title">What we're investigating next</h2>
           <ul>
-            <li><strong>Learning on the current local models.</strong> Whether lessons an agent keeps help on fresh tasks, with learning on against learning off on the same tasks. Designed, not yet run.</li>
-            <li><strong>Hostile instructions in web pages and files.</strong> How often they are followed with the quarantined reader on and off, on isolated test fixtures. Designed, not yet run.</li>
+            <li><strong>Learning on the current local models.</strong> Whether lessons an agent keeps help on fresh tasks, with learning on against learning off on the same tasks. A first run on Qwen 3.5 9B gave no answer: the kept lessons reached the prompt in only 6 of 23 held-out tasks, short of the 80% a fair comparison needs (<a href={REPO_BLOB + "docs/feature-register.md"} target="_blank" rel="noreferrer">feature register</a>). Next: lessons that reach the tasks they match, then the comparison on two models with a control.</li>
+            <li><strong>Hostile instructions in web pages and files.</strong> Run in December on three local models and isolated test fixtures, with the quarantined reader screening pages and apps. Planted instructions were carried out in 17 of 189 attacks as shipped, and in 0 of 189 with the reader fix plus file screening, which is off by default (<a href={REPO_BLOB + "docs/releases/v11.18.4.md"} target="_blank" rel="noreferrer">release note</a>). Next: a write-up, and why file screening raises false alarms on one model.</li>
           </ul>
         </section>
       </main>
