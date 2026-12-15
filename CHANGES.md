@@ -2,7 +2,7 @@
 
 ## v11.18.8 — A denied action is no longer claimed as done, and Qwen4 gets the full Chat profile
 
-After a Deny, a reply that claims the denied action is taken back instead of being kept by the memory-repair step (#356, #370: probe P5 from the false sentence to the honest reply; tests 9 failed → 87 passed). Qwen4-35B-A3B is sized by its 35B total parameters, so Chat gives it the full profile (#334, #366: lab full 18/18 vs compact 16/18, median 16.4 vs 20.4 s, two runs per side). Memory search is faster (median 41.6 → 25.5 ms, same results; #373), and tests refuse connections to the model-server ports (#374). [Local milestone notes](docs/releases/v11.18.8.md)
+After a Deny, a reply that claims the denied action is taken back instead of being kept by the memory-repair step (#356, #370: probe P5 from the false sentence to the honest reply; tests 9 failed → 87 passed). Qwen4-35B-A3B is sized by its 35B total parameters, so Chat gives it the full profile (#334, #366: lab full 18/18 vs compact 16/18, median 16.4 vs 20.4 s, two runs per side). Test and lab backends can no longer read your Claude Code/Codex session logs (#369). Memory search is faster (median 41.6 → 25.5 ms, same results; #373), and tests refuse connections to the model-server ports (#374). [Local milestone notes](docs/releases/v11.18.8.md)
 
 ## v11.18.7 — Memory keeps look-alike facts and puts the newest version first, and /context works for preset models
 
