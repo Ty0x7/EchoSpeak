@@ -1060,6 +1060,8 @@ class Config:
         self.lean_max_iterations = int(os.getenv("LEAN_MAX_ITERATIONS", "60") or 60)
         # Research swarm (agent/lean/swarm.py): off until measured to help with your models.
         self.lean_research_swarm = os.getenv("LEAN_RESEARCH_SWARM", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # Visuals in chat (agent/lean/visuals.py): teach models the ```visual block. Off until measured and decided.
+        self.lean_chat_visuals = os.getenv("LEAN_CHAT_VISUALS", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.lean_swarm_token_budget = int(os.getenv("LEAN_SWARM_TOKEN_BUDGET", "120000") or 120000)
         self.lean_swarm_local_parallel = int(os.getenv("LEAN_SWARM_LOCAL_PARALLEL", "6") or 6)
         self.lean_swarm_cloud_parallel = int(os.getenv("LEAN_SWARM_CLOUD_PARALLEL", "6") or 6)
@@ -1681,6 +1683,7 @@ class Config:
             "lean_approval_mode",
             "lean_max_iterations",
             "lean_research_swarm",
+            "lean_chat_visuals",
             "lean_swarm_token_budget",
             "lean_swarm_local_parallel",
             "lean_swarm_cloud_parallel",

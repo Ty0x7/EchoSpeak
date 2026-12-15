@@ -10,6 +10,8 @@ import { DataTable, textOf } from "./DataTable";
 import { ResearchLink } from "./env";
 import { SafeImage } from "./SafeImage";
 import { MermaidDiagram } from "./Mermaid";
+import { VisualFrame } from "./VisualFrame";
+import { MAX_PER_REPLY, visualFenceLines } from "./visualPolicy";
 import { parseInlineComposition } from "./inlineComposition";
 import { endsInOpenFence, hasClosingFence, normalizeMathDelimiters } from "./markdownPrep";
 import { FENCED_WIDGETS, widgetFromFence } from "./validate";
@@ -21,6 +23,8 @@ import { InlineCompositionView, WidgetView } from "./WidgetView";
  * - ```mermaid -> diagram; ```chart / ```timeline / ```steps / ```comparison / ```stat / ```map -> widgets
  *   (invalid JSON or schema falls back to a plain code block)
  * - ```inline-ui -> versioned presentation-only composition with a plain-text fallback
+ * - ```visual -> a free-form SVG/HTML visual in a sealed frame (no scripts, no network, no app access), after a
+ *   content policy; the first three of a reply draw, the rest show their text
  * - $$…$$, \( … \) and \[ … \] -> KaTeX (single $ stays text, so prices like $5 are safe)
  * - while streaming, a diagram or widget draws as soon as its fence closes; only the block still
  *   being written waits
@@ -65,6 +69,13 @@ export const RichMarkdown = React.memo(function RichMarkdown({ text, streaming =
       const atTail = end >= current.trimEnd().length - 1;
       const writing = openTail && atTail;
       if (lang === "mermaid") return <MermaidDiagram code={source} streaming={writing} />;
+      if (lang === "visual") {
+        // Drawn only by the grammar the backend's figures check reads (visualFenceLines), so nothing is drawn unchecked.
+        const start = node?.position?.start.offset ?? end;
+        const line = current.lastIndexOf("\n", start - 1) + 1;
+        const index = visualFenceLines(current).indexOf(line);
+        return <VisualFrame source={source} streaming={writing} beyondLimit={index >= MAX_PER_REPLY} nested={index < 0} />;
+      }
       if (lang === "inline-ui") {
         const closed = hasClosingFence(current, node?.position?.start.offset ?? end, end);
         if (!closed && live.current.streaming && atTail) {

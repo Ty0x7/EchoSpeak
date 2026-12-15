@@ -12,6 +12,7 @@ import platform
 from datetime import datetime
 from typing import Any, Optional
 
+from agent.lean import visuals
 from agent.lean.git_context import RULES as GIT_RULES
 from agent.lean.personas import AgentPersona
 
@@ -250,6 +251,7 @@ def build_system_prompt(
         _code_rules() if code else "",
         WRITING_REPLIES,
         "" if code else _for_tools(SHOWING_ANSWERS, tool_names),
+        "" if code else visuals.guide(),
         "" if code else _team(persona, list(teammates or []), room_name),
         _environment(project_root=project_root, notes=list(notes or []),
                      terminal_note=terminal_note, project_overview=project_overview, computer_note=computer_note,
