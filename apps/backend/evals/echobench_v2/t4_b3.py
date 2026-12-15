@@ -31,9 +31,10 @@ TIER_REASON = {
     "T4PLN21": "Capacitated vehicle routing with a route-time limit: 9 customers, 3 vans. Sweep is 62 minutes off "
                "and savings needs a fourth van; the optimum needs an exact search over subsets and orders.",
     "T4PLN22": "Fourteen talks into seven slots and two rooms under availability, speaker and order rules, "
-               "maximising attendance with capacity caps and preference-driven audiences; the rules cost 15 "
-               "attendances and greedy slot filling gets stuck. 13!! x 7! = 681 million programmes rule out a plain "
-               "search: the solver must see that a slot's value depends only on its pair and run a DP over subsets.",
+               "maximising attendance with capacity caps and preference-driven audiences. The rules cost 10 "
+               "attendances and slot-by-slot greedy (backing up only at dead ends) is 110 short. 151.7 million "
+               "rule-valid programmes (373 million partial ones) put a plain pruned search at minutes; the solver must "
+               "see that a slot's value depends only on its pair and run a DP over subsets (well under a second).",
     "T4PLN23": "Capacitated lot sizing over twenty weeks with setup, unit, holding costs and a storage limit; "
                "lot-for-lot (shifted where a week falls short) is 460 over, Wagner-Whitin breaks capacity, and 2^20 "
                "setup patterns rule out enumeration: the optimum needs a DP over the stock level.",
@@ -304,7 +305,7 @@ check(lambda: exact('x\n', 'y\n', '@@ -1 +1 @@\n-x\n+y\n'))
             "cli_checks": [hidden(body, 8)]}
 
 
-OPTIMA = {"T4PLN21": 442, "T4PLN22": 1020, "T4PLN23": 7240}
+OPTIMA = {"T4PLN21": 442, "T4PLN22": 1065, "T4PLN23": 7240}
 
 
 # T4PLN21: capacitated routing with a route-time limit; the hidden check runs Held-Karp and a subset partition DP.
@@ -371,19 +372,19 @@ check(lambda: OPT == @OPT@)
 
 
 # T4PLN22 (held out): a conference programme for the most attendance under availability, speaker and order rules.
-# 14 talks in 7 slots: 13!! pairings x 7! slot orders (681 million programmes) rule out a plain search. The hidden
-# check uses the insight a solver needs: a slot's attendance depends only on its pair of talks, so a DP over the set
-# of talks already placed, slot by slot, is exact.
+# 14 talks in 7 slots with light rules: 151,732,800 rule-valid programmes and 372,986,835 rule-valid partial ones, so
+# a plain search that fills slot by slot is out of reach (tests/test_echobench_v2_b3.py counts it). The hidden check
+# uses the insight a solver needs: a slot's attendance depends only on its pair of talks, so a DP over the set of
+# talks already placed, slot by slot, is exact.
 _TALKS = {f"T{i}": s for i, s in enumerate(["Lee", "Rao", "Kim", "Ito", "Lee", "Abe", "Rao", "Moe", "Kim", "Ude", "Fox",
-                                            "Ng", "Ota", "Fox"], 1)}
-_UNAVAILABLE = {"Rao": [1, 2, 3], "Kim": [1, 2, 3, 4], "Moe": [6, 7], "Fox": [5, 6, 7], "Ng": [1, 7], "Ota": [4, 5]}
-_BEFORE = [["T1", "T6"], ["T2", "T7"], ["T11", "T13"], ["T12", "T4"]]
-_GROUPS = [(40, ["T1", "T2"]), (15, ["T3", "T11", "T1"]), (10, ["T2", "T8"]), (25, ["T3", "T8", "T10"]),
-           (15, ["T4", "T7", "T8"]), (10, ["T1", "T14", "T13"]), (15, ["T2", "T14", "T1"]),
-           (25, ["T11", "T2", "T13", "T5"]), (10, ["T5", "T10"]), (20, ["T9", "T5"]), (20, ["T7", "T10", "T2"]),
-           (40, ["T3", "T4", "T6"]), (25, ["T11", "T6", "T3"]), (10, ["T13", "T14", "T9", "T6"]), (20, ["T6", "T4"]),
-           (30, ["T7", "T4", "T9", "T12"]), (30, ["T7", "T9", "T4"]), (15, ["T4", "T3", "T9"])]
-
+                                            "Ng", "Ota", "Ray"], 1)}
+_UNAVAILABLE = {"Kim": [1], "Moe": [7]}
+_BEFORE = [["T1", "T6"]]
+_GROUPS = [(30, ["T14", "T6"]), (40, ["T11", "T10", "T8", "T5"]), (25, ["T6", "T4"]), (25, ["T12", "T9", "T1", "T4"]),
+           (15, ["T10", "T9", "T6"]), (30, ["T13", "T2", "T6"]), (5, ["T6", "T12", "T7"]),
+           (20, ["T3", "T4", "T7", "T13"]), (20, ["T1", "T8"]), (25, ["T14", "T4", "T8"]), (40, ["T2", "T9"]),
+           (40, ["T8", "T5", "T11"]), (30, ["T1", "T11", "T2", "T9"]), (10, ["T12", "T2", "T1"]), (15, ["T10", "T11"]),
+           (20, ["T3", "T12"]), (15, ["T5", "T13", "T10"]), (5, ["T12", "T11", "T6"])]
 
 def setup_pln22(p: Path) -> dict[str, Any]:
     w(p, "conference.json", json.dumps({

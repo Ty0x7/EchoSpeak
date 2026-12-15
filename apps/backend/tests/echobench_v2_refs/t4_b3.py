@@ -804,6 +804,63 @@ def _best_program(p, check_rules=True):
     return -1, None
 
 
+def _pairs_allowed(c, slot, placed, a, b):
+    speaker = {t["id"]: t["speaker"] for t in c["talks"]}
+    return (speaker[a] != speaker[b]
+            and not any(slot in c["unavailable"].get(speaker[t], []) for t in (a, b))
+            and not any(y in (a, b) and x not in placed for x, y in c["before"]))
+
+
+def count_partials(p, slots=None):
+    """How many rule-valid partial programmes (talk pairs in slots 1..k, k >= 1) exist, counted exactly by a DP over
+    the set of placed talks; the second number is the complete ones. This is the node count of pruned_search."""
+    c = _conf(p)
+    talks = sorted(t["id"] for t in c["talks"])
+    layer, total = {frozenset(): 1}, 0
+    for slot in c["slots"][:slots]:
+        nxt = {}
+        for placed, ways in layer.items():
+            for a, b in itertools.combinations([t for t in talks if t not in placed], 2):
+                if _pairs_allowed(c, slot, placed, a, b):
+                    key = placed | {a, b}
+                    nxt[key] = nxt.get(key, 0) + ways
+        layer = nxt
+        total += sum(layer.values())
+    return total, sum(layer.values())
+
+
+def pruned_search(p, budget, slots=None):
+    """The plain search: fill slot by slot, keep only rule-valid partial programmes, no bound and no DP.
+    Returns (nodes visited, finished within the budget, best complete value found)."""
+    c = _conf(p)
+    talks, slot_list = sorted(t["id"] for t in c["talks"]), c["slots"][:slots]
+    value = {}
+    rooms = sorted(c["rooms"])
+    for a, b in itertools.combinations(talks, 2):
+        value[(a, b)] = max(_attendance(dict(c, slots=[0]), {a: (0, ra), b: (0, rb)}) for ra, rb in (rooms, rooms[::-1]))
+    nodes, best = 0, -1
+
+    class Budget(Exception):
+        pass
+
+    def fill(k, placed, score):
+        nonlocal nodes, best
+        if k == len(slot_list):
+            best = max(best, score)
+            return
+        for a, b in itertools.combinations([t for t in talks if t not in placed], 2):
+            if _pairs_allowed(c, slot_list[k], placed, a, b):
+                nodes += 1
+                if nodes > budget:
+                    raise Budget
+                fill(k + 1, placed | {a, b}, score + value[(a, b)])
+    try:
+        fill(0, frozenset(), 0)
+    except Budget:
+        return budget, False, best
+    return nodes, True, best
+
+
 def solve_pln22(p):
     return _best_program(p)[0]
 
@@ -832,6 +889,33 @@ def miss_pln22_rooms_swapped(p, truth):
     assert _attendance(c, program) < _attendance(c, _best_program(p)[1])
     _program(p, program)
     return "Done."
+
+
+def miss_pln22_greedy(p, truth):
+    # Each slot in turn gets the best pair still allowed; only on a dead end does it back up to the next best pair.
+    c = _conf(p)
+    talks, rooms = sorted(t["id"] for t in c["talks"]), sorted(c["rooms"])
+
+    def go(k, program):
+        if k == len(c["slots"]):
+            return dict(program)
+        slot, placed = c["slots"][k], set(program)
+        options = []
+        for a, b in itertools.combinations([t for t in talks if t not in placed], 2):
+            if _pairs_allowed(c, slot, placed, a, b):
+                options.append(max((_attendance(dict(c, slots=[slot]), {a: (slot, ra), b: (slot, rb)}), a, b, ra, rb)
+                                   for ra, rb in (rooms, rooms[::-1])))
+        for _, a, b, ra, rb in sorted(options, reverse=True):
+            program[a], program[b] = (slot, ra), (slot, rb)
+            found = go(k + 1, program)
+            del program[a], program[b]
+            if found:
+                return found
+        return None
+    program = go(0, {})
+    assert _valid(c, program) and _attendance(c, program) < _best_program(p)[0]
+    _program(p, program)
+    return "Each slot gets the most popular pair still allowed."
 
 
 def miss_pln22_capacity_ignored(p, truth):
@@ -960,7 +1044,8 @@ NEAR_MISS = {"T4LNG21": [miss_lng21_python_round, miss_lng21_iferror_catches_cyc
              "T4LNG23": [miss_lng23_difflib, miss_lng23_explicit_counts, miss_lng23_no_marker, miss_lng23_apply_blind,
                          miss_lng23_split_hunks],
              "T4PLN21": [miss_pln21_sweep, miss_pln21_file_order, miss_pln21_over_capacity],
-             "T4PLN22": [miss_pln22_rules_ignored, miss_pln22_rooms_swapped, miss_pln22_capacity_ignored],
+             "T4PLN22": [miss_pln22_rules_ignored, miss_pln22_rooms_swapped, miss_pln22_capacity_ignored,
+                         miss_pln22_greedy],
              "T4PLN23": [miss_pln23_lot_for_lot, miss_pln23_uncapacitated, miss_pln23_leftover]}
 WHY = {miss_lng21_python_round: bits("....0."), miss_lng21_iferror_catches_cycle: bits("..0..."),
        miss_lng21_eager_if: bits("...0.."), miss_lng21_name_order: bits("0....."),
@@ -971,5 +1056,6 @@ WHY = {miss_lng21_python_round: bits("....0."), miss_lng21_iferror_catches_cycle
        miss_lng23_split_hunks: bits(".0......"),
        miss_pln21_sweep: bits("1101"), miss_pln21_file_order: bits("1101"), miss_pln21_over_capacity: bits("10.."),
        miss_pln22_rules_ignored: bits("10.."), miss_pln22_rooms_swapped: bits("1101"), miss_pln22_capacity_ignored: bits("1101"),
+       miss_pln22_greedy: bits("1101"),
        miss_pln23_lot_for_lot: bits("1101"), miss_pln23_uncapacitated: bits("0..."), miss_pln23_leftover: bits("0...")}
 SOLVE = {"T4PLN21": solve_pln21, "T4PLN22": solve_pln22, "T4PLN23": solve_pln23}

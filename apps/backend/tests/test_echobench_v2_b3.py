@@ -160,6 +160,23 @@ def test_t3_planning_reasons_say_a_small_exact_solver_is_the_route():
     assert all("small exact solver" in reasons[i] for i in B3[3][1])
 
 
+def test_t4pln22_is_beyond_a_pruned_plain_search(tmp_path):
+    # Review round 2: a slot-by-slot search that keeps only rule-valid partial programmes (no bound, no DP) must be
+    # out of reach. The refs count its nodes exactly with a counting DP; the count is checked against the search
+    # itself on the first three slots, and the search's own speed turns the full count into a time.
+    import time
+    refs = REFS[4]
+    _module(4).setup_pln22(tmp_path)
+    total, complete = refs.count_partials(tmp_path)
+    assert total > 300_000_000 and complete > 100_000_000, (total, complete)
+    nodes, finished, _ = refs.pruned_search(tmp_path, budget=10 ** 7, slots=3)
+    assert finished and nodes == refs.count_partials(tmp_path, slots=3)[0]
+    start = time.monotonic()
+    nodes, finished, _ = refs.pruned_search(tmp_path, budget=1_000_000)
+    rate = nodes / (time.monotonic() - start)
+    assert not finished and total / rate > 60, f"{total / rate:.0f} s"
+
+
 def test_t4_planning_instances_are_beyond_brute_force():
     m = _module(4)
     # 14 talks in 7 slots: 13!! pairings x 7! slot orders = 681 million programmes, so a DP over subsets, not a loop;
