@@ -2091,31 +2091,40 @@ class AgentMemory:
     @staticmethod
     def _newer_versions_first(docs: List[Document], stored_order: Callable[[str], Optional[int]]) -> List[Document]:
         """Move a later memory that restates an earlier one with a changed detail (memory_quality.supersedes) to just
-        above it. Nothing is added or dropped, and only such pairs move: the list stays what visibility allowed."""
-        from agent.lean.memory_quality import supersedes
+        above it. Nothing is added or dropped, and only such pairs move: the list stays what visibility allowed.
+
+        Same order as rescanning from the top after every move (11.18.7), at a fraction of the cost: a pair's answer
+        never changes, so each pair is asked once; and a move at row i only reorders rows i and below, so the rows above
+        i still have nothing newer below them and the scan goes on from i. At row i each move puts a later-stored memory
+        there, so at most len(docs) moves happen per row and the pass ends."""
+        from agent.lean import memory_quality
 
         def position(doc: Document) -> Optional[int]:
             meta = getattr(doc, "metadata", {}) or {}
             key = str(meta.get("memory_id") or meta.get("id") or "").strip()
             return stored_order(key) if key else None
 
-        out = list(docs)
-        moved, rounds = True, len(out) * len(out)  # each move puts a later memory above an earlier one, so this ends
-        while moved and rounds > 0:
-            moved, rounds = False, rounds - 1
-            for i, older in enumerate(out):
-                older_at = position(older)
-                if older_at is None:
-                    continue
-                for j in range(i + 1, len(out)):
-                    newer_at = position(out[j])
-                    if newer_at is not None and newer_at > older_at and supersedes(out[j].page_content, older.page_content):
-                        out.insert(i, out.pop(j))
-                        moved = True
-                        break
-                if moved:
+        out = [(doc, position(doc)) for doc in docs]
+        answers: Dict[Tuple[int, int], bool] = {}
+
+        def restates(newer: Tuple[Document, Optional[int]], older: Tuple[Document, Optional[int]]) -> bool:
+            (new_doc, new_at), (old_doc, old_at) = newer, older
+            if old_at is None or new_at is None or new_at <= old_at:
+                return False
+            pair = (id(new_doc), id(old_doc))
+            if pair not in answers:
+                answers[pair] = memory_quality.supersedes(new_doc.page_content, old_doc.page_content)
+            return answers[pair]
+
+        i = 0
+        while i < len(out):
+            for j in range(i + 1, len(out)):
+                if restates(out[j], out[i]):
+                    out.insert(i, out.pop(j))
                     break
-        return out
+            else:
+                i += 1
+        return [doc for doc, _at in out]
 
     def _stored_order(self) -> Callable[[str], Optional[int]]:
         order = {key: index for index, key in enumerate(self._records)}
