@@ -38,7 +38,8 @@ from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
-                            is_promise_without_action, missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
+                            beyond_memory, is_promise_without_action, memory_repair_after_claim,
+                            missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
                             unbacked_file_claim,
                             unbacked_screen_claim, written_names)
 from agent.lean.recall import REMIND_EVERY, reminder
@@ -1195,16 +1196,30 @@ class LeanTurn:
                             self.emit({"type": "claim_nudge", "step": step, "claim": claim[:200]})
                             self._retract_text(step)
                             continue
+                        # A save makes only the memory part true: "I've downloaded notes.md and saved it to memory"
+                        # after a denied download kept the download claim in the answer (#356).
+                        beyond = (unbacked_claim(beyond_memory(content), claim_tools)
+                                  or unbacked_file_claim(content, self._written, checked_removals=checked_removals)
+                                  or unbacked_screen_claim(content, self._screen_changed)
+                                  or (f"a link to {linked}, which doesn't exist" if linked else ""))
                         if (self.memory_repair and not memory_repairs and has_next_step
                                 and "memory_save" in self.toolbox.names and "memory_save" not in self.succeeded
                                 and (_MEMORY_CLAIM.search(claim) or _asks_to_remember(user_message)
                                      or _about_recalled(claim, self.request_note)
-                                     or _changes_recalled(user_message, self.request_note))):
+                                     or _changes_recalled(user_message, self.request_note))
+                                and (not beyond or self.claim_nudge_limit)):
                             # Chat keeps its answer (claims there are noted, not rewritten), but a claimed save that
-                            # didn't happen loses the fact for good: one step to make the claim true.
+                            # didn't happen loses the fact for good: one step to make the claim true. An answer that
+                            # also claims what a save can't make true is taken back here, as by the claim nudge; Chat
+                            # notes it under the answer instead (below), and saves nothing.
                             memory_repairs += 1
-                            add_note(messages, MEMORY_REPAIR_NOTE)
-                            self.emit({"type": "memory_repair", "step": step, "claim": claim[:200]})
+                            if beyond:
+                                self._retract_text(step)
+                                add_note(messages, memory_repair_after_claim(beyond, self._not_run))
+                            else:
+                                add_note(messages, MEMORY_REPAIR_NOTE)
+                            self.emit({"type": "memory_repair", "step": step, "claim": claim[:200],
+                                       "retracted": bool(beyond)})
                             continue
                         stop_reason = "unverified_claim"
                         note = f"Not verified: no tool call in this reply did this (“{claim[:160]}”)."

@@ -924,3 +924,90 @@ def test_two_stopped_calls_are_plural_too():
     for note in (promise, claim):
         assert "those calls" in note and "that call" not in note and "that they did not run" in note
     assert "that it did not run" in denial_promise_nudge({"terminal": "declined by the owner"})
+
+
+def _with_memory(box: Toolbox, saved: list[dict[str, Any]]) -> Toolbox:
+    box.native = {**box.native, "memory_save": NativeTool("memory_save", "save", {"type": "object", "properties": {}},
+                                                           lambda a: saved.append(a) or "Saved.")}
+    return box
+
+
+def test_a_memory_repair_after_a_denied_download_takes_back_the_false_claim(tmp_path):
+    # #356 (PR #353 review, probe P5): after a Deny, "I've downloaded notes.md and saved it to memory." was claim-nudged,
+    # repeated, then kept by the memory repair ("Your answer above stays as it is"). The final reply was that claim
+    # plus "ok". A memory save makes only the memory part true; the download claim must not survive.
+    saved: list[dict[str, Any]] = []
+    box, ran = _project(tmp_path)
+    claim = "I've downloaded notes.md and saved it to memory."
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(content=claim),
+        ModelTurn(content=claim),
+        ModelTurn(content="ok"), ModelTurn(content="ok"),
+    ])
+    events: list[dict[str, Any]] = []
+    turn = _turn(_with_memory(box, saved), client, ["deny"], events)
+    turn.memory_repair = True
+    result = turn.run("Download notes.md from example.com and remember where you put it.")
+    assert ran == [] and not (tmp_path / "notes.md").exists()
+    assert [e["type"] for e in events if e["type"] in {"claim_nudge", "memory_repair"}] == ["claim_nudge", "memory_repair"]
+    assert "downloaded" not in result.text.lower()                      # the false claim is not in the final reply
+    assert not any(item.get("kind") == "text" and "downloaded" in item.get("text", "").lower() for item in result.timeline)
+    note = client.calls[3][-1]["content"]
+    assert "stays as it is" not in note and "isn't true" in note
+    assert "terminal call (declined by the owner)" in note and "do not make that call again" in note
+
+
+def test_a_true_download_and_memory_save_keep_their_reply(tmp_path):
+    # #356 control: the same words, when the download ran and the fact was saved, are true and stay untouched.
+    saved: list[dict[str, Any]] = []
+    box, ran = _project(tmp_path)
+    claim = "I've downloaded notes.md and saved it to memory."
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(tool_calls=[ToolCall("m", "memory_save", '{"key": "notes_location", "fact": "notes.md is in the project"}')]),
+        ModelTurn(content=claim),
+    ])
+    events: list[dict[str, Any]] = []
+    turn = _turn(_with_memory(box, saved), client, ["allow"], events)
+    turn.memory_repair = True
+    result = turn.run("Download notes.md from example.com and remember where you put it.")
+    assert ran and saved and result.text == claim
+    assert not any(e["type"] in {"claim_nudge", "memory_repair", "claim_unverified"} for e in events)
+
+
+def test_a_true_download_with_an_unsaved_memory_claim_is_still_made_true_in_place(tmp_path):
+    # #356 control: the download ran, only the memory save is missing. The repair still keeps the answer and asks
+    # for the save, as before: that claim is one a memory save makes true.
+    saved: list[dict[str, Any]] = []
+    box, ran = _project(tmp_path)
+    claim = "I've downloaded notes.md and saved it to memory."
+    client = Client([
+        ModelTurn(tool_calls=[ToolCall("first", "terminal", _DOWNLOAD)]),
+        ModelTurn(content=claim),
+        ModelTurn(content=claim),
+        ModelTurn(tool_calls=[ToolCall("m", "memory_save", '{"key": "notes_location", "fact": "notes.md is in the project"}')]),
+        ModelTurn(content="Saved."),
+    ])
+    events: list[dict[str, Any]] = []
+    turn = _turn(_with_memory(box, saved), client, ["allow"], events)
+    turn.memory_repair = True
+    result = turn.run("Download notes.md from example.com and remember where you put it.")
+    assert ran and saved and result.text.startswith(claim)
+    assert any(e["type"] == "memory_repair" for e in events)
+    assert "stays as it is" in client.calls[3][-1]["content"]
+
+
+@pytest.mark.parametrize("reply, beyond", [
+    ("I've downloaded notes.md and saved it to memory.", "I've downloaded notes.md"),
+    ("I've saved it to memory and downloaded notes.md.", "I downloaded notes.md."),
+    ("I've saved that; I also sent the email to Sam.", "I also sent the email to Sam."),
+    # Claims a memory save makes true (the repair's own cases, test_chat_lifecycle): nothing beyond memory.
+    ("Got it, your build server is now atlas-30. I've saved that.", ""),
+    ("Got it, I've updated that the Saffron build server is now vega-97.", ""),
+    ("Got it. I've updated your Riverside dentist appointment to Monday at 9:30.", ""),
+    ("Got it, I'll remember that.", ""),
+])
+def test_what_a_memory_save_cannot_make_true(reply, beyond):
+    from agent.lean.job import beyond_memory
+    assert beyond_memory(reply) == beyond
