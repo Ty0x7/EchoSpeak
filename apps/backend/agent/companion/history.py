@@ -14,6 +14,7 @@ from itertools import islice
 from pathlib import Path
 
 from config import config
+from agent import home as agent_home
 from agent.companion import hook_client, install, knowledge
 from agent.companion.observe import normalise
 
@@ -42,7 +43,8 @@ def _entries(root: Path, pattern: str):
 def _files(agent: str, home: Path, now: float):
     today = datetime.fromtimestamp(now).date()
     if agent == "codex":
-        root = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser().absolute() / "sessions"
+        codex_home = "" if agent_home.session_logs_sandboxed() else os.environ.get("CODEX_HOME")
+        root = Path(codex_home or home / ".codex").expanduser().absolute() / "sessions"
         for days in range(3):
             date = today - timedelta(days=days)
             yield from _entries(root / date.strftime("%Y/%m/%d"), "rollout-*.jsonl")
@@ -223,7 +225,7 @@ def refresh(store, *, force: bool = False, now: float | None = None) -> int:
         for agent, enabled in scope["agents"].items():
             if not enabled:
                 continue
-            paths = sorted(_recent(_files(agent, Path.home(), now), now), reverse=True)[:MAX_FILES]
+            paths = sorted(_recent(_files(agent, agent_home.session_logs_home(), now), now), reverse=True)[:MAX_FILES]
             for _, path in paths:
                 try:
                     attrs = path.stat()
