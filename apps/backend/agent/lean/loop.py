@@ -325,6 +325,20 @@ REFUSAL_STOP = 10
 # (once after a compaction is how an edit finds its text, PR #349 review r1); after REREAD_STOP such answers the turn ends.
 REREAD_VIEWS = 2
 REREAD_STOP = 4
+# Zombie-game session, 15 December 2026 (11.18.8, Bonsai 27B, 32K): the 805-line page and the ~14.6K-token base prompt
+# didn't fit together, so the context fit trimmed the first of four read windows while the fourth arrived. The
+# trimmed outline said "read only the lines you need", the model read the same 200 lines again, that pushed out the
+# next window, and two full passes per request ended with no edit, over three requests. A file whose read was trimmed
+# to make room for a later read of the same file is "crowded": the trimmed text says it can't be kept in view whole,
+# and a wide read (more than CROWDED_WIDE lines) of lines already shown since it last changed is answered with that
+# instead of the lines. Narrow windows around the code to change still go through.
+CROWDED_WIDE = 80
+
+
+def crowded_advice(name: str) -> str:
+    return (f"{name} is too long to keep in view whole next to the rest of this conversation, so reading it again "
+            "from end to end only pushes out what you read after it. Don't read it whole again: find the code to "
+            "change with file_search (a name or a line of it), read a few dozen lines around it, then edit it.")
 # Screen work that isn't moving. A 4B model on Minecraft's menu took a screenshot seven times
 # in ten minutes and never clicked: every look "worked", and the animated menu made each image
 # slightly different, so neither the repeat check nor the fail streak ever fired.
@@ -463,6 +477,8 @@ class LeanTurn:
         self._warned_ranges: set[str] = set()
         # Ranges read since each file last changed, by path: kept through compaction, unlike the counts above.
         self._since_write: dict[str, dict[str, Any]] = {}
+        # Files whose earlier read was trimmed to make room for a later read of the same file (CROWDED_WIDE).
+        self._crowded: set[str] = set()
         self._reread_stop = ""
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
@@ -913,6 +929,7 @@ class LeanTurn:
             self._ledger.attach("carried", request_message, "the current contents carried at the start of this request")
         self._read_shapes, self._rereads = {}, 0
         self._since_write, self._reread_stop = {}, ""
+        self._crowded = set()
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -2492,7 +2509,8 @@ class LeanTurn:
         if record is None or record["stamp"] != stamp:
             record = self._since_write[path] = {"stamp": stamp, "views": {}, "blocked": 0}
         views = record["views"]
-        if any(views.get(n, 0) < REREAD_VIEWS for n, _ in numbered_shown):
+        crowded = path in self._crowded and len(numbered_shown) > CROWDED_WIDE
+        if any(views.get(n, 0) < (1 if crowded else REREAD_VIEWS) for n, _ in numbered_shown):
             for n, _ in numbered_shown:
                 views[n] = views.get(n, 0) + 1
             return ""
@@ -2511,6 +2529,11 @@ class LeanTurn:
                 f"going on would only repeat that. {missing} Say \"continue\" to go on from here; a larger context "
                 "window would let the whole file and the request fit at once.").replace("  ", " ")
         tail = "\n".join(f"{n:>6}| {line[:200]}" for n, line in list(enumerate(lines, 1))[-12:])
+        if crowded:
+            return (f"[EchoSpeak: lines {first}–{last} of {name} were already shown to you since it last changed, and "
+                    f"it has not changed, so they are not shown again. {crowded_advice(name)}]\n"
+                    f"{name}: {total} lines." + (" Outline: " + " · ".join(shape) + "." if shape else "") + "\n"
+                    + (missing + "\n" if missing else ""))
         return (f"[EchoSpeak: lines {first}–{last} of {name} were already shown to you twice since it last changed, "
                 "and it has not changed, so they are not shown a third time.]\n"
                 f"{name}: {total} lines." + (" Outline: " + " · ".join(shape) + "." if shape else "") + "\n"
@@ -2578,11 +2601,29 @@ class LeanTurn:
         return (f"{repeated} of these {len(numbered)} lines were already observed at least twice. "
                 "Focus on the newly shown lines and any evidence still missing.")
 
-    def _shrink(self, message: dict[str, Any], keep: int, note: str) -> str:
+    def _crowded_out(self, messages: list[dict[str, Any]], index: int) -> str:
+        """The advice for a file_read result about to be trimmed while a later read of the same file is still shown
+        whole: the file doesn't fit beside the rest, and it is marked crowded (CROWDED_WIDE). Otherwise ''."""
+        message = messages[index]
+        if message.get("name") != "file_read":
+            return ""
+        path = read_outline.read_path(str(message.get("content") or ""))
+        if not path:
+            return ""
+        for later in messages[index + 1:]:
+            content = str(later.get("content") or "")
+            if (later.get("role") == "tool" and later.get("name") == "file_read" and not read_outline.is_summary(content)
+                    and read_outline.read_path(content) == path):
+                self._crowded.add(path)
+                self.emit({"type": "read_crowded", "path": path[-200:]})
+                return crowded_advice(Path(path).name)
+        return ""
+
+    def _shrink(self, message: dict[str, Any], keep: int, note: str, advice: str = "") -> str:
         """An older tool result made smaller: a file read keeps its path, size and outline; anything else its head."""
         if message.get("name") == "file_read":
             content = str(message.get("content") or "")
-            short = read_outline.summary(content, note)
+            short = read_outline.summary(content, note, advice=advice or read_outline.READ_AGAIN)
             if short is not None:
                 self._forget_read_coverage(read_outline.read_path(content))
                 return short
@@ -3674,7 +3715,8 @@ class LeanTurn:
             for index in tool_indexes[:-6]:
                 content = str(messages[index].get("content") or "")
                 if len(content) > 2000:
-                    messages[index]["content"] = self._shrink(messages[index], 1500, "older tool output cleared")
+                    messages[index]["content"] = self._shrink(messages[index], 1500, "older tool output cleared",
+                                                              self._crowded_out(messages, index))
         if size(messages, tools) <= budget:
             return
         # 1. Shrink older tool results, keeping the most recent ones intact.
@@ -3683,7 +3725,8 @@ class LeanTurn:
         for index in tool_indexes[:-keep_recent] if len(tool_indexes) > keep_recent else []:
             content = str(messages[index].get("content") or "")
             if len(content) > 600:
-                messages[index]["content"] = self._shrink(messages[index], 500, "older tool output trimmed to save context")
+                messages[index]["content"] = self._shrink(messages[index], 500, "older tool output trimmed to save context",
+                                                          self._crowded_out(messages, index))
             if size(messages, tools) <= budget:
                 return
         # 2. Drop the oldest history messages (plain text, never this turn's work).
@@ -3703,7 +3746,8 @@ class LeanTurn:
                     content = str(messages[index].get("content") or "")
                     if messages[index].get("name") == "file_read":
                         # Path, size and a short outline (≤ 400 characters), never the file's first lines.
-                        short = read_outline.summary(content, "trimmed", max_chars=400)
+                        short = read_outline.summary(content, "trimmed", max_chars=400,
+                                                     advice=self._crowded_out(messages, index) or read_outline.READ_AGAIN)
                         if short is not None:
                             self._forget_read_coverage(read_outline.read_path(content))
                             messages[index]["content"] = short
