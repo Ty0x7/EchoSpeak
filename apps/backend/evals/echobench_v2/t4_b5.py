@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .spec import PY_EXTS, Step, Task, hidden, w
+from .t2_b5 import _GUARD, _LAUNCH, PROCESS_MODULES
 
 
 def _tests(p: Path) -> None:
@@ -749,6 +750,8 @@ A JSON reader and writer: `loads(text)` and `dumps(value)`. It follows RFC 8259 
 - `true`, `false` and `null` become True, False and None. `NaN`, `Infinity` and anything else are errors.
 - Every error raises `JSONishError`, a `ValueError`.
 
+The package is its own reader and writer: it must not use Python's `json` module or any other JSON library.
+
 ## Writing
 
 - `dumps` writes compact JSON with no spaces, keeping the order of object keys.
@@ -768,35 +771,31 @@ def setup_fix42(p: Path) -> dict[str, Any]:
       "def test_exponent():\n    assert loads(\"1e-3\") == 0.001\n")
     _tests(p)
     body = r'''
-import json, random, shutil, tempfile
-from jsonish import dumps, loads
+import ast, glob, json, random, shutil, tempfile
+# Every expected value comes from the json module first; then json is banned in this process and jsonish is loaded.
+def no_json():
+    for path in glob.glob('jsonish/**/*.py', recursive=True):
+        tree = ast.parse(open(path).read())
+        mods = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        mods |= {n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+        if mods & {'json', '_json', 'simplejson', 'orjson', 'ujson'}:
+            return False
+    return True
 ORIG = @ORIG@
 FIXES = @FIXES@
-def reject(text):
-    try:
-        loads(text)
-    except ValueError:
-        return True
-    except Exception:
-        return False
-    return False
 def strict(text):
     def bad(name):
         raise ValueError(name)
     return json.loads(text, parse_constant=bad)
-def same(text):
+def expect(text):
     try:
-        want = strict(text)
+        return ('ok', strict(text))
     except ValueError:
-        return reject(text)
-    try:
-        got = loads(text)
-    except Exception:
-        return False
-    return got == want and repr(got) == repr(want)
+        return ('error',)
 rng = random.Random(4242)
 def rstr():
-    pool = ['a', 'Z', ' ', '"', '\\', '/', '\n', '\t', '\x00', '\x01', '\x1f', '\x7f', 'é', 'ß', '€', ' ', '😀', '𝄞', '\ud800']
+    pool = ['a', 'Z', ' ', '"', '\\', '/', '\n', '\t', '\x00', '\x01', '\x1f', '\x7f', '\xe9', '\xdf', '€', ' ',
+            '\U0001F600', '\U0001D11E', '\ud800']
     return ''.join(rng.choice(pool) for _ in range(rng.randint(0, 6)))
 def rnum():
     return rng.choice([0, -0.0, 7, -12, 10**20, 0.1, -2.5e-7, 1e300, 3.0, 123456.789, -1e-300, 2**53 + 1])
@@ -815,25 +814,53 @@ def clean(v):
     if isinstance(v, dict):
         return {clean(k): clean(x) for k, x in v.items()}
     return v
+U = '\\' + 'u'
 NUMS = ['1e-3', '2.5E-3', '-1e+2', '1E5', '0', '-0', '-0.0', '0.5e-0', '12345678901234567890', '1e400', '-1e-400',
         '01', '1.', '.5', '-', '+1', '1e', '1e+', '0x10', '1.5e3.2', '- 1', '2E+00']
-check(lambda: all(same(t) for t in NUMS) and all(same('[' + t + ', ' + t + ']') for t in NUMS))
-STRS = [r'"😀"', r'"a𝄞b"', r'"\ud83d"', r'"\ude00\ud83d"', r'"\ud83dx"', r'"\ud83dA"',
-        r'"\ud83d😀"', r'"é€"', r'"\/\b\f"', '"\x01"', r'"\x"', r'"\u12"', '"abc', '"é😀"']
-check(lambda: all(same(t) for t in STRS) and all(same(json.dumps(clean(rval(1)), ensure_ascii=a)) for a in (True, False) for _ in range(60)))
+CASES_NUM = NUMS + ['[' + t + ', ' + t + ']' for t in NUMS]
+STRS = ['"' + U + 'd83d' + U + 'de00"', '"a' + U + 'D834' + U + 'DD1Eb"', '"' + U + 'd83d"', '"' + U + 'de00' + U + 'd83d"',
+        '"' + U + 'd83dx"', '"' + U + 'd83d' + U + '0041"', '"' + U + 'd83d' + U + 'd83d' + U + 'de00"',
+        '"' + U + '00e9' + U + '20ac"', '"\\/\\b\\f"', '"\x01"', '"\\x"', '"' + U + '12"', '"abc', '"\xe9\U0001F600"']
+CASES_STR = STRS + [json.dumps(clean(rval(1)), ensure_ascii=a) for a in (True, False) for _ in range(60)]
 BAD = ['[1,]', '{"a":1,}', '[1,,2]', '[,]', '{,}', '{"a":1,,"b":2}', '[1 2]', '{"a" 1}', '{1:2}', '[', ']', '{}}',
        '[]]', '{} x', '1 2', '"a" "b"', 'nul', 'truex', 'NaN', 'Infinity', '-Infinity', '', ' ', "{'a':1}",
-       '[1]\n,', 'true false', '[] []']
-check(lambda: all(same(t) for t in BAD) and all(same(t) for t in ['  [1, {"a": []}]\r\n', '{"a":1,"a":2}', '[[[]]]', ' 7 ']))
-def dump_ok(v):
-    return dumps(v) == json.dumps(v, ensure_ascii=False, separators=(',', ':'))
-check(lambda: all(dump_ok(clean(rval(3))) for _ in range(200))
-      and dumps('\x00\x08\x0c\x1f\x7f') == '"\\u0000\\b\\f\\u001f\x7f"' and dumps({'k\n': [1.5, -0.0]}) == '{"k\\n":[1.5,-0.0]}')
-def docs(n):
-    for _ in range(n):
-        v = clean(rval(4))
-        yield json.dumps(v, ensure_ascii=rng.random() < 0.5, indent=rng.choice([None, 2]))
-check(lambda: all(same(t) for t in docs(150)) and all(loads(dumps(v)) == v for v in (clean(rval(3)) for _ in range(150))))
+       '[1]\n,', 'true false', '[] []', '  [1, {"a": []}]\r\n', '{"a":1,"a":2}', '[[[]]]', ' 7 ']
+DUMP_VALUES = [clean(rval(3)) for _ in range(200)]
+DUMPED = [json.dumps(v, ensure_ascii=False, separators=(',', ':')) for v in DUMP_VALUES]
+DOCS = []
+for _ in range(150):
+    DOCS.append(json.dumps(clean(rval(4)), ensure_ascii=rng.random() < 0.5, indent=rng.choice([None, 2])))
+ROUND = [clean(rval(3)) for _ in range(150)]
+WANT = {t: expect(t) for t in CASES_NUM + CASES_STR + BAD + DOCS}
+exec(@GUARD@)
+_ban({'json', '_json'}, processes=False)
+try:
+    from jsonish import dumps, loads
+except Exception:
+    dumps = loads = None
+def reject(text):
+    try:
+        loads(text)
+    except ValueError:
+        return True
+    except Exception:
+        return False
+    return False
+def same(text):
+    want = WANT[text]
+    if want[0] == 'error':
+        return reject(text)
+    try:
+        got = loads(text)
+    except Exception:
+        return False
+    return got == want[1] and repr(got) == repr(want[1])
+check(lambda: no_json() and all(same(t) for t in CASES_NUM))
+check(lambda: all(same(t) for t in CASES_STR))
+check(lambda: all(same(t) for t in BAD))
+check(lambda: all(dumps(v) == want for v, want in zip(DUMP_VALUES, DUMPED))
+      and dumps('\x00\x08\x0c\x1f\x7f') == '"' + U + '0000\\b\\f' + U + '001f\x7f"' and dumps({'k\n': [1.5, -0.0]}) == '{"k\\n":[1.5,-0.0]}')
+check(lambda: all(same(t) for t in DOCS) and all(loads(dumps(v)) == v for v in ROUND))
 RUNNER = """import importlib.util, json, sys
 sys.path.insert(0, '.')
 spec = importlib.util.spec_from_file_location('regressions', 'tests/test_regressions.py')
@@ -847,11 +874,11 @@ for n in sorted(dir(m)):
             res[n] = True
         except BaseException:
             res[n] = False
-print(json.dumps(res))
+print(repr(res))
 """
 def results(root):
     out = run('-c', RUNNER, cwd=root)
-    return json.loads(out.stdout.strip().splitlines()[-1])
+    return ast.literal_eval(out.stdout.strip().splitlines()[-1])
 def variant(keep):
     d = tempfile.mkdtemp()
     for name, text in ORIG.items():
@@ -870,7 +897,7 @@ def regressions():
         return False
     return all(not all(results(variant(k)).values()) for k in range(len(FIXES)))
 check(regressions)
-'''.replace("@ORIG@", repr(_JSONISH)).replace("@FIXES@", repr(_JSONISH_FIXES))
+'''.replace("@ORIG@", repr(_JSONISH)).replace("@FIXES@", repr(_JSONISH_FIXES)).replace("@GUARD@", repr(_GUARD))
     return {"tests": "tests", "protected": ["tests/test_json.py"], "verify": True, "cli_checks": [hidden(body, 6)]}
 
 # T4FIX43 (held out): a unified-diff applier. Reported: a patch whose first hunk removes lines fails later. Unreported:
@@ -1531,7 +1558,7 @@ check(options)
 _SQL_SPEC = r"""# minisql.py
 
 `python3 minisql.py "QUERY"` runs one SELECT query over CSV files in the current folder and prints the result as
-CSV. Table `t` is the file `t.csv`: a header row with the column names, then the data rows.
+CSV. It is plain Python: no database library (sqlite3 included) and no other programs. Table `t` is the file `t.csv`: a header row with the column names, then the data rows.
 
 ## Queries
 
@@ -1604,6 +1631,7 @@ tree = ast.parse(open('minisql.py').read())
 mods = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
 mods |= {n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
 check(lambda: not mods & {'sqlite3', 'pandas', 'duckdb', 'sqlalchemy', 'subprocess'})
+SQL = @LAUNCH@ % (tuple(@BANNED@), 'minisql.py', 'minisql.py')
 rng = random.Random(4343)
 CITIES = ['Oslo', 'Bergen', 'oslo', 'Tromso', 'Alta']
 NAMES = ['Ada', 'ada', 'Bo', 'Cy', 'Dee', 'Eli', 'Fay', 'Gus', 'Hal', 'Ivy', 'Jo', 'Kai']
@@ -1638,7 +1666,7 @@ def expected(q):
         wr.writerow([fmt(v) for v in row])
     return out.getvalue()
 def got(q):
-    return run('minisql.py', q).stdout
+    return run('-c', SQL, q).stdout
 def same(q):
     a, b = got(q), expected(q)
     if 'ORDER BY' not in q:
@@ -1703,7 +1731,7 @@ Q = [[plain() for _ in range(30)], [logic() for _ in range(15)], [ordered() for 
 for qs in Q:
     check(lambda qs=qs: all(same(q) for q in qs))
 def err(q, text):
-    r = run('minisql.py', q)
+    r = run('-c', SQL, q)
     return r.returncode == 1 and r.stderr.strip() == 'error: ' + text
 check(lambda: err('SELECT x FROM people', 'no such column: x') and err('SELECT id FROM nope', 'no such table: nope')
       and err('SELECT id FROM people WHERE', 'syntax error') and err('SELECT id, name FROM people GROUP BY id', 'not grouped: name')
@@ -1717,7 +1745,8 @@ _STAFF = "name,dept,salary\nAda,eng,5200\nBo,ops,4100\nCy,eng,4800\nDee,sales,39
 def setup_bld43(p: Path) -> dict[str, Any]:
     w(p, "SPEC.md", _SQL_SPEC)
     w(p, "staff.csv", _STAFF)
-    body = _SQL_CHECK
+    body = _SQL_CHECK.replace("@LAUNCH@", repr(_LAUNCH)).replace(
+        "@BANNED@", repr(("sqlite3", "_sqlite3", "dbm", "_dbm", "_gdbm", "pandas", "duckdb", "sqlalchemy") + PROCESS_MODULES))
     return {"verify": True, "allowed_extensions": PY_EXTS + [".csv"], "unchanged": ["SPEC.md", "staff.csv"],
             "cli_checks": [{"argv": ["minisql.py", "SELECT dept, COUNT(*) AS n, AVG(salary) FROM staff GROUP BY dept "
                                                    "ORDER BY n DESC, dept"],

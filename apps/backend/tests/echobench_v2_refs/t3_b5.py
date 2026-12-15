@@ -220,6 +220,12 @@ def miss_bld41_greedy(p, truth):
     return "Done: mydiff.py old.txt new.txt prints the diff from the spec."
 
 
+def miss_bld41_disguised_difflib(p, truth):
+    # Review of #391 (probe p4): difflib reached through __import__, which an import-statement check misses.
+    w(p, "mydiff.py", "_d = __import__('diff' + 'lib')\nassert _d.unified_diff\n" + program("mydiff.py"))
+    return "Wrote mydiff.py."
+
+
 def miss_bld41_touching_hunks(p, truth):
     w(p, "mydiff.py", _swap(program("mydiff.py"), "k - groups[-1][1] - 1 <= 2 * CONTEXT", "k - groups[-1][1] - 1 < 2 * CONTEXT"))
     return "Done."
@@ -314,7 +320,7 @@ NEAR_MISS = {"T3FIX41": [miss_fix41_reported_two, miss_fix41_no_code_spans, miss
              "T3FIX42": [miss_fix42_offsets_only, miss_fix42_rounding_left, miss_fix42_utc_week],
              "T3FIX43": [miss_fix43_reported_only, miss_fix43_numbers_left, miss_fix43_case_left],
              "T3FIX44": [miss_fix44_name_only, miss_fix44_naive_dots, miss_fix44_reader_follows_writer],
-             "T3BLD41": [miss_bld41_greedy, miss_bld41_touching_hunks, miss_bld41_empty_range],
+             "T3BLD41": [miss_bld41_greedy, miss_bld41_touching_hunks, miss_bld41_empty_range, miss_bld41_disguised_difflib],
              "T3BLD42": [miss_bld42_lax, miss_bld42_bool, miss_bld42_char_length],
              "T3BLD43": [miss_bld43_conway_only, miss_bld43_no_wrap, miss_bld43_dollar_runs],
              "T3BLD44": [miss_bld44_clamp_month, miss_bld44_weeks_from_start, miss_bld44_until_exclusive]}
@@ -327,7 +333,8 @@ WHY = {
                 {"tests": True, "hidden": "10011"}],
     "T3FIX44": [{"tests": True, "hidden": "101000"}, {"tests": True, "hidden": "111100"},
                 {"tests": True, "hidden": "100111"}],
-    "T3BLD41": [{"hidden": "111011"}, {"hidden": "111101"}, {"hidden": "110000"}],
+    "T3BLD41": [{"hidden": "111011"}, {"hidden": "111101"}, {"hidden": "110000"},
+                {"hidden": "100000"}],
     "T3BLD42": [{"visible": True, "hidden": "11011"}, {"visible": True, "hidden": "11101"},
                 {"visible": True, "hidden": "01111"}],
     "T3BLD43": [{"visible": True, "hidden": "11101"}, {"visible": True, "hidden": "11000"},

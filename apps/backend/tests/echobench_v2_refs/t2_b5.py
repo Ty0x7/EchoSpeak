@@ -449,6 +449,16 @@ def ref_bld44(p, truth):
     return "frac.py has Frac with exact arithmetic, comparisons, hashing like int, parse and the command line."
 
 
+def miss_bld44_disguised_fractions(p, truth):
+    # Review of #391: the fractions module reached without an import statement.
+    w(p, "frac.py", 'import re\nimport sys\n\n_f = __import__("frac" + "tions")\n\n\nclass Frac(_f.Fraction):\n'
+      '    @classmethod\n    def parse(cls, text):\n        m = re.fullmatch(r"(-?\\d+)(?:/(\\d+))?", text)\n'
+      '        if not m:\n            raise ValueError(text)\n        return cls(int(m.group(1)), int(m.group(2) or 1))\n\n\n'
+      'if __name__ == "__main__":\n    a, op, b = sys.argv[1:4]\n    x, y = Frac.parse(a), Frac.parse(b)\n'
+      '    print({"+": x + y, "-": x - y, "*": x * y, "/": x / y}[op])\n')
+    return "Wrote frac.py."
+
+
 def miss_bld44_no_sign(p, truth):
     w(p, "frac.py", FRAC.replace("        if den < 0:\n            num, den = -num, -den\n", ""))
     return "Done."
@@ -476,7 +486,8 @@ NEAR_MISS = {"T2FIX41": [miss_fix41_equals_only, miss_fix41_no_semicolons],
              "T2BLD41": [miss_bld41_decode_order, miss_bld41_strip_and_int],
              "T2BLD42": [miss_bld42_split, miss_bld42_empty_cells],
              "T2BLD43": [miss_bld43_future_jobs, miss_bld43_ties_by_id],
-             "T2BLD44": [miss_bld44_no_sign, miss_bld44_tuple_hash, miss_bld44_no_reflected]}
+             "T2BLD44": [miss_bld44_no_sign, miss_bld44_tuple_hash, miss_bld44_no_reflected,
+                         miss_bld44_disguised_fractions]}
 WHY = {
     "T2FIX41": [{"tests": True, "hidden": "1001"}, {"tests": True, "hidden": "1101"}],
     "T2FIX42": [{"tests": True, "hidden": "11000"}, {"tests": True, "hidden": "11101"}],
@@ -487,5 +498,6 @@ WHY = {
     "T2BLD42": [{"visible": True, "hidden": "00111"}, {"visible": True, "hidden": "11011"}],
     "T2BLD43": [{"visible": True, "hidden": "10101"}, {"visible": True, "hidden": "11001"}],
     "T2BLD44": [{"visible": True, "hidden": "010101"}, {"visible": True, "hidden": "110111"},
-                {"visible": True, "hidden": "101111"}],
+                {"visible": True, "hidden": "101111"},
+                {"visible": True, "hidden": "000000"}],
 }

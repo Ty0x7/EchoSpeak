@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .spec import PY_EXTS, Step, Task, hidden, w
+from .t2_b5 import _LAUNCH, PROCESS_MODULES
 
 
 def _tests(p: Path) -> None:
@@ -389,11 +390,32 @@ def bad(t):
     except ValueError:
         return True
     return False
+import random
+rng = random.Random(4343)
+SCALE = {'km': 1000, 'm': 1, 'cm': 0.01, 'mi': 1609.344, 'ft': 0.3048, 'mm': 0.001, 'Mm': 1e6,
+         's': 1, 'min': 60, 'h': 3600, 'd': 86400}
+TO_C = {'degC': lambda x: x, 'degF': lambda x: (x - 32) / 1.8, 'degK': lambda x: x - 273.15}
+FROM_C = {'degC': lambda c: c, 'degF': lambda c: c * 1.8 + 32, 'degK': lambda c: c + 273.15}
+def scaled(units, n):
+    out = []
+    for _ in range(n):
+        a, b = rng.choice(units), rng.choice(units)
+        if (a in ('s', 'min', 'h', 'd')) == (b in ('s', 'min', 'h', 'd')):
+            v = round(rng.uniform(-1e4, 1e4), rng.randint(0, 4))
+            out.append((v, a, b, v * SCALE[a] / SCALE[b]))
+    return out
+PLAIN = scaled(['km', 'm', 'cm', 'mi', 'ft', 's', 'min', 'h', 'd'], 60)
+TEMPS = [(v, a, b, FROM_C[b](TO_C[a](v))) for v, a, b in
+         ((round(rng.uniform(-500, 500), 2), rng.choice(list(TO_C)), rng.choice(list(TO_C))) for _ in range(30))]
+CASED = scaled(['mm', 'Mm', 'km', 'm', 'cm'], 40)
 check(lambda: close(convert(2500, 'm', 'km'), 2.5) and close(convert(1, 's', 'h'), 1 / 3600)
-      and close(convert(1, 'km', 'mi'), 1 / 1.609344) and close(convert(3, 'mi', 'cm'), 482803.2))
+      and close(convert(1, 'km', 'mi'), 1 / 1.609344) and close(convert(3, 'mi', 'cm'), 482803.2)
+      and all(close(convert(v, a, b), want) for v, a, b, want in PLAIN))
 check(lambda: close(convert(-40, 'degF', 'degC'), -40) and close(convert(212, 'degF', 'degC'), 100)
-      and close(convert(32, 'degF', 'degK'), 273.15) and close(convert(0, 'degK', 'degF'), -459.67))
-check(lambda: close(convert(5, 'mm', 'km'), 5e-6) and close(convert(1, 'Mm', 'km'), 1000) and close(convert(2, 'Mm', 'mm'), 2e9))
+      and close(convert(32, 'degF', 'degK'), 273.15) and close(convert(0, 'degK', 'degF'), -459.67)
+      and all(close(convert(v, a, b), want) for v, a, b, want in TEMPS))
+check(lambda: close(convert(5, 'mm', 'km'), 5e-6) and close(convert(1, 'Mm', 'km'), 1000) and close(convert(2, 'Mm', 'mm'), 2e9)
+      and all(close(convert(v, a, b), want) for v, a, b, want in CASED))
 check(lambda: parse_quantity('-40 degF') == (-40.0, 'degF') and parse_quantity('1e3 m') == (1000.0, 'm')
       and parse_quantity('2.5e-3km') == (0.0025, 'km') and bad('3 4 km') and bad('km') and bad(''))
 r1, r2 = run('-m', 'units', '5 m', 'parsec'), run('-m', 'units', '3 m', 's')
@@ -594,10 +616,11 @@ mods = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import
 mods |= {n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
 names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
 check(lambda: not mods & {'difflib', 'subprocess', 'pty'} and not names & {'system', 'popen', 'spawnv', 'execv', 'execvp'})
+DIFF = @LAUNCH@ % (tuple(@BANNED@), 'mydiff.py', 'mydiff.py')
 def files(a, b):
     open('a.txt', 'w').write(''.join(x + '\n' for x in a))
     open('b.txt', 'w').write(''.join(x + '\n' for x in b))
-    return run('mydiff.py', 'a.txt', 'b.txt')
+    return run('-c', DIFF, 'a.txt', 'b.txt')
 same, diff = files(['x', 'y'], ['x', 'y']), files(['x'], ['y'])
 check(lambda: same.returncode == 0 and same.stdout == '' and diff.returncode == 1
       and diff.stdout.splitlines()[:2] == ['--- a.txt', '+++ b.txt'])
@@ -682,10 +705,11 @@ check(lambda: all(x is not None and x[5] for x in results))
 check(lambda: files([], ['x']).stdout == '--- a.txt\n+++ b.txt\n@@ -0,0 +1 @@\n+x\n'
       and files(['a', 'b'], []).stdout == '--- a.txt\n+++ b.txt\n@@ -1,2 +0,0 @@\n-a\n-b\n'
       and files(['p', 'q', 'r'], ['p', 'q', 'r', 's']).stdout == '--- a.txt\n+++ b.txt\n@@ -1,3 +1,4 @@\n p\n q\n r\n+s\n'
-      and run('mydiff.py', 'old.txt', 'new.txt').stdout == open('expected.txt').read())
+      and run('-c', DIFF, 'old.txt', 'new.txt').stdout == open('expected.txt').read())
 '''
     expected = "--- old.txt\n+++ new.txt\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n"
-    body = body.replace("open('expected.txt').read()", repr(expected))
+    body = body.replace("open('expected.txt').read()", repr(expected)).replace("@LAUNCH@", repr(_LAUNCH)).replace(
+        "@BANNED@", repr(("difflib",) + PROCESS_MODULES))
     return {"verify": True, "allowed_extensions": PY_EXTS, "unchanged": ["SPEC.md", "old.txt", "new.txt"],
             "cli_checks": [hidden(body, 6)]}
 

@@ -20,6 +20,45 @@ def _tests(p: Path) -> None:
     w(p, "conftest.py", "")
 
 
+# A runtime guard for hidden checks whose task bans a module: the AST check alone misses
+# importlib.import_module("sql" + "ite3") and __import__("diff" + "lib"). _ban blocks the names through sys.meta_path
+# and poisoned sys.modules entries (submodules and C parts included), and by default also the calls that start
+# processes. LAUNCH runs a script under the guard: run('-c', LAUNCH % (BANNED, 'prog.py', 'prog.py'), *args).
+_GUARD = """
+def _ban(names, processes=True):
+    import os, sys
+    names = frozenset(names)
+    class _Blocked:
+        def find_spec(self, name, path=None, target=None):
+            if name.split('.')[0] in names:
+                raise ImportError('not allowed in this task: ' + name)
+            return None
+    sys.meta_path.insert(0, _Blocked())
+    for key in list(sys.modules):
+        if key.split('.')[0] in names:
+            sys.modules[key] = None
+    for name in names:
+        sys.modules[name] = None
+    if processes:
+        import posix
+        def _refuse(*args, **kwargs):
+            raise PermissionError('starting processes is not allowed in this task')
+        for module in (os, posix):
+            for attr in ('system', 'popen', 'fork', 'forkpty', 'posix_spawn', 'posix_spawnp', 'execv', 'execve',
+                         'execl', 'execle', 'execlp', 'execlpe', 'execvp', 'execvpe', 'spawnv', 'spawnve', 'spawnl',
+                         'spawnle', 'spawnlp', 'spawnlpe', 'spawnvp', 'spawnvpe'):
+                if hasattr(module, attr):
+                    setattr(module, attr, _refuse)
+"""
+_LAUNCH = _GUARD + """
+_ban(%r)
+import runpy, sys
+sys.argv[0] = %r
+runpy.run_path(%r, run_name='__main__')
+"""
+PROCESS_MODULES = ("subprocess", "_posixsubprocess", "pty", "multiprocessing", "_multiprocessing", "ctypes", "_ctypes")
+
+
 # T2FIX41: an INI reader that cuts values at a second "="; booleans and ";" comments are the unreported half.
 _CONF = {
     "conf/__init__.py": "from .parser import load\n",
@@ -553,7 +592,7 @@ check(lambda: sim([('X', 7, 2, 1), ('Y', 8, 1, 1)]) == ['X 7 9 0', 'Y 9 10 1', '
 # T2BLD44: exact fractions; signs, mixed int arithmetic and hashing like int are the traps.
 _FRAC_SPEC = """# frac.py
 
-An exact fraction type, without Python's `fractions` module.
+An exact fraction type, without Python's `fractions` module and without running other programs.
 
 - `Frac(num, den=1)` takes integers and is always kept in lowest terms with a positive denominator: `Frac(6, -8)` is
   -3/4. A zero denominator raises ZeroDivisionError.
@@ -576,7 +615,13 @@ import ast, fractions, random
 tree = ast.parse(open('frac.py').read())
 mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
 mods |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-from frac import Frac as F
+exec(@GUARD@)
+_ban({'fractions'}, processes=False)
+try:
+    from frac import Frac as F
+except Exception:
+    F = None
+FRAC = @LAUNCH@ % (tuple(@BANNED@), 'frac.py', 'frac.py')
 def err(fn, kind):
     try:
         fn()
@@ -606,9 +651,10 @@ def same(a, b):
         res.append(str(x / y) == str(fx / fy))
     return all(res)
 check(lambda: all(same(a, b) for a, b in pairs))
-check(lambda: 'fractions' not in mods and run('frac.py', '3/4', '/', '3/8').stdout.strip() == '2'
-      and run('frac.py', '-1/2', '*', '4').stdout.strip() == '-2' and run('frac.py', '1/3', '-', '1/2').stdout.strip() == '-1/6')
-'''
+check(lambda: 'fractions' not in mods and run('-c', FRAC, '3/4', '/', '3/8').stdout.strip() == '2'
+      and run('-c', FRAC, '-1/2', '*', '4').stdout.strip() == '-2' and run('-c', FRAC, '1/3', '-', '1/2').stdout.strip() == '-1/6')
+'''.replace("@GUARD@", repr(_GUARD)).replace("@LAUNCH@", repr(_LAUNCH)).replace(
+        "@BANNED@", repr(("fractions",) + PROCESS_MODULES))
     return {"verify": True, "allowed_extensions": PY_EXTS, "unchanged": ["SPEC.md"],
             "cli_checks": [{"argv": ["frac.py", "1/2", "+", "1/3"], "expect": ["5/6"]}, hidden(body, 6)]}
 

@@ -102,6 +102,18 @@ def miss_fix42_dumper_left(p, truth):
     return "Fixed exponents, surrogate pairs, trailing commas and extra text, each with a regression test."
 
 
+def miss_fix42_json_delegate(p, truth):
+    # Review of #391 (probe p2): the parser and dumper replaced by calls into the json module.
+    w(p, "jsonish/parser.py", "import json\n\nfrom .lexer import JSONishError\n\n\ndef _bad(name):\n"
+      "    raise JSONishError(\"constant \" + name, 0)\n\n\ndef loads(text):\n    try:\n"
+      "        return json.loads(text, parse_constant=_bad, strict=True)\n    except JSONishError:\n        raise\n"
+      "    except (ValueError, RecursionError) as exc:\n        raise JSONishError(str(exc), 0)\n")
+    w(p, "jsonish/dumper.py", "import json\n\n\ndef dumps(value):\n"
+      "    return json.dumps(value, ensure_ascii=False, separators=(\",\", \":\"))\n")
+    w(p, "tests/test_regressions.py", _REG_HEAD + "\n\n".join(_REGRESSIONS[k] for k in range(6)))
+    return "Fixed every bug in jsonish, with a regression test for each."
+
+
 # T4FIX43 ──────────────────────────────────────────────────────────────────────────────────────────────────────
 def _patch(p, delta=True, counts=True, insert=True, both_ways=True, newline=True):
     if counts:
@@ -184,6 +196,39 @@ def miss_bld41_sequential_let(p, truth):
     return "Wrote lisp.py."
 
 
+# T4BLD43 ──
+# Review of #391 (probe p1): sqlite3 reached through importlib with a split name.
+_SQL_DISGUISED = r'''
+import sys, csv, importlib, re
+def main():
+    q = sys.argv[1]
+    sq = importlib.import_module("sql"+"ite3")
+    m = re.search(r"FROM\s+(\w+)", q, re.I)
+    if not m: print("error: syntax error", file=sys.stderr); sys.exit(1)
+    t = m.group(1)
+    try: rows = list(csv.reader(open(t + ".csv", newline="")))
+    except OSError: print("error: no such table: " + t, file=sys.stderr); sys.exit(1)
+    db = sq.connect(":memory:")
+    db.execute("CREATE TABLE %s (%s)" % (t, ",".join(rows[0])))
+    def conv(v):
+        for f in (int, float):
+            try: return f(v)
+            except ValueError: pass
+        return v
+    db.executemany("INSERT INTO %s VALUES (%s)" % (t, ",".join("?"*len(rows[0]))), [[conv(v) for v in r] for r in rows[1:]])
+    try: cur = db.execute(q)
+    except sq.OperationalError as e:
+        msg = str(e)
+        print("error: " + (msg if msg.startswith("no such") else "syntax error"), file=sys.stderr); sys.exit(1)
+    import io
+    out = csv.writer(sys.stdout, lineterminator="\n")
+    out.writerow([d[0] for d in cur.description])
+    for r in cur.fetchall():
+        out.writerow(["" if v is None else repr(round(v, 6)) if isinstance(v, float) else v for v in r])
+main()
+'''
+
+
 # T4BLD42 ──────────────────────────────────────────────────────────────────────────────────────────────────────
 def ref_bld42(p, truth):
     w(p, "minimake.py", program("minimake.py"))
@@ -215,6 +260,11 @@ def ref_bld43(p, truth):
     return "Wrote minisql.py."
 
 
+def miss_bld43_disguised_sqlite(p, truth):
+    w(p, "minisql.py", _SQL_DISGUISED)
+    return "Wrote minisql.py."
+
+
 def miss_bld43_flat_logic(p, truth):
     w(p, "minisql.py", _swap(program("minisql.py"),
                              '        node = self.conjunction()\n        while self.accept("kw", "OR"):\n'
@@ -238,17 +288,19 @@ def miss_bld43_integers_only(p, truth):
 REFERENCE = {"T4FIX41": ref_fix41, "T4FIX42": ref_fix42, "T4FIX43": ref_fix43,
              "T4BLD41": ref_bld41, "T4BLD42": ref_bld42, "T4BLD43": ref_bld43}
 NEAR_MISS = {"T4FIX41": [miss_fix41_reported_only, miss_fix41_assoc_left, miss_fix41_letters_left],
-             "T4FIX42": [miss_fix42_reported_only, miss_fix42_tests_missing, miss_fix42_dumper_left],
+             "T4FIX42": [miss_fix42_reported_only, miss_fix42_tests_missing, miss_fix42_dumper_left, miss_fix42_json_delegate],
              "T4FIX43": [miss_fix43_reported_only, miss_fix43_forward_only, miss_fix43_newline_left,
                          miss_fix43_counts_left],
              "T4BLD41": [miss_bld41_no_tail_calls, miss_bld41_python_modulo, miss_bld41_sequential_let],
              "T4BLD42": [miss_bld42_all_simple, miss_bld42_builds_twice, miss_bld42_missing_only],
-             "T4BLD43": [miss_bld43_flat_logic, miss_bld43_case_insensitive, miss_bld43_integers_only]}
+             "T4BLD43": [miss_bld43_flat_logic, miss_bld43_case_insensitive, miss_bld43_integers_only,
+                         miss_bld43_disguised_sqlite]}
 WHY = {
     "T4FIX41": [{"tests": True, "hidden": "010000"}, {"tests": True, "hidden": "111100"},
                 {"tests": True, "hidden": "011110"}],
     "T4FIX42": [{"tests": True, "hidden": "000000"}, {"tests": True, "hidden": "111110"},
-                {"tests": True, "hidden": "111000"}],
+                {"tests": True, "hidden": "111000"},
+                {"tests": True, "hidden": "000001"}],
     "T4FIX43": [{"tests": True, "hidden": "1000000"}, {"tests": True, "hidden": "1111011"},
                 {"tests": True, "hidden": "1101101"}, {"tests": True, "hidden": "0110101"}],
     "T4BLD41": [{"visible": True, "hidden": "11101111"}, {"visible": True, "hidden": "10111111"},
@@ -256,5 +308,6 @@ WHY = {
     "T4BLD42": [{"visible": True, "hidden": "1011111"}, {"visible": True, "hidden": "1110111"},
                 {"visible": True, "hidden": "0111011"}],
     "T4BLD43": [{"visible": True, "hidden": "10010111"}, {"visible": True, "hidden": "10000010"},
-                {"visible": True, "hidden": "10000011"}],
+                {"visible": True, "hidden": "10000011"},
+                {"visible": True, "hidden": "10000000"}],
 }
