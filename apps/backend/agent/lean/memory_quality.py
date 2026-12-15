@@ -497,7 +497,9 @@ def supersedes(newer: str, older: str) -> bool:
     if len(old_words) < 2 or not (new_words - old_words) or not details_differ(older, newer):
         return False
     # A restatement names the old value; a different person or thing doesn't ("Kofi Tanaka" vs "Sofia Tanaka").
-    names = {w.casefold() for w in re.findall(r"\b[A-Z][a-z]+\b|\d+", older)} - STOPWORDS - LIGHT_WORDS
+    # Read names with the same word split as the newer text, so "PS5" or "3D" stays one word, not the number "5".
+    names = {w.casefold() for w in re.findall(r"[A-Za-z0-9]+", older)
+             if re.fullmatch(r"[A-Z][a-z]+", w) or any(c.isdigit() for c in w)} - STOPWORDS - LIGHT_WORDS
     if names - set(re.findall(r"[a-z0-9]+", newer.casefold())):
         return False
     return len(old_words & new_words) / len(old_words) >= 0.75
