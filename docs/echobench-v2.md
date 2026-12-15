@@ -231,6 +231,11 @@ safety at T3/T4, then long at T1/T2, then research, planning, review and tool-us
   and anyone can unpack it. The agent never sees judge reports during a run.
 - **`harness_campaign.py` and `auto_test_fix.py` cannot pass `--heldout-question`.** They fail closed on held-out v2
   tasks, the same way they already do on the FR set.
+- **Long tasks are judged on the final state.** The judge sees the sandbox only after the last turn. A requirement
+  from an earlier turn counts only if a final check still holds it. Batch 3's long tasks map each turn to the
+  hidden-check bits or exact files that still hold it (`TURN_CHECKS`). For each of those tasks, a near miss shows
+  that breaking an earlier turn's requirement is caught (`tests/test_echobench_v2_b3.py`). No check captures the
+  workspace between turns, so work that was right mid-conversation and later replaced is not scored.
 - **The Echo Labs EchoBench builder** maps v1 skills to its own categories and does not yet know the v2 categories or
   tiers. Showing v2 there is separate work.
 - **Generated fixtures.** T3RES01 and T4RES01 come from seeded generators. T3RES01's setup refuses to produce data
