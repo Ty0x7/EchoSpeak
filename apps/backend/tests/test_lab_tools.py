@@ -52,7 +52,15 @@ needs_namespaces = pytest.mark.skipif(not _can_seal(), reason="needs Linux user,
 
 
 def _env(home: Path, **extra: str) -> dict[str, str]:
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LC_ALL": "C"}
+    # The scripts call `python3` (the stand-ins). With a temporary HOME, a version-manager shim first on PATH (e.g.
+    # mise) can't find its installs and tries to download Python, which the sealed lab can't reach. Put this
+    # interpreter first on PATH so the tests don't depend on which python3 the caller's PATH finds.
+    pybin = home.parent / f".{home.name}-python3"
+    pybin.mkdir(parents=True, exist_ok=True)
+    link = pybin / "python3"
+    if not link.exists():
+        link.symlink_to(os.path.realpath(sys.executable))
+    env = {"PATH": f"{pybin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(home), "LC_ALL": "C"}
     env.update(extra)
     return env
 
