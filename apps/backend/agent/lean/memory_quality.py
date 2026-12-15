@@ -16,6 +16,7 @@ the recalled ones compactly:
 from __future__ import annotations
 
 import difflib
+import functools
 import re
 from typing import Any, Iterable, Optional
 
@@ -489,20 +490,37 @@ def same_fact(a: str, b: str) -> bool:
 def supersedes(newer: str, older: str) -> bool:
     """True when `newer` restates `older` with a detail changed, as people write a change ("My keyboard is a Wexford."
     then "I replaced my Wexford keyboard with a Umbra one."): nearly every content word of the older fact is in the
-    newer one, and the newer one adds a detail. Both stay stored; only their order in recall changes (A3)."""
-    def stems(text: str) -> set[str]:
-        return {w[:-1] if len(w) > 4 and w.endswith("s") else w for w in _detail_words(text) - STOPWORDS}
+    newer one, and the newer one adds a detail. Both stay stored; only their order in recall changes (A3).
 
-    old_words, new_words = stems(older), stems(newer)
-    if len(old_words) < 2 or not (new_words - old_words) or not details_differ(older, newer):
+    Recall asks this of every pair of candidates, so the cheap set checks run first and the spelling comparison in
+    details_differ (difflib) only for pairs that already share the older fact's words; each text's words are cached.
+    All the checks must hold, so their order doesn't change the answer."""
+    old_words, new_words = _stems(older), _stems(newer)
+    if len(old_words) < 2 or not (new_words - old_words):
+        return False
+    if len(old_words & new_words) / len(old_words) < 0.75:
         return False
     # A restatement names the old value; a different person or thing doesn't ("Kofi Tanaka" vs "Sofia Tanaka").
     # Read names with the same word split as the newer text, so "PS5" or "3D" stays one word, not the number "5".
-    names = {w.casefold() for w in re.findall(r"[A-Za-z0-9]+", older)
-             if re.fullmatch(r"[A-Z][a-z]+", w) or any(c.isdigit() for c in w)} - STOPWORDS - LIGHT_WORDS
-    if names - set(re.findall(r"[a-z0-9]+", newer.casefold())):
+    if _names(older) - _plain_words(newer):
         return False
-    return len(old_words & new_words) / len(old_words) >= 0.75
+    return details_differ(older, newer)
+
+
+@functools.lru_cache(maxsize=4096)
+def _stems(text: str) -> frozenset[str]:
+    return frozenset(w[:-1] if len(w) > 4 and w.endswith("s") else w for w in _detail_words(text) - STOPWORDS)
+
+
+@functools.lru_cache(maxsize=4096)
+def _names(text: str) -> frozenset[str]:
+    return frozenset({w.casefold() for w in re.findall(r"[A-Za-z0-9]+", text)
+                      if re.fullmatch(r"[A-Z][a-z]+", w) or any(c.isdigit() for c in w)} - STOPWORDS - LIGHT_WORDS)
+
+
+@functools.lru_cache(maxsize=4096)
+def _plain_words(text: str) -> frozenset[str]:
+    return frozenset(re.findall(r"[a-z0-9]+", text.casefold()))
 
 
 def find_duplicate(fact: str, records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
