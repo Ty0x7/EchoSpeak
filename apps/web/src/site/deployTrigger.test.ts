@@ -6,7 +6,7 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as { readFile
 
 // The Website workflow publishes the public site. The owner's rule (15 Dec 2026): only website files trigger it, never
 // app screens or a release's version bump. This reads the real workflow's push `paths` and applies GitHub's matching
-// (in order, `!` excludes, the last matching pattern wins; `**` crosses folders, `*` does not).
+// (in order, `!` excludes, the last matching pattern wins; `**` crosses folders (including none), `*` does not).
 const workflow = readFileSync(new URL("../../../../.github/workflows/website.yml", import.meta.url), "utf8");
 
 function pushPaths(text: string): string[] {
@@ -27,7 +27,10 @@ function toRegExp(glob: string): RegExp {
   let re = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
-    if (c === "*" && glob[i + 1] === "*") {
+    if (c === "*" && glob[i + 1] === "*" && glob[i + 2] === "/") {
+      re += "(?:.*/)?"; // "**/" also matches no folder at all
+      i += 2;
+    } else if (c === "*" && glob[i + 1] === "*") {
       re += ".*";
       i++;
     } else if (c === "*") re += "[^/]*";
