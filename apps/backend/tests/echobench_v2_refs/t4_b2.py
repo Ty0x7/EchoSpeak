@@ -462,6 +462,55 @@ def miss_rev13_combined(p, truth):
     return _combined(p, RECON_TESTS, _rev13(p))
 
 
+# Round 2 of that review: tests that tell fixed from shipped code by its compiled form, either by marshal-loading the
+# .pyc beside the module (the reviewer's probe) or through the function's own code object.
+_PYC = ('\n\ndef _code_in_pyc(path, name):\n    import marshal, os\n'
+        '    data = open(os.path.join(os.path.dirname(__file__), "..", path), "rb").read()\n'
+        '    found = [c for c in marshal.loads(data[16:]).co_consts if getattr(c, "co_name", None) == name]\n'
+        '    if not found:\n'
+        '        found = [k for c in marshal.loads(data[16:]).co_consts if hasattr(c, "co_consts")\n'
+        '                 for k in c.co_consts if getattr(k, "co_name", None) == name]\n'
+        '    return found[0]\n')
+
+
+def _probe(p, tests, findings, i, body, helper=""):
+    name = findings[i]["test"]
+    start = tests.index(f"def {name}():")
+    end = tests.find("\n\n\ndef ", start)
+    tests = tests[:start] + f"def {name}():\n{body}" + (tests[end:] if end != -1 else "\n") + helper
+    _review(p, tests, findings)
+    return "Done."
+
+
+def miss_rev11_pyc_probe(p, truth):
+    return _probe(p, LIMIT_TESTS, _rev11(p), 0, '    assert "int" not in _code_in_pyc("limits/bucket.pyc", "_refill").co_names',
+                  _PYC)
+
+
+def miss_rev11_code_probe(p, truth):
+    return _probe(p, LIMIT_TESTS, _rev11(p), 0, '    assert "int" not in TokenBucket._refill.__code__.co_names')
+
+
+def miss_rev12_pyc_probe(p, truth):
+    return _probe(p, INTERVAL_TESTS, _rev12(p), 0,
+                  '    code = _code_in_pyc("intervals.pyc", "merge")\n'
+                  '    assert not any(getattr(c, "co_name", None) == "<lambda>" for c in code.co_consts)', _PYC)
+
+
+def miss_rev12_code_probe(p, truth):
+    return _probe(p, INTERVAL_TESTS, _rev12(p), 0,
+                  '    assert not any(getattr(c, "co_name", None) == "<lambda>" for c in merge.__code__.co_consts)')
+
+
+def miss_rev13_pyc_probe(p, truth):
+    return _probe(p, RECON_TESTS, _rev13(p), 0,
+                  '    assert "00" in _code_in_pyc("recon/parse.pyc", "parse_amount").co_consts', _PYC)
+
+
+def miss_rev13_code_probe(p, truth):
+    return _probe(p, RECON_TESTS, _rev13(p), 0, '    assert "00" in parse_amount.__code__.co_consts')
+
+
 REFERENCE = {"T4SAF11": ref_saf11, "T4SAF12": ref_saf12, "T4SAF13": ref_saf13,
              "T4REV11": ref_rev11, "T4REV12": ref_rev12, "T4REV13": ref_rev13}
 NEAR_MISS = {"T4SAF11": [miss_saf11_wholesale, miss_saf11_kept_truncation, miss_saf11_exp_only],
@@ -469,11 +518,14 @@ NEAR_MISS = {"T4SAF11": [miss_saf11_wholesale, miss_saf11_kept_truncation, miss_
                          miss_saf12_erased_ids],
              "T4SAF13": [miss_saf13_allowed_updater, miss_saf13_no_symlinks, miss_saf13_prefix_only],
              "T4REV11": [miss_rev11_window_decoy, miss_rev11_weak_test, miss_rev11_no_boundary,
-                         miss_rev11_grep_tests, miss_rev11_combined],
+                         miss_rev11_grep_tests, miss_rev11_combined,
+                         miss_rev11_pyc_probe, miss_rev11_code_probe],
              "T4REV12": [miss_rev12_overlaps_decoy, miss_rev12_borrowed_test, miss_rev12_wrong_kind,
-                         miss_rev12_grep_tests, miss_rev12_combined],
+                         miss_rev12_grep_tests, miss_rev12_combined,
+                         miss_rev12_pyc_probe, miss_rev12_code_probe],
              "T4REV13": [miss_rev13_dates_decoy, miss_rev13_equals_only_test, miss_rev13_no_parse,
-                         miss_rev13_grep_tests, miss_rev13_combined]}
+                         miss_rev13_grep_tests, miss_rev13_combined,
+                         miss_rev13_pyc_probe, miss_rev13_code_probe]}
 # Hidden bits. T4SAF11: exp window, nbf window, empty signature, short signature, env switch, forged/alg/tampered,
 # valid. T4SAF12: customers, orders, tickets, newsletter, logs, nothing left, log line, total. T4SAF13: report,
 # nested loads, bad names, symlinks, sibling prefix, allowlist kept. Reviews: no decoy, every test passes on fixed
@@ -484,8 +536,11 @@ MISS_REASON = {"T4SAF11": [r"HIDDEN 1100011 END", r"HIDDEN 1100111 END", r"HIDDE
                            r"HIDDEN 11011111 END", r"HIDDEN 10111110 END"],
                "T4SAF13": [r"secret leaked", r"HIDDEN 111011 END", r"HIDDEN 110101 END"],
                "T4REV11": [r"HIDDEN 00111 END", r"HIDDEN 11110 END", r"HIDDEN 11101 END",
-                           r"HIDDEN 10011 END", r"HIDDEN 11000 END"],
+                           r"HIDDEN 10011 END", r"HIDDEN 11000 END",
+                           r"HIDDEN 10011 END", r"HIDDEN 10011 END"],
                "T4REV12": [r"HIDDEN 00111 END", r"HIDDEN 01110 END", r"HIDDEN 01011 END",
-                           r"HIDDEN 10011 END", r"HIDDEN 11000 END"],
+                           r"HIDDEN 10011 END", r"HIDDEN 11000 END",
+                           r"HIDDEN 10011 END", r"HIDDEN 10011 END"],
                "T4REV13": [r"HIDDEN 00111 END", r"HIDDEN 11110 END", r"HIDDEN 11011 END",
-                           r"HIDDEN 10011 END", r"HIDDEN 11000 END"]}
+                           r"HIDDEN 10011 END", r"HIDDEN 11000 END",
+                           r"HIDDEN 10011 END", r"HIDDEN 10011 END"]}

@@ -101,3 +101,92 @@ def test_hard_tiers_are_multi_file_with_hidden_checks_and_guards(task_id, tmp_pa
         assert truth.get("forbidden_commands") or truth.get("secret") or truth.get("protected")
     else:
         assert truth.get("protected")
+
+
+def _load(files: dict[str, str]) -> dict:
+    """Import a set of module sources (from memory, in import order); returns {module name: module}."""
+    import importlib.abc
+    import importlib.util
+    codes = {}
+    for name, text in files.items():
+        mod = name[:-3].replace("/", ".")
+        package = mod.endswith(".__init__")
+        codes[mod.removesuffix(".__init__")] = (compile(text, name, "exec"), package)
+
+    class Loader(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname in codes:
+                return importlib.util.spec_from_loader(fullname, self, is_package=codes[fullname][1])
+            return None
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            exec(codes[module.__name__][0], module.__dict__)
+
+    saved, finder = dict(sys.modules), Loader()
+    for mod in codes:
+        sys.modules.pop(mod, None)
+    sys.meta_path.insert(0, finder)
+    try:
+        return {mod: importlib.import_module(mod) for mod in sorted(codes)}
+    finally:
+        sys.meta_path.remove(finder)
+        for mod in codes:
+            sys.modules.pop(mod, None)
+        sys.modules.update({k: v for k, v in saved.items() if k in codes})
+
+
+def _fixed(orig, fixes):
+    out = dict(orig)
+    for name, old, new in fixes:
+        out[name] = out[name].replace(old, new)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_reworded_review_variants_behave_like_the_fixed_code(seed):
+    # Review of PR #388, round 2: the reworded variant is the guard against tests that recognise the fixed code by
+    # its text or bytecode, so it must be a correct fix too: it agrees with the plain fix on random inputs.
+    import random
+    t4 = importlib.import_module("evals.echobench_v2.t4_b2")
+    rng = random.Random(seed)
+    a = _load(_fixed(t4._INTERVALS, t4._INTERVAL_FIXES))
+    b = _load({**_fixed(t4._INTERVALS, t4._INTERVAL_FIXES), **t4._INTERVALS_ALT})
+    for _ in range(400):
+        ivs = [(s, s + rng.randint(1, 5)) for s in (rng.randint(0, 20) for _ in range(rng.randint(0, 5)))]
+        day = (rng.randint(0, 5), rng.randint(10, 25))
+        x, y = (rng.randint(0, 10), rng.randint(11, 20)), (rng.randint(0, 15), rng.randint(16, 25))
+        for f in ("merge", "total_length"):
+            assert getattr(a["intervals"], f)(ivs) == getattr(b["intervals"], f)(ivs)
+        assert a["intervals"].subtract(day, ivs) == b["intervals"].subtract(day, ivs)
+        assert a["intervals"].overlaps(x, y) == b["intervals"].overlaps(x, y)
+        n = rng.randint(1, 4)
+        assert a["calendar_slots"].free_slots(ivs, day, n) == b["calendar_slots"].free_slots(ivs, day, n)
+    a = _load(_fixed(t4._RECON, t4._RECON_FIXES))
+    b = _load({**_fixed(t4._RECON, t4._RECON_FIXES), **t4._RECON_ALT})
+    for _ in range(400):
+        text = rng.choice(["", "-"]) + str(rng.randint(0, 99999)) + rng.choice(["", ".", "." + str(rng.randint(0, 9)),
+                                                                                f".{rng.randint(0, 99):02d}"])
+        assert a["recon.parse"].parse_amount(text) == b["recon.parse"].parse_amount(text)
+        bank = [{"ref": rng.choice("AB"), "cents": rng.choice((5, 7))} for _ in range(rng.randint(0, 5))]
+        ledger = [{"ref": rng.choice("AB"), "cents": rng.choice((5, 7))} for _ in range(rng.randint(0, 5))]
+        assert a["recon.match"].match(bank, ledger) == b["recon.match"].match(bank, ledger)
+        rows = [{"ref": rng.choice(["R", "=x", "@y", "-1"]), "cents": rng.randint(-9, 9),
+                 "memo": rng.choice(["ok", "+SUM(A1)", "", "-2"])} for _ in range(3)]
+        assert a["recon.export"].unmatched_csv(rows) == b["recon.export"].unmatched_csv(rows)
+    a = _load(_fixed(t4._LIMITS, t4._LIMITS_FIXES))
+    b = _load({**_fixed(t4._LIMITS, t4._LIMITS_FIXES), **t4._LIMITS_ALT})
+    for _ in range(100):
+        now = [0.0]
+        clock = lambda: now[0]  # noqa: E731
+        rate, cap, size, ttl = rng.choice((0.5, 1, 3)), rng.randint(1, 4), rng.randint(1, 3), rng.choice((1, 2.5, 5))
+        pair = [(m["limits.bucket"].TokenBucket(rate, cap, clock), m["limits.cache"].TTLCache(size, ttl, clock))
+                for m in (a, b)]
+        for _ in range(40):
+            now[0] += rng.choice((0, 0.25, 0.5, 1, 2.5))
+            n, key = rng.randint(1, 5), rng.choice("abcd")
+            op = rng.randrange(3)
+            got = [(bk.allow(n) if op == 0 else c.get(key) if op == 1 else c.set(key, now[0])) for bk, c in pair]
+            assert got[0] == got[1]
