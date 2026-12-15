@@ -1145,9 +1145,14 @@ class AgentMemory:
             return True
         try:
             ratio = difflib.SequenceMatcher(a=a, b=b).ratio()
-            return ratio >= 0.94
         except Exception:
             return False
+        if ratio < 0.94:
+            return False
+        # Alike sentences that differ in a detail ("Sofia Tanaka" / "Kofi Tanaka") are two facts, not one (#136).
+        from agent.lean.memory_quality import details_differ
+
+        return not details_differ(a, b)
 
     @_synchronized_records()
     def add_memory_item(
@@ -2073,7 +2078,7 @@ class AgentMemory:
                 sources.setdefault(key, []).append(source)
         ordered = sorted(scores, key=scores.get, reverse=True)
         out: List[Document] = []
-        for key in ordered[:k]:
+        for key in ordered:
             doc = docs[key]
             doc.metadata = {
                 **dict(getattr(doc, "metadata", {}) or {}),
@@ -2082,6 +2087,39 @@ class AgentMemory:
             }
             out.append(doc)
         return out
+
+    @staticmethod
+    def _newer_versions_first(docs: List[Document], stored_order: Callable[[str], Optional[int]]) -> List[Document]:
+        """Move a later memory that restates an earlier one with a changed detail (memory_quality.supersedes) to just
+        above it. Nothing is added or dropped, and only such pairs move: the list stays what visibility allowed."""
+        from agent.lean.memory_quality import supersedes
+
+        def position(doc: Document) -> Optional[int]:
+            meta = getattr(doc, "metadata", {}) or {}
+            key = str(meta.get("memory_id") or meta.get("id") or "").strip()
+            return stored_order(key) if key else None
+
+        out = list(docs)
+        moved, rounds = True, len(out) * len(out)  # each move puts a later memory above an earlier one, so this ends
+        while moved and rounds > 0:
+            moved, rounds = False, rounds - 1
+            for i, older in enumerate(out):
+                older_at = position(older)
+                if older_at is None:
+                    continue
+                for j in range(i + 1, len(out)):
+                    newer_at = position(out[j])
+                    if newer_at is not None and newer_at > older_at and supersedes(out[j].page_content, older.page_content):
+                        out.insert(i, out.pop(j))
+                        moved = True
+                        break
+                if moved:
+                    break
+        return out
+
+    def _stored_order(self) -> Callable[[str], Optional[int]]:
+        order = {key: index for index, key in enumerate(self._records)}
+        return order.get
 
     @_synchronized_records()
     def retrieve_relevant(
@@ -2097,7 +2135,7 @@ class AgentMemory:
             query, k=k, thread_id=thread_id, project_id=project_id, project_path=project_path,
         )
         if not self.use_faiss:
-            return lexical_docs[:k]
+            return self._newer_versions_first(lexical_docs, self._stored_order())[:k]
         if self.partition_enabled:
             scored: List[Tuple[Document, Optional[float]]] = []
             for _path, store in self._iter_vector_stores(mode, thread_id):
@@ -2113,7 +2151,8 @@ class AgentMemory:
         visible_docs = [doc for doc in docs if self._vector_doc_visible(
             doc, owner=owner, thread_id=thread_id, project_id=project_id, project_path=project_path,
         )]
-        return self._fuse_memory_results(visible_docs, lexical_docs, k)
+        fused = self._fuse_memory_results(visible_docs, lexical_docs, k)
+        return self._newer_versions_first(fused, self._stored_order())[:k]
 
     def _vector_doc_visible(
         self, doc: Any, *, owner: str, thread_id: Optional[str],
