@@ -1858,7 +1858,8 @@ class LeanTurn:
             if not problem:
                 # Checked for every call, parallel read-only ones included.
                 decision = policy.evaluate(name, args, entry=self.toolbox.entry(name), tainted_by=self.taint,
-                                           interactive=self.interactive)
+                                           interactive=self.interactive,
+                                           project_root=str(getattr(self.toolbox, "project_root", "") or ""))
                 if decision.action != "allow" and getattr(self, "trace", None) is not None:
                     self.trace.event("policy.decision", step=step, tool=name, action=decision.action, rule=decision.rule)
                 if decision.action == "deny":
