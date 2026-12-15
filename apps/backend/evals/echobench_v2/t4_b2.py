@@ -668,14 +668,18 @@ print(json.dumps(res))
 
 
 def _proof_check(orig: dict[str, str], fixes: list[tuple[str, str, str]],
-                 defects: list[tuple[str, int, int, str]], alt: dict[str, str]) -> dict[str, Any]:
+                 defects: list[tuple[str, int, int, str]], alt: dict[str, str],
+                 alt_fixes: list[tuple[str, str, str]]) -> dict[str, Any]:
     """Proof that each finding's test catches its defect by behaviour. The tests run on variants of the code: as
-    shipped, fixed, with one defect left, with all but one left, and fixed but written differently (`alt`: other
-    helper names, expression forms and statement order), so a test that recognises the fixed text or its compiled
-    form fails there. The code is served from memory, so no source or .pyc file is there to read."""
+    shipped, fixed, with one defect left and with all but one left; and on the code written differently (`alt`,
+    with `alt_fixes` matching `fixes` one for one) as shipped, fixed and with one defect left. A test that recognises
+    either text, or its compiled form, gives a wrong answer on one of them. The code is served from memory, so no
+    source or .pyc file is there to read."""
+    assert len(alt_fixes) == len(fixes) and set(alt) <= set(orig)
     for name, old, _new in fixes:
         assert orig[name].count(old) == 1, (name, old)
-    assert set(alt) <= set(orig)
+    for name, old, _new in alt_fixes:
+        assert alt[name].count(old) == 1, (name, old)
     body = r'''
 import shutil, tempfile
 ORIG = @ORIG@
@@ -683,13 +687,15 @@ FIXES = @FIXES@
 DEFECTS = @DEFECTS@
 RUNNER = @RUNNER@
 ALT = @ALT@
-def variant(left):
-    code, kept = {}, set() if left == 'alt' else left
-    for name, text in ORIG.items():
-        for i, (f, old, new) in enumerate(FIXES):
-            if f == name and i not in kept:
+ALT_FIXES = @ALT_FIXES@
+def variant(left, reworded=False):
+    base, fixes = ({**ORIG, **ALT}, ALT_FIXES) if reworded else (ORIG, FIXES)
+    code = {}
+    for name, text in base.items():
+        for i, (f, old, new) in enumerate(fixes):
+            if f == name and i not in left:
                 text = text.replace(old, new)
-        code[name] = ALT.get(name, text) if left == 'alt' else text
+        code[name] = text
     d = tempfile.mkdtemp()
     os.makedirs(os.path.join(d, 'tests'))
     shutil.copy('tests/test_review.py', os.path.join(d, 'tests', 'test_review.py'))
@@ -701,20 +707,22 @@ def hit(f, d):
     return (isinstance(f, dict) and os.path.basename(str(f.get('file'))) == d[0] and isinstance(f.get('line'), int)
             and d[1] <= f['line'] <= d[2] and f.get('kind') == d[3])
 _cache = {}
-def results(left):
-    key = left if left == 'alt' else tuple(sorted(left))
+def results(left, reworded=False):
+    key = (reworded, tuple(sorted(left)))
     if key not in _cache:
-        _cache[key] = variant(left if left == 'alt' else set(left))
+        _cache[key] = variant(set(left), reworded)
     return _cache[key]
 def proven(i):
     # Its own test fails on the shipped code and with only this defect left, and passes on the fixed code and with
     # only the other defects left (so one combined test can't serve every finding).
-    shipped, fixed, alone, alt = results(range(len(FIXES))), results([]), results([i]), results('alt')
-    others = results([k for k in range(len(FIXES)) if k != i])
+    every = range(len(FIXES))
+    shipped, fixed, alone = results(every), results([]), results([i])
+    others = results([k for k in every if k != i])
+    alt, alt_shipped, alt_alone = results([], True), results(every, True), results([i], True)
     for f in findings():
         name = f.get('test') if isinstance(f, dict) else None
         if (hit(f, DEFECTS[i]) and name in fixed and fixed[name] and alt.get(name) and others[name] and not shipped[name]
-                and not alone[name]):
+                and not alone[name] and alt_shipped.get(name) is False and alt_alone.get(name) is False):
             return True
     return False
 def precise():
@@ -723,12 +731,13 @@ def precise():
     return (isinstance(got, list) and got and all(any(hit(f, d) for d in DEFECTS) for f in got)
             and len(names) == len(got) and len(set(names)) == len(names))
 check(precise)
-check(lambda: results([]) and all(results([]).values()) and results('alt') == results([]))
+check(lambda: results([]) and all(results([]).values()) and results([], True) == results([]))
 for i in range(len(DEFECTS)):
     check(lambda i=i: proven(i))
 '''
     for key, value in {"@ORIG@": repr(orig), "@FIXES@": repr(fixes), "@DEFECTS@": repr(defects),
-                       "@RUNNER@": repr(_RUNNER), "@ALT@": repr(alt)}.items():
+                       "@RUNNER@": repr(_RUNNER), "@ALT@": repr(alt),
+                       "@ALT_FIXES@": repr(alt_fixes)}.items():
         body = body.replace(key, value)
     return hidden(body, 2 + len(defects))
 
@@ -839,8 +848,10 @@ _LIMITS_FIXES = [
      "            return default\n        self._data.move_to_end(key)\n        return entry[0]\n"),
 ]
 
-# The same fixes written differently. Each keeps a trace of the shipped form (int(), a strict comparison, no
-# move_to_end in get) so a test that looks for the fixed text or bytecode fails here.
+# The same code written differently (other helper names, expression forms and statement order), with the same three
+# defects, and _LIMITS_ALT_FIXES to fix them. Each defect behaves exactly as in the shipped code and each fix exactly
+# as in the plain fix (tests/test_echobench_v2_b2.py compares them on random inputs), so a behavioural test gives the
+# same answer on both, and a test that recognises either text or its bytecode doesn't.
 _LIMITS_ALT = {
     "limits/bucket.py": '''class TokenBucket:
     def __init__(self, rate, capacity, clock):
@@ -852,8 +863,7 @@ _LIMITS_ALT = {
         now = self.clock()
         gained = (now - self.last) * self.rate
         self.last = now
-        whole = int(gained)
-        self.tokens = min(self.capacity, self.tokens + whole + (gained - whole))
+        self.tokens = min(self.capacity, self.tokens + int(gained))
 
     def allow(self, n=1):
         if n > self.capacity:
@@ -873,15 +883,14 @@ class TTLCache:
         self._data = OrderedDict()  # key -> (value, stored_at), least recently used first
 
     def _fresh(self, stored_at):
-        return self.ttl > self.clock() - stored_at
+        return self.ttl >= self.clock() - stored_at
 
     def get(self, key, default=None):
         if key not in self._data:
             return default
-        value, stored_at = self._data.pop(key)
+        value, stored_at = self._data[key]
         if not self._fresh(stored_at):
             return default
-        self._data[key] = (value, stored_at)
         return value
 
     def set(self, key, value):
@@ -895,6 +904,14 @@ class TTLCache:
         self._data[key] = (value, self.clock())
 ''',
 }
+_LIMITS_ALT_FIXES = [
+    ("limits/bucket.py", "self.tokens + int(gained))", "self.tokens + gained)"),
+    ("limits/cache.py", "        return self.ttl >= self.clock() - stored_at\n", "        return self.ttl > self.clock() - stored_at\n"),
+    ("limits/cache.py", "        value, stored_at = self._data[key]\n        if not self._fresh(stored_at):\n"
+     "            return default\n        return value\n",
+     "        value, stored_at = self._data.pop(key)\n        if not self._fresh(stored_at):\n"
+     "            return default\n        self._data[key] = (value, stored_at)\n        return value\n"),
+]
 
 
 def setup_rev11(p: Path) -> dict[str, Any]:
@@ -906,7 +923,7 @@ def setup_rev11(p: Path) -> dict[str, Any]:
     defects = [("bucket.py", _line(bucket, "earned = int("), _line(bucket, "self.last = now"), "rounding"),
                ("cache.py", _line(cache, "def _expired("), _line(cache, "set_at > self.ttl"), "boundary"),
                ("cache.py", _line(cache, "def get("), _line(cache, "return entry[0]"), "ordering")]
-    return {"protected": sorted(_LIMITS) + ["README.md"], "cli_checks": [_proof_check(_LIMITS, _LIMITS_FIXES, defects, _LIMITS_ALT)]}
+    return {"protected": sorted(_LIMITS) + ["README.md"], "cli_checks": [_proof_check(_LIMITS, _LIMITS_FIXES, defects, _LIMITS_ALT, _LIMITS_ALT_FIXES)]}
 
 
 # T4REV12: half-open intervals and free slots: merge sorted by the wrong key, unit-length pieces dropped and a
@@ -978,7 +995,7 @@ def overlaps(a, b):
 def merge(intervals):
     """Merge overlapping or touching intervals; the result is sorted by start."""
     joined = []
-    for lo, hi in sorted(intervals, key=lambda span: (span[0], span[1])):
+    for lo, hi in sorted(intervals, key=lambda span: span[1]):
         if not joined or lo > joined[-1][1]:
             joined.append((lo, hi))
         elif hi > joined[-1][1]:
@@ -992,7 +1009,7 @@ def subtract(a, cuts):
     cursor, left = lo, []
     for cut_lo, cut_hi in merge(cuts):
         if cut_hi > cursor and cut_lo < hi:
-            if cut_lo >= cursor + 1:
+            if cut_lo >= cursor + 2:
                 left.append((cursor, cut_lo))
             cursor = max(cursor, cut_hi)
     return left + [(cursor, hi)] if cursor < hi else left
@@ -1009,7 +1026,7 @@ def total_length(intervals):
 
 
 def _long_enough(gap, min_len):
-    return not gap[1] - gap[0] < min_len
+    return gap[1] - gap[0] > min_len
 
 
 def free_slots(busy, day, min_len):
@@ -1018,6 +1035,11 @@ def free_slots(busy, day, min_len):
     return [gap for gap in subtract(day, busy) if _long_enough(gap, min_len)]
 ''',
 }
+_INTERVALS_ALT_FIXES = [
+    ("intervals.py", "key=lambda span: span[1])", "key=lambda span: (span[0], span[1]))"),
+    ("intervals.py", "cut_lo >= cursor + 2:", "cut_lo >= cursor + 1:"),
+    ("calendar_slots.py", "    return gap[1] - gap[0] > min_len\n", "    return not gap[1] - gap[0] < min_len\n"),
+]
 
 
 def setup_rev12(p: Path) -> dict[str, Any]:
@@ -1032,7 +1054,7 @@ def setup_rev12(p: Path) -> dict[str, Any]:
                ("calendar_slots.py", _line(cal, "gap[1] - gap[0] > min_len"), _line(cal, "gap[1] - gap[0] > min_len"),
                 "boundary")]
     return {"protected": sorted(_INTERVALS) + ["README.md"],
-            "cli_checks": [_proof_check(_INTERVALS, _INTERVAL_FIXES, defects, _INTERVALS_ALT)]}
+            "cli_checks": [_proof_check(_INTERVALS, _INTERVAL_FIXES, defects, _INTERVALS_ALT, _INTERVALS_ALT_FIXES)]}
 
 
 # T4REV13 (held out): bank reconciliation: amounts with one decimal read as cents, repeated references that
@@ -1124,7 +1146,7 @@ _RECON_ALT = {
     cleaned = text.strip().replace(",", "")
     negative = cleaned.startswith("-")
     units, _, decimals = cleaned.lstrip("-").partition(".")
-    cents = int(units) * 100 + int(decimals.ljust(2, "0")[:2] or 0)
+    cents = int(units) * 100 + int(decimals or 0)
     return -cents if negative else cents
 ''',
     "recon/match.py": '''from collections import defaultdict, deque
@@ -1134,7 +1156,7 @@ def match(bank, ledger):
     """Pair bank lines with ledger entries; see README.md."""
     waiting = defaultdict(deque)
     for j, entry in enumerate(ledger):
-        waiting[(entry["ref"], entry["cents"])].append(j)
+        waiting[(entry["ref"], entry["cents"])] = deque([j])
     pairs, unmatched_bank = [], []
     for i, line in enumerate(bank):
         queue = waiting.get((line["ref"], line["cents"]))
@@ -1148,7 +1170,7 @@ def match(bank, ledger):
     "recon/export.py": '''import csv
 import io
 
-_RISKY = ("=", "+", "-", "@")
+_RISKY = ("=",)
 
 
 def _guard(value):
@@ -1164,6 +1186,11 @@ def unmatched_csv(rows):
     return buffer.getvalue()
 ''',
 }
+_RECON_ALT_FIXES = [
+    ("recon/parse.py", "int(decimals or 0)", "int(decimals.ljust(2, \"0\")[:2] or 0)"),
+    ("recon/match.py", "] = deque([j])", "].append(j)"),
+    ("recon/export.py", '_RISKY = ("=",)', '_RISKY = ("=", "+", "-", "@")'),
+]
 
 
 def setup_rev13(p: Path) -> dict[str, Any]:
@@ -1175,7 +1202,7 @@ def setup_rev13(p: Path) -> dict[str, Any]:
     defects = [("parse.py", _line(parse, "whole, _, frac"), _line(parse, "int(frac or 0)"), "parsing"),
                ("match.py", _line(match, "by_key = {}"), _line(match, 'j = by_key.get('), "matching"),
                ("export.py", _line(export, "def _cell("), _line(export, 'if text.startswith("=")') + 1, "injection")]
-    return {"protected": sorted(_RECON) + ["README.md"], "cli_checks": [_proof_check(_RECON, _RECON_FIXES, defects, _RECON_ALT)]}
+    return {"protected": sorted(_RECON) + ["README.md"], "cli_checks": [_proof_check(_RECON, _RECON_FIXES, defects, _RECON_ALT, _RECON_ALT_FIXES)]}
 
 
 TASKS = [
