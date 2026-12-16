@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.13 — Echo stops re-reading files through the terminal, and re-runs a build after a fix
+
+Terminal commands that only print a file Echo has already seen (`sed -n`, `cat`, `head`, `tail` and pipes of those) are caught like a repeated file_read (#411). After a file change Echo may re-run the same build; a later passing check is named instead of "still fails"; a port number in a curl error is no longer reported as failed tests (#412). Neither yet checked live. [Local milestone notes](docs/releases/v11.18.13.md)
+
 ## v11.18.12 — You see when Echo trims its context, and the work clock waits for you
 
 A plain line in chat now says when EchoSpeak summarizes or trims the context to fit the window, one updating line per turn; three trimming quirks are fixed and a request that cannot fit is refused up front (#409). Time an approval card waits for your answer no longer counts against the work budget, only for cards you answer and capped at an hour per attempt (#406). Neither yet checked live. [Local milestone notes](docs/releases/v11.18.12.md)
