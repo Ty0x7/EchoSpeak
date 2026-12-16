@@ -562,6 +562,9 @@ class LeanTurn:
         self._on_seal = on_seal
         self._handed_off = False
         self.compactions = 0
+        # Card H3: trims this turn and the one timeline note that says so (a later trim updates it).
+        self._trims = 0
+        self._trim_note: Optional[dict[str, Any]] = None
         self._compact_failures = 0
         self._empty_cause = ""  # why the last reply was empty (see empty_cause)
         # Extra fields on agent_start, e.g. who handed this work over.
@@ -958,7 +961,8 @@ class LeanTurn:
         continuations = 0
         repetition_retried = False
         step = 0
-        planned = self.prefetch() if self.prefetch is not None else []
+        too_small = self._window_too_small(messages, tools)
+        planned = self.prefetch() if self.prefetch is not None and not too_small else []
         if planned and not self.cancel.is_set():
             # Deterministic retrieval as the turn's first step, recorded like the model's own calls.
             step = 1
@@ -970,6 +974,9 @@ class LeanTurn:
             self._run_tools(calls, messages, step, call_counts)
 
         while True:
+            if too_small:
+                error, success = too_small, False
+                break
             if self.cancel.is_set():
                 error = "cancelled"
                 success = False
@@ -3690,7 +3697,8 @@ class LeanTurn:
                 logger.debug("Lean tool run persistence failed", exc_info=True)
 
     # ── context ─────────────────────────────────────────────────────────
-    def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
+    def _fit_room(self, aggressive: bool = False) -> tuple[int, int, Callable[[list, list], int]]:
+        """(window, budget, size): the window, what the prompt may use of it, and the scaled token estimate."""
         endpoint = getattr(self.client, "endpoint", None)
         window = settings.context_tokens(endpoint)
         # Room for this step's reply. Half the output limit (4,096) is a quarter of a 16k window, and with the real
@@ -3703,64 +3711,157 @@ class LeanTurn:
 
         def size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
             return int(_estimate_tokens(messages, tools) * scale)
-        # 0. Tool-result clearing: once the context is half full, raw output from
-        #    tools used many steps ago is cut to its head. The agent already acted
-        #    on it, and long sessions stay coherent instead of hitting the wall.
-        #    Results the model hasn't seen yet (the newest batch) are never cleared
-        #    here: at 32K one parallel batch of reads used to be outlined before it
-        #    was read, and the model paged through the same files again
-        #    (owner GTA_CLONE sessions, 27-29 November 2026). Steps 1-4 still apply
-        #    when the context really doesn't fit.
-        if size(messages, tools) > budget // 2:
-            last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
-            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool" and i < last_call]
-            for index in tool_indexes[:-6]:
-                content = str(messages[index].get("content") or "")
-                if len(content) > 2000:
-                    messages[index]["content"] = self._shrink(messages[index], 1500, "older tool output cleared",
-                                                              self._crowded_out(messages, index))
-        if size(messages, tools) <= budget:
-            return
-        # 1. Shrink older tool results, keeping the most recent ones intact.
-        tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-        keep_recent = 2 if aggressive else 4
-        for index in tool_indexes[:-keep_recent] if len(tool_indexes) > keep_recent else []:
-            content = str(messages[index].get("content") or "")
-            if len(content) > 600:
-                messages[index]["content"] = self._shrink(messages[index], 500, "older tool output trimmed to save context",
-                                                          self._crowded_out(messages, index))
-            if size(messages, tools) <= budget:
-                return
-        # 2. Drop the oldest history messages (plain text, never this turn's work).
-        #    Older chat is still covered by the chat summary in the system prompt.
-        while size(messages, tools) > budget and self._history_in_messages > 0:
-            messages.pop(1)
-            self._history_in_messages -= 1
-        # 3. Summarize this turn's earlier steps instead of cutting them.
-        if size(messages, tools) > budget and self._compact_turn(messages, keep_steps=2 if aggressive else 3):
-            if size(messages, tools) <= budget:
-                return
-        # 4. Last resort: shrink every tool result except the newest one.
-        if size(messages, tools) > budget:
-            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-            for index in tool_indexes[:-1]:
-                if index < len(messages) and messages[index].get("role") == "tool":
-                    content = str(messages[index].get("content") or "")
-                    if messages[index].get("name") == "file_read":
-                        # Path, size and a short outline (≤ 400 characters), never the file's first lines.
-                        short = read_outline.summary(content, "trimmed", max_chars=400,
-                                                     advice=self._crowded_out(messages, index) or read_outline.READ_AGAIN)
-                        if short is not None:
-                            self._forget_read_coverage(read_outline.read_path(content))
-                            messages[index]["content"] = short
-                            continue
-                        if read_outline.is_summary(content):
-                            if len(content) > 450:
-                                messages[index]["content"] = content[:400] + " …"
-                            continue
-                    if len(content) > 300:
-                        messages[index]["content"] = self._clear_note(messages[index], 250, "trimmed")
+        return window, budget, size
 
+    def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
+        """Fit the prompt to the window and say so when that changed it (_say_trimmed; card H3: the owner saw the
+        context meter drop from 98% to 68% with no word why; context-space-1215, TURN-2245.md section 6)."""
+        window, budget, size = self._fit_room(aggressive)
+        before = size(messages, tools)
+        results = [(m, m.get("content")) for m in messages if m.get("role") == "tool"]
+        history, compactions = self._history_in_messages, self.compactions
+        self._cut_newest = False
+        say = True
+        try:
+            # 0. Tool-result clearing: once the context is half full, raw output from
+            #    tools used many steps ago is cut to its head. The agent already acted
+            #    on it, and long sessions stay coherent instead of hitting the wall.
+            #    Results the model hasn't seen yet (the newest batch) are never cleared
+            #    here: at 32K one parallel batch of reads used to be outlined before it
+            #    was read, and the model paged through the same files again
+            #    (owner GTA_CLONE sessions, 27-29 November 2026). Steps 1-4 still apply
+            #    when the context really doesn't fit.
+            #    Above 32K it is driven by overflow instead (card H3): at half full a 64K window cut 22 results of a load
+            #    that fitted whole (46K of 48K), and 128K cut 9 of 16 reads with 25K to spare (context-space-1215 §10.2,
+            #    observation B). There, clearing starts when one more large result would not fit and stops, oldest
+            #    first, once there is room for two.
+            clear_at, clear_to = (budget // 2, None) if window <= CLEAR_HALF_UP_TO else (budget - RESULT_ROOM,
+                                                                                          budget - 2 * RESULT_ROOM)
+            if size(messages, tools) > clear_at:
+                last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+                tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool" and i < last_call]
+                for index in tool_indexes[:-6]:
+                    if clear_to is not None and size(messages, tools) <= clear_to:
+                        break
+                    content = str(messages[index].get("content") or "")
+                    if len(content) > 2000:
+                        messages[index]["content"] = self._shrink(messages[index], 1500, "older tool output cleared",
+                                                                  self._crowded_out(messages, index))
+            if size(messages, tools) <= budget:
+                return
+            # 1. Shrink older tool results, keeping the most recent ones intact.
+            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+            keep_recent = 2 if aggressive else 4
+            for index in tool_indexes[:-keep_recent] if len(tool_indexes) > keep_recent else []:
+                content = str(messages[index].get("content") or "")
+                if len(content) > 600:
+                    messages[index]["content"] = self._shrink(messages[index], 500, "older tool output trimmed to save context",
+                                                              self._crowded_out(messages, index))
+                if size(messages, tools) <= budget:
+                    return
+            # 2. Drop the oldest history messages (plain text, never this turn's work).
+            #    Older chat is still covered by the chat summary in the system prompt.
+            while size(messages, tools) > budget and self._history_in_messages > 0:
+                messages.pop(1)
+                self._history_in_messages -= 1
+            # 3. Summarize this turn's earlier steps instead of cutting them.
+            if size(messages, tools) > budget and self._compact_turn(messages, keep_steps=2 if aggressive else 3):
+                if size(messages, tools) <= budget:
+                    return
+            # 4. Last resort: shrink every tool result except the newest one.
+            if size(messages, tools) > budget:
+                tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+                for index in tool_indexes[:-1]:
+                    if index < len(messages) and messages[index].get("role") == "tool":
+                        content = str(messages[index].get("content") or "")
+                        if messages[index].get("name") == "file_read":
+                            # Path, size and a short outline (≤ 400 characters), never the file's first lines.
+                            short = read_outline.summary(content, "trimmed", max_chars=400,
+                                                         advice=self._crowded_out(messages, index) or read_outline.READ_AGAIN)
+                            if short is not None:
+                                self._forget_read_coverage(read_outline.read_path(content))
+                                messages[index]["content"] = short
+                                continue
+                            if read_outline.is_summary(content):
+                                if len(content) > 450:
+                                    messages[index]["content"] = content[:400] + " …"
+                                continue
+                        if len(content) > 300:
+                            messages[index]["content"] = self._clear_note(messages[index], 250, "trimmed")
+            # 5. Still over: the newest result itself, cut to the room left and saved in full behind a read_output handle
+            #    (card H3). At 16K the fixed prompt plus one whole 4K read was over the budget in 16 of 17 calls, so the
+            #    reply got less than its reserve; one turn went over the window (context-space-1215 §10.2, observation A).
+            if size(messages, tools) > budget:
+                tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+                if tool_indexes:
+                    newest = messages[tool_indexes[-1]]
+                    content = str(newest.get("content") or "")
+                    own = size([newest], [])
+                    room = budget - (size(messages, tools) - own)
+                    keep = max(NEWEST_FLOOR_CHARS, int(room * 3.4 / max(getattr(self, "_token_scale", 1.0), 0.1)) - 200)
+                    if len(content) > keep + 200:
+                        newest["content"] = self._clear_note(newest, keep, "cut to fit the context window")
+                        self._cut_newest = True
+        except BaseException:
+            say = False     # the fit failed: nothing to report
+            raise
+        finally:
+            if say:
+                self._say_trimmed(messages, tools, window, size, before, results, history, compactions)
+
+    def _say_trimmed(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], window: int,
+                     size: Callable[[list, list], int], before: int, results: list[tuple[dict[str, Any], Any]],
+                     history: int, compactions: int) -> None:
+        """One context_trimmed event when the fit changed the prompt (card H3)."""
+        shortened = sum(1 for m, content in results if m.get("content") is not content)
+        summarized = self.compactions != compactions
+        dropped = history - self._history_in_messages
+        if not (shortened or summarized or dropped):
+            return
+        after = size(messages, tools)
+        if not summarized:
+            self._trims += 1
+            if self._trim_note is None and (before - after) * 100 < TRIM_NOTE_MIN_POINTS * window:
+                # A small trim (one old result cleared each step at 16K) moves the meter a few points: it starts no
+                # line. A drop of TRIM_NOTE_MIN_POINTS or more does, and later trims update that one line.
+                return
+        text = trimmed_line(before, after, window, summarized=summarized, shortened=shortened - self._cut_newest,
+                            dropped=dropped, newest=self._cut_newest,
+                            trims=0 if summarized or self._trim_note is None else self._trims)
+        # One line per turn for trims: at 16K with a 9.4K prompt the fit works nearly every step (16 lines in a 17-call
+        # probe turn). "replaces" tells the clients to update the turn's trim line instead of adding one. A summary
+        # keeps its own line (its context_compacted note gets the numbers).
+        self.emit({"type": "context_trimmed", "kind": "summary" if summarized else "trim", "before": before,
+                   "after": after, "window": window, "results": shortened, "messages_dropped": dropped, "text": text,
+                   "trims": 0 if summarized else self._trims,
+                   "replaces": bool(not summarized and self._trim_note is not None)})
+        # The stored timeline says it too, so a reopened chat shows the same lines.
+        if summarized:
+            note = next((item for item in reversed(self.timeline) if item.get("kind") == "note"
+                         and item.get("text") == COMPACTED_NOTE), None)
+            if note is not None:
+                note["text"] = text
+            else:
+                self.timeline.append({"kind": "note", "step": 0, "text": text, "at": time.time()})
+        elif self._trim_note is not None:
+            self._trim_note["text"] = text
+        else:
+            self._trim_note = {"kind": "note", "step": 0, "text": text, "at": time.time(), "line": "trim"}
+            self.timeline.append(self._trim_note)
+
+    def _window_too_small(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
+        """'' when the request can start; otherwise the owner's error, with the numbers. The instructions, the tools
+        and the request itself can't be trimmed: when they alone leave no room for a reply, every call would be cut by
+        the server or refused (card H3: the fixed prompt measured 9.2-9.9K against an 8,192 window, context-space-1215
+        §10.2, observation C). Earlier chat can be left out, so it isn't counted."""
+        window, _, size = self._fit_room()
+        need = size([messages[0], messages[-1]], tools)
+        if need + MIN_REPLY <= window:
+            return ""
+        local = bool(getattr(getattr(self.client, "endpoint", None), "local", False))
+        advice = "Serve the model with a 16K window or more." if local else "Choose a model with a larger window."
+        return (f"{WINDOW_TOO_SMALL_PREFIX} ({window:,} tokens) is too small: instructions, tools and this request need "
+                f"about {need:,} before any reply. {advice}")
 
     def _compact_turn(self, messages: list[dict[str, Any]], *, keep_steps: int) -> bool:
         """Replace this turn's older steps with a model-written summary.
@@ -3859,13 +3960,43 @@ class LeanTurn:
         del messages[user_index + 1:cut]
         self.compactions += 1
         self._forget_reads()  # their results are now a summary: reading again is not a repeat
-        self.timeline.append({"kind": "note", "step": 0, "text": "Earlier steps summarized to fit the context window", "at": time.time()})
+        self.timeline.append({"kind": "note", "step": 0, "text": COMPACTED_NOTE, "at": time.time()})
         self.emit({"type": "context_compacted", "steps": len(steps) - keep_steps})
         return True
 
 
 # The plain ending when a request never fits the model's window (#336); _friendly_error passes it through unchanged.
 WINDOW_TOO_SMALL_PREFIX = "This model's context window"
+COMPACTED_NOTE = "Earlier steps summarized to fit the context window"
+# Step 0 of the fit clears old results at half the budget up to this window, and on overflow above it (card H3).
+CLEAR_HALF_UP_TO = 32768
+RESULT_ROOM = 4096          # one large result (a 4K read), in tokens
+NEWEST_FLOOR_CHARS = 1500   # the newest result is never cut below this
+MIN_REPLY = 256             # the least a reply needs: under it, a request can't even start (card H3)
+# The owner sees a trim when the context meter drops this many points or more, and every summary (card H3: he saw
+# 98% → 68% and 76% → 69% unexplained).
+TRIM_NOTE_MIN_POINTS = 5
+
+
+def trimmed_line(before: int, after: int, window: int, *, summarized: bool = False, shortened: int = 0,
+                 dropped: int = 0, newest: bool = False, trims: int = 0) -> str:
+    """One plain line for the owner when EchoSpeak trims or summarizes the prompt: the meter before and after, and
+    what was done. 'Context 98% → 68%: earlier steps summarized to fit'. With `trims` (a later trim in the same
+    turn) the turn's line becomes 'Context kept under 16K: trimmed 9 times this turn (now 68%)'."""
+    def pct(tokens: int) -> int:
+        return round(100 * tokens / window) if window else 0
+    if trims > 1:
+        return f"Context kept under {round(window / 1024)}K: trimmed {trims} times this turn (now {pct(after)}%)"
+    parts = []
+    if summarized:
+        parts.append("earlier steps summarized")
+    if shortened:
+        parts.append(f"{shortened} older tool result{'s' if shortened != 1 else ''} shortened")
+    if dropped:
+        parts.append(f"{dropped} older message{'s' if dropped != 1 else ''} left out")
+    if newest:
+        parts.append("the newest result cut (saved in full)")
+    return f"Context {pct(before)}% → {pct(after)}%: {', '.join(parts) or 'trimmed'} to fit"
 
 
 def _friendly_error(error: str) -> str:

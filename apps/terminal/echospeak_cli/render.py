@@ -140,6 +140,7 @@ class Renderer:
         self.final_success: bool | None = None
         self.errors: list[str] = []
         self.pending_approvals: dict[str, dict] = {}
+        self.trim_update = ""          # the turn's latest trim line, printed once when the turn ends (card H3)
 
     # ── helpers ───────────────────────────────────────────────────────
     def _line(self, text: str) -> list[str]:
@@ -150,6 +151,18 @@ class Renderer:
 
     def _note(self, text: Any, prefix: str = "· ") -> list[str]:
         return self._line(self.s.dim(prefix + one_line(text, 400)))
+
+    def _trim_update(self) -> list[str]:
+        text, self.trim_update = self.trim_update, ""
+        return self._note(text, "  ") if text else []
+
+    def begin_run(self) -> None:
+        """A new run on a shared renderer (the REPL): nothing held from an earlier run belongs to it."""
+        self.trim_update = ""
+
+    def end_run(self) -> list[str]:
+        """The run ended, with or without `final` (a cancel, a detach, a lost stream): print what it still held."""
+        return self._trim_update()
 
     def text_so_far(self) -> str:
         return self.final_text or "\n\n".join(t.strip() for t in self.texts.values() if t.strip())
@@ -178,7 +191,8 @@ class Renderer:
             by = (evt.get("delegated_by") or {}).get("name") if isinstance(evt.get("delegated_by"), dict) else ""
             if by:
                 head += self.s.dim(f"  (from {one_line(by, 40)})")
-            out = self._line(head)
+            # Each agent's turn counts its own trims: a count held from the previous turn is printed with that turn.
+            out = self._trim_update() + self._line(head)
             if evt.get("model_route"):
                 out += self._note(evt["model_route"])
             return out
@@ -258,6 +272,14 @@ class Renderer:
             return self._line(self.s.yellow(f"  ! {one_line(evt.get('tool'), 60)} failed {evt.get('count')} times in a row"))
         if kind == "context_compacted":
             return self._note("earlier steps summarized to fit the context window", "  ")
+        if kind == "context_trimmed" and evt.get("kind") != "summary":
+            # A summary already has its line above; a trim had none (card H3). A stream can't rewrite a printed line,
+            # so later trims in the turn are held and their count is printed once at the end of the turn.
+            text = one_line(evt.get("text") or "trimmed to fit the context window", 200)
+            if evt.get("replaces"):
+                self.trim_update = text
+                return []
+            return self._note(text, "  ")
         if kind == "auto_continue":
             return self._note(f"kept going: still making progress (limit now {evt.get('limit')} steps)", "  ")
         if kind == "memory_saved":
@@ -293,11 +315,11 @@ class Renderer:
         if kind == "final":
             self.final_text = sanitize(evt.get("response"))
             self.final_success = bool(evt.get("success"))
-            return []
+            return self._trim_update()
         if kind == "error":
             msg = one_line(evt.get("message") or "error", 400)
             self.errors.append(msg)
-            return self._line(self.s.red("✗ " + msg))
+            return self._trim_update() + self._line(self.s.red("✗ " + msg))
         if kind == "audio_omitted":
             return self._note(evt.get("message"))
         return []  # unknown or uninteresting (step_start, token_usage, status, tool_progress, ...)

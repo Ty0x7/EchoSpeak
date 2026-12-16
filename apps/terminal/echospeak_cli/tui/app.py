@@ -373,6 +373,12 @@ class EchoTUI:
                 self.transcript.append(block)
         self.app.invalidate()
 
+    def rerender(self) -> None:
+        """Render the screen's blocks again: one of them changed in place."""
+        self._screen_rendered = 0
+        self._screen_rows = []
+        self.app.invalidate()
+
     @staticmethod
     def _ansi_lines(text: str) -> list[StyleAndTextTuples]:
         lines: list[StyleAndTextTuples] = [[]]
@@ -1813,6 +1819,9 @@ class EchoTUI:
                 blocks = run.feed(payload, now)
                 # The run keeps its own full-detail transcript; it joins the session's when the run ends.
                 self.emit(*blocks, transcript=False)
+                if run.redraw:              # a line already on screen changed (the turn's trim line, card H3)
+                    run.redraw = False
+                    self.rerender()
                 if etype == "token_usage" and run.context:
                     self.context = run.context
                     try:
