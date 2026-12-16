@@ -191,7 +191,7 @@ def _closure(start: str, edges: dict[str, set[str]]) -> set[str]:
 
 class TracePlugin:
     def __init__(self, config):
-        self.rootdir = Path(str(config.rootpath)).resolve()
+        self.rootdir = Path(str(config.invocation_params.dir)).resolve()  # the suite dir the run started from
         self.repo = Path(git(self.rootdir, "rev-parse", "--show-toplevel")).resolve()
         self.suite = str(self.rootdir.relative_to(self.repo)) or "."
         self.glob = {"executed": set(), "opened": set(), "dirs": set(), "flag": {}}
