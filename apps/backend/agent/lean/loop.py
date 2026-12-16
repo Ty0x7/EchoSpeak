@@ -1769,7 +1769,9 @@ class LeanTurn:
         kept = int((turn.usage or {}).get("prompt") or 0)
         cut = window.truncated(endpoint, sent, kept)
         if not cut and tools and kept and not tool_prompting.known(endpoint):
-            if tool_prompting.observe(endpoint, sent, _estimate_tokens(messages, []), kept):
+            sent_names = {str((t.get("function") or {}).get("name") or "") for t in tools}
+            if tool_prompting.observe(endpoint, sent, _estimate_tokens(messages, []), kept,
+                                      native_calls=sum(1 for c in turn.tool_calls if c.name in sent_names)):
                 # The server counted the messages but not the tool definitions: this reply was made without
                 # knowing the tools (deepseek-r1:8b invented a script's output). Discarded; asked again with them.
                 self._discard_step(step)
