@@ -96,6 +96,12 @@ def _work() -> list[Item]:
             items.append(Item(f"work:{row.get('id')}:failed", "work", "soon", "A task failed",
                               (objective + (f" ({str(row.get('result') or '')[:120]})" if row.get("result") else "")).strip(),
                               "Activity › Agent work"))
+    for row in get_state_store().coordination.view("actions"):
+        if row.get("status") == "ended_unseen" and row.get("recheck_pending"):
+            command = next((e.get("command") for e in row.get("effects", []) if e.get("command")), row.get("tool", ""))
+            items.append(Item(f"action:{row.get('id')}:ended_unseen", "work", "soon",
+                              "A background process ended while Echo was restarting",
+                              f"{str(command)[:120]}. Its result was not seen, so Echo will check it.", "Activity › Agent work"))
     for row in get_state_store().coordination.view("deliveries"):
         if row.get("status") == "unknown":
             items.append(Item(f"delivery:{row.get('id')}", "delivery", "soon", "A message may not have been delivered",

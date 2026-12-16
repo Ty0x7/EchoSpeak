@@ -161,7 +161,9 @@ def resume(work_id: str, session_id: str, *, agent_factory=None) -> dict:
     if agent_factory is None:
         from api.deps import get_agent
         agent_factory = get_agent
-    return run_lean_query(agent_factory(session_id), message=work["objective"], session_id=session_id,
+    recheck = store.coordination.recheck_notes(work_id)
+    message = work["objective"] + ("\n\n" + recheck if recheck else "")
+    return run_lean_query(agent_factory(session_id), message=message, session_id=session_id,
         request_id="resume-" + digest([work_id, work["revision"]])[:24], emit=lambda _: None,
         cancel=threading.Event(), persona_id=work["agent_id"], work_id=work_id)
 
@@ -173,7 +175,11 @@ def tools(persona, session):
         if not ctx:
             return "No durable work is active for this conversation."
         row = ctx.coordinator.get(ctx.work_id, principal=ctx.principal)
-        return json.dumps({k: row[k] for k in ("id", "agent_id", "objective", "status", "acceptance", "budget", "tokens", "verification")})
+        out = {k: row[k] for k in ("id", "agent_id", "objective", "status", "acceptance", "budget", "tokens", "verification")}
+        recheck = ctx.coordinator.recheck_notes(ctx.work_id, principal=ctx.principal)
+        if recheck:
+            out["needs_recheck"] = recheck
+        return json.dumps(out)
     def notes(args):
         ctx = current() or session.work_context
         from agent.state import get_state_store
