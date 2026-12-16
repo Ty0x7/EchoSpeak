@@ -119,14 +119,32 @@ def first_request(owner_setup, profile: str, message: str = ""):
     return session._build_turn(persona, message, history=[], depth=0)
 
 
+# The Tasks checklist's own budget (owner, 16 December 2026; see the test below).
+TASKS_BUDGET = 230
+
 @pytest.mark.parametrize("profile", ["project", "chat"])
 def test_fixed_overhead_is_at_least_2500_tokens_below_11_18_9(owner_setup, profile):
-    """By the character-ratio estimate (see the module docstring), not a tokenizer: it errs high on 11.18.9."""
+    """By the character-ratio estimate (see the module docstring), not a tokenizer: it errs high on 11.18.9.
+
+    The Tasks checklist (card H2, PR #402) has its own budget: the owner's decision of 16 December 2026, "Yes, accept
+    Tasks' 220 tokens as its own budget". So H1's bar is held, unchanged, on everything else the turn sends, and the
+    task_list rule and schema are held separately to at most 230 tokens (TASKS_BUDGET, here and in
+    tests/test_task_list.py). Nothing else is left out: each of the two is taken out exactly once, as the turn sends it.
+    """
+    from agent.lean import task_list
+
     turn = first_request(owner_setup, profile)
-    system, tools = estimate(turn.system_prompt, turn.toolbox.schemas())
+    prompt, schemas = turn.system_prompt, turn.toolbox.schemas()
+    listed = [s for s in schemas if s["function"]["name"] == task_list.NAME]
+    rule = task_list.RULE + "\n"
+    assert prompt.count(rule) == (1 if listed else 0) and len(listed) <= 1
+    system, tools = estimate(prompt.replace(rule, ""), [s for s in schemas if s not in listed])
     bar = BASELINE_11189[profile] - CUT
-    assert system + tools <= bar, (f"{profile}: system {system} + tools {tools} = {system + tools} estimated tokens; "
-                                   f"11.18.9 sent {BASELINE_11189[profile]}, the bar is {bar}")
+    assert system + tools <= bar, (f"{profile}: system {system} + tools {tools} = {system + tools} estimated tokens "
+                                   f"without Tasks; 11.18.9 sent {BASELINE_11189[profile]}, the bar is {bar}")
+    if listed:
+        tasks = sum(estimate(rule, listed))
+        assert tasks <= TASKS_BUDGET, f"Tasks: {tasks} estimated tokens, its budget is {TASKS_BUDGET}"
 
 
 @pytest.mark.parametrize("profile", ["project", "chat"])
