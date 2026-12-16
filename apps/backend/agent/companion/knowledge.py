@@ -103,10 +103,16 @@ def memory_text(event: dict[str, Any], digest: Digest) -> str:
 # The opening memory_text writes: "<Agent> reported on YYYY-MM-DD HH:MM[ in project X] (session abcd1234): ".
 _REPORT_PREFIX = re.compile(r"^[A-Z][\w .'-]{0,40}? reported on \d{4}-\d{2}-\d{2} \d{2}:\d{2}\b[^\n]{0,200}?\(session \w+\): ")
 
-# A request about what other agents did: names one, or asks for their reports or PRs.
+# A request about what other agents did, asked explicitly. Bare "agent", "report", "PR" or "codex" are not enough:
+# "fix the enemy agent AI" or "report screen glitch" in a game project would bring back every report.
+_AGENT = r"(?:claude(?:\s+code)?|codex|agents?|(?:coding\s+)?sessions?)"
 _ABOUT_AGENTS = re.compile(
-    r"(?ix)\b(claude|codex|agents?|coding\s+sessions?|reports?|reported|pull\s+requests?|prs?|pr\s*\#?\d+|"
-    r"test[- ]fix\s+loop|coordinator)\b")
+    rf"""(?ix)
+    \b(?:what|did|has|have|latest|last)\b.{{0,30}}?\b{_AGENT}\b.{{0,30}}?
+        \b(?:do|does|did|doing|done|report|reports|reported|work|worked|working|change|changed|say|said|finish|finished)\b
+    | \bPR\s*\#?\d+\b | \bpull\s+request\s*\#?\d+\b
+    | \breports?\s+(?:from|by)\s+(?:claude(?:\s+code)?|codex|(?:the|my)\s+agents?)\b
+    """)
 
 
 def is_report(text: str) -> bool:
@@ -115,7 +121,7 @@ def is_report(text: str) -> bool:
 
 
 def about_agents_work(request: str) -> bool:
-    """Does the request name an agent, or ask for their reports or PRs?"""
+    """Does the request ask what Claude Code, Codex or an agent did or reported, or name a PR by number?"""
     return bool(_ABOUT_AGENTS.search(str(request or "")))
 
 

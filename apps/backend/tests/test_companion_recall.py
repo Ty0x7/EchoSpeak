@@ -34,6 +34,13 @@ The zombie-game bug is found and fixed (PR #397): crowded file reads are marked 
 - Not checked live on the screen.
 """
 
+CODEX_REPORT = """## Summary
+The config loader agent fix is done and the enemy pathing test is green (PR #212).
+
+## Verification
+- `pytest tests/test_config.py`: 8 passed, 0 failed.
+"""
+
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
@@ -51,6 +58,10 @@ def setup(tmp_path, monkeypatch):
     assert stored["stored"] and stored["scope"] == "project", stored
     report_text = memory._records[stored["id"]]["text"]
     assert "zombie-game bug" in report_text and "PR #397" in report_text
+    codex = {**event, "id": f"e-{uuid.uuid4().hex[:8]}", "agent": "codex", "session_id": "c0dex123bbbb", "turn_id": "t2",
+             "text": CODEX_REPORT}
+    stored_codex = knowledge.remember(codex, analyse(CODEX_REPORT), scope_mode="project_only", memory=memory)
+    assert stored_codex["stored"] and memory._records[stored_codex["id"]]["text"].startswith("Codex reported on")
     memory.add_memory_item("The game uses WebGL for rendering; the black screen bug is in the render loop.",
                            memory_type="project", project_id=project.id, project_path=str(workspace), scope="project")
     memory.add_memory_item("The user's name is Sam.", memory_type="profile", scope="account", pinned=True)
@@ -71,6 +82,7 @@ def _note(setup, message: str) -> str:
 def test_an_agent_report_is_not_recalled_into_unrelated_work(setup):
     note = _note(setup, "fix the black screen bug please")
     assert "zombie-game bug" not in note and "PR #397" not in note and "Claude Code reported on" not in note
+    assert "Codex reported on" not in note
     assert "uses WebGL" in note          # the project's own facts still come back
     assert "Sam" in note                 # and so does his profile
 
@@ -87,17 +99,41 @@ def test_memory_search_still_finds_the_report(setup):
     assert any("zombie-game bug" in str(r.get("content")) for r in rows)
 
 
-@pytest.mark.parametrize("request_text, about", [
-    ("fix the black screen bug please", False),
-    ("the screen goes black after I press start", False),
-    ("what did Claude Code report about PR 397?", True),
-    ("what have my agents been doing today?", True),
-    ("did codex finish the config loader?", True),
-    ("show me the last report", True),
-])
-def test_about_agents_work(request_text, about):
-    assert knowledge.about_agents_work(request_text) is about
-    assert (knowledge.recall_filter(request_text) is None) is about
+# Requests in his game project that mention an agent, a report or Codex in passing: reports stay out.
+UNRELATED = ["fix the black screen bug please", "the screen goes black after I press start", "fix the enemy agent AI",
+             "report screen glitch", "write a report on sales", "the agent in my game dies",
+             "use codex style formatting", "the pr is too long, shorten the pull request description"]
+# Explicit questions about agents' work: reports come back.
+ABOUT_AGENTS = ["what did codex do", "what did Claude Code report", "what did Claude Code report about PR 397?",
+                "PR #397", "what have my agents been working on", "what have my agents been doing today?",
+                "did codex finish the config loader?", "show me the reports from Claude Code",
+                "pull request #212"]
+
+
+@pytest.mark.parametrize("request_text", UNRELATED)
+def test_requests_that_only_mention_agents_or_reports_keep_reports_out(request_text):
+    assert knowledge.about_agents_work(request_text) is False
+    keep = knowledge.recall_filter(request_text)
+    assert keep is not None and not keep("Codex reported on 2026-12-15 19:36 (session c0dex123): PR #212.")
+    assert keep("The game uses WebGL for rendering.")
+
+
+@pytest.mark.parametrize("request_text", ABOUT_AGENTS)
+def test_questions_about_agents_work_admit_reports(request_text):
+    assert knowledge.about_agents_work(request_text) is True
+    assert knowledge.recall_filter(request_text) is None
+
+
+@pytest.mark.parametrize("request_text", ["fix the enemy agent AI", "the agent in my game dies",
+                                          "use codex style formatting", "report screen glitch"])
+def test_neither_report_reaches_the_prompt_for_game_requests(setup, request_text):
+    note = _note(setup, request_text)
+    assert "reported on" not in note and "PR #212" not in note and "PR #397" not in note
+
+
+def test_what_did_codex_do_recalls_the_codex_report(setup):
+    note = _note(setup, "what did codex do")
+    assert "Codex reported on" in note and "config loader" in note
 
 
 def test_a_request_pointing_back_keeps_reports_in_recall():
