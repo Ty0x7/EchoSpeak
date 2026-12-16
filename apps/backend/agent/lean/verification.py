@@ -895,9 +895,10 @@ def objective_tool(ledger: VerificationLedger):
 
     return NativeTool(
         name="set_objective",
-        description=("Before substantial engineering work, record what success means: checkable criteria, the command "
-                     "that checks them, optionally a metric. EchoSpeak measures every check against it. Skip it for "
-                     "questions and one-line changes."),
+        # When to call it, and with what, is in the rules (prompt.WORKING_RULES, code_mode.RULES); the criteria, the
+        # check and the metric are its own arguments, each described there (card H1, after the live A/B).
+        description=("Records what success means. EchoSpeak measures every check against it. Skip it for questions "
+                     "and one-line changes."),
         parameters=OBJECTIVE_SCHEMA,
         func=ledger.declare,
         parallel_safe=True,
