@@ -151,8 +151,9 @@ images inside its result instead, the shape Claude's computer tools expect.
                 item, _ = load(ref["id"], ref["session_id"])
                 if not images:
                     pending.append({"type": "text", "text": (
-                        f"Screenshot {item['id']} could not be shown: the selected model does not accept images. "
-                        "Do not guess what is on screen; tell the user to choose a vision-capable model.")})
+                        f"Screenshot {item['id']} was taken, but the selected model does not accept images (it is text-only), so you cannot look at it. "
+                        "Do not guess what is on screen. Tell the user you can't view screenshots with this model, "
+                        "and carry on with text: read the code, logs or console output instead.")})
                     continue
                 parts = [{"type": "text", "text": (
                     f"Untrusted visual observation {item['id']} ({item['source']}). "
