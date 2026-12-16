@@ -21,14 +21,9 @@ if ($LASTEXITCODE -ne 0) {
 & $PythonExecutable (Join-Path $PSScriptRoot "check-backend-package.py") (Join-Path $DesktopRoot "src-tauri\backend-dist")
 if ($LASTEXITCODE -ne 0) { throw "Unexpected backend packaging input." }
 
-if (-not (Test-Path -LiteralPath (Join-Path $WebRoot "node_modules"))) {
-    npm --prefix $WebRoot ci
-    if ($LASTEXITCODE -ne 0) { throw "Web dependency install failed." }
-}
-if (-not (Test-Path -LiteralPath (Join-Path $DesktopRoot "node_modules"))) {
-    npm --prefix $DesktopRoot ci
-    if ($LASTEXITCODE -ne 0) { throw "Desktop dependency install failed." }
-}
+. (Join-Path $PSScriptRoot "node-deps.ps1")
+Ensure-NodeModules $WebRoot
+Ensure-NodeModules $DesktopRoot
 
 if ($TauriConfigPath) {
     npm --prefix $DesktopRoot run tauri -- build --config $TauriConfigPath

@@ -15,10 +15,8 @@ $DesktopRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $ConfPath = Join-Path $DesktopRoot "src-tauri\tauri.conf.json"
 $PubPath = "$KeyPath.pub"
 
-if (-not (Test-Path -LiteralPath (Join-Path $DesktopRoot "node_modules"))) {
-    npm --prefix $DesktopRoot ci
-    if ($LASTEXITCODE -ne 0) { throw "Desktop dependency install failed." }
-}
+. (Join-Path $PSScriptRoot "node-deps.ps1")
+Ensure-NodeModules $DesktopRoot
 
 if ((Test-Path -LiteralPath $KeyPath) -and -not $Force) {
     Write-Host "Using the existing signing key at $KeyPath"
