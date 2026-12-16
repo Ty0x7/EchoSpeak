@@ -1070,38 +1070,69 @@ def end_session_networks(session_id: Optional[str] = None) -> None:
 # One way only: a listener on this PC's 127.0.0.1 hands each connection to a helper inside the chat network,
 # which connects to the server there and passes the connected socket back (SCM_RIGHTS); the backend then copies
 # bytes both ways. Nothing in the sandbox gets a route out. The helper joins the network by the held descriptors.
-# Host ports that belong to the owner's model and lab servers, EchoSpeak itself, privileged ports and ports already
-# in use are never taken: the server gets another free port and the result says the real address.
+# Host ports come only from one dedicated range, so the sandbox can never take a port the owner uses (his model
+# and lab servers, EchoSpeak, an OAuth callback, a dev server he starts later); reserved and busy ones are skipped
+# and the result names the real address. Security review of ba64625: teardown that really stops listening, limits
+# (ports and connections per chat), and one reply channel per helper request.
+FORWARD_RANGE = (41000, 41999)
+MAX_FORWARDED_PORTS = 8
+MAX_FORWARD_CONNECTIONS = 64
 _RESERVED_PORTS = frozenset({8080, 8081, 11434, *range(8094, 8097), *range(8797, 8803), *range(8810, 8820)})
+# Requests arrive on one socket; each carries its own reply socket, so a late or lost reply can't reach the wrong
+# request, and slow connects run in threads, so they don't hold up the others.
 _HELPER = r"""
-import json, socket, sys
+import json, socket, sys, threading
 rpc = socket.socket(fileno=int(sys.argv[1]))
-while True:
-    msg = rpc.recv(64)
-    if not msg:
-        break
-    if msg == b"ports":
-        found = set()
-        for name in ("tcp", "tcp6"):
-            try:
-                rows = open("/proc/self/net/" + name).read().splitlines()[1:]
-            except OSError:
-                continue
-            found.update(int(r.split()[1].rsplit(":", 1)[1], 16) for r in rows if r.split()[3] == "0A")
-        rpc.send(json.dumps(sorted(found)).encode())
-        continue
+
+def ports():
+    found = set()
+    for name in ("tcp", "tcp6"):
+        try:
+            rows = open("/proc/self/net/" + name).read().splitlines()[1:]
+        except OSError:
+            continue
+        found.update(int(r.split()[1].rsplit(":", 1)[1], 16) for r in rows if r.split()[3] == "0A")
+    return sorted(found)[:64]
+
+def connect(port, reply):
     conn = None
     for host in ("127.0.0.1", "::1"):
         try:
-            conn = socket.create_connection((host, int(msg.split()[1])), timeout=3)
+            conn = socket.create_connection((host, port), timeout=3)
             break
         except OSError:
             pass
-    if conn is None:
-        rpc.send(b"err")
+    try:
+        if conn is None:
+            reply.send(b"err")
+        else:
+            socket.send_fds(reply, [b"ok"], [conn.fileno()])
+    except OSError:
+        pass
+    for sock in (conn, reply):
+        if sock is not None:
+            sock.close()
+
+while True:
+    try:
+        msg, fds, _, _ = socket.recv_fds(rpc, 64, 1)
+    except OSError:
+        break
+    if not msg:
+        break
+    if not fds:
+        continue
+    reply = socket.socket(fileno=fds[0])
+    if msg == b"ports":
+        try:
+            reply.send(json.dumps(ports()).encode())
+        except OSError:
+            pass
+        reply.close()
+    elif msg.startswith(b"connect "):
+        threading.Thread(target=connect, args=(int(msg.split()[1]), reply), daemon=True).start()
     else:
-        socket.send_fds(rpc, [b"ok"], [conn.fileno()])
-        conn.close()
+        reply.close()
 """
 
 
@@ -1134,56 +1165,83 @@ def _port_free(port: int) -> bool:
     return True
 
 
-def host_port_for(port: int) -> int:
-    """The port on this PC's 127.0.0.1 for a server on ``port`` in a chat network: the same one when it is safe and
-    free, else a free one the system picks. Never a reserved, privileged or busy port."""
+def host_port_for(port: int, skip: Iterable[int] = ()) -> int:
+    """A port on this PC's 127.0.0.1 for a chat server on ``port``: always from FORWARD_RANGE, never reserved, never
+    EchoSpeak's own, never one something answers on. 0 when the range is full."""
+    blocked = _RESERVED_PORTS | _echospeak_ports() | set(skip)
+    for candidate in range(FORWARD_RANGE[0], FORWARD_RANGE[1] + 1):
+        if candidate >= 1024 and candidate not in blocked and _port_free(candidate):
+            return candidate
+    return 0
+
+
+def _close_listener(listener: Any) -> None:
+    """Stop listening for real: close() alone leaves the port open while another thread waits in accept()."""
     import socket
 
-    if port >= 1024 and port not in _RESERVED_PORTS and port not in _echospeak_ports() and _port_free(port):
-        return port
-    while True:
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            chosen = probe.getsockname()[1]
-        if chosen not in _RESERVED_PORTS and chosen not in _echospeak_ports():
-            return chosen
+    try:
+        listener.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        listener.close()
+    except OSError:
+        pass
 
 
 class ChatForwards:
-    """One chat's forwarders: host 127.0.0.1:H -> the chat network's 127.0.0.1:P, while a server of the chat runs."""
+    """One chat's forwarders: host 127.0.0.1:H (H in FORWARD_RANGE) -> the chat network's port, while a server runs."""
 
-    def __init__(self, session_id: str, fds: tuple[int, int]) -> None:
+    def __init__(self, session_id: str, fds: tuple[int, int], *, watch: bool = True) -> None:
         import socket
-        import sys
 
         self.session_id = session_id
-        self.lock = threading.Lock()  # one question to the helper at a time
+        self.fds = fds
+        self.send_lock = threading.Lock()  # held only to put one request on the socket
         self.sync_lock = threading.Lock()  # the result and the watcher don't both add a port
         self.ports: dict[int, tuple[int, Any]] = {}  # chat port -> (host port, listening socket)
+        self.skipped = 0  # ports past MAX_FORWARDED_PORTS at the last check
+        self.connections = 0
+        self.conn_lock = threading.Lock()
         self.closed = False
         self.rpc, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        user_fd, net_fd = fds
         try:
-            self.helper = subprocess.Popen(
-                [shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}", f"--net=/proc/self/fd/{net_fd}",
-                 "--preserve-credentials", sys.executable, "-I", "-c", _HELPER, str(child.fileno())],
-                pass_fds=(user_fd, net_fd, child.fileno()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True)
+            argv, keep = self._helper_command(child.fileno())
+            self.helper = subprocess.Popen(argv, pass_fds=keep, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, start_new_session=True)
         finally:
             child.close()
         _remember(self.helper, "sandbox port forwarder")
-        self.rpc.settimeout(5)
-        threading.Thread(target=self._watch, name="chat-forwards", daemon=True).start()
+        if watch:
+            threading.Thread(target=self._watch, name="chat-forwards", daemon=True).start()
 
-    def _ask(self, message: bytes):
+    def _helper_command(self, child_fd: int) -> tuple[list[str], tuple[int, ...]]:
+        import sys
+
+        user_fd, net_fd = self.fds
+        return ([shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
+                 f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", sys.executable, "-I", "-c", _HELPER,
+                 str(child_fd)], (user_fd, net_fd, child_fd))
+
+    def _ask(self, message: bytes, timeout: float = 5.0) -> tuple[bytes, list[int]]:
+        """One request with its own reply socket: a reply that comes too late is dropped with that socket."""
         import socket
 
-        with self.lock:
-            self.rpc.send(message)
-            return socket.recv_fds(self.rpc, 4096, 1)
+        mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            with self.send_lock:
+                socket.send_fds(self.rpc, [message], [theirs.fileno()])
+            theirs.close()
+            mine.settimeout(timeout)
+            data, fds, _, _ = socket.recv_fds(mine, 4096, 1)
+            return data, fds
+        finally:
+            theirs.close()
+            mine.close()
 
     def sync(self) -> dict[int, int]:
-        """Forward every port listening in the chat network, drop the ones that stopped. Returns chat -> host port."""
+        """Forward ports listening in the chat network (at most MAX_FORWARDED_PORTS), drop the ones that stopped.
+        Returns chat port -> host port."""
         with self.sync_lock:
             if self.closed:
                 return {}
@@ -1194,40 +1252,66 @@ class ChatForwards:
 
         listening = set(json.loads(self._ask(b"ports")[0] or b"[]"))
         for port in [p for p in self.ports if p not in listening]:
-            self.ports.pop(port)[1].close()
-        for port in sorted(listening - set(self.ports)):
-            host = host_port_for(port)
-            listener = socket.socket()
-            try:
-                listener.bind(("127.0.0.1", host))  # this PC's loopback only, never every address
-                listener.listen(64)
-            except OSError:
-                listener.close()
-                continue
-            self.ports[port] = (host, listener)
-            threading.Thread(target=self._accept, args=(port, listener), name="chat-forward", daemon=True).start()
+            _close_listener(self.ports.pop(port)[1])
+        waiting = sorted(listening - set(self.ports))
+        room = max(0, MAX_FORWARDED_PORTS - len(self.ports))
+        self.skipped = max(0, len(waiting) - room)
+        for port in waiting[:room]:
+            tried: set[int] = set()
+            while True:
+                host = host_port_for(port, skip=tried)
+                if not host:
+                    break
+                listener = socket.socket()
+                try:
+                    listener.bind(("127.0.0.1", host))  # this PC's loopback only, never every address
+                    listener.listen(64)
+                except OSError:
+                    listener.close()
+                    tried.add(host)
+                    continue
+                self.ports[port] = (host, listener)
+                threading.Thread(target=self._accept, args=(port, listener), name="chat-forward", daemon=True).start()
+                break
         return {port: host for port, (host, _) in self.ports.items()}
 
     def _accept(self, port: int, listener: Any) -> None:
-        import socket
-
         while not self.closed:
             try:
                 client, _ = listener.accept()
             except OSError:
                 return
+            with self.conn_lock:
+                full = self.connections >= MAX_FORWARD_CONNECTIONS
+                if not full:
+                    self.connections += 1
+            if full:
+                client.close()
+                continue
+            threading.Thread(target=self._serve, args=(port, client), name="chat-forward-conn", daemon=True).start()
+
+    def _serve(self, port: int, client: Any) -> None:
+        import socket
+
+        try:
             try:
-                data, fds, _, _ = self._ask(f"connect {port}".encode())
+                data, fds = self._ask(f"connect {port}".encode())
             except OSError:
-                client.close()
-                continue
+                data, fds = b"", []
             if data != b"ok" or not fds:
+                for fd in fds:
+                    os.close(fd)
                 client.close()
-                continue
+                return
             inside = socket.socket(fileno=fds[0])
             inside.setblocking(True)  # the helper connected with a timeout, which left the shared socket non-blocking
-            for src, dst in ((client, inside), (inside, client)):
-                threading.Thread(target=_pump, args=(src, dst), daemon=True).start()
+            other = threading.Thread(target=_pump, args=(inside, client), daemon=True)
+            other.start()
+            _pump(client, inside)
+            other.join()
+        finally:
+            with self.conn_lock:
+                self.connections -= 1
 
     def _watch(self) -> None:
         """Keep forwarding while one of the chat's sandbox servers runs; then close."""
@@ -1245,13 +1329,16 @@ class ChatForwards:
     def close_ports(self) -> None:
         with self.sync_lock:
             for _, listener in list(self.ports.values()):
-                listener.close()
+                _close_listener(listener)
             self.ports.clear()
 
     def close(self) -> None:
         self.closed = True
         self.close_ports()
-        self.rpc.close()
+        try:
+            self.rpc.close()
+        except OSError:
+            pass
         if self.helper.poll() is None:
             _kill_group(self.helper, grace=1.0)
 
@@ -1295,6 +1382,7 @@ def browser_urls(session_id: str, tries: int = 1) -> list[str]:
     forwards = session_forwards(session_id)
     if forwards is None:
         return []
+    mapping: dict[int, int] = {}
     for attempt in range(tries):
         try:
             mapping = forwards.sync()
@@ -1304,8 +1392,10 @@ def browser_urls(session_id: str, tries: int = 1) -> list[str]:
         if mapping or attempt == tries - 1:
             break
         time.sleep(0.5)
-    return [f"http://127.0.0.1:{host}" + ("" if host == port else f" (port {port} inside the sandbox)")
-            for port, host in sorted(mapping.items())]
+    urls = [f"http://127.0.0.1:{host} (port {port} inside the sandbox)" for port, host in sorted(mapping.items())]
+    if forwards.skipped:
+        urls.append(f"{forwards.skipped} more listening port(s) not forwarded: at most {MAX_FORWARDED_PORTS} per chat")
+    return urls
 
 
 # ── processes left behind by a crash ─────────────────────────────────────

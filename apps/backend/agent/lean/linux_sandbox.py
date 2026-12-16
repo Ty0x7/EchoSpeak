@@ -154,8 +154,11 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     args += ["--new-session", "--die-with-parent", "--cap-drop", "ALL", "--chdir", str(cwd), "--", *argv]
     if netns and not network:
         user_fd, net_fd = (int(fd) for fd in netns)
+        # nsenter needs the two descriptors; the sandboxed command must not inherit them, so a tiny shell closes
+        # them before it runs bwrap (security review of #414).
         args = [shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
-                f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", *args]
+                f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials",
+                "/bin/sh", "-c", f'exec {user_fd}>&- {net_fd}>&-; exec "$@"', "sh", *args]
     return args
 
 

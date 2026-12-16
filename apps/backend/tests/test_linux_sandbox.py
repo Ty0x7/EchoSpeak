@@ -58,8 +58,8 @@ def test_network_is_off_unless_allowed(tmp_path):
 def test_a_chat_network_is_joined_never_this_pcs(tmp_path):
     home = _home(tmp_path)
     joined = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, netns=(41, 42))
-    assert joined[1:5] == ["--user=/proc/self/fd/41", "--net=/proc/self/fd/42", "--preserve-credentials",
-                           sb.bwrap_path() or "bwrap"]
+    assert joined[1:4] == ["--user=/proc/self/fd/41", "--net=/proc/self/fd/42", "--preserve-credentials"]
+    assert joined[joined.index("sh") + 1] == (sb.bwrap_path() or "bwrap")  # after closing 41 and 42
     assert joined[joined.index("--uid") + 1] == str(os.getuid())  # you, not uid 0 of the holder's namespace
     assert "--unshare-net" not in joined
     allowed = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, network=True, netns=(41, 42))
@@ -364,3 +364,151 @@ def test_the_forwarder_skips_echospeaks_own_port_and_busy_ports(monkeypatch):
         assert term.host_port_for(47123) != 47123
     finally:
         busy.close()
+
+
+# ── Security review of ba64625: teardown, one host range, limits, helper replies, no leaked descriptors ──
+
+class _LocalForwards(term.ChatForwards):
+    """The forwarder with its helper in this test's own network (sealed), and no watcher."""
+
+    def _helper_command(self, child_fd: int) -> tuple[list[str], tuple[int, ...]]:
+        import sys
+
+        return [sys.executable, "-I", "-c", term._HELPER, str(child_fd)], (child_fd,)
+
+
+def _local_forwards() -> "term.ChatForwards":
+    return _LocalForwards("local-test", (-1, -1), watch=False)
+
+
+def _listener(backlog: int = 16):
+    import socket
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(backlog)
+    return server
+
+
+def _refused(port: int) -> bool:
+    import socket
+
+    with socket.socket() as probe:
+        probe.settimeout(2)
+        return probe.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_closed_forwards_stop_listening_on_this_pc():
+    inner = _listener()
+    forwards = _local_forwards()
+    try:
+        host = forwards.sync()[inner.getsockname()[1]]
+        assert not _refused(host)
+        forwards.close_ports()
+        assert _refused(host)  # a thread blocked in accept() used to keep the port open
+        host = forwards.sync()[inner.getsockname()[1]]
+        forwards.close()
+        assert _refused(host)
+    finally:
+        forwards.close()
+        inner.close()
+
+
+def test_forwarded_ports_only_ever_use_the_dedicated_range():
+    inner = _listener()
+    forwards = _local_forwards()
+    try:
+        for port in (inner.getsockname()[1], 5173, 8080, 41000):
+            chosen = term.host_port_for(port)
+            assert term.FORWARD_RANGE[0] <= chosen <= term.FORWARD_RANGE[1]
+        host = forwards.sync()[inner.getsockname()[1]]
+        assert term.FORWARD_RANGE[0] <= host <= term.FORWARD_RANGE[1]
+    finally:
+        forwards.close()
+        inner.close()
+
+
+def test_a_busy_port_in_the_range_is_skipped(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(term, "FORWARD_RANGE", (43100, 43102))
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 43100))
+    busy.listen()
+    try:
+        assert term.host_port_for(5173) in (43101, 43102)
+    finally:
+        busy.close()
+
+
+def test_forwarded_ports_per_chat_are_capped(monkeypatch):
+    monkeypatch.setattr(term, "MAX_FORWARDED_PORTS", 2)
+    inners = [_listener() for _ in range(3)]
+    forwards = _local_forwards()
+    try:
+        assert len(forwards.sync()) == 2 and forwards.skipped >= 1
+    finally:
+        forwards.close()
+        for inner in inners:
+            inner.close()
+
+
+def test_connections_per_chat_are_capped(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(term, "MAX_FORWARD_CONNECTIONS", 1)
+    inner = _listener()
+    forwards = _local_forwards()
+    try:
+        host = forwards.sync()[inner.getsockname()[1]]
+        first = socket.create_connection(("127.0.0.1", host), timeout=3)
+        accepted, _ = inner.accept()  # the first one reached the server
+        second = socket.create_connection(("127.0.0.1", host), timeout=3)
+        second.settimeout(3)
+        assert second.recv(1) == b""  # closed at once: over the limit
+        for sock in (first, accepted, second):
+            sock.close()
+    finally:
+        forwards.close()
+        inner.close()
+
+
+def test_the_ports_reply_is_bounded():
+    assert "[:64]" in term._HELPER  # one SEQPACKET message, at most 64 ports: it can't spill into the next reply
+
+
+def test_a_slow_connect_doesnt_poison_or_stall_the_next_one():
+    import socket
+    import time
+
+    slow = _listener(backlog=0)
+    fillers = []
+    for _ in range(4):  # fill the accept queue so the next connect hangs (SYNs dropped)
+        filler = socket.socket()
+        filler.setblocking(False)
+        filler.connect_ex(slow.getsockname())
+        fillers.append(filler)
+    fast = _listener()
+    forwards = _local_forwards()
+    try:
+        with pytest.raises(OSError):
+            forwards._ask(f"connect {slow.getsockname()[1]}".encode(), timeout=0.5)
+        started = time.monotonic()
+        data, fds = forwards._ask(f"connect {fast.getsockname()[1]}".encode(), timeout=3)
+        assert data == b"ok" and time.monotonic() - started < 2
+        with socket.socket(fileno=fds[0]) as conn:
+            assert conn.getpeername()[1] == fast.getsockname()[1]  # its own reply, not the slow one's
+    finally:
+        forwards.close()
+        for sock in (slow, fast, *fillers):
+            sock.close()
+
+
+@live
+def test_live_the_sandbox_gets_no_namespace_descriptors(monkeypatch, tmp_path):
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    try:
+        out = t.run({"command": "ls -l /proc/$$/fd"})
+        assert "net:[" not in out and "user:[" not in out, out
+    finally:
+        term.stop_all_processes()
