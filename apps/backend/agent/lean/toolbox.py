@@ -88,6 +88,8 @@ CHAT_FOCUS = BUILDER_FOCUS | {
     "memory_save", "memory_search", "chat_search", "document_search",
     # Offered only when this request asks for deep research, so it stays when present.
     "spawn_workers",
+    # Saved long results: listed up front here; only the coding profile lists it on the first save (card H1b).
+    "read_output",
 }
 
 # Tools a focus leaves behind find_tools that the request itself brings back up front (Toolbox.list_requested).
@@ -546,6 +548,7 @@ class Toolbox:
         app that ``named_in`` (the request) names stay listed.
         """
         keep = set(keep) | (self.named_app_tools(named_in) if named_in else set())
+        self.focused_keep = set(keep)   # a native tool added later waits too unless it is in here (read_output, H1b)
         held = {name for name in self.entries if name not in keep}
         held |= {name for name, tool in self.native.items()
                  if name not in keep and name != "find_tools" and not tool.always and not tool.hidden}

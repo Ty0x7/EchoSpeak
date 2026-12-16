@@ -2424,6 +2424,10 @@ class LeanTurn:
 
         self.output_access = access
         self.toolbox.native["read_output"] = tool_outputs.tool(self.session_id, access=access)
+        keep = getattr(self.toolbox, "focused_keep", None)
+        if keep is not None and "read_output" not in keep and isinstance(getattr(self.toolbox, "deferred", None), set):
+            # A focused local profile lists it when a result is first saved (_list_read_output).
+            self.toolbox.deferred.add("read_output")
 
     def _ledger_target(self, candidate: str) -> Optional[Path]:
         """A terminal read's file, when it is inside the attached project and not a secret."""
@@ -2537,6 +2541,7 @@ class LeanTurn:
                                         project_root=str(getattr(self.toolbox, "project_root", "") or ""),
                                         authority=self.output_authority, reusable=reusable)
                 self._checkpoint_outputs[ref] = name
+                self._list_read_output()
                 return tool_outputs.preview(output, ref, limit, tool=name, objective=getattr(self, "_goal", ""))
             except OSError:
                 logger.warning("Could not save a long tool output; trimming it instead")
@@ -2761,6 +2766,14 @@ class LeanTurn:
                 return short
         return self._clear_note(message, keep, note)
 
+    def _list_read_output(self) -> None:
+        """A result was just saved behind an out-… handle: read_output, waiting behind find_tools on a local coding
+        profile (code_mode.CODE_FOCUS), is listed from the next call on. It was callable by name all along."""
+        deferred = getattr(self.toolbox, "deferred", None)
+        if deferred and "read_output" in deferred:
+            deferred.discard("read_output")
+            self.toolbox.schema_version = getattr(self.toolbox, "schema_version", 0) + 1
+
     def _clear_note(self, message: dict[str, Any], keep: int, note: str) -> str:
         """Cut an old result to its head; when it can be saved, say how to reopen it."""
         content = str(message.get("content") or "")
@@ -2771,6 +2784,7 @@ class LeanTurn:
                                         untrusted="<untrusted-content" in content, execution_id=self.execution_id,
                                         authority=self.output_authority)
                 self._checkpoint_outputs[ref] = name
+                self._list_read_output()
                 return content[:keep] + f"\n…[{note}; the full result is saved as {ref}, read it with read_output]"
             except OSError:
                 pass

@@ -68,7 +68,9 @@ _NOT_IN_CODE = {
 # background process exists (Toolbox.run lists them when the terminal starts one; runtime when one is already running).
 # file_list too: the prompt lists the project's top level and file_find / file_search find the rest.
 CODE_FOCUS = ((BUILDER_FOCUS - {"project_status", "checkpoint_undo", "process_output", "process_stop", "file_list"})
-              | {"set_objective", "read_output"})
+              | {"set_objective"})
+# read_output waits too (card H1b): it is listed the moment a long result is saved behind an out-… handle
+# (LeanTurn._list_read_output), and the saved result's own line names it, so nothing can need it before then.
 
 # One assistant (docs/research/agent-first.md): attaching a project adds engineering tools to Echo; it
 # doesn't take the conversation ones away. Before, a trusted project swapped Echo for the Code profile,

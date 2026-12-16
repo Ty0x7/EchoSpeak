@@ -50,7 +50,7 @@ MOVED = {
                 "safe_web_fetch": "fetch a web page", "calculate": "calculate", "memory_search": "search memory",
                 "project_status": "project status", "checkpoint_undo": "undo checkpoint",
                 "process_output": "process output", "process_stop": "stop a background process",
-                "file_list": "list folder"},
+                "file_list": "list folder", "read_output": "read a saved output"},
     "chat": {"weather_live": "weather", "sports_live": "sports scores", "set_reminder": "set a reminder",
              "list_reminders": "list reminders", "cancel_reminder": "cancel a reminder", "vision_qa": "vision question",
              "update_artifact": "update artifact", "project_status": "project status"},
@@ -123,13 +123,7 @@ def first_request(owner_setup, profile: str, message: str = ""):
 def test_fixed_overhead_is_at_least_2500_tokens_below_11_18_9(owner_setup, profile):
     """By the character-ratio estimate (see the module docstring), not a tokenizer: it errs high on 11.18.9."""
     turn = first_request(owner_setup, profile)
-    # Two approved additions have their own budgets: card H1b's search-first rule (tests/test_search_first.py, under
-    # 60 tokens) and the task checklist (card H2, tasks-design-1215 SPEC §3.11; tests/test_task_list.py, schema + rule
-    # ≤ 230). The bar here holds the rest of the fixed part to H1's cut.
-    from agent.lean import task_list
-    from tests.test_search_first import RULE as SEARCH_FIRST
-    prompt = turn.system_prompt.replace(SEARCH_FIRST + "\n", "").replace(task_list.RULE + "\n", "")
-    system, tools = estimate(prompt, [s for s in turn.toolbox.schemas() if s["function"]["name"] != task_list.NAME])
+    system, tools = estimate(turn.system_prompt, turn.toolbox.schemas())
     bar = BASELINE_11189[profile] - CUT
     assert system + tools <= bar, (f"{profile}: system {system} + tools {tools} = {system + tools} estimated tokens; "
                                    f"11.18.9 sent {BASELINE_11189[profile]}, the bar is {bar}")
@@ -184,6 +178,11 @@ def test_follow_up_tools_are_listed_when_they_become_useful(owner_setup):
     box._list_follow_ups("terminal", ToolResult(True, "[still running after 120s · process ab12cd34 · x]\nCheck on it "
                                                      "with process_output (process_id=ab12cd34); stop it with process_stop.", 1))
     assert not {"process_output", "process_stop"} & box.deferred
+    # read_output (card H1b): listed as soon as a long result is saved behind an out-… handle.
+    assert "read_output" in box.deferred
+    shown = turn._shorten("terminal", "line of build output\n" * 3000, 2000, False)
+    assert "read_output" in shown and "read_output" not in box.deferred
+    assert "read_output" in {s["function"]["name"] for s in box.schemas()}
     chat = first_request(owner_setup, "chat").toolbox
     assert "update_artifact" in chat.deferred
     chat._list_follow_ups("create_artifact", ToolResult(True, "Created artifact a1", 1))
