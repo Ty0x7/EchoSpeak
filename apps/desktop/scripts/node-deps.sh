@@ -21,8 +21,9 @@ ensure_node_modules() {
   echo "node_modules in $dir are missing or stale; running npm ci"
   npm --prefix "$dir" ci || return 1
   # A dry run installs nothing, so it must not leave a stamp that vouches for node_modules.
-  if [[ "${npm_config_dry_run:-}" == "true" || "${npm_config_dry_run:-}" == "1" ]]; then
-    return 0
-  fi
+  # `npm config get dry-run` covers env vars in any case, .npmrc and flags; if it fails, do not stamp.
+  local dry
+  dry="$(npm config get dry-run 2>/dev/null)" || return 0
+  [[ "$dry" == "false" ]] || return 0
   printf '%s\n' "$want" > "$dir/node_modules/.echospeak-install-stamp"
 }

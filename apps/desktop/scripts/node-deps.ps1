@@ -7,13 +7,14 @@ function Ensure-NodeModules {
     $want = "lock=$lockHash`npackage=$pkgHash`nnode=$(node --version)`nnpm=$(npm --version)"
     $modules = Join-Path $Dir "node_modules"
     $stampPath = Join-Path $modules ".echospeak-install-stamp"
-    if ((Test-Path -LiteralPath $stampPath) -and ((Get-Content -Raw -LiteralPath $stampPath).Trim() -eq $want)) {
+    if ((Test-Path -LiteralPath $stampPath) -and (([string](Get-Content -Raw -LiteralPath $stampPath)).Trim() -eq $want)) {
         Write-Host "node_modules in $Dir match package-lock.json; reusing"
         return
     }
     Write-Host "node_modules in $Dir are missing or stale; running npm ci"
     npm --prefix $Dir ci
     if ($LASTEXITCODE -ne 0) { throw "Dependency install failed in $Dir." }
-    if ($env:npm_config_dry_run -eq "true" -or $env:npm_config_dry_run -eq "1") { return }
+    $dry = npm config get dry-run 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$dry".Trim() -ne "false") { return }
     Set-Content -LiteralPath $stampPath -Value $want
 }

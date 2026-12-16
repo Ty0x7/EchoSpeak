@@ -14,6 +14,10 @@ def _setup(tmp_path):
     npm = bin_dir / "npm"
     npm.write_text(textwrap.dedent(f"""\
         #!/bin/sh
+        if [ "$1" = "config" ]; then
+          case "$(printf %s "${{NPM_CONFIG_DRY_RUN:-${{npm_config_dry_run:-}}}}" | tr A-Z a-z)" in true|yes|1) echo true;; *) echo false;; esac
+          exit 0
+        fi
         if [ "$1" = "--version" ]; then echo "${{FAKE_NPM_VERSION:-10.0.0}}"; exit 0; fi
         echo "npm $*" >> {log}
         if [ -n "$FAKE_NPM_FAIL" ]; then exit 1; fi
@@ -109,3 +113,9 @@ def test_no_build_script_has_bare_node_modules_check():
     for name in ("build-windows.ps1", "setup-updater-key.ps1"):
         t = (SCRIPTS / name).read_text()
         assert "Ensure-NodeModules" in t and "node-deps.ps1" in t
+
+
+def test_dry_run_via_upper_case_env_yes_leaves_no_stamp(tmp_path):
+    proj, log, env = _setup(tmp_path)
+    _ensure(proj, {**env, "NPM_CONFIG_DRY_RUN": "yes"})
+    assert not (proj / "node_modules" / ".echospeak-install-stamp").exists()
