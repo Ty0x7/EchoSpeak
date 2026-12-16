@@ -103,17 +103,19 @@ def memory_text(event: dict[str, Any], digest: Digest) -> str:
 # The opening memory_text writes: "<Agent> reported on YYYY-MM-DD HH:MM[ in project X] (session abcd1234): ".
 _REPORT_PREFIX = re.compile(r"^[A-Z][\w .'-]{0,40}? reported on \d{4}-\d{2}-\d{2} \d{2}:\d{2}\b[^\n]{0,200}?\(session \w+\): ")
 
-# A request about what other agents did, asked explicitly. Bare "agent", "report", "PR" or "codex" are not enough:
-# "fix the enemy agent AI" or "report screen glitch" in a game project would bring back every report.
-_AGENT = r"(?:claude(?:\s+code)?|codex|agents?|(?:coding\s+)?sessions?)"
+# A request about other agents' work NAMES the source: Claude (Code), Codex, "my/the agents" or an EchoSpeak session
+# next to an action or question word, a PR by number, or "reports from/by <agent>". Bare "agent", "report", "PR",
+# "last report" or "PR status" are game words too ("the pr status bar is wrong", "the last report card in the
+# shop"), and admitting them brought every report back. Those questions still reach the reports through
+# memory_search.
+_SOURCE = r"(?:claude(?:\s+code)?|codex|(?:my|the)\s+agents|echospeak\s+sessions?)"
+_ACTION = (r"(?:do|does|did|doing|done|report|reports|reported|work|worked|working|change|changed|say|said|merged|"
+           r"finish|finished)")
 _ABOUT_AGENTS = re.compile(
     rf"""(?ix)
-    \b(?:what|did|has|have|latest|last)\b.{{0,30}}?\b{_AGENT}\b.{{0,30}}?
-        \b(?:do|does|did|doing|done|report|reports|reported|work|worked|working|change|changed|say|said|finish|finished)\b
+    \b{_SOURCE}\b.{{0,30}}?\b{_ACTION}\b | \b{_ACTION}\b.{{0,30}}?\b{_SOURCE}\b
     | \bPR\s*\#?\d+\b | \bpull\s+request\s*\#?\d+\b
     | \breports?\s+(?:from|by)\s+(?:claude(?:\s+code)?|codex|(?:the|my)\s+agents?)\b
-    | \b(?:last|latest|recent)\s+reports?\b
-    | \bPRs?\b.{0,20}?\b(?:merged|open|opened|closed|review|reviewed|do|did|done|status)\b
     """)
 
 
@@ -123,7 +125,7 @@ def is_report(text: str) -> bool:
 
 
 def about_agents_work(request: str) -> bool:
-    """Does the request ask what Claude Code, Codex or an agent did or reported, or name a PR by number?"""
+    """Does the request name Claude Code, Codex or the agents with what they did, or a PR by number?"""
     return bool(_ABOUT_AGENTS.search(str(request or "")))
 
 

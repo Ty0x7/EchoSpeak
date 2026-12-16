@@ -103,13 +103,17 @@ def test_memory_search_still_finds_the_report(setup):
 UNRELATED = ["fix the black screen bug please", "the screen goes black after I press start", "fix the enemy agent AI",
              "report screen glitch", "write a report on sales", "the agent in my game dies",
              "use codex style formatting", "the pr is too long, shorten the pull request description",
-             "the codex agent keeps reporting the bug"]
+             "the codex agent keeps reporting the bug", "the pr status bar is wrong",
+             "the last report card in the shop is blank", "the latest report of the boss fight is glitchy",
+             "the PR window is closed in my game menu", "my enemy agent report screen freezes",
+             # Questions that don't name the source: they reach the reports through memory_search, not auto-recall.
+             "show me the last report", "the latest report", "is the PR merged?", "what did the prs do"]
 # Explicit questions about agents' work: reports come back.
 ABOUT_AGENTS = ["what did codex do", "what did Claude Code report", "what did Claude Code report about PR 397?",
                 "PR #397", "what have my agents been working on", "what have my agents been doing today?",
                 "did codex finish the config loader?", "show me the reports from Claude Code",
-                "pull request #212", "show me the last report", "the latest report", "is the PR merged?",
-                "what did the prs do"]
+                "pull request #212", "pull request 212", "the latest report from codex", "what did my agents change",
+                "has the EchoSpeak session finished"]
 
 
 @pytest.mark.parametrize("request_text", UNRELATED)
