@@ -621,7 +621,7 @@ class Coordinator:
                 if identity:
                     row["process_identity"] = identity
             work = data["works"][row["work_id"]]
-            if ok:
+            if ok and not background:  # a background re-run has only started; it clears when it exits OK
                 self._clear_rechecks(data, row, work)
             if row["status"] == "unknown" and work["status"] in {"paused", "cancelled"}:
                 # The tool lost its receipt after the stop was recorded.
@@ -724,7 +724,8 @@ class Coordinator:
             if not action or action.get("principal") != principal or action["status"] != "ended_unseen" or not action.get("recheck_pending"):
                 raise KeyError("No such pending note")
             other = data["works"].get(action["work_id"], {})
-            if not work or not (work_id == action["work_id"] or (work.get("project_id") and work.get("project_id") == other.get("project_id"))):
+            if not work or not (work_id == action["work_id"] or (work.get("project_id") and work.get("project_id") == other.get("project_id"))
+                                or set(work.get("sessions", [])) & set(action.get("acked_sessions", []))):
                 raise PermissionError("That note belongs to another project")
             action.update(recheck_pending=False, checked_reason=reason, checked_by=work_id, checked_at=time.time())
         self._tx(change)
@@ -758,6 +759,8 @@ class Coordinator:
             for action in data["actions"].values():
                 if action["principal"] == context.principal and action["status"] == "background" and any(e.get("running") == process_id for e in action.get("effects", [])):
                     action.update(status="completed" if success else "failed", ended_at=time.time(), process_receipt=True)
+                    if success:
+                        self._clear_rechecks(data, action, data["works"].get(action["work_id"], {}))
         self._tx(update)
 
     def approval(self, context, *, approval_id, tool, args, summary, reason):
