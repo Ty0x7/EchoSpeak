@@ -153,7 +153,7 @@ export type ProviderInfo = {
   readiness_detail?: string;
   session_id?: string;
   binding_revision?: number;
-  model_profile?: { thinking_controls?: { supported: boolean; toggle: boolean; effort: boolean; reason: string } };
+  model_profile?: { thinking_controls?: { supported: boolean; toggle: boolean; effort: boolean; reason: string; effort_notes?: Record<string, string> } };
 };
 
 export type ProviderModelsResponse = {
