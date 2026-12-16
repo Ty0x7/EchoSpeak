@@ -153,7 +153,10 @@ def _families(entries: list[tuple[int, str]], least: int = 4) -> list[tuple[int,
     return out
 
 
-def summary(content: str, note: str, max_chars: int = 900) -> Optional[str]:
+READ_AGAIN = "To look at code again, read only the lines you need (file_read with offset and limit)."
+
+
+def summary(content: str, note: str, max_chars: int = 900, advice: str = READ_AGAIN) -> Optional[str]:
     """The trimmed form of a file_read result: path, size, the range read and its outline. None if not a read."""
     parsed = parse(content)
     if parsed is None:
@@ -174,7 +177,7 @@ def summary(content: str, note: str, max_chars: int = 900) -> Optional[str]:
                 break
             shown = candidate
         text += f"\nOutline: {shown}"
-    text += "\nTo look at code again, read only the lines you need (file_read with offset and limit)."
+    text += "\n" + advice
     return text if len(text) < len(content) else None
 
 
