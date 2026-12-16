@@ -74,6 +74,37 @@ def test_socket_variables_are_dropped():
 live = pytest.mark.skipif(not sb.available()[0], reason="bubblewrap can't create a sandbox on this machine")
 
 
+@pytest.fixture(autouse=True)
+def _deadline_and_cleanup():
+    """A hang fails this test after 60 s instead of stalling the suite (#414 hung the sealed full suite), and
+    whatever a test started in the sandbox ends with it: servers, chat networks and their forwarders."""
+    import signal
+    import threading
+
+    armed = threading.current_thread() is threading.main_thread()
+
+    def expire(signum, frame):
+        raise TimeoutError("test took longer than 60 s")
+
+    if armed:
+        previous = signal.signal(signal.SIGALRM, expire)
+        signal.setitimer(signal.ITIMER_REAL, 60)
+    try:
+        yield
+    finally:
+        if armed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        from agent.lean import terminal
+
+        holders = [held["popen"] for held in terminal._NETWORKS.values()]
+        terminal.stop_servers()
+        terminal.stop_all_processes()
+        for popen in holders:  # exact pids only: the holders this test made
+            if popen.poll() is None:
+                popen.kill()
+
+
 def _run(tmp_path: Path, script: str, *, network: bool = False) -> subprocess.CompletedProcess:
     home = _home(tmp_path)
     project = tmp_path / "project"
@@ -338,6 +369,7 @@ def test_live_the_users_browser_reaches_a_sandbox_server_on_a_safe_port(monkeypa
         # One way only: the sandbox still can't reach this PC's ports.
         assert "refused" in t.run({"command": _FETCH.format(port=host_side.server_address[1]), "timeout": 30})
         # The chat ends: the forwarder goes with it.
+        term.stop_servers("chat-live")
         term.clear_session_processes("chat-live")
         with pytest.raises(OSError):
             _get(port)
@@ -462,6 +494,7 @@ def test_connections_per_chat_are_capped(monkeypatch):
     try:
         host = forwards.sync()[inner.getsockname()[1]]
         first = socket.create_connection(("127.0.0.1", host), timeout=3)
+        inner.settimeout(5)
         accepted, _ = inner.accept()  # the first one reached the server
         second = socket.create_connection(("127.0.0.1", host), timeout=3)
         second.settimeout(3)
@@ -512,3 +545,57 @@ def test_live_the_sandbox_gets_no_namespace_descriptors(monkeypatch, tmp_path):
         assert "net:[" not in out and "user:[" not in out, out
     finally:
         term.stop_all_processes()
+
+
+# ── Full-suite hang of bfd0dcb: holders end with their backend, tests always end theirs ──
+
+def _holder_alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
+
+
+@live
+def test_live_a_holder_ends_when_its_backend_dies():
+    import signal
+    import sys
+    import time
+
+    if not term.shutil.which("nsenter"):
+        pytest.skip("nsenter isn't installed")
+    code = ("from agent.lean import terminal as t; t.session_network('orphan'); "
+            "print(t._NETWORKS['orphan']['popen'].pid, flush=True); import time; time.sleep(60)")
+    backend = Path(term.__file__).resolve().parents[2]
+    child = subprocess.Popen([sys.executable, "-c", code], cwd=backend, stdout=subprocess.PIPE, text=True)
+    pid = 0
+    try:
+        pid = int(child.stdout.readline())
+        os.kill(child.pid, signal.SIGKILL)  # a crash: no cleanup runs
+        child.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while _holder_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert not _holder_alive(pid)
+    finally:
+        if child.poll() is None:
+            os.kill(child.pid, signal.SIGKILL)
+        if pid and _holder_alive(pid):
+            os.killpg(pid, signal.SIGKILL)  # this holder's own group (it started a session), nothing else
+
+
+def test_choosing_a_host_port_never_connects_to_a_forward():
+    import socket
+
+    first, second = _listener(), _listener()
+    forwards = _local_forwards()
+    try:
+        assert len(forwards.sync()) >= 2  # the second port's choice used to probe the first forward
+        first.settimeout(1)
+        with pytest.raises(socket.timeout):
+            first.accept()  # nothing reached the server behind the first forward
+    finally:
+        forwards.close()
+        first.close()
+        second.close()

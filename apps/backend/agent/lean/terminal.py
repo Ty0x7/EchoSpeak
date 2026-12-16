@@ -977,8 +977,9 @@ def _start_network() -> Optional[dict[str, Any]]:
     read_fd, write_fd = os.pipe()
     popen = None
     try:
+        # stdin is a pipe only this backend can write to: its end (EOF) ends the holder, even after a crash.
         popen = subprocess.Popen(linux_sandbox.network_holder(write_fd), pass_fds=(write_fd,),
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  start_new_session=True)
         os.close(write_fd)
         write_fd = -1
@@ -1029,6 +1030,11 @@ def _end_network(held: dict[str, Any]) -> None:
         except OSError:
             pass
     popen = held["popen"]
+    if popen.stdin is not None:
+        try:
+            popen.stdin.close()  # the holder ends by itself on EOF
+        except OSError:
+            pass
     if popen.poll() is None:
         _kill_group(popen, grace=1.0)
 
@@ -1165,10 +1171,15 @@ def _port_free(port: int) -> bool:
     return True
 
 
+# Host ports the forwarders hold now. They are skipped without a probe: probing one would be accepted and forwarded
+# into a chat as a real connection (seen in the sealed suite, where it took the only connection slot).
+_FORWARDED_HOST_PORTS: set[int] = set()
+
+
 def host_port_for(port: int, skip: Iterable[int] = ()) -> int:
     """A port on this PC's 127.0.0.1 for a chat server on ``port``: always from FORWARD_RANGE, never reserved, never
     EchoSpeak's own, never one something answers on. 0 when the range is full."""
-    blocked = _RESERVED_PORTS | _echospeak_ports() | set(skip)
+    blocked = _RESERVED_PORTS | _echospeak_ports() | set(_FORWARDED_HOST_PORTS) | set(skip)
     for candidate in range(FORWARD_RANGE[0], FORWARD_RANGE[1] + 1):
         if candidate >= 1024 and candidate not in blocked and _port_free(candidate):
             return candidate
@@ -1178,6 +1189,11 @@ def host_port_for(port: int, skip: Iterable[int] = ()) -> int:
 def _close_listener(listener: Any) -> None:
     """Stop listening for real: close() alone leaves the port open while another thread waits in accept()."""
     import socket
+
+    try:
+        _FORWARDED_HOST_PORTS.discard(listener.getsockname()[1])
+    except OSError:
+        pass
 
     try:
         listener.shutdown(socket.SHUT_RDWR)
@@ -1271,6 +1287,7 @@ class ChatForwards:
                     tried.add(host)
                     continue
                 self.ports[port] = (host, listener)
+                _FORWARDED_HOST_PORTS.add(host)
                 threading.Thread(target=self._accept, args=(port, listener), name="chat-forward", daemon=True).start()
                 break
         return {port: host for port, (host, _) in self.ports.items()}
