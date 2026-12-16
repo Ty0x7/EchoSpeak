@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.11 — Agent reports stay out of your game work, and Qwen4 gets its tool list right
+
+Companion-saved Claude Code and Codex reports no longer ride into unrelated requests through the automatic recall; they come back when you ask about agents' work, and memory search always finds them (#403). A false "tools not shown" verdict no longer sends Qwen4 a second, text copy of the tool list on every call (about 668 tokens; #404). Both not yet checked live. [Local milestone notes](docs/releases/v11.18.11.md)
+
 ## v11.18.10 — A text-only model can stay in a chat that has a screenshot
 
 With a screenshot anywhere in the chat, a text-only model (Qwen4 without its vision file) failed every request with HTTP 400. Now the request goes through, no image is sent, and the model is told it can't look at the screenshot and to say so (#400: new test 2 failed → passed; 88 related tests pass; not yet checked live). [Local milestone notes](docs/releases/v11.18.10.md)

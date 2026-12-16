@@ -1,7 +1,7 @@
 {
   "name": "echospeak-desktop",
   "private": true,
-  "version": "11.18.10",
+  "version": "11.18.11",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
