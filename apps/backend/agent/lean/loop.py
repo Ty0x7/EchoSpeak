@@ -333,6 +333,12 @@ REREAD_STOP = 4
 # and a wide read (more than CROWDED_WIDE lines) of lines already shown since it last changed is answered with that
 # instead of the lines. Narrow windows around the code to change still go through.
 CROWDED_WIDE = 80
+# Card H1b (zombie session, 15 December 2026, READ-PATTERNS.md): the models paged through the same file range after
+# range (85 reads of another range of an already-read file) where a search and a ~40-line read would have found the
+# code (9 times). The third range of one file in a request with no file_search / file_find over it since gets one
+# line naming the file's functions and pointing to file_search. Not when the crowded advice already says it.
+PAGING_NOTE_AT = 3
+PAGING_NAMES = 16
 
 
 def crowded_advice(name: str) -> str:
@@ -479,6 +485,8 @@ class LeanTurn:
         self._since_write: dict[str, dict[str, Any]] = {}
         # Files whose earlier read was trimmed to make room for a later read of the same file (CROWDED_WIDE).
         self._crowded: set[str] = set()
+        # Ranges (first lines) of each file read since the last file_search / file_find over it (PAGING_NOTE_AT).
+        self._paged: dict[str, set[int]] = {}
         self._reread_stop = ""
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
@@ -930,6 +938,7 @@ class LeanTurn:
         self._read_shapes, self._rereads = {}, 0
         self._since_write, self._reread_stop = {}, ""
         self._crowded = set()
+        self._paged = {}
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -2233,6 +2242,8 @@ class LeanTurn:
                 text, shown_view, _whole = self._not_again(call.id, name, _args, output, text, step, messages)
                 if name == "file_read" and not _whole and (again := self._read_since_write(output, step, text)):
                     text, shown_view = again, None
+            if ok and name in ("file_search", "file_find"):
+                self._searched(_args)
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
@@ -2244,6 +2255,9 @@ class LeanTurn:
                     text += "\n\n" + app_note(reread)
                     self.emit({"type": "reread", "step": step, "path": read_outline.read_path(output)[-200:],
                                "count": self._path_reads.get(read_outline.read_path(output), (0,))[0]})
+                if not refused and (paging := self._paging_note(output, crowded="too long to keep in view whole" in text)):
+                    text += "\n" + app_note(paging)
+                    self.emit({"type": "paging_note", "step": step, "path": read_outline.read_path(output)[-200:]})
             if self.result_note is not None and not refused:
                 try:
                     advice = self.result_note(name, _args, ok)
@@ -2540,6 +2554,42 @@ class LeanTurn:
                 + (missing + "\n" if missing else "") + f"Its last lines:\n{tail}\n"
                 "To change a part, find its exact text with file_search, then edit it. Otherwise go on with the "
                 "work from what you know, or answer the user.")
+
+    def _paging_note(self, output: str, crowded: bool = False) -> str:
+        """H1b: one line on the PAGING_NOTE_AT-th range of a file read with no search over it since: its function
+        names (read_outline.file_map) and file_search. '' otherwise, and when the crowded advice covers it."""
+        parsed = read_outline.parse(output)
+        if parsed is None:
+            return ""
+        path, total, numbered = parsed
+        if not numbered or (numbered[0][0] == 1 and numbered[-1][0] >= total):
+            return ""  # the whole file: not a range
+        ranges = self._paged.setdefault(path, set())
+        if numbered[0][0] in ranges:
+            return ""
+        ranges.add(numbered[0][0])
+        if len(ranges) != PAGING_NOTE_AT or crowded or path in self._crowded:
+            return ""
+        from agent.lean.coding import _read_text
+
+        text, error = _read_text(Path(path))
+        names = read_outline.file_map(text.splitlines(), path, limit=PAGING_NAMES) if text and not error else []
+        return (f"That is the third part of {Path(path).name} you've paged through. To find one thing, "
+                "file_search for its name or a keyword and read about 40 lines around the hit"
+                + (f". Its functions: {' · '.join(names)}" if names else "") + ".")
+
+    def _searched(self, args: dict[str, Any]) -> None:
+        """A file_search / file_find: the files under its path start counting ranges again (_paging_note)."""
+        where = str((args or {}).get("path") or "").strip()
+        if not where or where in (".", "./"):
+            self._paged.clear()
+            return
+        base = Path(where).expanduser()
+        prefix = str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)).rstrip("/")
+        for path in list(self._paged):
+            resolved = str(Path(path).resolve(strict=False))
+            if resolved == prefix or resolved.startswith(prefix + "/"):
+                self._paged.pop(path)
 
     def _forget_read_coverage(self, path: str = "") -> None:
         if not path:
