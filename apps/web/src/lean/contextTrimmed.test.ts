@@ -29,4 +29,18 @@ describe("context trimmed", () => {
     const state = run([start, ev({ type: "context_trimmed", kind: "trim", before: 12452, after: 11305, window: 16384 })]);
     expect(notes(state)).toEqual(["Context 76% → 69%: trimmed to fit"]);
   });
+
+  it("keeps one trim line per turn: a later trim updates it", () => {
+    // The 16K probe turn showed 16 lines in 17 calls; a later trim in the turn replaces the line already shown.
+    const state = run([start,
+      ev({ type: "context_trimmed", kind: "trim", before: 12452, after: 11305, window: 16384,
+        text: "Context 76% → 69%: 3 older tool results shortened to fit" }),
+      ev({ type: "context_trimmed", kind: "trim", before: 13899, after: 11676, window: 16384, trims: 9, replaces: true,
+        text: "Context kept under 16K: trimmed 9 times this turn (now 71%)" }),
+      ev({ type: "context_compacted", steps: 4 }),
+      ev({ type: "context_trimmed", kind: "summary", before: 16056, after: 11141, window: 16384,
+        text: "Context 98% → 68%: earlier steps summarized to fit" })]);
+    expect(notes(state)).toEqual(["Context kept under 16K: trimmed 9 times this turn (now 71%)",
+      "Context 98% → 68%: earlier steps summarized to fit"]);
+  });
 });

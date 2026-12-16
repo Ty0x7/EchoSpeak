@@ -36,3 +36,36 @@ def test_the_tui_writes_the_numbers_itself_when_the_event_has_no_text():
 def test_the_plain_renderer_shows_a_trim_and_leaves_a_summary_to_its_own_line():
     assert "Context 76% → 69%: 3 older tool results shortened to fit" in "".join(Renderer().feed(TRIM))
     assert "".join(Renderer().feed(SUMMARY)) == ""
+
+
+LATER = {**TRIM, "before": 13899, "after": 11676, "trims": 9, "replaces": True,
+         "text": "Context kept under 16K: trimmed 9 times this turn (now 71%)"}
+
+
+def test_the_tui_keeps_one_trim_line_per_turn():
+    # The 16K probe turn showed 16 lines in 17 calls. A later trim in the turn updates the line already shown.
+    run = Run("r", 0.0, glyphs=Glyphs())
+    (first,) = run.feed(TRIM, 1.0)
+    assert run.feed(LATER, 2.0) == [] and run.redraw is True        # before: a second line
+    assert first.text == LATER["text"]
+    assert run.feed({**LATER, "trims": 10, "text": "Context kept under 16K: trimmed 10 times this turn (now 70%)"},
+                    3.0) == []
+    assert first.text.endswith("trimmed 10 times this turn (now 70%)")
+    (summary,) = run.feed(SUMMARY, 4.0)                              # a summary still gets its own line
+    assert summary.text == SUMMARY["text"] and first.text.endswith("(now 70%)")
+
+
+def test_verbose_shows_a_summary_once():
+    # Verbose mode showed context_compacted's note and then the context_trimmed summary: the same summary twice.
+    run = Run("r", 0.0, glyphs=Glyphs(), verbose=True)
+    (note,) = run.feed({"type": "context_compacted", "message_id": "m", "steps": 4}, 1.0)
+    assert run.feed(SUMMARY, 2.0) == []
+    assert note.text == SUMMARY["text"] and run.redraw is True
+
+
+def test_the_plain_renderer_prints_the_turns_count_once_at_the_end():
+    r = Renderer()
+    assert "Context 76% → 69%" in "".join(r.feed(TRIM))
+    assert r.feed(LATER) == [] and r.feed({**LATER, "trims": 10}) == []
+    end = "".join(r.feed({"type": "final", "response": "done", "success": True}))
+    assert end.count("Context kept under 16K") == 1

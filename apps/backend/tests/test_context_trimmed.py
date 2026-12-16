@@ -172,3 +172,41 @@ def test_a_small_trim_is_not_said_every_step(monkeypatch):
     after = _estimate_tokens(messages, [])
     assert after < before and (before - after) * 100 < TRIM_NOTE_MIN_POINTS * 16384   # it did trim, a little
     assert not _trimmed(events)
+
+
+def test_later_trims_in_a_turn_update_one_line_instead_of_adding_lines(monkeypatch):
+    # The 16K probe turn showed 16 lines in 17 calls: the fit works nearly every step there. The first trim says what
+    # was done; each later trim in the turn replaces that line with a count, and the stored timeline keeps one note.
+    events: list[dict[str, Any]] = []
+    turn = _turn(16384, events, monkeypatch)
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "find X"}] + _steps(10, 4400)
+    turn._fit_context(messages, [])
+    for n in range(11, 14):
+        messages += _steps(1, 4400, start=n)
+        turn._fit_context(messages, [])
+    trims = _trimmed(events)
+    assert len(trims) >= 3 and all(e["kind"] == "trim" for e in trims)
+    notes = [t for t in turn.timeline if t.get("kind") == "note"]
+    assert len(notes) == 1                                           # before: one note per trim
+    assert trims[0].get("replaces") is False and all(e.get("replaces") is True for e in trims[1:])
+    last = trims[-1]
+    now = round(100 * last["after"] / 16384)
+    assert last["text"] == f"Context kept under 16K: trimmed {last['trims']} times this turn (now {now}%)"
+    assert notes[0]["text"] == last["text"]
+
+
+def test_a_summary_keeps_its_own_line_between_trims(monkeypatch):
+    events: list[dict[str, Any]] = []
+    turn = _turn(16384, events, monkeypatch)
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "find X"}] + _steps(10, 4400)
+    turn._fit_context(messages, [])                                  # a trim: the turn's trim line
+
+    def summarize(m, t, a=False):                                    # what _compact_turn leaves: a note, fewer steps
+        turn.timeline.append({"kind": "note", "step": 0, "text": "Earlier steps summarized to fit the context window"})
+        turn.compactions += 1
+        m[2:6] = []
+    monkeypatch.setattr(turn, "_fit_steps", summarize)
+    turn._fit_context(messages, [])
+    summary = _trimmed(events)[-1]
+    assert summary["kind"] == "summary" and not summary.get("replaces")
+    assert [t["text"] for t in turn.timeline if t.get("kind") == "note"][-1] == summary["text"]

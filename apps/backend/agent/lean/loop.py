@@ -562,6 +562,9 @@ class LeanTurn:
         self._on_seal = on_seal
         self._handed_off = False
         self.compactions = 0
+        # Card H3: trims this turn and the one timeline note that says so (a later trim updates it).
+        self._trims = 0
+        self._trim_note: Optional[dict[str, Any]] = None
         self._compact_failures = 0
         self._empty_cause = ""  # why the last reply was empty (see empty_cause)
         # Extra fields on agent_start, e.g. who handed this work over.
@@ -3723,21 +3726,35 @@ class LeanTurn:
         if not (shortened or summarized or dropped):
             return
         after = size(messages, tools)
-        if not summarized and (before - after) * 100 < TRIM_NOTE_MIN_POINTS * window:
-            # A small trim (one old result cleared each step at 16K) moves the meter a few points: saying so every
-            # step was 26 lines in a 31-call probe turn. A summary, or a drop of TRIM_NOTE_MIN_POINTS or more, is said.
-            return
+        if not summarized:
+            self._trims += 1
+            if self._trim_note is None and (before - after) * 100 < TRIM_NOTE_MIN_POINTS * window:
+                # A small trim (one old result cleared each step at 16K) moves the meter a few points: it starts no
+                # line. A drop of TRIM_NOTE_MIN_POINTS or more does, and later trims update that one line.
+                return
         text = trimmed_line(before, after, window, summarized=summarized, shortened=shortened - self._cut_newest,
-                            dropped=dropped, newest=self._cut_newest)
+                            dropped=dropped, newest=self._cut_newest,
+                            trims=0 if summarized or self._trim_note is None else self._trims)
+        # One line per turn for trims: at 16K with a 9.4K prompt the fit works nearly every step (16 lines in a 17-call
+        # probe turn). "replaces" tells the clients to update the turn's trim line instead of adding one. A summary
+        # keeps its own line (its context_compacted note gets the numbers).
         self.emit({"type": "context_trimmed", "kind": "summary" if summarized else "trim", "before": before,
-                   "after": after, "window": window, "results": shortened, "messages_dropped": dropped, "text": text})
-        # The stored timeline says it too, so a reopened chat shows the same line (the summary's note gets the numbers).
-        note = next((item for item in reversed(self.timeline) if summarized and item.get("kind") == "note"
-                     and item.get("text") == COMPACTED_NOTE), None)
-        if note is not None:
-            note["text"] = text
+                   "after": after, "window": window, "results": shortened, "messages_dropped": dropped, "text": text,
+                   "trims": 0 if summarized else self._trims,
+                   "replaces": bool(not summarized and self._trim_note is not None)})
+        # The stored timeline says it too, so a reopened chat shows the same lines.
+        if summarized:
+            note = next((item for item in reversed(self.timeline) if item.get("kind") == "note"
+                         and item.get("text") == COMPACTED_NOTE), None)
+            if note is not None:
+                note["text"] = text
+            else:
+                self.timeline.append({"kind": "note", "step": 0, "text": text, "at": time.time()})
+        elif self._trim_note is not None:
+            self._trim_note["text"] = text
         else:
-            self.timeline.append({"kind": "note", "step": 0, "text": text, "at": time.time()})
+            self._trim_note = {"kind": "note", "step": 0, "text": text, "at": time.time(), "line": "trim"}
+            self.timeline.append(self._trim_note)
 
     def _window_too_small(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
         """'' when the request can start; otherwise the owner's error, with the numbers. The instructions, the tools
@@ -3952,11 +3969,14 @@ TRIM_NOTE_MIN_POINTS = 5
 
 
 def trimmed_line(before: int, after: int, window: int, *, summarized: bool = False, shortened: int = 0,
-                 dropped: int = 0, newest: bool = False) -> str:
+                 dropped: int = 0, newest: bool = False, trims: int = 0) -> str:
     """One plain line for the owner when EchoSpeak trims or summarizes the prompt: the meter before and after, and
-    what was done. 'Context 98% → 68%: earlier steps summarized to fit'."""
+    what was done. 'Context 98% → 68%: earlier steps summarized to fit'. With `trims` (a later trim in the same
+    turn) the turn's line becomes 'Context kept under 16K: trimmed 9 times this turn (now 68%)'."""
     def pct(tokens: int) -> int:
         return round(100 * tokens / window) if window else 0
+    if trims > 1:
+        return f"Context kept under {round(window / 1024)}K: trimmed {trims} times this turn (now {pct(after)}%)"
     parts = []
     if summarized:
         parts.append("earlier steps summarized")

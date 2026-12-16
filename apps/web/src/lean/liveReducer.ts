@@ -282,12 +282,20 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
       }));
     case "context_trimmed": {
       // Card H3: say when the prompt was trimmed or summarized, with the meter before and after. A summary's
-      // context_compacted note just before gets the numbers instead of a second line.
+      // context_compacted note just before gets the numbers instead of a second line. Trims keep one line per turn:
+      // a later trim updates the turn's trim line ("Context kept under 16K: trimmed 9 times this turn (now 68%)").
       const text = String(evt.text || "") || trimmedLine(evt);
       return patchMessage(state, id, (m) => {
         const last = m.segments[m.segments.length - 1];
         if (evt.kind === "summary" && last && last.kind === "note" && last.text === COMPACTED_NOTE) {
           return { ...m, segments: [...m.segments.slice(0, -1), { ...last, text, at }] };
+        }
+        if (evt.kind !== "summary") {
+          const index = m.segments.findIndex((s) => s.kind === "note" && s.line === "trim");
+          if (index >= 0) {
+            return { ...m, segments: m.segments.map((s, i) => (i === index ? { ...s, text } : s)) };
+          }
+          return { ...m, segments: [...m.segments, { kind: "note", step: Number(evt.step || 0), text, at, line: "trim" }] };
         }
         return { ...m, segments: [...m.segments, { kind: "note", step: Number(evt.step || 0), text, at }] };
       });
