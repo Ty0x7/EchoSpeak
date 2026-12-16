@@ -21,7 +21,7 @@ _HOST_TOOLS = {"terminal", "file_write", "file_read", "file_delete", "memory_sav
 
 
 def _session(monkeypatch, role: str, recalls: list[str]) -> lean_runtime.LeanSession:
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: recalls.append(query) or [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: recalls.append(query) or [])
     return lean_runtime.LeanSession(
         agent=type("Agent", (), {"memory": None})(),
         session_id=f"role-{uuid.uuid4().hex[:8]}",

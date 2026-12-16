@@ -510,7 +510,7 @@ def test_session_persists_a_b_a_as_three_ordered_messages(monkeypatch):
         "scout": ScriptedClient([ModelTurn(content="Found it.")]),
     }
     monkeypatch.setattr(lean_runtime.LeanSession, "_client_for", lambda self, persona, routing=False: scripts[persona.id])
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     events: list[dict[str, Any]] = []
     session_id = "handoff-order-test"
     agent = type("Agent", (), {"memory": None})()
