@@ -101,12 +101,32 @@ def test_chat_client_sends_pixels_on_openai_compatible_adapters(provider, local,
         client.close()
 
 
-def test_text_only_profile_rejects_visual_input_clearly(monkeypatch):
-    monkeypatch.setattr(config, "model_capability_profiles", {"ollama:text-test": {"vision": False}})
-    client = ChatClient(Endpoint("http://127.0.0.1:3210/v1", "", "text-test", "ollama", True))
+@pytest.mark.parametrize("provider", ["ollama", "localai"])
+def test_text_only_profile_keeps_the_turn_and_says_it_cannot_see(provider, monkeypatch):
+    # Owner, 15 Dec 2026: a text-only model (Qwen4 without its projector) must not fail the request
+    # with HTTP 400 when a screenshot is in the chat. It gets a text note and tells the user it can't look.
+    monkeypatch.setattr(config, "privacy_mode", "standard", raising=False)
+    monkeypatch.setattr(config, "model_capability_profiles", {f"{provider}:text-test": {"vision": False}})
+    from agent import privacy
+    monkeypatch.setattr(privacy, "require", lambda *a: None)
+    seen = []
+    def handle(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"I can\'t view screenshots with this model."},"finish_reason":"stop"}]}\n\n')
+    client = ChatClient(Endpoint("http://127.0.0.1:3210/v1", "", "text-test", provider, True))
+    client._http.close()
+    client._http = httpx.Client(base_url=client.endpoint.base_url, transport=httpx.MockTransport(handle))
     try:
-        with pytest.raises(ProviderError, match="text-only"):
-            client.stream_turn([{"role": "user", "content": "look", "observations": [observations.reference(capture())]}])
+        result = client.stream_turn([
+            {"role": "tool", "tool_call_id": "c", "content": "Captured", "observations": [observations.reference(capture())]},
+            {"role": "user", "content": "what do you see?"},
+        ])
+        assert result.content == "I can't view screenshots with this model."
+        sent = json.dumps(seen[0])
+        assert "image_url" not in sent and "data:image" not in sent
+        assert "does not accept images (it is text-only)" in sent
+        assert "can't view screenshots with this model" in sent
+        assert len(seen) == 1  # no failed first attempt with pixels
     finally:
         client.close()
 

@@ -694,10 +694,12 @@ class ChatClient:
         from agent.lean.observations import hydrate
         has_visual = any(message.get("observations") for message in messages)
         profile = capability_profile(self.endpoint.provider, self.endpoint.model)
+        # A text-only model never gets pixels: the turn goes on with a note that says so, so the
+        # agent can tell the user it can't look at the screenshot (owner, 15 Dec 2026), not an error.
         if has_visual and profile.get("vision") is False:
-            raise ProviderError(400, "This model is marked as text-only. Select a vision-capable model in Settings → Models to inspect screenshots.", self.endpoint.provider)
+            self._text_only = True
         raw_messages = messages
-        # A model that already refused an image in this chat gets text notes instead.
+        # A model that is text-only, or already refused an image in this chat, gets text notes instead.
         messages = hydrate(messages, images=not getattr(self, "_text_only", False),
                            inline_tool=self.endpoint.provider == "anthropic")
         prefetched = getattr(self, "_prefetched_turn", None)
