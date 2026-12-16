@@ -505,3 +505,10 @@ def _note(call) -> str:
     text = _text(call)
     start = text.find("[" + task_note.HEADING)
     return text[start:text.find("]</echospeak-note>", start) + 1] if start >= 0 else ""
+
+
+def test_reading_the_list_never_creates_a_thread(store):
+    from api.routes.lean import task_list as get_task_list
+
+    assert get_task_list(thread_id="never-seen") is None
+    assert "never-seen" not in store["store"]._thread_state
