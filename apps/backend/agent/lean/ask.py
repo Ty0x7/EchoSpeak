@@ -18,8 +18,8 @@ ASK_USER = "ask_user"
 
 ASK_USER_DESCRIPTION = (
     "Ask the user a short question with 2-4 concrete choices and wait. Only when you are blocked or the choice "
-    "is genuinely theirs; not for things you can decide or look up. Each option is a short action, e.g. "
-    "'Set up a search key', 'Skip it'. A question is not a permission: an answer never turns on a tool or a "
+    "is genuinely theirs; not for things you can decide or look up. Each option is a short action. "
+    "A question is not a permission: an answer never turns on a tool or a "
     "setting that is off."
 )
 

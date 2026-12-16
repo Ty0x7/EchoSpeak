@@ -16,13 +16,13 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 NAME = "task_list"
-DESCRIPTION = ("Your checklist for work with 3 or more steps. Send tasks to plan, then done after each step. The user "
-               "watches it live, and it stays with you when older context is trimmed.")
+DESCRIPTION = ("Your checklist for work with 3 or more steps: send tasks to plan, then done after each step. The user "
+               "sees it live; it survives trimmed context.")
 SCHEMA = {"type": "object", "properties": {
     "tasks": {"type": "array", "items": {"type": "string"},
-              "description": "The steps still to do, in order: 3 to 10 short actions. Only to make or change the plan."},
-    "done": {"type": "integer", "description": "The number of the step you just finished."},
-    "note": {"type": "string", "description": "One line to keep: what you found, or what failed and why."}}}
+              "description": "3-10 short steps still to do, in order. Only to make or change the plan."},
+    "done": {"type": "integer", "description": "The step you just finished, by number."},
+    "note": {"type": "string", "description": "A line to keep: a finding, or what failed and why."}}}
 # The rule (SPEC §3.3), in the engineering rules and the agents' "How you work", only where the tool is offered.
 RULE = ("- Work with 3 or more steps: call task_list with the steps first, in the order they depend on each other. "
         "Then one step at a time: finish it, call task_list with done, start the next.")

@@ -877,9 +877,9 @@ def resume_brief(ledger: VerificationLedger, *, in_turn: bool = False) -> str:
 OBJECTIVE_SCHEMA = {
     "type": "object",
     "properties": {
-        "objective": {"type": "string", "description": "The outcome the user wants, in a sentence or two."},
+        "objective": {"type": "string", "description": "The outcome the user wants."},
         "criteria": {"type": "array", "items": {"type": "string"}, "description": "2-6 checkable acceptance criteria."},
-        "check": {"type": "string", "description": "The command that checks them, e.g. `pytest -q tests/test_x.py`."},
+        "check": {"type": "string", "description": "The command that checks them."},
         "metric": {"type": "object", "description": "Only for measurable improvement work.", "properties": {
             "name": {"type": "string", "description": "As the check prints it, e.g. 'mean'."},
             "direction": {"type": "string", "enum": ["lower", "higher"]},
