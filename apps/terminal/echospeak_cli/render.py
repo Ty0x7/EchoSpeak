@@ -156,6 +156,14 @@ class Renderer:
         text, self.trim_update = self.trim_update, ""
         return self._note(text, "  ") if text else []
 
+    def begin_run(self) -> None:
+        """A new run on a shared renderer (the REPL): nothing held from an earlier run belongs to it."""
+        self.trim_update = ""
+
+    def end_run(self) -> list[str]:
+        """The run ended, with or without `final` (a cancel, a detach, a lost stream): print what it still held."""
+        return self._trim_update()
+
     def text_so_far(self) -> str:
         return self.final_text or "\n\n".join(t.strip() for t in self.texts.values() if t.strip())
 
@@ -183,7 +191,8 @@ class Renderer:
             by = (evt.get("delegated_by") or {}).get("name") if isinstance(evt.get("delegated_by"), dict) else ""
             if by:
                 head += self.s.dim(f"  (from {one_line(by, 40)})")
-            out = self._line(head)
+            # Each agent's turn counts its own trims: a count held from the previous turn is printed with that turn.
+            out = self._trim_update() + self._line(head)
             if evt.get("model_route"):
                 out += self._note(evt["model_route"])
             return out

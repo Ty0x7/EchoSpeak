@@ -43,4 +43,13 @@ describe("context trimmed", () => {
     expect(notes(state)).toEqual(["Context kept under 16K: trimmed 9 times this turn (now 71%)",
       "Context 98% → 68%: earlier steps summarized to fit"]);
   });
+
+  it("keeps each agent turn's trim line in its own message", () => {
+    const trim = { type: "context_trimmed", kind: "trim", before: 12452, after: 11305, window: 16384,
+      text: "Context 76% → 69%: 3 older tool results shortened to fit" };
+    const state = run([start, ev(trim),
+      ev({ message_id: "m2", type: "agent_start", agent: { id: "echo", name: "Echo" } }), ev({ message_id: "m2", ...trim })]);
+    expect(notes(state)).toEqual([trim.text]);
+    expect(state.messages.m2.segments.filter((s) => s.kind === "note").length).toBe(1);
+  });
 });

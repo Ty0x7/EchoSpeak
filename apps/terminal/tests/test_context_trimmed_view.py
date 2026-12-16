@@ -69,3 +69,50 @@ def test_the_plain_renderer_prints_the_turns_count_once_at_the_end():
     assert r.feed(LATER) == [] and r.feed({**LATER, "trims": 10}) == []
     end = "".join(r.feed({"type": "final", "response": "done", "success": True}))
     assert end.count("Context kept under 16K") == 1
+
+
+class _Journal:
+    """A backend that replays one run's events (as client.follow reads them), then the run's end status."""
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+        self.status = "completed"
+
+    def stream(self, method, path, body=None, params=None):
+        after = int((params or {}).get("after", 0))
+        items = [{**e, "_replay_seq": n} for n, e in enumerate(self.events, 1) if n > after]
+        return iter(items + [{"type": "journal_done", "status": self.status, "_replay_seq": len(self.events)}])
+
+    def approvals(self, session_id=""):
+        return []
+
+
+def test_a_run_that_ends_without_final_keeps_its_count_and_the_next_run_starts_clean():
+    # The REPL shares one Renderer across runs. A run that ended by cancel, detach or a lost stream used to keep its
+    # held count, which then printed under the NEXT run's final.
+    import io
+
+    from echospeak_cli.repl import App, Out
+
+    buf, journal = io.StringIO(), _Journal()
+    app = App(journal, Renderer(), Out(buf), interactive=False)
+    app.session = {"thread_id": "s"}
+    start = {"type": "agent_start", "agent": {"name": "Echo"}, "message_id": "m"}
+    journal.events, journal.status = [start, TRIM, LATER], "cancelled"                # no final
+    app.follow_run("req-one-1234")
+    first = buf.getvalue()
+    journal.events, journal.status = [start, {"type": "final", "response": "ok", "success": True}], "completed"
+    app.follow_run("req-two-1234")
+    second = buf.getvalue()[len(first):]
+    assert "Context kept under 16K" not in second                    # before: run one's count printed here
+    assert first.count("Context kept under 16K: trimmed 9 times this turn") == 1   # with its own run
+
+
+def test_each_agent_turn_in_a_run_has_its_own_trim_line():
+    # A handoff starts a second agent turn with its own count (the backend's is per turn): its first trim is a new
+    # line, not an update of the first agent's.
+    run = Run("r", 0.0, glyphs=Glyphs())
+    (first,) = run.feed(TRIM, 1.0)
+    (second,) = run.feed({**TRIM, "message_id": "m2"}, 2.0)          # before: [] (it overwrote the first line)
+    assert first is not second and first.text == second.text == TRIM["text"]
+    assert run.feed({**LATER, "message_id": "m2"}, 3.0) == [] and second.text == LATER["text"]
+    assert first.text == TRIM["text"]

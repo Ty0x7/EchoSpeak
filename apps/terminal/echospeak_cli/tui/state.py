@@ -282,7 +282,7 @@ class Run:
         self.transcript: list[B.Block] = []   # full-detail copy for the pager
         # Card H3: the turn's one trim line, and the verbose summary note waiting for its numbers. Both are updated in
         # place; `redraw` asks the app to render the screen's blocks again.
-        self.trim_note: Optional[B.Note] = None
+        self.trim_notes: dict[str, B.Note] = {}   # per agent turn (message_id): each turn counts its own trims
         self.compact_note: Optional[B.Note] = None
         self.redraw = False
         self.changes: list[DV.Change] = []    # files this run changed (tool_end meta.file_change), for /diff
@@ -488,7 +488,8 @@ class Run:
                                                        f"{_pct(evt.get('after'), evt.get('window'))}%: trimmed to fit")
             # One trim line per turn: a later trim updates it. A summary has its own line; in verbose mode that is the
             # context_compacted note just shown, which gets the numbers instead of a second line.
-            note = self.trim_note if evt.get("kind") != "summary" else self.compact_note
+            turn = str(evt.get("message_id") or "")
+            note = self.trim_notes.get(turn) if evt.get("kind") != "summary" else self.compact_note
             if note is not None:
                 note.text = text
                 self.compact_note = None if evt.get("kind") == "summary" else self.compact_note
@@ -496,7 +497,7 @@ class Run:
                 return []
             note = B.Note("·", text, "dim", 2)
             if evt.get("kind") != "summary":
-                self.trim_note = note
+                self.trim_notes[turn] = note
             return [note]
         if kind == "context_compacted":
             # Echo manages its own context; the owner sees it in verbose mode and the transcript (with the numbers from
