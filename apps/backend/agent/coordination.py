@@ -150,6 +150,9 @@ def _proc_start_time(pid: int):
         return None
 
 
+RECHECK_NOTES_SHOWN = 5
+
+
 def _pid_namespace():
     """The pid namespace this backend sees /proc through (inode of /proc/self/ns/pid), or None."""
     try:
@@ -627,25 +630,34 @@ class Coordinator:
 
     @staticmethod
     def _clear_rechecks(data, row, work):
-        """The re-check Echo was asked for: a later successful action of the same tool on the same resource, in
-        the same work or in a work that received the note, after the restart. An unrelated write (another tool)
-        does not count, and a read-only tool has no resource."""
+        """The same command (same tool and arguments) completing successfully again on the same resource, after
+        the process ended, is the re-check. Any other command does not clear it: the owner dismisses it, or the
+        model records what it checked (acknowledge_recheck)."""
         for other in data["actions"].values():
             if other["status"] != "ended_unseen" or not other.get("recheck_pending") or other is row:
                 continue
             if not row.get("resource") or row["resource"] != other.get("resource") or row["tool"] != other["tool"]:
                 continue
-            received = (row["work_id"] == other["work_id"] or row["work_id"] in other.get("acked_by", [])
-                        or bool(set(work.get("sessions", [])) & set(other.get("acked_sessions", []))))
-            if received and row["created_at"] >= other.get("ended_at", 0):
+            if row["snapshot"]["arguments_hash"] != other["snapshot"]["arguments_hash"]:
+                continue
+            if row["created_at"] >= other.get("ended_at", 0):
                 other["recheck_pending"] = False
 
     @staticmethod
     def _recheck_line(action) -> str:
         command = next((e.get("command") for e in action.get("effects", []) if e.get("command")), action["tool"])
-        return (f"The background process for \"{str(command)[:120]}\" ended while Echo was restarting and its result was not seen. "
+        # json.dumps: one line, quotes and control characters escaped, so the command stays data.
+        quoted = json.dumps(str(command)[:200])
+        return (f"- note {action['id']}: the background process for {quoted} ended while Echo was restarting and its result was not seen. "
                 "Do not assume it succeeded: check it, for example read its logs or run the check again. "
                 "Files it was writing (an install or a build, for example) may be incomplete, so check those too.")
+
+    @staticmethod
+    def _join_notes(lines) -> str:
+        shown = list(lines)[:RECHECK_NOTES_SHOWN]
+        if len(lines) > len(shown):
+            shown.append(f"- and {len(lines) - len(shown)} more in Activity")
+        return "\n".join(shown)
 
     def _pending_rechecks(self, data, principal, match):
         return [a for a in data["actions"].values()
@@ -666,7 +678,7 @@ class Coordinator:
                 if acknowledge and work_id not in action.setdefault("acked_by", []):
                     action["acked_by"].append(work_id)
                 lines.append(self._recheck_line(action))
-            return "\n".join(lines)
+            return self._join_notes(lines)
         if not acknowledge:
             with self.store._lock:
                 return collect(self._read())
@@ -675,22 +687,55 @@ class Coordinator:
         return notes[0]
 
     def recheck_notes_for_project(self, project_id, *, session_id="", principal="owner") -> str:
-        """The same note for any new chat or turn in the project (it has no work yet). The chat is recorded, so
-        the work it starts counts as having received the note."""
-        def collect(data):
+        """The same note for any new chat or turn in the project (it has no work yet). Written only when this
+        chat is newly recorded as having received it."""
+        def match_for(data):
             def match(action):
                 other = data["works"].get(action["work_id"], {})
                 return bool(project_id and project_id == other.get("project_id")) or (
                     bool(session_id) and session_id in other.get("sessions", []))
+            return match
+        with self.store._lock:
+            data = self._read()
+            pending = self._pending_rechecks(data, principal, match_for(data))
+            if not pending:
+                return ""
+            if not session_id or all(session_id in a.get("acked_sessions", []) for a in pending):
+                return self._join_notes([self._recheck_line(a) for a in pending])
+        notes = []
+        def record(data):
             lines = []
-            for action in self._pending_rechecks(data, principal, match):
+            for action in self._pending_rechecks(data, principal, match_for(data)):
                 if session_id and session_id not in action.setdefault("acked_sessions", []):
                     action["acked_sessions"].append(session_id)
                 lines.append(self._recheck_line(action))
-            return "\n".join(lines)
-        notes = []
-        self._tx(lambda data: notes.append(collect(data)))
+            notes.append(self._join_notes(lines))
+        self._tx(record)
         return notes[0]
+
+    def acknowledge_recheck(self, action_id, reason, *, work_id, principal="owner"):
+        """The model says what it checked. Recorded and shown in Activity so the owner can see it."""
+        reason = " ".join(str(reason or "").split())[:300]
+        if len(reason) < 8:
+            raise ValueError("Say what you checked, in a short sentence")
+        def change(data):
+            action = data["actions"].get(action_id)
+            work = data["works"].get(work_id)
+            if not action or action.get("principal") != principal or action["status"] != "ended_unseen" or not action.get("recheck_pending"):
+                raise KeyError("No such pending note")
+            other = data["works"].get(action["work_id"], {})
+            if not work or not (work_id == action["work_id"] or (work.get("project_id") and work.get("project_id") == other.get("project_id"))):
+                raise PermissionError("That note belongs to another project")
+            action.update(recheck_pending=False, checked_reason=reason, checked_by=work_id, checked_at=time.time())
+        self._tx(change)
+
+    def checked_results(self, *, principal="owner", limit=10) -> list[dict]:
+        with self.store._lock:
+            rows = [a for a in self._read()["actions"].values()
+                    if a["status"] == "ended_unseen" and a.get("checked_reason") and a.get("principal") == principal]
+        rows.sort(key=lambda a: a.get("checked_at", 0), reverse=True)
+        return [{"id": a["id"], "command": next((e.get("command") for e in a.get("effects", []) if e.get("command")), a["tool"]),
+                 "reason": a["checked_reason"]} for a in rows[:limit]]
 
     def unseen_results(self, *, principal="owner") -> list[dict]:
         with self.store._lock:

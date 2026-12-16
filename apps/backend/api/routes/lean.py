@@ -39,7 +39,7 @@ def native_work(session_id: str = ""):
             "proposals": [r for r in coord.view("proposals") if r["status"] in {"pending", "applying"}],
             "responsibilities": responsibilities,
             "deliveries": [r for r in coord.view("deliveries") if not session_id or r["session_id"] == session_id],
-            "unseen": coord.unseen_results()}
+            "unseen": coord.unseen_results(), "checked": coord.checked_results()}
 
 
 @router.post("/work/{work_id}")

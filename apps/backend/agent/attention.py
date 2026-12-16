@@ -101,7 +101,7 @@ def _work() -> list[Item]:
             command = next((e.get("command") for e in row.get("effects", []) if e.get("command")), row.get("tool", ""))
             items.append(Item(f"action:{row.get('id')}:ended_unseen", "work", "soon",
                               "A background process ended while Echo was restarting",
-                              f"{str(command)[:120]}. Its result was not seen. Echo is told to check it in every new chat in this project until it does, or you mark it checked.", "Activity › Agent work"))
+                              f"{str(command)[:120]}. Its result was not seen. Echo is told about it in every new chat in this project until it records what it checked, re-runs the same command, or you mark it checked.", "Activity › Agent work"))
     for row in get_state_store().coordination.view("deliveries"):
         if row.get("status") == "unknown":
             items.append(Item(f"delivery:{row.get('id')}", "delivery", "soon", "A message may not have been delivered",
