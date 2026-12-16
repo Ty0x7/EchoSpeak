@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.10 — A text-only model can stay in a chat that has a screenshot
+
+With a screenshot anywhere in the chat, a text-only model (Qwen4 without its vision file) failed every request with HTTP 400. Now the request goes through, no image is sent, and the model is told it can't look at the screenshot and to say so (#400: new test 2 failed → passed; 88 related tests pass; not yet checked live). [Local milestone notes](docs/releases/v11.18.10.md)
+
 ## v11.18.9 — Echo edits big files instead of re-reading them, a tidy sidebar, and EchoBench v2
 
 On a file too big for the 32K working space, Echo no longer re-reads trimmed windows in a loop without editing; it is told to search, read a few dozen lines and edit (#397: replay 2/5 → 5/5; not yet checked live). The collapsed sidebar's icons sit on one centre line (#390), and the composer row and conversation list edges are fixed (#392), measured at 645×712, 1342×712 and 1886×1024. Qwen4's Low thinking level is labelled as the faster choice (16% less time, 19/21 passes as with High, 7 tasks × 3 runs, lab), and no default changes (card C1-12, #394). EchoBench v2 adds tiered tasks, T1 easy to T4 very hard, each judge proven against its reference, doing nothing and near misses (#386, #388, #389, #391). The website republishes only for website files (#393), and pull requests run the test suites (#380). [Local milestone notes](docs/releases/v11.18.9.md)
