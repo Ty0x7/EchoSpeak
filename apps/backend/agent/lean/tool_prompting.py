@@ -13,8 +13,20 @@ text-call parser (provider.extract_text_tool_calls) reads `<tool_call>{...}</too
 The size check alone misfired on llama.cpp-served Qwen4 (owner turn, 15 Dec 2026): its tokenizer counts about 0.71
 of EchoSpeak's character estimate, so 8,929 counted of 12,521 estimated looked like dropped definitions, though the
 reply was a native call to one of the tools. The reply was discarded and every later call carried the catalog on
-top of the native tools (~670 tokens a call) until the backend restarted. So a native call to a tool that was sent
-settles it as rendered, and a "missing" verdict is measured again after RECHECK_SECONDS instead of held for good.
+top of the native tools (~670 tokens a call) until the backend restarted.
+
+One count can't tell a 0.71x tokenizer that rendered the tools from a ~1x tokenizer that dropped them: both explain
+it. So the check decides only on evidence that the tokenizer's ratio can't explain away:
+
+1. A native call to a tool that was sent: the model could only name it from the definitions. Rendered.
+2. One call's count outside every plausible ratio: below MIN_RATIO x (estimate with tools) means missing, above
+   MAX_RATIO x (estimate without) means rendered.
+3. Otherwise, two calls with the same tools: their difference fits the ratio from the messages alone (the tools
+   cancel out), and the count is compared with ratio x (messages) and ratio x (messages + tools): missing only
+   when it lies nearer the first.
+
+Until then there is no verdict: the reply is kept and no catalog is added. A "missing" verdict is measured again
+after RECHECK_SECONDS instead of held for the backend's lifetime; a "rendered" one is kept.
 """
 from __future__ import annotations
 
@@ -24,15 +36,21 @@ from typing import Any, Optional
 
 # Tool definitions must add at least this many estimated tokens to be measurable at all.
 MIN_TOOL_TOKENS = 300
-# Missing when the server counted less than the messages plus this share of the definitions. A rendered
-# set adds all of it (the estimate runs 0.85-1.3x the server's count, so a rendered prompt lands far above).
-RENDERED_SHARE = 0.35
+# The server's count over EchoSpeak's character estimate (chars / 3.4) on the same text, for any tokenizer seen:
+# Qwen4 and Qwen 3.5 9B about 0.70, qwen3.5:9b on short prompts up to 1.2, digit-heavy text up to 1.3. A count
+# below MIN_RATIO x the estimate with tools can't include them; above MAX_RATIO x the estimate without, it must.
+# deepseek-r1:8b's dropped tools counted 0.587 of the estimate with them (2,699 of ~4,600), just under MIN_RATIO.
+MIN_RATIO = 0.6
+MAX_RATIO = 1.45
+# Two calls fit the ratio only when their messages differ by at least this many estimated tokens.
+MIN_FIT_TOKENS = 200
 # A "missing" verdict is measured again after this long (one discarded reply each time on a template that really
 # drops the tools); a "rendered" verdict is kept.
 RECHECK_SECONDS = 900.0
 
 _lock = threading.Lock()
 _missing: dict[tuple[str, str], tuple[bool, float]] = {}  # endpoint -> (missing, when decided)
+_samples: dict[tuple[str, str], tuple[int, int, int]] = {}  # endpoint -> last undecided (with, without, reported)
 
 
 def _now() -> float:
@@ -70,23 +88,38 @@ def observe(endpoint: Any, with_tools: int, without_tools: int, reported: int, *
 
     `with_tools` / `without_tools` are EchoSpeak's estimates of the prompt with and without them;
     `reported` is the server's own prompt count for the call. `native_calls` counts the reply's native tool calls
-    to tools that were sent: the model could only name them from the definitions, so they were rendered.
+    to tools that were sent. No verdict (False, nothing recorded) while the evidence can't decide.
     """
-    if endpoint is None or known(endpoint):
+    if endpoint is None:
         return False
-    if native_calls > 0:
-        with _lock:
-            _missing[_key(endpoint)] = (False, _now())
-        return False
-    if reported <= 0:
-        return False
-    tool_tokens = with_tools - without_tools
-    if tool_tokens < MIN_TOOL_TOKENS:
-        return False
-    missing = reported < without_tools + RENDERED_SHARE * tool_tokens
+    key = _key(endpoint)
     with _lock:
-        _missing[_key(endpoint)] = (missing, _now())
-    return missing
+        if _verdict(endpoint) is not None:
+            return False
+        if native_calls > 0:
+            _missing[key] = (False, _now())
+            _samples.pop(key, None)
+            return False
+        tool_tokens = with_tools - without_tools
+        if reported <= 0 or tool_tokens < MIN_TOOL_TOKENS:
+            return False
+        if reported < MIN_RATIO * with_tools:
+            missing: Optional[bool] = True
+        elif reported > MAX_RATIO * without_tools:
+            missing = False
+        else:
+            missing = None
+            last = _samples.get(key)
+            if last and last[0] - last[1] == tool_tokens and abs(without_tools - last[1]) >= MIN_FIT_TOKENS:
+                ratio = (reported - last[2]) / (without_tools - last[1])  # the tools are in both counts or in neither
+                if 0.3 <= ratio <= 3.0:
+                    missing = reported < ratio * (without_tools + tool_tokens / 2)
+        if missing is None:
+            _samples[key] = (with_tools, without_tools, reported)
+            return False
+        _missing[key] = (missing, _now())
+        _samples.pop(key, None)
+        return missing
 
 
 def _signature(schema: dict[str, Any]) -> str:
@@ -127,6 +160,7 @@ def with_catalog(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) ->
 def reset() -> None:
     with _lock:
         _missing.clear()
+        _samples.clear()
 
 
 def describe(endpoint: Any) -> Optional[str]:

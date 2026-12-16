@@ -7,6 +7,8 @@ native tool call (file_list). The reply was discarded, and every later call to t
 restart, carried the text tool catalog on top of the native tools: about 668 tokens a call, ~20% of the room at 16K.
 
 - A native call to a tool that was sent is proof the model saw the definitions: never "missing".
+- One count that a tokenizer ratio can explain either way gives no verdict: the reply is kept, no catalog is added,
+  and the next call with the same tools fits the ratio from the messages alone and decides.
 - A real detection (deepseek-r1:8b) is re-checked after a while instead of holding for the process lifetime.
 """
 from __future__ import annotations
@@ -47,6 +49,36 @@ def test_the_turn_2245_numbers_with_a_native_call_are_not_missing_tools():
     assert tool_prompting.describe(QWEN4) == "native"
 
 
+def test_the_turn_2245_numbers_with_a_text_only_reply_do_not_flip():
+    assert tool_prompting.observe(QWEN4, 12521, 7721, 8929) is False
+    assert not tool_prompting.needed(QWEN4)
+    # The next call, same tools, ~1,000 more estimated tokens of messages, the same 0.71x tokenizer: rendered.
+    assert tool_prompting.observe(QWEN4, 13521, 8721, round(QWEN4_SCALE * 13521)) is False
+    assert tool_prompting.describe(QWEN4) == "native"
+
+
+def test_deepseeks_real_missing_shape_still_flips():
+    # Live: ~4,600 estimated with tools, ~2,900 without, 2,699 counted (no tool call).
+    assert tool_prompting.observe(DEEPSEEK, 4600, 2900, 2699) is True
+    assert tool_prompting.needed(DEEPSEEK)
+
+
+def test_missing_tools_on_a_long_chat_are_found_from_two_calls():
+    # The messages dominate, so one count fits either way; two calls fit the ratio (0.93) and the count matches
+    # ratio x messages, not ratio x (messages + tools).
+    assert tool_prompting.observe(DEEPSEEK, 23000, 20000, round(0.93 * 20000)) is False
+    assert not tool_prompting.known(DEEPSEEK)
+    assert tool_prompting.observe(DEEPSEEK, 24000, 21000, round(0.93 * 21000)) is True
+
+
+@pytest.mark.parametrize("scale", [0.6, 0.71, 1.0, 1.4])
+def test_a_uniform_tokenizer_ratio_with_tools_present_never_flips(scale):
+    endpoint = Endpoint("http://127.0.0.1:1/v1", "", f"model-{scale}", "localai", True)
+    for with_tools, without in ((12521, 7721), (13521, 8721), (15021, 10221)):
+        assert tool_prompting.observe(endpoint, with_tools, without, round(scale * with_tools)) is False
+    assert not tool_prompting.needed(endpoint)
+
+
 class LlamaCppQwen4:
     """A llama.cpp server that renders the tools, with a tokenizer counting 0.71 of EchoSpeak's estimate."""
 
@@ -83,6 +115,19 @@ def test_a_native_tool_call_on_llama_cpp_qwen4_is_kept_and_no_catalog_is_added()
     assert ran == ["game"] and len(client.calls) == 2                    # the first reply was kept, not asked again
     assert all("## Calling tools" not in call[0]["content"] for call in client.calls)  # no extra catalog
     assert result.text == "The game folder has index.html and main.js."
+
+
+def test_a_text_only_first_reply_on_llama_cpp_qwen4_is_kept():
+    box = Toolbox(toolsets=["none"], session_id="t")
+    box.native = {"file_list": NativeTool("file_list", "List a folder. " + "Details. " * 200, SCHEMA, lambda a: "x")}
+    client = LlamaCppQwen4([ModelTurn(content="Hello! What should we work on?", finish_reason="stop")])
+    events: list[dict[str, Any]] = []
+    turn = LeanTurn(client=client, persona=AgentPersona(id="echo", name="Echo"), system_prompt="RULES " * 1200,
+                    history=[], toolbox=box, session_id="t", request_id="r", execution_id="e", emit=events.append,
+                    cancel=threading.Event(), persist_tool_runs=False)
+    result = turn.run("hi")
+    assert not any(e["type"] == "tools_prompted" for e in events) and len(client.calls) == 1
+    assert result.text == "Hello! What should we work on?" and not tool_prompting.needed(QWEN4)
 
 
 def test_a_real_detection_is_rechecked_instead_of_holding_for_the_backend_lifetime(monkeypatch):
