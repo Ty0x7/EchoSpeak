@@ -50,7 +50,7 @@ MOVED = {
                 "safe_web_fetch": "fetch a web page", "calculate": "calculate", "memory_search": "search memory",
                 "project_status": "project status", "checkpoint_undo": "undo checkpoint",
                 "process_output": "process output", "process_stop": "stop a background process",
-                "file_list": "list folder"},
+                "file_list": "list folder", "read_output": "read a saved output"},
     "chat": {"weather_live": "weather", "sports_live": "sports scores", "set_reminder": "set a reminder",
              "list_reminders": "list reminders", "cancel_reminder": "cancel a reminder", "vision_qa": "vision question",
              "update_artifact": "update artifact", "project_status": "project status"},
@@ -178,6 +178,11 @@ def test_follow_up_tools_are_listed_when_they_become_useful(owner_setup):
     box._list_follow_ups("terminal", ToolResult(True, "[still running after 120s · process ab12cd34 · x]\nCheck on it "
                                                      "with process_output (process_id=ab12cd34); stop it with process_stop.", 1))
     assert not {"process_output", "process_stop"} & box.deferred
+    # read_output (card H1b): listed as soon as a long result is saved behind an out-… handle.
+    assert "read_output" in box.deferred
+    shown = turn._shorten("terminal", "line of build output\n" * 3000, 2000, False)
+    assert "read_output" in shown and "read_output" not in box.deferred
+    assert "read_output" in {s["function"]["name"] for s in box.schemas()}
     chat = first_request(owner_setup, "chat").toolbox
     assert "update_artifact" in chat.deferred
     chat._list_follow_ups("create_artifact", ToolResult(True, "Created artifact a1", 1))
