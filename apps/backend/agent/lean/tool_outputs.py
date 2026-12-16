@@ -266,11 +266,11 @@ def tool(session: str, *, access: Access = None):
     from agent.lean.toolbox import NativeTool
     return NativeTool(
         "read_output",
-        "Read more of a long tool result saved as out-…: a slice by character offset, or the lines that contain a query.",
+        "Read more of a long tool result saved as out-…: a slice from a character offset, or the lines containing query.",
         {"type": "object", "properties": {
-            "id": {"type": "string", "description": "The out-… ID from the shortened result."},
-            "offset": {"type": "integer", "description": "First character to show (default 0)."},
-            "length": {"type": "integer", "description": f"Characters to show, up to {READ_MAX} (default {READ_DEFAULT})."},
-            "query": {"type": "string", "description": "Show only lines containing this text, with line numbers."}},
+            "id": {"type": "string"},
+            "offset": {"type": "integer"},
+            "length": {"type": "integer", "description": f"Up to {READ_MAX} (default {READ_DEFAULT})."},
+            "query": {"type": "string"}},
          "required": ["id"]},
         lambda args: read(session, args, access=access), parallel_safe=True, always=True)

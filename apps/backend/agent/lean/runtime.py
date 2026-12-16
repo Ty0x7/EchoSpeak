@@ -1249,13 +1249,31 @@ class LeanSession:
             toolbox.focus(BUILDER_FOCUS, named_in=message)
         elif not guest and self._local_model(persona):
             # Any other agent on a local model: everyday tools up front, the rest through find_tools (R12).
-            toolbox.focus(chat_mode.COMPACT_FOCUS if chat_run is not None and chat_run.profile == "compact" else CHAT_FOCUS,
-                          named_in=message)
+            focus = chat_mode.COMPACT_FOCUS if chat_run is not None and chat_run.profile == "compact" else CHAT_FOCUS
+            # project_status reads the attached project: without one its schema is only cost (card H1).
+            toolbox.focus(focus if self.project_root else set(focus) - {"project_status"}, named_in=message)
         if toolbox.deferred and not read_only:
             # What the request itself names strongly (agent_sessions for "codex and claude sessions") is listed
             # up front instead of waiting for a find_tools call a small model doesn't think to make.
             toolbox.list_suggested(self._goal(message, task))
             toolbox.list_connection_tools(message)
+            # The kinds of request the focus no longer carries a schema for: weather, sports, reminders, the web in a
+            # coding turn (toolbox.REQUEST_TOOLS, card H1).
+            toolbox.list_requested(self._goal(message, task))
+            from agent.lean import terminal as terminal_mod
+            if terminal_mod.session_processes(self.session_id):
+                # A process from an earlier turn is still there to check on or stop.
+                toolbox.deferred.difference_update({"process_output", "process_stop"})
+            if "update_artifact" in toolbox.names and "update_artifact" not in toolbox.deferred:
+                # Nothing to update yet: it is listed once create_artifact made one (Toolbox.run) or the chat has one.
+                from agent.lean import artifacts as artifacts_mod
+                try:
+                    made = bool(artifacts_mod.list_all(self.session_id)) or bool(re.search(r"(?i)\bartifact", message))
+                except Exception:
+                    made = True
+                if not made:
+                    toolbox.deferred.add("update_artifact")
+            toolbox.schema_version += 1
         if "memory_save" in toolbox.deferred:
             # "Remember that my build cache key is …" to a builder on a local model: its focus has no memory tools, so
             # Glados said "I've noted that" with nothing saved (live MI1, 18 November 2026), or saved it over her
@@ -1368,6 +1386,7 @@ class LeanSession:
                 tool_names=set(toolbox.names),
                 has_external=any(str(getattr(toolbox.entry(n), "origin", "")) in chat_mode.ALLOWED_ORIGINS for n in toolbox.names),
                 profile=chat_run.profile if chat_run is not None else "full",
+                short_facts=not guest and self._local_model(persona),
                 provider=facts_provider,
                 earlier_sources=chat_run_mod.earlier_sources_section(chat_run.earlier_sources) if chat_run is not None else "",
                 sizes=sections,
@@ -1415,13 +1434,16 @@ class LeanSession:
                 # Guests get no description of the owner's settings.
                 capabilities="" if guest else capabilities.report(toolbox),
                 tool_names=set(toolbox.names),
+                # Rules that only guide a deferred tool wait for it and arrive with find_tools (card H1).
+                listed_tools={name for name in toolbox.names if name not in toolbox.deferred},
                 can_write=capabilities.can_write_files(toolbox),
                 model=facts_model,
                 provider=facts_provider,
-                # Small local models: the short app facts (their window is the tightest).
-                short_facts=not guest and self._local_model(persona) and chat_run_mod.profile_for(facts_model, local=True) == "compact",
+                # Local models: the short app facts (their window is the tightest; card H1).
+                short_facts=not guest and self._local_model(persona),
                 clock=False,      # the clock and git status go on the request (request_note): see below
             )
+            toolbox.rules_with_tools = True
             if research_run is not None:
                 research_run.user_message = goal
                 if research_run.earlier_sources:

@@ -1553,26 +1553,25 @@ class Terminal:
         return [
             NativeTool(
                 name="terminal",
+                # Where commands run and what they may write is the Environment section's terminal line
+                # (self.describe(), always sent with this tool); card H1 dropped the copy that was here too.
                 description=(
-                    "Run a program: builds, tests, git, package managers, scripts, CLIs. "
-                    "For GUI clicks, typing and games use computer_action from the Desktop toolset. "
-                    "Put where/network in separate JSON arguments, never inside command. "
-                    f"{self.describe()} Default folder is the project folder. For files, use the file tools instead: "
-                    "file_read to read, file_find / file_search to find, file_write / file_edit to change (scoped to "
-                    "the project and undoable). Commands get no keyboard input, so use non-interactive forms "
-                    "(git commit -m, npm init -y). Waits up to timeout seconds; a command still running then keeps "
-                    "going in the background and you get a process_id for process_output / process_stop. Servers and "
-                    "watchers start in the background by themselves (or set background=true). Check the exit code "
-                    "and output before saying it worked."
+                    "Run a program: builds, tests, git, package managers, scripts, CLIs. Where it runs and what it may "
+                    "write: the terminal line in Environment. Put where/network in their own arguments, never inside "
+                    "command. For files use the file tools (scoped to the project and undoable): file_read, file_find / "
+                    "file_search, file_write / file_edit. Commands get no keyboard input: use non-interactive forms "
+                    "(git commit -m, npm init -y). A command still running at timeout keeps going in the background "
+                    "with a process_id for process_output / process_stop; servers and watchers go there by themselves. "
+                    "Check the exit code and output before saying it worked."
                 ),
                 parameters={"type": "object", "properties": {
-                    "command": {"type": "string", "description": "Shell command only, e.g. npm test. Put where/network in their own arguments; use computer_action for desktop input."},
+                    "command": {"type": "string", "description": "Shell command only, e.g. npm test. Desktop input is computer_action, not a command."},
                     "cwd": {"type": "string", "description": "Folder to run in (default: project folder)."},
-                    "timeout": {"type": "integer", "description": "Seconds to wait before it moves to the background, up to 900 (default 120)."},
-                    "background": {"type": "boolean", "description": "Start it in the background right away and return its first output."},
+                    "timeout": {"type": "integer", "description": "Seconds before it moves to the background (max 900, default 120)."},
+                    "background": {"type": "boolean", "description": "Start it in the background right away."},
                     **({
-                        "network": {"type": "boolean", "description": "Separate tool argument: true if the command needs internet (installs, git clone). Never put network=true inside command."},
-                        "where": {"type": "string", "enum": ["sandbox", "host"], "description": "Separate tool argument, never a shell prefix. Use host only when the task needs the whole computer (installed apps, system settings); it asks the user. Default sandbox."},
+                        "network": {"type": "boolean", "description": "Its own argument: true if the command needs internet (installs, git clone)."},
+                        "where": {"type": "string", "enum": ["sandbox", "host"], "description": "Its own argument, never a shell prefix. host only when the task needs the whole computer; it asks the user. Default sandbox."},
                     } if self.mode in {"docker", "bwrap"} else {}),
                     **({
                         "shell": {"type": "string", "enum": ["powershell", "bash"], "description": (

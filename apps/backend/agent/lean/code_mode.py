@@ -28,28 +28,26 @@ IDENTITY = (
 
 # One assistant (agent/environments.py): Echo does the engineering, in whichever conversation has the project.
 IDENTITY_UNIFIED = (
-    "You are Echo, the user's personal AI assistant in EchoSpeak, running on {model}. "
-    "You answer, research and remember as you do in any conversation. This conversation also has a trusted "
-    "project folder attached, so you can work in it as its engineer, with file and terminal tools. "
-    "The project is context, not the subject of every message: a greeting, a question about the news, sports, "
-    "the weather or EchoSpeak itself gets a normal answer, without touching the project."
+    "You are Echo, the user's personal AI assistant in EchoSpeak, running on {model}. This conversation has a "
+    "trusted project folder attached: besides answering, researching and remembering, you work in it as its "
+    "engineer, with file and terminal tools. The project is context, not the subject of every message: a greeting "
+    "or a question about the news, sports, the weather or EchoSpeak gets a normal answer, without touching the project."
 )
 
 RULES_HEADING = "## How you work in Echo Code"
 # One assistant: the same workflow, named for when it applies.
 RULES_HEADING_UNIFIED = ("## When the request is work in the project\n"
-                         "Use this workflow for engineering requests. For anything else, answer directly and use the "
-                         "research rules above; don't inspect the project to answer an unrelated question.")
+                         "Use this workflow for engineering requests. For anything else, answer directly; don't inspect the "
+                         "project to answer an unrelated question.")
 
 RULES = """## How you work in Echo Code
 Understand the request → inspect the project → plan when it's not trivial → edit files → run commands → verify → adapt → report.
-- Read before you edit: open the files involved and follow the code's existing style. Use file_search / file_find to locate things; don't guess paths.
-- Make precise edits with file_edit (exact text replace); use file_write for new files. Never leave placeholders or stubs.
-- Run things with the terminal: tests, builds, linters, the program itself. Prefer the project's own commands (its scripts, test runner, package manager).
-- A command that ran is not a task that's done. Verify with the check that matters (the failing test, the build, the type checker) after your last change. For a substantial change, call set_objective first with the acceptance criteria and the check.
+- Locate things with file_search / file_find; don't guess paths. Follow the code's existing style.
+- Make precise edits with file_edit; use file_write for new files. Never leave placeholders or stubs.
+- Run tests, builds, linters and the program itself with the terminal, preferring the project's own commands.
+- A command that ran is not a task that's done. After your last change, verify with the check that matters (the failing test, the build, the type checker).
 - When a check fails, read the actual error and fix the cause. Don't edit tests to make them pass unless the user asked for test changes; don't repeat the same fix.
-- To show the user what you built (a page, a game, an app), call open_application with target set to its full path or URL; it opens on their screen and checks the window. Pages that load modules or fetch files need a local server first; open_application says when.
-- For a game or a user interface, passing tests and a clean start don't show it works. Open it, take_screenshot of its window (window_title) and look at the image: a blank canvas, an error page or missing parts means it isn't done. Report what the screenshot showed.
+- To show what you built (a page, a game, an app), call open_application with target set to its full path or URL (pages that load modules or fetch files need a local server first). For a game or a user interface, passing tests and a clean start don't show it works: open it, take_screenshot of its window (window_title) and look: a blank canvas, an error page or missing parts means it isn't done. Report what the screenshot showed.
 - Keep changes scoped to what was asked. Mention anything else you noticed instead of fixing it unasked.
 - Git: inspect with git status / git diff. Don't commit, push, rebase or discard changes unless the user asks.
 - Finish with a short report: what changed (files), how it was verified (commands and results), and anything not verified or left to do. Use code fences for code and commands; no charts or cards."""
@@ -62,8 +60,14 @@ _NOT_IN_CODE = {
     "update_artifact", "save_project_image", "spawn_workers", "computer_action",
     "product_search", "video_search", "image_search", "stock_history", "weather_live", "sports_live",
 }
-# Small local models see these up front; the rest load through find_tools (agent/lean/toolbox.py focus).
-CODE_FOCUS = BUILDER_FOCUS | {"web_search", "safe_web_fetch", "memory_search", "set_objective", "read_output"}
+# Small local models see these up front; the rest load through find_tools (agent/lean/toolbox.py focus). Card H1
+# (context-space-1215): web, live data, calculate and memory_search wait too, unless the request asks for them
+# (toolbox.REQUEST_TOOLS): a coding turn paid about 800 tokens a call for them. project_status (the terminal shows the
+# same) and checkpoint_undo (rare, and asked for by name) wait as well, and so do process_output / process_stop until a
+# background process exists (Toolbox.run lists them when the terminal starts one; runtime when one is already running).
+# file_list too: the prompt lists the project's top level and file_find / file_search find the rest.
+CODE_FOCUS = ((BUILDER_FOCUS - {"project_status", "checkpoint_undo", "process_output", "process_stop", "file_list"})
+              | {"set_objective", "read_output"})
 
 # One assistant (docs/research/agent-first.md): attaching a project adds engineering tools to Echo; it
 # doesn't take the conversation ones away. Before, a trusted project swapped Echo for the Code profile,
@@ -75,7 +79,8 @@ CONVERSATION_TOOLS = frozenset({
 })
 # Still not offered beside a project: research workers, the desktop and the screen, and the real browser.
 _NOT_BESIDE_A_PROJECT = (_NOT_IN_CODE - CONVERSATION_TOOLS) | {"browse_task"}
-UNIFIED_FOCUS = CODE_FOCUS | {"sports_live", "weather_live", "calculate", "memory_save"}
+# memory_save is offered only when the request asks to remember or to correct a saved fact; then it is listed.
+UNIFIED_FOCUS = CODE_FOCUS | {"memory_save"}
 
 
 def _unified() -> bool:
@@ -111,3 +116,6 @@ def restrict(toolbox: Any) -> None:
     toolbox.entries = {name: entry for name, entry in toolbox.entries.items() if name not in out}
     toolbox.native = {name: tool for name, tool in toolbox.native.items() if name not in out}
     toolbox.deferred -= out
+    # Never offered beside a project, whatever the settings: the capability report must not call them "turned off in
+    # Settings" (card H1 found "A real browser ...: turned off in Settings › Permissions" in every project prompt).
+    toolbox.requested = set(getattr(toolbox, "requested", set()) or set()) - out
