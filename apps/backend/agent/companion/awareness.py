@@ -154,6 +154,7 @@ def _choose(cards: list[Card]) -> list[Card]:
                 memory = get_agent_memory()
                 rows = memory.runtime_memory_projection(
                     card.task, session_id="", project_id=card.project, project_path=card.root, limit=3, max_chars=450,
+                    include_agent_reports=True,  # background for a check-in about agents' work, as before the kind
                 )
                 exact = {r["memory_id"]: r["content"] for r in rows
                          if r["scope"] == "project" and r["project_id"] == card.project}

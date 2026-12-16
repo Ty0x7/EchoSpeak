@@ -11,7 +11,7 @@ output, never from what the model claims, so they can be trusted at a glance.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 # Present-tense openings from describe_call -> what they read as once done.
@@ -74,18 +74,49 @@ def _first_line(text: str, limit: int = 90) -> str:
 
 
 _EXIT = re.compile(r"\[exit code (-?\d+)|exit(?:code)?[=: ]+(-?\d+)", re.IGNORECASE)
-_PASSED = re.compile(r"(\d+)\s+(?:tests?\s+)?passed", re.IGNORECASE)
-_FAILED = re.compile(r"(\d+)\s+(?:tests?\s+)?failed", re.IGNORECASE)
+# Only a test runner's own summary line is a test count (16 December: curl's "port 34514 failed" was shown as
+# "Tests: 34,514 failed"). The last summary in the output wins.
+_COUNT_WORD = r"(?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?|rerun)"
+_SUMMARY_LINES = (
+    re.compile(r"(?m)^\s*Tests:\s+(.*\d+ (?:passed|failed)\b.*)$"),                                   # jest
+    re.compile(r"(?m)^\s*Tests\s+(.*\d+ (?:passed|failed)\b.*)$"),                                    # vitest
+    re.compile(rf"(?m)^[=\s]*((?:\d+ {_COUNT_WORD},?\s*)+)(?:in [\d.]+\s*s\b[^=\n]*)?[=\s]*$"),        # pytest
+)
+_MOCHA = re.compile(r"(?m)^\s*(\d+) (passing|failing)\b")
+_CARGO = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed")
+_GO = re.compile(r"(?m)^\s*--- (PASS|FAIL): ")
+
+
+def _test_counts(output: str) -> tuple[Optional[int], Optional[int]]:
+    """(passed, failed) from a test runner's summary; None for what it didn't say."""
+    def num(word: str, line: str) -> Optional[int]:
+        found = re.search(rf"(\d+) {word}\b", line)
+        return int(found.group(1)) if found else None
+
+    for pattern in _SUMMARY_LINES:
+        found = pattern.findall(output)
+        if found:
+            return num("passed", found[-1]), num("failed", found[-1])
+    mocha = {kind: int(n) for n, kind in _MOCHA.findall(output)}
+    if mocha:
+        return mocha.get("passing"), mocha.get("failing")
+    cargo = _CARGO.findall(output)
+    if cargo:
+        return sum(int(p) for p, _ in cargo), sum(int(f) for _, f in cargo)
+    go = _GO.findall(output)
+    if go:
+        return go.count("PASS"), go.count("FAIL")
+    return None, None
 
 
 def _terminal_summary(output: str) -> str:
-    passed, failed = _PASSED.search(output), _FAILED.search(output)
-    if passed or failed:
+    passed, failed = _test_counts(output)
+    if passed is not None or failed is not None:
         parts = []
-        if passed:
-            parts.append(f"{int(passed.group(1)):,} passed")
-        if failed:
-            parts.append(f"{int(failed.group(1)):,} failed")
+        if passed is not None:
+            parts.append(f"{passed:,} passed")
+        if failed is not None:
+            parts.append(f"{failed:,} failed")
         return "Tests: " + ", ".join(parts)
     if "still running" in output or "started in the background" in output:
         return "Still running in the background"
