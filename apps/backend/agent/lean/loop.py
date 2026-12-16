@@ -32,7 +32,7 @@ from loguru import logger
 
 from agent.coordination import WorkBudgetExhausted
 from agent.lean import policy, settings, verification
-from agent.lean import quarantine, read_outline, tool_outputs, tool_prompting, tracing, window
+from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
 from agent.lean import file_access, read_ledger
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
@@ -324,6 +324,8 @@ REFUSAL_STOP = 10
 # was already shown twice since the file last changed is answered with what was read and what the file still lacks
 # (once after a compaction is how an edit finds its text, PR #349 review r1); after REREAD_STOP such answers the turn ends.
 REREAD_VIEWS = 2
+# Terminal tools whose read-only commands count as reads for the re-read guard (agent/lean/read_commands.py).
+TERMINAL_READERS = frozenset({"terminal", "terminal_run"})
 REREAD_STOP = 4
 # Zombie-game session, 15 December 2026 (11.18.8, Bonsai 27B, 32K): the 805-line page and the ~14.6K-token base prompt
 # didn't fit together, so the context fit trimmed the first of four read windows while the fourth arrived. The
@@ -479,6 +481,9 @@ class LeanTurn:
         self._since_write: dict[str, dict[str, Any]] = {}
         # Files whose earlier read was trimmed to make room for a later read of the same file (CROWDED_WIDE).
         self._crowded: set[str] = set()
+        # Terminal commands that only print lines of tracked files (agent/lean/read_commands.py), by call id: their
+        # lines are counted like a file_read's once the command has run (Refs #348).
+        self._terminal_reads: dict[str, list[tuple[str, int, list[tuple[int, str]]]]] = {}
         self._reread_stop = ""
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
@@ -933,6 +938,7 @@ class LeanTurn:
         self._read_shapes, self._rereads = {}, 0
         self._since_write, self._reread_stop = {}, ""
         self._crowded = set()
+        self._terminal_reads = {}
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -2112,6 +2118,13 @@ class LeanTurn:
                 results[call.id] = (False, cannot)
                 self._tool_finished(call, name, args, step, False, cannot, 0, outcome="refused")
                 continue
+            if name in TERMINAL_READERS and (again := self._terminal_reread(call.id, args, step)):
+                # A command that only prints lines of a file already shown twice since it last changed is the
+                # file_read the re-read guard answers (Refs #348: the owner's session went around the guard with
+                # `sed -n 'a,bp' index.html` 20+ times). Not run: the guard's answer is the result.
+                results[call.id] = (False, again)
+                self._tool_finished(call, name, args, step, False, again, 0, outcome="skipped")
+                continue
             handoff = self.toolbox.handoff(name)
             if handoff is not None:
                 note = str(handoff(args) or "")
@@ -2242,6 +2255,9 @@ class LeanTurn:
                 text, shown_view, _whole = self._not_again(call.id, name, _args, output, text, step, messages)
                 if name == "file_read" and not _whole and (again := self._read_since_write(output, step, text)):
                     text, shown_view = again, None
+            if name in TERMINAL_READERS and (reads := self._terminal_reads.pop(call.id, None)) and ok:
+                for path, _total, numbered in reads:
+                    self._count_views(path, [n for n, _ in numbered])
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
@@ -2550,6 +2566,110 @@ class LeanTurn:
                 "To change a part, find its exact text with file_search, then edit it. Otherwise go on with the "
                 "work from what you know, or answer the user.")
 
+    def _seen_enough(self, path: str, numbers: list[int]) -> Optional[bool]:
+        """Whether _read_since_write would answer a read of these lines instead of showing them; None when the guard
+        doesn't track the file (no file_read of it since it last changed)."""
+        record, stamp = self._since_write.get(path), read_ledger.stamp_of(path)
+        if record is None or stamp is None:
+            return None
+        if record["stamp"] != stamp:
+            return False
+        need = 1 if path in self._crowded and len(numbers) > CROWDED_WIDE else REREAD_VIEWS
+        return all(record["views"].get(n, 0) >= need for n in numbers)
+
+    def _count_views(self, path: str, numbers: list[int]) -> None:
+        """Lines a terminal read showed, counted as _read_since_write counts a file_read's."""
+        record, stamp = self._since_write.get(path), read_ledger.stamp_of(path)
+        if record is None or stamp is None:
+            return
+        if record["stamp"] != stamp:
+            record = self._since_write[path] = {"stamp": stamp, "views": {}, "blocked": 0}
+        for n in numbers:
+            record["views"][n] = record["views"].get(n, 0) + 1
+
+    def _terminal_read_targets(self, args: dict[str, Any]) -> Optional[list[tuple[tuple[Path, ...], list]]]:
+        """The pipelines of a terminal command that only prints files (read_commands.parse), their files resolved
+        where the command runs; None for anything else, a relative working folder, or the Docker sandbox (its paths
+        are the container's)."""
+        reads = read_commands.parse(str(args.get("command") or ""))
+        if not reads:
+            return None
+        from agent.lean import terminal
+        from config import config
+
+        if terminal.resolved_mode() == "docker" and str(args.get("where") or "") != "host":
+            return None
+        cwd = str(args.get("cwd") or "").strip()
+        if cwd and cwd != "." and not Path(cwd).is_absolute():
+            return None
+        base = Path(cwd) if cwd and cwd != "." else Path(str(getattr(self.toolbox, "project_root", "") or "")
+                                                         or str(getattr(config, "file_tool_root", "") or ""))
+        if not str(base) or str(base) == ".":
+            return None
+        out = []
+        for files, stages in reads:
+            paths = tuple((target if target.is_absolute() else base / target).resolve()
+                          for target in (Path(f).expanduser() for f in files))
+            out.append((paths, stages))
+        return out
+
+    def _terminal_read_lines(self, args: dict[str, Any]) -> Optional[list[tuple[str, int, list[tuple[int, str]]]]]:
+        """(path, total, the lines it prints) for each file a terminal command only prints, when every file is one the
+        re-read guard tracks; None when any part is something else. A pipeline's lines are the positions each stage
+        keeps (`cat F | head -50` prints lines 1-50 of F)."""
+        targets = self._terminal_read_targets(args)
+        if not targets:
+            return None
+        from agent.lean.coding import _read_text
+
+        texts: dict[str, list[str]] = {}
+        out: list[tuple[str, int, list[tuple[int, str]]]] = []
+        for paths, stages in targets:
+            stream: list[tuple[str, int]] = []
+            for path in paths:
+                key = str(path)
+                if key not in texts:
+                    if key not in self._since_write or not path.is_file():
+                        return None
+                    text, error = _read_text(path)
+                    if error or text is None:
+                        return None
+                    lines, by_sed = text.splitlines(), read_commands.sed_lines(text)
+                    # sed counts \n only; file_read (str.splitlines) also breaks at \r, form feeds and other
+                    # separators. Where they differ the line numbers would not be the guard's: not counted.
+                    if len(lines) != len(by_sed) or any(s.removesuffix("\r") != f for s, f in zip(by_sed, lines)):
+                        return None
+                    texts[key] = lines
+                stream += [(key, n) for n in range(1, len(texts[key]) + 1)]
+            for specs in stages:
+                stream = [stream[i - 1] for i in read_commands.positions(specs, len(stream))]
+            if not stream:
+                return None   # prints nothing (past the end): not a re-read
+            for key in dict.fromkeys(k for k, _ in stream):
+                numbers = sorted({n for k, n in stream if k == key})
+                out.append((key, len(texts[key]), [(n, texts[key][n - 1]) for n in numbers]))
+        return out
+
+    def _terminal_reread(self, call_id: str, args: dict[str, Any], step: int) -> str:
+        """The re-read guard's answer when every part of a terminal command only prints lines already shown twice
+        since the file last changed (one new range lets the whole command run). '' when it runs; its reads are then
+        counted once it has run."""
+        reads = self._terminal_read_lines(args)
+        if not reads:
+            return ""
+        if not all(self._seen_enough(path, [n for n, _ in numbered]) for path, _, numbered in reads):
+            self._terminal_reads[call_id] = reads
+            return ""
+        path, total, numbered = reads[0]
+        shown = f"{path} ({total} lines)\n" + "\n".join(f"{n:>6}| {line}" for n, line in numbered)
+        again = self._read_since_write(shown, step)
+        if not again:
+            self._terminal_reads[call_id] = reads
+            return ""
+        more = " (and the other parts of the command print lines already shown too)" if len(reads) > 1 else ""
+        return (f"Not run: this command only prints lines of {Path(path).name}{more}, and the file_read rule for "
+                f"lines already shown applies to it.\n" + again)
+
     def _forget_read_coverage(self, path: str = "") -> None:
         if not path:
             self._path_reads.clear()
@@ -2614,19 +2734,40 @@ class LeanTurn:
         """The advice for a file_read result about to be trimmed while a later read of the same file is still shown
         whole: the file doesn't fit beside the rest, and it is marked crowded (CROWDED_WIDE). Otherwise ''."""
         message = messages[index]
-        if message.get("name") != "file_read":
-            return ""
-        path = read_outline.read_path(str(message.get("content") or ""))
-        if not path:
+        paths = self._read_paths(messages, message)
+        if not paths:
             return ""
         for later in messages[index + 1:]:
             content = str(later.get("content") or "")
-            if (later.get("role") == "tool" and later.get("name") == "file_read" and not read_outline.is_summary(content)
-                    and read_outline.read_path(content) == path):
+            if later.get("role") != "tool" or read_outline.is_summary(content):
+                continue
+            # A later file_read, or a terminal command that only prints the same file (Refs #348), still shown.
+            if same := paths & self._read_paths(messages, later):
+                path = sorted(same)[0]
                 self._crowded.add(path)
                 self.emit({"type": "read_crowded", "path": path[-200:]})
                 return crowded_advice(Path(path).name)
         return ""
+
+    def _read_paths(self, messages: list[dict[str, Any]], message: dict[str, Any]) -> set[str]:
+        """The file a file_read result shows, or the files a terminal command that only prints files printed."""
+        name, content = message.get("name"), str(message.get("content") or "")
+        if name == "file_read":
+            path = read_outline.read_path(content)
+            return {path} if path else set()
+        if name not in TERMINAL_READERS or not content.startswith("[ok"):
+            return set()
+        call_id = message.get("tool_call_id")
+        for item in messages:
+            for call in item.get("tool_calls") or [] if item.get("role") == "assistant" else []:
+                if call.get("id") == call_id:
+                    try:
+                        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
+                    except (TypeError, ValueError):
+                        return set()
+                    targets = self._terminal_read_targets(args) if isinstance(args, dict) else None
+                    return {str(path) for paths, _ in targets or [] for path in paths}
+        return set()
 
     def _shrink(self, message: dict[str, Any], keep: int, note: str, advice: str = "") -> str:
         """An older tool result made smaller: a file read keeps its path, size and outline; anything else its head."""
