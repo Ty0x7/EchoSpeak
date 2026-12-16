@@ -44,6 +44,7 @@ RULES_HEADING_UNIFIED = ("## When the request is work in the project\n"
 RULES = """## How you work in Echo Code
 Understand the request → inspect the project → plan when it's not trivial → edit files → run commands → verify → adapt → report.
 - Read before you edit: open the files involved and follow the code's existing style. Use file_search / file_find to locate things; don't guess paths.
+- To change a file, search for the function or a keyword first, read about 40 lines around the hit, then edit that snippet. Never page through a whole file to find one thing.
 - Make precise edits with file_edit (exact text replace); use file_write for new files. Never leave placeholders or stubs.
 - Run things with the terminal: tests, builds, linters, the program itself. Prefer the project's own commands (its scripts, test runner, package manager).
 - A command that ran is not a task that's done. Verify with the check that matters (the failing test, the build, the type checker) after your last change. For a substantial change, call set_objective first with the acceptance criteria and the check.
