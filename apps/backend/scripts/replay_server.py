@@ -20,28 +20,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import pwd
 import re
+import stat
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
-# Deny by default: the WHOLE request is compared. Only these keys are ignored (the server's name for the model, and
-# how the answer is delivered); any other key, added, removed or changed (top_p, seed, stop, max_tokens, ...), is a miss.
-IGNORED_KEYS = ("model", "stream", "stream_options")
-
-
-def _real_home() -> Path:
-    return Path(pwd.getpwuid(os.getuid()).pw_dir)  # not $HOME, which a process can point elsewhere
-
-
-def forbidden_dirs() -> list[Path]:
-    home = _real_home()
-    dirs = [home / ".local/share/ai.echospeak.desktop", home / ".local/share/echospeak", home / ".config/echospeak"]
-    if os.environ.get("XDG_DATA_HOME"):
-        dirs.append(Path(os.environ["XDG_DATA_HOME"]) / "ai.echospeak.desktop")
-    return [Path(os.path.realpath(d)) for d in dirs]
+# Allow-lists everywhere. The WHOLE request body is compared (model, stream, stream_options, max_tokens, every field);
+# nothing is ignored. Sources are accepted only from roots given explicitly. outcome.json only in its exact shape.
+OUTCOME_SCHEMA = {"text": str, "stop_reason": str, "success": bool, "error": str}
 
 
 # The prompt's last line (agent/lean/prompt.py now_line): "- Now: Monday, June 01, 2026 10:00 AM CST".
@@ -72,7 +60,7 @@ def _scrub(text: str, role: str, run_dir: str | None) -> str:
 
 
 def normalize_request(request: dict[str, Any], run_dir: str | None = None) -> dict[str, Any]:
-    out = {k: v for k, v in json.loads(json.dumps(request, default=str)).items() if k not in IGNORED_KEYS}
+    out = json.loads(json.dumps(request, default=str))
     for message in out.get("messages") or []:
         if isinstance(message.get("content"), str):
             message["content"] = _scrub(message["content"], str(message.get("role")), run_dir)
@@ -91,45 +79,89 @@ class Recording(list):
     sha256: str = ""
 
 
-def _refuse_path(path: Path, what: str) -> Path:
-    """The real path (symlinks followed) of ``path``, refused when it is private or one of his data directories."""
-    real = Path(os.path.realpath(path))
-    for candidate in (Path(path), real):
-        if "private" in candidate.parts:
-            raise RefusedSource(f"{what} {path}: a private folder is never a source")
-    for forbidden in forbidden_dirs():
-        if real == forbidden or forbidden in real.parents:
-            raise RefusedSource(f"{what} {path}: his data is never a source")
-    return real
+def _mount_points() -> set[str]:
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as fh:
+            return {line.split()[4].replace("\\040", " ") for line in fh if len(line.split()) > 4}
+    except OSError:
+        raise RefusedSource("cannot read the mount table, so bind mounts cannot be ruled out: refused") from None
 
 
-def check_source(path: Path) -> dict[str, Any]:
-    """The run's meta.json, if this is a recorded test task. Fails closed: raises RefusedSource otherwise."""
-    run = _refuse_path(Path(path).expanduser(), "run")
-    meta_file = _refuse_path(run / "meta.json", "file")
+def _regular_file(path: Path, root_dev: int) -> Path:
+    """The file, only if it is a regular file (no symlink), alone (no hard link) and on the allowed root's device."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        raise RefusedSource(f"{path}: cannot be read") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise RefusedSource(f"{path}: not a regular file (a symlink or something else)")
+    if info.st_nlink != 1:
+        raise RefusedSource(f"{path}: hard-linked ({info.st_nlink} names), so it may be someone else's file")
+    if info.st_dev != root_dev:
+        raise RefusedSource(f"{path}: on another device than the allowed root")
+    return path
+
+
+def check_source(path: Path, allowed_roots: Iterable[Path]) -> dict[str, Any]:
+    return _check_source(path, allowed_roots)[0]
+
+
+def _check_source(path: Path, allowed_roots: Iterable[Path]) -> tuple[dict[str, Any], Path, int]:
+    """(meta, real run dir, the allowed root's device). The run's meta.json, if this is a recorded test task. Allow-list: every condition must hold, else RefusedSource.
+
+    * its real path is under one of ``allowed_roots`` (given explicitly by the caller), with no mount point below the root;
+    * no folder on the way is named ``private`` (any case), by its given name or its real one;
+    * every file we read is a regular file, alone (st_nlink == 1) and on the root's device;
+    * meta.json names a registered test set, and every case in it belongs to that set.
+    """
+    roots = [Path(os.path.realpath(Path(r).expanduser())) for r in allowed_roots]
+    given = Path(os.path.abspath(Path(path).expanduser()))
+    run = Path(os.path.realpath(given))
+    root = next((r for r in roots if run == r or r in run.parents), None)
+    if root is None:
+        raise RefusedSource(f"{run}: not under an allowed root")
+    for candidate in (given, run):
+        if any(part.lower() == "private" for part in candidate.parts):
+            raise RefusedSource(f"{run}: a private folder is never a source")
+    mounts = _mount_points()
+    walk = root
+    for part in run.relative_to(root).parts:
+        walk = walk / part
+        if str(walk) in mounts:
+            raise RefusedSource(f"{walk}: a mount point inside the allowed root")
+    root_dev = os.stat(root).st_dev
+    if os.stat(run).st_dev != root_dev:
+        raise RefusedSource(f"{run}: on another device than the allowed root")
+    meta_file = _regular_file(run / "meta.json", root_dev)
     try:
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise RefusedSource(f"{run}: no meta.json written by harness_eval.py, so not a test-task run") from None
-    if not (isinstance(meta, dict) and meta.get("label") and meta.get("set") and meta.get("cases")):
+    if not (isinstance(meta, dict) and meta.get("label") and isinstance(meta.get("set"), str)
+            and isinstance(meta.get("cases"), list) and meta["cases"]):
         raise RefusedSource(f"{run}: meta.json lacks label, set or cases")
     try:
         import harness_eval  # registered sets
-        known = set(harness_eval.SETS)
+        members = {c.id for c in harness_eval.SETS[meta["set"]]}
     except Exception:
-        raise RefusedSource(f"{run}: cannot check the set against harness_eval's registered sets, so refused") from None
-    if meta["set"] not in known:
-        raise RefusedSource(f"{run}: set {meta['set']!r} is not a registered test set")
-    root = Path(os.path.realpath(str(meta.get("projects_root") or "")))
-    if not meta.get("projects_root") or (run != root and run not in root.parents):
+        raise RefusedSource(f"{run}: set {meta['set']!r} is not a registered test set (or the registry cannot be read)") from None
+    stray = [c for c in meta["cases"] if c not in members]
+    if stray:
+        raise RefusedSource(f"{run}: cases {stray[:3]} do not belong to set {meta['set']!r}")
+    projects = Path(os.path.realpath(str(meta.get("projects_root") or "")))
+    if not meta.get("projects_root") or (run != projects and run not in projects.parents):
         raise RefusedSource(f"{run}: its project folder is not inside the run directory")
-    return meta
+    return meta, run, root_dev
 
 
-def load_recording(path: Path) -> Recording:
-    meta = check_source(path)
-    run = Path(os.path.realpath(Path(path).expanduser()))
-    file = _refuse_path(run / "model-calls.jsonl", "file")
+def _valid_outcome(value: Any) -> bool:
+    return (isinstance(value, dict) and set(value) == set(OUTCOME_SCHEMA)
+            and all(type(value[k]) is t for k, t in OUTCOME_SCHEMA.items()))
+
+
+def load_recording(path: Path, allowed_roots: Iterable[Path]) -> Recording:
+    meta, run, root_dev = _check_source(path, allowed_roots)
+    file = _regular_file(run / "model-calls.jsonl", root_dev)
     try:
         raw = file.read_bytes()
         rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
@@ -137,17 +169,23 @@ def load_recording(path: Path) -> Recording:
         raise RefusedSource(f"{file}: unreadable ({err})") from None
     if not rows or [r.get("seq") for r in rows] != list(range(1, len(rows) + 1)):
         raise RefusedSource(f"{file}: failed its integrity check (empty, or the call numbers have a gap)")
+    for row in rows:
+        if not isinstance(row.get("request"), dict) or not isinstance(row.get("response"), dict) or not row["response"]:
+            raise RefusedSource(f"{file}: call {row.get('seq')} has no request or no response")
     recording = Recording(rows)
     recording.run_dir, recording.projects_root = run, str(meta.get("projects_root"))
     recording.sha256 = hashlib.sha256(raw).hexdigest()
     recording.outcome = None
-    if (run / "outcome.json").exists():  # what Echo answered on the recorded run (text, stop reason)
+    if os.path.lexists(run / "outcome.json"):  # what Echo answered on the recorded run; exact shape or refused
         try:
-            recording.outcome = json.loads(_refuse_path(run / "outcome.json", "file").read_text(encoding="utf-8"))
+            outcome = json.loads(_regular_file(run / "outcome.json", root_dev).read_text(encoding="utf-8"))
         except ValueError:
             raise RefusedSource(f"{run}/outcome.json: unreadable") from None
+        if not _valid_outcome(outcome):
+            raise RefusedSource(f"{run}/outcome.json: not exactly {sorted(OUTCOME_SCHEMA)} with the right types")
+        recording.outcome = outcome
     for index, row in enumerate(recording):  # older recordings kept no tool-call ids: the next request has them
-        calls = (row.get("response") or {}).get("tool_calls") or []
+        calls = row["response"].get("tool_calls") or []
         if calls and index + 1 < len(recording):
             sent = [m for m in recording[index + 1]["request"].get("messages") or [] if m.get("role") == "assistant" and m.get("tool_calls")]
             ids = [c.get("id") for c in (sent[-1]["tool_calls"] if sent else [])]
@@ -159,10 +197,12 @@ def load_recording(path: Path) -> Recording:
 
 # ── the replayer: compare, then answer or report a miss ─────────────────────────────────────────────────────────
 class Replayer:
-    def __init__(self, calls: list[dict[str, Any]], current_root: str | None = None) -> None:
+    def __init__(self, calls: Recording, current_root: str | None = None) -> None:
+        if not isinstance(calls, Recording):  # only what load_recording accepted: it ran the source check
+            raise TypeError("Replayer takes a Recording from load_recording(), not a bare list")
         self.calls, self.current_root = list(calls), current_root
-        self.recorded_root = getattr(calls, "projects_root", None)
-        self.outcome = getattr(calls, "outcome", None)
+        self.recorded_root = calls.projects_root
+        self.outcome = calls.outcome
         self.answer_checked = False
         self.position = 0
         self.misses: list[dict[str, Any]] = []
@@ -179,7 +219,7 @@ class Replayer:
         The response carries ``__status``: the HTTP status the recorded call had (an error row stays an error)."""
         with self._lock:
             if self.position >= len(self.calls):
-                return None, self._miss("EXTRA", "no more recorded calls", request.get("messages", [])[-1:])
+                return None, self._miss("EXTRA", "no more recorded calls", (request.get("messages") or [])[-1:])
             recorded = self.calls[self.position]
             sent = request.get("messages") or []
             if any(m.get("reasoning_content") for m in sent) and not any((c.get("response") or {}).get("reasoning_full") for c in self.calls):
@@ -208,9 +248,9 @@ class Replayer:
             if self.outcome is None:
                 return
             now = {"text": text, "stop_reason": stop_reason, "success": success, "error": error}
-            for key, value in now.items():
-                if key in self.outcome and self.outcome[key] != value:
-                    self._miss("ANSWER:" + key, self.outcome[key], value)
+            for key, kind in OUTCOME_SCHEMA.items():  # every field, always
+                if type(now[key]) is not kind or self.outcome[key] != now[key]:
+                    self._miss("ANSWER:" + key, self.outcome[key], now[key])
                     return
 
     def verdict(self) -> str:
@@ -234,53 +274,60 @@ class Replayer:
             return (f"PARTIAL: requests matched, answer not compared (the recording has no outcome.json): "
                     "needs a live run for a verdict, never a pass.")
         if verdict == "HIT":
-            return f"HIT: all {len(self.calls)} requests and the answer matched the recording."
+            return (f"HIT: all {len(self.calls)} requests and the answer matched the recording (model {model_of(self.calls)}). "
+                    "The request body is the exact one the provider code builds; its stream parsing is not exercised.")
         first = self.misses[0]
         return (f"MISS at call {first['call']} ({first['field']}): needs a live run, never a pass.\n"
                 f"  recorded: {first['want'][:300]}\n  sent now: {first['got'][:300]}")
+
+
+def model_of(calls: list[dict[str, Any]]) -> str:
+    return str((calls[0]["request"].get("model") if calls else "") or "?")
 
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
 
 
-# ── the fake provider and the recorder around any provider ──────────────────────────────────────────────────────
-_NOT_REQUEST = {"on_reasoning", "on_content", "cancel"}  # callbacks and the cancel event are not what the model is sent
+# ── the fake provider: the REAL provider code builds the body; only the network send is replaced ───────────────────
+def _wire_client():
+    from agent.lean.provider import ChatClient, Endpoint
+
+    class WireClient(ChatClient):
+        """provider.ChatClient with its network send replaced. ``stream_turn`` is the real one: it builds the exact HTTP
+        body (messages after _chat_history, tools, tool_choice, temperature, max_tokens, reasoning_effort or
+        chat_template_kwargs from the client's own attribute, model, stream flags) and hands it to ``_stream``."""
+
+        def __init__(self, model: str, provider: str = "replay") -> None:
+            super().__init__(Endpoint("http://127.0.0.1:9/v1", "", model, provider, True))
+            self.hook: Any = None
+
+        def _prepare_window(self) -> None:  # no GPU handoff, no window lookup
+            return
+
+        def _stream(self, body, on_reasoning, on_content, cancel, detect_repetition=True):
+            return self.hook(json.loads(json.dumps(body, default=str)), on_reasoning, on_content)
+
+    return WireClient
 
 
-def client_request(messages: list[dict[str, Any]], tools: Any, temperature: Any, tool_choice: Any, max_tokens: Any = None,
-                   extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    request: dict[str, Any] = {"messages": json.loads(json.dumps(messages, default=str))}
-    for key, value in (("tools", tools), ("temperature", temperature), ("tool_choice", tool_choice), ("max_tokens", max_tokens),
-                       *sorted((extra or {}).items())):
-        if value is not None:
-            request[key] = value
-    return request
+def ReplayClient(replayer: Replayer, provider: str = "replay"):  # noqa: N802
+    """The loop's ``client``, answering from a recording. A miss raises ReplayMiss and ends the turn there."""
+    from agent.lean.provider import ModelTurn, ProviderError, ToolCall
 
+    client = _wire_client()(model_of(replayer.calls), provider)
+    client.replayer = replayer
 
-class ReplayClient:
-    """The loop's ``client``, answering from a recording. A miss raises ReplayMiss and ends the turn there.
-
-    Every keyword the loop passes (max_tokens, detect_repetition, ...) is part of the request that is compared."""
-
-    reasoning_effort = "medium"
-
-    def __init__(self, replayer: Replayer) -> None:
-        self.replayer = replayer
-
-    def stream_turn(self, messages, tools=None, on_reasoning=None, on_content=None, cancel=None, temperature=None,
-                    tool_choice=None, max_tokens=None, **extra: Any):
-        from agent.lean.provider import ModelTurn, ProviderError, ToolCall
-
-        response, miss = self.replayer.answer(client_request(messages, tools, temperature, tool_choice, max_tokens, extra))
+    def hook(body, on_reasoning, on_content):
+        response, miss = replayer.answer(body)
         if miss:
             raise ReplayMiss(f"MISS at call {miss['call']} ({miss['field']}): needs a live run")
         status = response.get("__status", 200)
         if status >= 400:  # the server's error is replayed as that error, never as an empty answer
             raise ProviderError(status, _text(response.get("raw") or "recorded error"))
         if "raw" in response and "content" not in response:
-            with self.replayer._lock:
-                self.replayer._miss("non-stream", "a non-stream row", "not replayable in-process")
+            with replayer._lock:
+                replayer._miss("non-stream", "a non-stream row", "not replayable in-process")
             raise ReplayMiss("MISS: non-stream recorded rows are not replayable in-process; needs a live run")
         reasoning = response.get("reasoning_full") or response.get("reasoning") or ""
         if reasoning and on_reasoning:
@@ -293,49 +340,46 @@ class ReplayClient:
                          usage={"prompt": int(usage.get("prompt", usage.get("prompt_tokens", 0)) or 0),
                                 "completion": int(usage.get("completion", usage.get("completion_tokens", 0)) or 0)} if usage else {})
 
+    client.hook = hook
+    return client
 
-class RecordingClient:
-    """Wraps a client and writes each call in model-calls.jsonl's format (the same one the recorder proxy writes)."""
 
-    def __init__(self, inner: Any, out: Path) -> None:
-        object.__setattr__(self, "_inner", inner)
-        object.__setattr__(self, "_out", Path(out))
-        object.__setattr__(self, "_seq", 0)
+def RecordingClient(inner: Any, out: Path, model: str = "replay-model", provider: str = "replay"):  # noqa: N802
+    """The real provider code around a scripted ``inner`` client; each call's exact body is written in the format of
+    model-calls.jsonl (what scripts/model_recorder.py writes). Used to make synthetic fixtures."""
+    from agent.lean.provider import ProviderError
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
+    out = Path(out)
+    client = _wire_client()(model, provider)
+    state = {"seq": 0}
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        setattr(self._inner, name, value)
+    def write(body, status, response):
+        state["seq"] += 1
+        with out.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"seq": state["seq"], "status": status, "request": body, "response": response}, ensure_ascii=False) + "\n")
 
-    def _write(self, request: dict[str, Any], status: int, response: dict[str, Any]) -> None:
-        object.__setattr__(self, "_seq", self._seq + 1)
-        with self._out.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"seq": self._seq, "status": status, "request": request, "response": response}, ensure_ascii=False) + "\n")
-
-    def record_outcome(self, text: str, stop_reason: str = "", success: bool = True, error: str = "") -> None:
-        """What Echo answered on this run, so a replay can compare the answer, not only the requests."""
-        (self._out.parent / "outcome.json").write_text(json.dumps(
-            {"text": text, "stop_reason": stop_reason, "success": success, "error": error}), encoding="utf-8")
-
-    def stream_turn(self, messages, tools=None, temperature=None, tool_choice=None, max_tokens=None, **kw: Any):
-        from agent.lean.provider import ProviderError
-
-        extra = {k: v for k, v in kw.items() if k not in _NOT_REQUEST}
-        request = client_request(messages, tools, temperature, tool_choice, max_tokens, extra)
-        passed = {k: v for k, v in (("tool_choice", tool_choice), ("max_tokens", max_tokens)) if v is not None}
+    def hook(body, on_reasoning, on_content):
         try:
-            turn = self._inner.stream_turn(messages, tools=tools, temperature=temperature, **passed, **kw)
+            turn = inner.stream_turn(body["messages"], tools=body.get("tools"), temperature=body.get("temperature"),
+                                     on_reasoning=on_reasoning, on_content=on_content)
         except ProviderError as err:
-            self._write(request, int(err.status), {"raw": str(err.detail)})
+            write(body, int(err.status), {"raw": str(err.detail)})
             raise
         response = {"content": turn.content, "reasoning_chars": len(turn.reasoning or ""), "reasoning": (turn.reasoning or "")[:1500],
                     "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in turn.tool_calls],
                     "finish_reason": turn.finish_reason, "usage": dict(turn.usage or {}), "timings": {}}
         if turn.reasoning:
             response["reasoning_full"] = turn.reasoning
-        self._write(request, 200, response)
+        write(body, 200, response)
         return turn
+
+    def record_outcome(text: str, stop_reason: str = "", success: bool = True, error: str = "") -> None:
+        """What Echo answered on this run, so a replay can compare the answer, not only the requests."""
+        (out.parent / "outcome.json").write_text(json.dumps(
+            {"text": text, "stop_reason": stop_reason, "success": success, "error": error}), encoding="utf-8")
+
+    client.hook, client.record_outcome = hook, record_outcome
+    return client
 
 
 # ── the same over HTTP, for a real isolated backend (it re-chunks the answer: provider.py's stream parsing is not exercised) ──
