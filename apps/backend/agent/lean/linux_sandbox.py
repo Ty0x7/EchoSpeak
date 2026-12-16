@@ -13,7 +13,9 @@ docs/research/provider-and-isolation.md):
 - Credentials: credential folders and files in your home (ssh, gpg, cloud CLIs, keyrings,
   browser profiles), EchoSpeak's own data folder and your session's runtime folder
   (/run/user/<uid>: D-Bus, ssh-agent, keyring and Wayland sockets) are hidden.
-- Network: none (its own network namespace) unless the command asked and was allowed.
+- Network: none unless the command asked and was allowed. A chat's commands share one network of
+  their own with only a loopback device (``network_holder``), so a dev server one command starts
+  answers on 127.0.0.1 to the next one. That network has no route to this PC's ports or the internet.
 - Processes: its own PID namespace (it can't see or signal your programs), a new session
   (no typing into your terminal), no new privileges (sudo and setuid don't work) and no
   capabilities.
@@ -97,8 +99,20 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def network_holder(info_fd: int) -> list[str]:
+    """A process that only holds a loopback-only network (and the user namespace that owns it) for a chat.
+
+    Commands join it through namespace files opened once from it (``wrap(..., netns=(user_fd, net_fd))``).
+    bwrap writes the holder's pid and network namespace to ``info_fd``. No ``--die-with-parent``: that ties
+    bwrap to the thread that started it, and a tool call's pool thread ends with its batch. The terminal
+    ends it instead, and ``reap_orphans`` after a crash."""
+    return [bwrap_path() or "bwrap", "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev",
+            "--proc", "/proc", "--info-fd", str(info_fd), "--", "sleep", "infinity"]
+
+
 def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool = False,
-         hidden: Iterable[Path] = (), home: Optional[Path] = None) -> list[str]:
+         hidden: Iterable[Path] = (), home: Optional[Path] = None,
+         netns: Optional[tuple[int, int]] = None) -> list[str]:
     """The bwrap command line that runs ``argv`` confined as described in the module docstring.
 
     Order matters, because bwrap applies mounts in order:
@@ -107,6 +121,11 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     3. the hidden ones, so a workspace set to your home folder still can't read ~/.ssh;
     4. workspaces that lie inside a hidden folder are mounted again, so they stay usable
        (EchoSpeak's own data folder holds the projects in tests).
+
+    Without ``network``, the command gets a network of its own, or with ``netns`` it joins the chat's
+    shared loopback-only network: open descriptors of a ``network_holder``'s network namespace and the user
+    namespace that owns it, passed to the child under the same numbers. Descriptors, not a pid, so a reused
+    pid can't redirect it. In that user namespace you are uid 0, so the sandbox maps your own uid back.
     """
     exe = bwrap_path() or "bwrap"
     home = (home or Path.home()).resolve()
@@ -128,9 +147,18 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
         if any(_inside(root, path) for path in masked):
             args += ["--bind", str(root), str(root)]
     args += ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
-    if not network:
+    if not network and not netns:
         args.append("--unshare-net")
+    if netns and not network:
+        args += ["--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid())]
     args += ["--new-session", "--die-with-parent", "--cap-drop", "ALL", "--chdir", str(cwd), "--", *argv]
+    if netns and not network:
+        user_fd, net_fd = (int(fd) for fd in netns)
+        # nsenter needs the two descriptors; the sandboxed command must not inherit them, so a tiny shell closes
+        # them before it runs bwrap (security review of #414).
+        args = [shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
+                f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials",
+                "/bin/sh", "-c", f'exec {user_fd}>&- {net_fd}>&-; exec "$@"', "sh", *args]
     return args
 
 
