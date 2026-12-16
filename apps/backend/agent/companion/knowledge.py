@@ -100,6 +100,47 @@ def memory_text(event: dict[str, Any], digest: Digest) -> str:
     return ". ".join(p.rstrip(". ") for p in parts)[:1800] + "."
 
 
+# The opening memory_text writes: "<Agent> reported on YYYY-MM-DD HH:MM[ in project X] (session abcd1234): ".
+_REPORT_PREFIX = re.compile(r"^[A-Z][\w .'-]{0,40}? reported on \d{4}-\d{2}-\d{2} \d{2}:\d{2}\b[^\n]{0,200}?\(session \w+\): ")
+
+# A request about other agents' work NAMES the source: Claude (Code), Codex, "my/the agents" or an EchoSpeak session
+# next to an action or question word, a PR by number, or "reports from/by <agent>". Bare "agent", "report", "PR",
+# "last report" or "PR status" are game words too ("the pr status bar is wrong", "the last report card in the
+# shop"), and admitting them brought every report back. Those questions still reach the reports through
+# memory_search.
+_SOURCE = r"(?:claude(?:\s+code)?|codex|(?:my|the)\s+agents|echospeak\s+sessions?)"
+_ACTION = (r"(?:do|does|did|doing|done|report|reports|reported|work|worked|working|change|changed|say|said|merged|"
+           r"finish|finished)")
+_ABOUT_AGENTS = re.compile(
+    rf"""(?ix)
+    \b{_SOURCE}\b.{{0,30}}?\b{_ACTION}\b | \b{_ACTION}\b.{{0,30}}?\b{_SOURCE}\b
+    | \bPR\s*\#?\d+\b | \bpull\s+request\s*\#?\d+\b
+    | \breports?\s+(?:from|by)\s+(?:claude(?:\s+code)?|codex|(?:the|my)\s+agents?)\b
+    """)
+
+
+def is_report(text: str) -> bool:
+    """Is this memory a condensed agent report written by ``remember``?"""
+    return bool(_REPORT_PREFIX.match(str(text or "")))
+
+
+def about_agents_work(request: str) -> bool:
+    """Does the request name Claude Code, Codex or the agents with what they did, or a PR by number?"""
+    return bool(_ABOUT_AGENTS.search(str(request or "")))
+
+
+def recall_filter(request: str, *, points_back: bool = False):
+    """The content filter for the automatic recall at turn start, or None when nothing needs leaving out.
+
+    Agent reports share the owner's project with his own work (all sessions under ~/Work land in "Work"), and the
+    recall lets in any memory sharing one word. A report that a "zombie-game bug is fixed (PR #397)" about an
+    EchoSpeak harness bug then reads as his game being fixed (owner turn 15 Dec 2026). The reports stay in memory
+    and in memory_search; only the automatic recall leaves them out unless the request is about agents' work or
+    points back at earlier work (``points_back``, from agent.lean.recall: the companion may not import agent.lean).
+    """
+    return None if points_back or about_agents_work(request) else (lambda text: not is_report(text))
+
+
 def _project_for(cwd: str) -> tuple[str, str]:
     """(project_id, workspace_root) of the EchoSpeak project containing this folder, if any."""
 

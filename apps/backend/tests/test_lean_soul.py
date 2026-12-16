@@ -47,7 +47,7 @@ def soul_file(tmp_path, monkeypatch):
 def _session(monkeypatch, scripts: dict[str, ScriptedClient], *, agent: Any = None, approve: str = "allow",
              personas: PersonaStore | None = None):
     monkeypatch.setattr(lean_runtime.LeanSession, "_client_for", lambda self, persona, routing=False: scripts[persona.id])
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     events: list[dict[str, Any]] = []
 
     def emit(event: dict[str, Any]) -> None:

@@ -112,7 +112,7 @@ def _work_room(session_id: str, cap: int = 8) -> Room:
 
 def _session(monkeypatch, scripts: dict[str, Any], reviewer: Reviewer, project: Project, *, cap: int = 8):
     monkeypatch.setattr(lean_runtime.LeanSession, "_client_for", lambda self, persona, routing=False: scripts[persona.id])
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     monkeypatch.setattr(lean_runtime.LeanSession, "_review_client", lambda self, persona: reviewer)
     monkeypatch.setattr(lean_runtime, "coding_tools", project.tools)
     monkeypatch.setattr(lean_runtime, "rich_tools", lambda: [])

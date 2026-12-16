@@ -44,7 +44,7 @@ def env(tmp_path, monkeypatch):
 
 
 def _session(monkeypatch, session_id: str, source: str = "web") -> lean_runtime.LeanSession:
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     return lean_runtime.LeanSession(
         agent=SimpleNamespace(memory=None, llm_provider=SimpleNamespace(value="lmstudio"),
                               model_runtime=SimpleNamespace(model_id="qwen/qwen3-8b")),

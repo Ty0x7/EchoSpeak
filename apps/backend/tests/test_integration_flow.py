@@ -74,7 +74,7 @@ def test_one_request_through_swarm_policy_and_learning(monkeypatch, store):
         ModelTurn(content="Both last about 30 hours of video (https://example.test/pixel, https://example.test/iphone)."),
     ])
     monkeypatch.setattr(lean_runtime.LeanSession, "_client_for", lambda self, persona, routing=False: lead)
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     events: list[dict[str, Any]] = []
     session = lean_runtime.LeanSession(agent=type("Agent", (), {"memory": None})(), session_id=f"flow-{uuid.uuid4().hex[:6]}",
                                        request_id="req-flow", emit=events.append, cancel=threading.Event(), source="web")

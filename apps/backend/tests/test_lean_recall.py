@@ -25,7 +25,7 @@ from tests.test_lean_runtime import ScriptedClient
 
 def _session(monkeypatch, scripts: dict[str, ScriptedClient], queries: list[str], session_id: str = ""):
     monkeypatch.setattr(lean_runtime.LeanSession, "_client_for", lambda self, persona, routing=False: scripts[persona.id])
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: queries.append(query) or [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: queries.append(query) or [])
     events: list[dict[str, Any]] = []
     session = lean_runtime.LeanSession(
         agent=type("Agent", (), {"memory": None})(), session_id=session_id or f"recall-{uuid.uuid4().hex[:8]}",

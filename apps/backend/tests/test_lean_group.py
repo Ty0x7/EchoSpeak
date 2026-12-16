@@ -40,7 +40,7 @@ class _AlwaysDone:
 
 def _session(monkeypatch, scripts: dict[str, Any], *, room: Room | None = None, session_id: str = ""):
     monkeypatch.setattr(lean_runtime.LeanSession, "_client_for", lambda self, persona, routing=False: scripts[persona.id])
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     # The completion check: scripted per test when it matters, otherwise "done".
     reviewer = scripts.get("_review") or _AlwaysDone()
     monkeypatch.setattr(lean_runtime.LeanSession, "_review_client", lambda self, persona: reviewer)
