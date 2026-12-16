@@ -752,14 +752,14 @@ class Coordinator:
             action["recheck_pending"] = False
         self._tx(change)
 
-    def process_observed(self, context, process_id, *, success, exited_ok=None):
+    def process_observed(self, context, process_id, *, success, exited_ok=False):
         # Process IDs are unique per backend run, so a stop seen from any chat of the same owner
         # ends the reservation of the task that started it.
         def update(data):
             for action in data["actions"].values():
                 if action["principal"] == context.principal and action["status"] == "background" and any(e.get("running") == process_id for e in action.get("effects", [])):
                     action.update(status="completed" if success else "failed", ended_at=time.time(), process_receipt=True)
-                    if success if exited_ok is None else exited_ok:  # a stop is not a good exit
+                    if exited_ok:  # only a seen exit code 0; a stop is not a good exit
                         self._clear_rechecks(data, action, data["works"].get(action["work_id"], {}))
         self._tx(update)
 

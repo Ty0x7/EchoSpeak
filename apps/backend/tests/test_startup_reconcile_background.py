@@ -584,11 +584,11 @@ def test_background_rerun_does_not_clear_the_note_at_launch_only_a_good_exit_doe
     rerun = ledger.action_intent(ctx, "r1", "terminal", {"command": "npm run dev"}, read_only=False)
     ledger.action_result(rerun, ok=True, outcome="ok", effects=[{"kind": "process", "running": "pRe", "command": "npm run dev"}])
     assert _row(tmp_path, action)[0]["recheck_pending"]  # launched only: nothing is known yet
-    ledger.process_observed(ctx, "pRe", success=False)  # it exited with an error
+    ledger.process_observed(ctx, "pRe", success=False, exited_ok=False)  # it exited with an error
     assert _row(tmp_path, action)[0]["recheck_pending"]
     rerun2 = ledger.action_intent(ctx, "r2", "terminal", {"command": "npm run dev"}, read_only=False)
     ledger.action_result(rerun2, ok=True, outcome="ok", effects=[{"kind": "process", "running": "pRe2", "command": "npm run dev"}])
-    ledger.process_observed(ctx, "pRe2", success=True)  # it exited OK
+    ledger.process_observed(ctx, "pRe2", success=True, exited_ok=True)  # it exited OK
     assert not _row(tmp_path, action)[0]["recheck_pending"]
 
 
@@ -694,8 +694,8 @@ def _observed_rerun(tmp_path, line, *, process_id="pRe"):
     rerun = ledger.action_intent(ctx, "r", "terminal", {"command": "npm run dev"}, read_only=False)
     ledger.action_result(rerun, ok=True, outcome="ok", effects=[{"kind": "process", "running": process_id, "command": "npm run dev"}])
     # the loop's rule (agent/lean/loop.py), word for word
-    success = "(ok)" in line or line.startswith("Stopped process")
-    ledger.process_observed(ctx, process_id, success=success, exited_ok=line.startswith(f"Process {process_id} is finished (ok):"))
+    exited_ok = line.startswith(f"Process {process_id} is finished (ok):")
+    ledger.process_observed(ctx, process_id, success=exited_ok or line.startswith("Stopped process"), exited_ok=exited_ok)
     return _row(tmp_path, action)[0]["recheck_pending"], _row(tmp_path, rerun)[0]["status"]
 
 
@@ -777,4 +777,99 @@ def test_stopping_a_process_still_ends_its_lock(tmp_path):
 def test_the_loop_passes_the_exit_line_to_process_observed():
     """The loop's rule is copied in these tests; pin that the loop really passes exited_ok (line-start match)."""
     src = Path(coordination.__file__).with_name("lean").joinpath("loop.py").read_text()
-    assert 'exited_ok=line.startswith(f"Process {process_id} is finished (ok):")' in src
+    assert 'exited_ok = line.startswith(f"Process {process_id} is finished (ok):")' in src
+    assert "exited_ok=exited_ok" in src
+
+
+# ---- review r5 (a0110dd): behaviour pins through the real loop ----
+
+import threading
+from agent import state
+from agent.lean import personas, toolbox as tb
+from agent.lean.loop import LeanTurn
+from agent.lean.provider import ModelTurn, ToolCall
+from agent.lean.toolbox import Toolbox
+
+LOOP_COMMAND = "sh -c 'sleep \"$(cat delay)\"; exit \"$(cat rc)\"'"
+
+
+class _LoopClient:
+    def __init__(self, steps):
+        self.steps = list(steps)
+
+    def stream_turn(self, messages, **_):
+        return self.steps.pop(0)(messages)
+
+    def close(self):
+        pass
+
+
+def _loop_pid(messages):
+    out = next(str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool")
+    return out.split("process ", 1)[1].split(" ", 1)[0]
+
+
+def _loop_turn(ctx, project, steps, session):
+    box = Toolbox(toolsets=["terminal"], extra_tools=term.Terminal(str(project)).tools(), session_id=session, project_root=str(project))
+    t = LeanTurn(client=_LoopClient(steps), persona=personas.AgentPersona(id="echo", name="Echo"), system_prompt="system", history=[],
+                 toolbox=box, session_id=session, request_id="r", execution_id="e", emit=lambda _: None,
+                 cancel=threading.Event(), persist_tool_runs=False)
+    t.work_context = ctx
+    t.run("go")
+
+
+def _loop_stop_all():
+    for p in list(term._PROCESSES.values()):
+        if p.popen is not None and p.popen.poll() is None:
+            term._stop(p)
+            p.popen.wait()
+    term._PROCESSES.clear()
+
+
+@pytest.mark.parametrize("suffix", ["", " # (ok)"])
+@pytest.mark.parametrize("ending, rc, keeps", [("output", "0", False), ("output", "3", True), ("stop", "0", True)])
+def test_real_loop_background_rerun_clears_only_on_a_seen_exit_0(tmp_path, monkeypatch, ending, rc, keeps, suffix):
+    from config import config
+    for flag in {f for flags in tb.NATIVE_POLICY_FLAGS.values() for f in flags}:
+        monkeypatch.setattr(config, str(flag).lower(), True, raising=False)
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "delay").write_text("5")
+    (project / "rc").write_text("0")
+    args = json.dumps({"command": LOOP_COMMAND + suffix, "background": True, "wait_seconds": 1})
+    store = StateStore(tmp_path)
+    monkeypatch.setattr(state, "_state_store", store)
+    ledger = store.coordination
+    w1 = ledger.create(objective="Start", agent_id="echo", project_id="proj", tools=["terminal", "process_output", "process_stop"], session_id="c1")
+    ctx1 = ledger.claim(w1["id"], session_id="c1")
+    try:
+        _loop_turn(ctx1, project, [lambda m: ModelTurn(tool_calls=[ToolCall("a", "terminal", args)]), lambda m: ModelTurn(content="ok")], "c1")
+        original = next(a for a in json.loads((tmp_path / "coordination.json").read_text())["actions"].values() if a["tool"] == "terminal")
+        assert original["status"] == "background"
+        ledger.finish(ctx1, status="completed", verification="observed")
+        _loop_stop_all()                                           # the process dies while Echo is down
+        store = StateStore(tmp_path)                          # restart
+        monkeypatch.setattr(state, "_state_store", store)
+        ledger = store.coordination
+        (project / "rc").write_text(rc)
+        (project / "delay").write_text("2")
+        w2 = ledger.create(objective="Re-check", agent_id="echo", project_id="proj", tools=["terminal", "process_output", "process_stop"], session_id="c2")
+        ctx2 = ledger.claim(w2["id"], session_id="c2")
+        follow = ((lambda m: (time.sleep(2.5), ModelTurn(tool_calls=[ToolCall("c", "process_output", json.dumps({"process_id": _loop_pid(m)}))]))[1])
+                  if ending == "output" else
+                  (lambda m: ModelTurn(tool_calls=[ToolCall("c", "process_stop", json.dumps({"process_id": _loop_pid(m)}))])))
+        _loop_turn(ctx2, project, [lambda m: ModelTurn(tool_calls=[ToolCall("b", "terminal", args)]), follow, lambda m: ModelTurn(content="done")], "c2")
+        row = json.loads((tmp_path / "coordination.json").read_text())["actions"][original["id"]]
+        assert row["status"] == "ended_unseen" and row.get("process_receipt") is None   # never a success
+        assert bool(row["recheck_pending"]) is keeps
+        rerun = [a for a in json.loads((tmp_path / "coordination.json").read_text())["actions"].values()
+                 if a["tool"] == "terminal" and a["work_id"] == w2["id"]][0]
+        if ending == "output" and rc == "3":
+            assert rerun["status"] == "failed"  # "(ok)" inside the command text never makes an exit-3 run completed
+    finally:
+        _loop_stop_all()
+
+
+@pytest.mark.parametrize("line", ["[exited with code -9 within 3s · this PC · /p]\nKilled\n", "[exited with code -15 within 3s · this PC · /p]\n"])
+def test_a_background_command_killed_by_a_signal_inside_its_wait_is_a_failure(line):
+    assert tb.looks_failed(line)
