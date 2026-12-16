@@ -191,10 +191,35 @@ def test_a_prompt_that_cannot_fit_ends_the_turn_honestly(monkeypatch):
     client = Client([ModelTurn(content="?", finish_reason="stop", usage={"prompt": 2050, "completion": 1, "total": 2051})
                      for _ in range(3)])
     turn, ran, _events = _turn(client, [])
-    turn.system_prompt = "RULES " * 40000  # nothing left to trim: every attempt is cut again
+    # Nothing left to trim: every attempt is cut again. ~26K tokens, under the configured 32K (so the start-of-request
+    # check of card H3 lets it through: tests below), but the server keeps cutting it (it counts 2,050).
+    turn.system_prompt = "RULES " * 15000
     result = turn.run("Hello?")
     assert not result.success and "context window" in result.text and "?" != result.text
     assert len(client.calls) == 3 and ran == []  # two retries, then an honest error, never the cut reply
+
+
+def test_a_request_whose_fixed_part_cannot_fit_the_window_is_refused_with_the_numbers(monkeypatch):
+    """Card H3 (context-space-1215 §10.2, observation C): instructions, tools and the request that can't fit the
+    window even with nothing else. Before: every call was sent over the window (a server cuts it, or refuses it twice
+    first); now no call is made and the owner gets the window and the size it needs."""
+    serving(monkeypatch, 0)
+    client = Client([ModelTurn(content="?", finish_reason="stop") for _ in range(3)])
+    turn, ran, _events = _turn(client, [])
+    turn.system_prompt = "RULES " * 40000                  # ~70K tokens against the configured 32,768
+    result = turn.run("Hello?")
+    assert not result.success and client.calls == [] and ran == []
+    assert "This model's context window (32,768 tokens) is too small" in result.text
+    need = int(result.text.split("need about ")[1].split(" ")[0].replace(",", ""))
+    assert need > 32768
+
+
+def test_a_request_that_fits_with_room_for_a_reply_is_not_refused(monkeypatch):
+    serving(monkeypatch, 0)
+    client = Client([ModelTurn(content="Hi.", finish_reason="stop")])
+    turn, ran, _events = _turn(client, [])
+    turn.system_prompt = "RULES " * 18000                  # ~31.8K tokens by the estimate: under 32,768 less 256
+    assert turn.run("Hello?").text == "Hi." and len(client.calls) == 1
 
 
 def test_lmstudio_served_window_comes_from_the_loaded_instance(monkeypatch):

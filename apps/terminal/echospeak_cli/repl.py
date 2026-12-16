@@ -265,6 +265,7 @@ class App:
             except Exception as exc:  # noqa: BLE001 - surfaced to the user below
                 q.put(("fail", exc))
 
+        self.r.begin_run()
         threading.Thread(target=worker, name="echospeak-follow", daemon=True).start()
         self.active = request_id
         result = RunResult()
@@ -318,6 +319,7 @@ class App:
             abandon.set()
             self.active = ""
             result.unanswered = list(waiting)
+            self.out.write(self.r.end_run())   # a trim count still held belongs to this run (card H3)
             if result.status == "detached":
                 self.say(self.r.s.dim(f"detached; run {request_id} keeps going on the backend "
                                            f"(echospeak attach {sid[:8]})"))
