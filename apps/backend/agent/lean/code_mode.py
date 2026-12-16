@@ -65,6 +65,8 @@ _NOT_IN_CODE = {
 }
 # Small local models see these up front; the rest load through find_tools (agent/lean/toolbox.py focus).
 CODE_FOCUS = BUILDER_FOCUS | {"web_search", "safe_web_fetch", "memory_search", "set_objective"}
+# read_output waits (card H1b): it is listed the moment a long result is saved behind an out-… handle
+# (LeanTurn._list_read_output), and the saved result's own line names it, so nothing can need it before then.
 
 # One assistant (docs/research/agent-first.md): attaching a project adds engineering tools to Echo; it
 # doesn't take the conversation ones away. Before, a trusted project swapped Echo for the Code profile,
