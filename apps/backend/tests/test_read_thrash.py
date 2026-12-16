@@ -25,8 +25,10 @@ from tests.test_harness_eval_findings import Client, _owner_setup, _project  # n
 
 GAME = "".join(f"function part{n}() {{ draw(scene, {n}, 'ground and walls'); }}\n" for n in range(1, 801))
 NOTES = "".join(f"note {n}: the canvas is black after the start\n" for n in range(1, 121))
-# Stands in for the session's prompt before any work (~14.6K of 32K tokens there).
-BASE = "Background the model already has. " * 820
+# Stands in for the session's prompt before any work (~14.6K of 32K tokens there): the system prompt and the tools
+# together come to BASE_TOKENS, whatever tools the toolbox has loaded (other tests load more of the registry).
+BASE_TOKENS = 8700
+FILLER = "Background the model already has. "
 # The fit's budget at 32K: 0.9 of the window less the reply's reserve (LeanTurn._fit_context).
 BUDGET = int(32768 * 0.9) - min(8192 // 2, max(2048, 32768 // 8))
 # Each 200-line window is ~4K tokens: the four fit under the budget, and the fifth result pushes it over by more
@@ -69,11 +71,15 @@ def _run(tmp_path: Path, monkeypatch, calls):
     monkeypatch.setattr(settings, "context_fill", lambda window=0: 0.9)
     monkeypatch.setattr(settings, "max_output_tokens", lambda endpoint=None: 8192)
     box, _ = _project(tmp_path)
+    # One answer-only call to see the tools this toolbox sends, then a system prompt that makes up the rest.
+    probe = Recording([ModelTurn(content="Done.", finish_reason="stop")])
+    findings._turn(box, probe, [], []).run(REQUEST)
+    room = BASE_TOKENS - _estimate_tokens([], probe.tools)
     turns = [ModelTurn(tool_calls=[ToolCall(f"c{i}", name, args)]) for i, (name, args) in enumerate(calls)]
     client = Recording(turns + [ModelTurn(content="Done.", finish_reason="stop")] * 3)
     events: list = []
     turn = findings._turn(box, client, ["allow"] * 4, events)
-    turn.system_prompt = BASE
+    turn.system_prompt = (FILLER * (int(room * 3.4) // len(FILLER) + 1))[:int(room * 3.4)]
     turn.run(REQUEST)
     return client, events
 
