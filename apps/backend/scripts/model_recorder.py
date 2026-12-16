@@ -40,6 +40,7 @@ def summarize_stream(raw: bytes) -> dict[str, Any]:
     content: list[str] = []
     reasoning = 0
     thought: list[str] = []
+    full_thought: list[str] = []  # all of it, for replay (the "reasoning" field below stays cut to 1,500)
     calls: dict[int, dict[str, str]] = {}
     finish = ""
     usage: dict[str, Any] = {}
@@ -64,16 +65,18 @@ def summarize_stream(raw: bytes) -> dict[str, Any]:
                 content.append(delta["content"])
             piece = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
             reasoning += len(piece)
+            full_thought.append(piece)
             if sum(map(len, thought)) < 1500:
                 thought.append(piece)
             for fragment in delta.get("tool_calls") or []:
-                slot = calls.setdefault(int(fragment.get("index") or 0), {"name": "", "arguments": ""})
+                slot = calls.setdefault(int(fragment.get("index") or 0), {"id": "", "name": "", "arguments": ""})
+                slot["id"] = slot["id"] or str(fragment.get("id") or "")
                 fn = fragment.get("function") or {}
                 slot["name"] += str(fn.get("name") or "")
                 slot["arguments"] += str(fn.get("arguments") or "")
             if choice.get("finish_reason"):
                 finish = str(choice["finish_reason"])
-    return {"content": "".join(content), "reasoning_chars": reasoning, "reasoning": "".join(thought)[:1500], "tool_calls": [calls[i] for i in sorted(calls)],
+    return {"content": "".join(content), "reasoning_chars": reasoning, "reasoning": "".join(thought)[:1500], "reasoning_full": "".join(full_thought), "tool_calls": [calls[i] for i in sorted(calls)],
             "finish_reason": finish, "usage": usage, "timings": timings}
 
 
