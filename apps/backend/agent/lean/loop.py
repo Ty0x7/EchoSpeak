@@ -339,6 +339,9 @@ CROWDED_WIDE = 80
 # line naming the file's functions and pointing to file_search. Not when the crowded advice already says it.
 PAGING_NOTE_AT = 3
 PAGING_NAMES = 16
+# Only a file longer than three of the rule's "about 40 lines" windows: a 30-line file read in 3 chunks is not paging
+# (review of #399).
+PAGING_MIN_LINES = 3 * 40
 
 
 def crowded_advice(name: str) -> str:
@@ -2569,6 +2572,8 @@ class LeanTurn:
         path, total, numbered = parsed
         if not numbered or (numbered[0][0] == 1 and numbered[-1][0] >= total):
             return ""  # the whole file: not a range
+        if total <= PAGING_MIN_LINES:
+            return ""  # small enough that reading it in parts is not paging
         ranges = self._paged.setdefault(path, set())
         if numbered[0][0] in ranges:
             return ""
@@ -2582,6 +2587,17 @@ class LeanTurn:
         return (f"That is the third part of {Path(path).name} you've paged through. To find one thing, "
                 "file_search for its name or a keyword and read about 40 lines around the hit"
                 + (f". Its functions: {' · '.join(names)}" if names else "") + ".")
+
+    def _edited_paging(self, paths: Any) -> None:
+        """A file the request changed starts counting ranges again: reading it after your own edit is not paging
+        (review of #399)."""
+        changed = set()
+        for path in paths or ():
+            base = Path(str(path)).expanduser()
+            changed.add(str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)))
+        for path in list(self._paged):
+            if str(Path(path).resolve(strict=False)) in changed:
+                self._paged.pop(path)
 
     def _searched(self, args: dict[str, Any]) -> None:
         """A file_search / file_find: the files under its path start counting ranges again (_paging_note)."""
@@ -3715,6 +3731,7 @@ class LeanTurn:
             observed = evidence.written_files(effects)
             # Files seen on disk count; a path the harness couldn't resolve falls back to the call's own arguments.
             self._written |= observed or written_names(name, args)
+            self._edited_paging(observed or written_names(name, args))
             if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS and quarantine.files_on():
                 self._note_authored(getattr(call, "id", ""), name, args)
         for item in self.timeline:

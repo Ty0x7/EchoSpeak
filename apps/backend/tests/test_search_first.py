@@ -83,3 +83,19 @@ def test_no_paging_line_when_the_crowded_advice_already_says_it(short_root, monk
 def test_the_read_thrash_shape_still_holds_with_the_line(short_root, monkeypatch):
     # The paging line adds ~60 tokens to one result: the session's trimming shape (#397) is unchanged.
     thrash.test_the_session_shape_trims_the_first_window_of_the_same_file(short_root, monkeypatch)
+
+
+def test_a_small_file_read_in_parts_is_not_paging(short_root, monkeypatch):
+    # Review of #399: notes.md has 120 lines, three of the rule's ~40-line windows. Reading it in three parts is how
+    # the rule says to read, not paging through a long file.
+    notes = [("file_read", f'{{"path": "notes.md", "offset": {n}, "limit": 40}}') for n in (1, 41, 81)]
+    client, events = _run(short_root, monkeypatch, notes)
+    assert not _notes(client) and not [e for e in events if e["type"] == "paging_note"]
+
+
+def test_ranges_read_after_your_own_edit_start_a_new_count(short_root, monkeypatch):
+    # Review of #399: after an edit the file is new; reading around the change is checking it, not paging.
+    edit = ("file_edit", '{"path": "game.js", "old_text": "function part300() {", "new_text": "function part300( ) {"}')
+    client, events = _run(short_root, monkeypatch, [_read(1), _read(201), edit, _read(281, 40), _read(321, 40)])
+    assert "part300( )" in (short_root / "game.js").read_text()     # the edit ran
+    assert not _notes(client) and not [e for e in events if e["type"] == "paging_note"]
