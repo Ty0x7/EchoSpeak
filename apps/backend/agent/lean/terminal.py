@@ -922,7 +922,7 @@ def _host_command(command: str, shell: str = "") -> str:
 
 def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "", *,
                  confine: Optional[list[Path]] = None, network: bool = False,
-                 netns: Optional[int] = None) -> subprocess.Popen:
+                 netns: Optional[tuple[int, int]] = None) -> subprocess.Popen:
     """Start on this PC with no keyboard input, output to files, in its own process group.
 
     With ``confine`` (the writable folders), the command runs inside the bubblewrap sandbox.
@@ -942,7 +942,7 @@ def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "",
             open(err, "w", encoding="utf-8", errors="replace") as err_handle:
         popen = subprocess.Popen(
             argv, cwd=str(cwd), stdin=subprocess.DEVNULL,
-            stdout=out_handle, stderr=err_handle, env=env,
+            stdout=out_handle, stderr=err_handle, env=env, pass_fds=tuple(netns or ()),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             start_new_session=os.name != "nt",
         )
@@ -957,6 +957,7 @@ def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "",
 # one loopback-only network, held open by a small sleeping process. It still has no route to this PC's ports
 # (8080, 8081, 11434) or the internet. If it can't be set up, commands keep a network each, as before.
 _NETWORKS: dict[str, dict[str, Any]] = {}
+_NS_GET_USERNS = 0xB701  # ioctl: the user namespace that owns a namespace (linux/nsfs.h)
 _NETWORKS_LOCK = threading.Lock()
 
 
@@ -968,6 +969,7 @@ def _net_inode(pid: int) -> int:
 
 
 def _start_network() -> Optional[dict[str, Any]]:
+    import fcntl
     import select
 
     from agent.lean import linux_sandbox
@@ -992,8 +994,20 @@ def _start_network() -> Optional[dict[str, Any]]:
         pid, inode = int(info["child-pid"]), int(info["net-namespace"])
         if not inode or _net_inode(pid) != inode:
             raise RuntimeError("the network holder isn't running")
+        # Open the network namespace once and check it is the holder's; its owning user namespace comes from that
+        # descriptor (NS_GET_USERNS), not from the pid. From here on commands use these descriptors, so a reused pid
+        # can't point them anywhere else (security review of #414).
+        net_fd = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            if os.fstat(net_fd).st_ino != inode or popen.poll() is not None:
+                raise RuntimeError("the network holder changed while it was opened")
+            user_fd = fcntl.ioctl(net_fd, _NS_GET_USERNS)
+            os.set_inheritable(user_fd, False)
+        except Exception:
+            os.close(net_fd)
+            raise
         _remember(popen, "sandbox network")
-        return {"popen": popen, "pid": pid, "inode": inode}
+        return {"popen": popen, "pid": pid, "inode": inode, "fds": (user_fd, net_fd)}
     except Exception:
         logger.debug("Shared sandbox network unavailable; commands get one each", exc_info=True)
         if popen is not None:
@@ -1006,25 +1020,37 @@ def _start_network() -> Optional[dict[str, Any]]:
 
 
 def _end_network(held: dict[str, Any]) -> None:
+    for fd in held.get("fds", ()):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     popen = held["popen"]
     if popen.poll() is None:
         _kill_group(popen, grace=1.0)
 
 
-def session_network(session_id: str) -> Optional[int]:
-    """The pid whose loopback-only network this chat's sandboxed commands join (None: a network each)."""
-    if os.name != "posix" or not shutil.which("nsenter"):
+def session_network(session_id: str) -> Optional[tuple[int, int]]:
+    """Fresh copies of the descriptors (user, network) of this chat's loopback-only network, which the caller
+    closes once its command started. None (no chat, or it can't be set up): the command gets a network of its own."""
+    if not session_id or os.name != "posix" or not shutil.which("nsenter"):
         return None
     with _NETWORKS_LOCK:
         held = _NETWORKS.get(session_id)
-        if held and held["popen"].poll() is None and _net_inode(held["pid"]) == held["inode"]:
-            return held["pid"]
-        if held:
+        if held and held["popen"].poll() is not None:
             _end_network(_NETWORKS.pop(session_id))
-        held = _start_network()
-        if held:
+            held = None
+        if held is None:
+            held = _start_network()
+            if held is None:
+                return None
             _NETWORKS[session_id] = held
-        return held["pid"] if held else None
+        user_fd = os.dup(held["fds"][0])
+        try:
+            return user_fd, os.dup(held["fds"][1])
+        except OSError:
+            os.close(user_fd)
+            raise
 
 
 def end_session_networks(session_id: Optional[str] = None) -> None:
@@ -1458,8 +1484,13 @@ class Terminal:
             confine = workspace_roots(self.project_root) if where == "bwrap" else None
             # A bwrap command is a local process like a host one (same logs, same stop). Without network=true it
             # joins the chat's loopback-only network, so a server started by one command answers the next one.
-            netns = session_network(session) if where == "bwrap" and not network else None
-            popen = _host_launch(command, cwd, log, err, shell, confine=confine, network=network, netns=netns)
+            # No chat (session ''): a network of its own, never one shared with other session-less calls.
+            netns = session_network(session) if where == "bwrap" and not network and session else None
+            try:
+                popen = _host_launch(command, cwd, log, err, shell, confine=confine, network=network, netns=netns)
+            finally:
+                for fd in netns or ():
+                    os.close(fd)
             # Wait in short slices, showing the newest output line under the step as it runs.
             from agent.lean import progress
 

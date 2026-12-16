@@ -57,11 +57,13 @@ def test_network_is_off_unless_allowed(tmp_path):
 
 def test_a_chat_network_is_joined_never_this_pcs(tmp_path):
     home = _home(tmp_path)
-    joined = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, netns=4242)
-    assert joined[1:7] == ["-t", "4242", "--user", "--net", "--preserve-credentials", sb.bwrap_path() or "bwrap"]
+    joined = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, netns=(41, 42))
+    assert joined[1:5] == ["--user=/proc/self/fd/41", "--net=/proc/self/fd/42", "--preserve-credentials",
+                           sb.bwrap_path() or "bwrap"]
+    assert joined[joined.index("--uid") + 1] == str(os.getuid())  # you, not uid 0 of the holder's namespace
     assert "--unshare-net" not in joined
-    allowed = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, network=True, netns=4242)
-    assert "4242" not in allowed  # network=true runs as before; the chat network is only for offline commands
+    allowed = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, network=True, netns=(41, 42))
+    assert not any("/proc/self/fd/" in a for a in allowed)  # network=true runs as before
 
 
 def test_socket_variables_are_dropped():
@@ -203,6 +205,7 @@ def _sandbox_terminal(monkeypatch, tmp_path: Path) -> "term.Terminal":
     monkeypatch.setattr(term, "workspace_roots", lambda root="": [project])
     t = term.Terminal(str(project))
     monkeypatch.setattr(t, "_cwd", lambda raw: (project, ""))
+    monkeypatch.setattr(term, "_owner", lambda: (None, "chat-live"))  # commands of one chat
     return t
 
 
@@ -236,4 +239,70 @@ def test_live_the_sandbox_still_cannot_reach_this_pcs_ports(monkeypatch, tmp_pat
         assert "refused" in t.run({"command": _FETCH.format(port=server.server_address[1]), "timeout": 30})
     finally:
         server.shutdown()
+        term.stop_all_processes()
+
+
+# ── Security review of #414: join by held namespace files, never by pid; no session, no sharing ──
+
+def test_a_command_joins_the_chat_network_by_held_files_not_by_pid(monkeypatch, tmp_path):
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    monkeypatch.setattr(term, "_owner", lambda: (None, "chat-1"))
+    monkeypatch.setattr(term, "session_network", lambda session: (os.dup(0), os.dup(0)))
+    seen, real_wrap = {}, sb.wrap
+
+    def fake_wrap(argv, **kwargs):
+        seen["args"] = real_wrap(argv, **kwargs)
+        return ["true"]
+
+    monkeypatch.setattr(sb, "wrap", fake_wrap)
+    t.run({"command": "true"})
+    args = seen["args"]
+    assert args[0].endswith("nsenter") and "-t" not in args
+    assert args[1].startswith("--user=/proc/self/fd/") and args[2].startswith("--net=/proc/self/fd/")
+    assert "--unshare-net" not in args
+
+
+def test_calls_without_a_session_never_share_a_network(monkeypatch, tmp_path):
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    monkeypatch.setattr(term, "_owner", lambda: (None, ""))
+    asked = []
+    monkeypatch.setattr(term, "session_network", lambda session: asked.append(session))
+    seen = {}
+
+    def fake_wrap(argv, **kwargs):
+        seen.update(kwargs)
+        return ["true"]
+
+    monkeypatch.setattr(sb, "wrap", fake_wrap)
+    t.run({"command": "true"})
+    assert not asked and not seen.get("netns")  # wrap() then adds --unshare-net: a network of its own
+
+
+@live
+def test_live_the_chat_network_outlives_the_thread_that_made_it():
+    import threading
+    import time
+
+    if not term.shutil.which("nsenter"):
+        pytest.skip("nsenter isn't installed")
+    try:
+        worker = threading.Thread(target=term.session_network, args=("thread-probe",))
+        worker.start()
+        worker.join()  # a tool call's pool thread ends with its batch
+        time.sleep(1.0)
+        held = term._NETWORKS["thread-probe"]
+        assert held["popen"].poll() is None
+    finally:
+        term.end_session_networks()
+
+
+@live
+def test_live_a_chat_command_runs_as_you_with_loopback_only(monkeypatch, tmp_path):
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    try:
+        out = t.run({"command": "id -u; grep -c : /proc/net/dev; echo hi > mine.txt"})
+        assert out.splitlines()[1:3] == [str(os.getuid()), "1"]
+        assert (tmp_path / "project" / "mine.txt").stat().st_uid == os.getuid()
+        assert "chat-live" in term._NETWORKS  # it went through the chat network
+    finally:
         term.stop_all_processes()

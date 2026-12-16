@@ -102,14 +102,17 @@ def _inside(path: Path, root: Path) -> bool:
 def network_holder(info_fd: int) -> list[str]:
     """A process that only holds a loopback-only network (and the user namespace that owns it) for a chat.
 
-    Commands join it with ``wrap(..., netns=<its pid>)``. bwrap writes the holder's pid and network
-    namespace to ``info_fd``; it ends with its bwrap parent."""
+    Commands join it through namespace files opened once from it (``wrap(..., netns=(user_fd, net_fd))``).
+    bwrap writes the holder's pid and network namespace to ``info_fd``. No ``--die-with-parent``: that ties
+    bwrap to the thread that started it, and a tool call's pool thread ends with its batch. The terminal
+    ends it instead, and ``reap_orphans`` after a crash."""
     return [bwrap_path() or "bwrap", "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev",
-            "--proc", "/proc", "--die-with-parent", "--info-fd", str(info_fd), "--", "sleep", "infinity"]
+            "--proc", "/proc", "--info-fd", str(info_fd), "--", "sleep", "infinity"]
 
 
 def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool = False,
-         hidden: Iterable[Path] = (), home: Optional[Path] = None, netns: Optional[int] = None) -> list[str]:
+         hidden: Iterable[Path] = (), home: Optional[Path] = None,
+         netns: Optional[tuple[int, int]] = None) -> list[str]:
     """The bwrap command line that runs ``argv`` confined as described in the module docstring.
 
     Order matters, because bwrap applies mounts in order:
@@ -119,9 +122,10 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     4. workspaces that lie inside a hidden folder are mounted again, so they stay usable
        (EchoSpeak's own data folder holds the projects in tests).
 
-    Without ``network``, the command gets a network of its own, or with ``netns`` (a ``network_holder``
-    pid) it joins that one: the chat's shared loopback-only network. If the holder is gone, nsenter fails
-    and the command doesn't run; it never falls back to this PC's network.
+    Without ``network``, the command gets a network of its own, or with ``netns`` it joins the chat's
+    shared loopback-only network: open descriptors of a ``network_holder``'s network namespace and the user
+    namespace that owns it, passed to the child under the same numbers. Descriptors, not a pid, so a reused
+    pid can't redirect it. In that user namespace you are uid 0, so the sandbox maps your own uid back.
     """
     exe = bwrap_path() or "bwrap"
     home = (home or Path.home()).resolve()
@@ -145,10 +149,13 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     args += ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
     if not network and not netns:
         args.append("--unshare-net")
+    if netns and not network:
+        args += ["--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid())]
     args += ["--new-session", "--die-with-parent", "--cap-drop", "ALL", "--chdir", str(cwd), "--", *argv]
     if netns and not network:
-        args = [shutil.which("nsenter") or "nsenter", "-t", str(int(netns)), "--user", "--net",
-                "--preserve-credentials", *args]
+        user_fd, net_fd = (int(fd) for fd in netns)
+        args = [shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
+                f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", *args]
     return args
 
 
