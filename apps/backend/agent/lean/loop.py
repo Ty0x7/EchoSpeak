@@ -3368,8 +3368,8 @@ class LeanTurn:
                               "summary": approval.summary, "reason": reason, "decision": "", "at": time.time()})
         self.emit({"type": "approval_request", "step": step, "tool_call_id": call.id, **_redacted_card(approval.public())})
         with self._span("approval.wait", step=step, tool=name, rule=self._policy_rules.get(call.id, "") or "approval") as span:
-            with self._clock_paused():
-                decision = broker.wait(approval, self.cancel)
+            with self._clock_paused() as card:
+                decision = card["decision"] = broker.wait(approval, self.cancel)
             span.set(decision=decision)
         if policy_reason:
             policy.audit(policy.Decision("ask", policy_reason, self._policy_rules.get(call.id) or "rule_of_two"), name=name, args=args,
@@ -3398,22 +3398,24 @@ class LeanTurn:
 
     @contextlib.contextmanager
     def _clock_paused(self):
-        """The work clock stands still while a card waits for the owner (agent/coordination.work_seconds)."""
+        """The work clock is credited the wait for a card the owner answers (agent/coordination.work_seconds). Set
+        `card["decision"]` to the broker's decision; only an answer (not a timeout or a cancel) counts."""
         context = self.work_context
+        card: dict[str, str] = {"decision": ""}
         paused = False
         if context is not None:
             try:
-                # A card waits at most the approval timeout; the pause is capped there (a crash can't leave it open).
+                # A card waits at most the approval timeout; an answer never credits more than that.
                 context.coordinator.pause_clock(context, at_most=settings.approval_timeout_seconds() + 5)
                 paused = True
             except Exception:
                 logger.debug("Could not pause the work clock", exc_info=True)
         try:
-            yield
+            yield card
         finally:
             if paused:
                 try:
-                    context.coordinator.resume_clock(context)
+                    context.coordinator.resume_clock(context, answered=card["decision"] in CARD_ANSWERS)
                 except Exception:
                     logger.debug("Could not resume the work clock", exc_info=True)
 
@@ -3462,8 +3464,8 @@ class LeanTurn:
                               "tool": ask.ASK_USER, "summary": question, "question": question, "options": options,
                               "allow_other": allow_other, "reason": "", "decision": "", "answer": "", "at": time.time()})
         self.emit({"type": "approval_request", "step": step, "tool_call_id": call.id, **_redacted_card(pending.public())})
-        with self._clock_paused():
-            decision = broker.wait(pending, self.cancel)
+        with self._clock_paused() as card:
+            decision = card["decision"] = broker.wait(pending, self.cancel)
         for item in self.timeline:
             if item.get("kind") == "approval" and item.get("id") == pending.id:
                 item["decision"] = decision
@@ -3887,6 +3889,8 @@ class LeanTurn:
 
 # The plain ending when a request never fits the model's window (#336); _friendly_error passes it through unchanged.
 WINDOW_TOO_SMALL_PREFIX = "This model's context window"
+# The broker's decisions that mean the owner answered a card (not "timeout" or "cancelled"): _clock_paused.
+CARD_ANSWERS = frozenset({"allow", "deny", "answered"})
 
 
 def _friendly_error(error: str) -> str:
