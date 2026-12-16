@@ -112,6 +112,8 @@ _ABOUT_AGENTS = re.compile(
         \b(?:do|does|did|doing|done|report|reports|reported|work|worked|working|change|changed|say|said|finish|finished)\b
     | \bPR\s*\#?\d+\b | \bpull\s+request\s*\#?\d+\b
     | \breports?\s+(?:from|by)\s+(?:claude(?:\s+code)?|codex|(?:the|my)\s+agents?)\b
+    | \b(?:last|latest|recent)\s+reports?\b
+    | \bPRs?\b.{0,20}?\b(?:merged|open|opened|closed|review|reviewed|do|did|done|status)\b
     """)
 
 

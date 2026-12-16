@@ -102,12 +102,14 @@ def test_memory_search_still_finds_the_report(setup):
 # Requests in his game project that mention an agent, a report or Codex in passing: reports stay out.
 UNRELATED = ["fix the black screen bug please", "the screen goes black after I press start", "fix the enemy agent AI",
              "report screen glitch", "write a report on sales", "the agent in my game dies",
-             "use codex style formatting", "the pr is too long, shorten the pull request description"]
+             "use codex style formatting", "the pr is too long, shorten the pull request description",
+             "the codex agent keeps reporting the bug"]
 # Explicit questions about agents' work: reports come back.
 ABOUT_AGENTS = ["what did codex do", "what did Claude Code report", "what did Claude Code report about PR 397?",
                 "PR #397", "what have my agents been working on", "what have my agents been doing today?",
                 "did codex finish the config loader?", "show me the reports from Claude Code",
-                "pull request #212"]
+                "pull request #212", "show me the last report", "the latest report", "is the PR merged?",
+                "what did the prs do"]
 
 
 @pytest.mark.parametrize("request_text", UNRELATED)
