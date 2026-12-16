@@ -80,11 +80,6 @@ _RULE_TOOLS: dict[str, set[str]] = {
     "- An artifact (create_artifact)": {"create_artifact"},
     "- For substantial engineering work": {"set_objective"},
 }
-# Of those, the rules that only guide a tool's use (no permission, approval or honesty rule among them): when every
-# tool they name waits behind find_tools, they wait with it, and find_tools hands them over with the tools it loads
-# (Toolbox._find_tools, card H1). Safety and screen-control rules stay whenever their tools are callable at all.
-TRAVELS_WITH_TOOLS = ("- For research, split", "- For comparisons, prices", "- Use research_notebook", "- When you work out how",
-                      "- For visual tasks")
 CARD_TOOLS = {
     "weather_live": "weather card", "stock_history": "price chart", "product_search": "product cards with prices and links",
     "video_search": "video cards", "image_search": "image gallery", "web_search": "source chips",
@@ -92,11 +87,11 @@ CARD_TOOLS = {
 _CARDS_LINE = "- Cards appear by themselves when you use these tools"
 
 
-def _for_tools(text: str, tool_names: Optional[set[str]], listed: Optional[set[str]] = None) -> str:
+def _for_tools(text: str, tool_names: Optional[set[str]]) -> str:
     """``text`` without the rules for tools this turn doesn't offer (all of it when unknown).
 
-    ``listed``: the tools whose schemas are sent up front. A TRAVELS_WITH_TOOLS rule is kept only when one of its tools
-    is listed; otherwise it reaches the model with the tool, through find_tools (rules_for_loaded).
+    Usage rules follow every tool the turn can load, deferred ones included. Card H1 tried following only the tools
+    listed up front; that is the change issue #198 measured regressing the held-out FAH1 case, so it is not made.
     """
     if tool_names is None:
         return text
@@ -116,25 +111,8 @@ def _for_tools(text: str, tool_names: Optional[set[str]], listed: Optional[set[s
         needs = next((tools for prefix, tools in _RULE_TOOLS.items() if line.startswith(prefix)), None)
         if needs is not None and not needs & tool_names:
             continue
-        if needs is not None and listed is not None and line.startswith(TRAVELS_WITH_TOOLS) and not needs & listed:
-            continue
         lines.append(line)
     return "\n".join(lines)
-
-
-def rules_for_loaded(loaded: set[str], listed_before: set[str]) -> list[str]:
-    """The WORKING_RULES lines that waited behind find_tools with ``loaded`` (see TRAVELS_WITH_TOOLS)."""
-    found = []
-    for line in WORKING_RULES.split("\n"):
-        if not line.startswith(TRAVELS_WITH_TOOLS):
-            continue
-        needs = next((tools for prefix, tools in _RULE_TOOLS.items() if line.startswith(prefix)), set())
-        if needs & loaded and not needs & listed_before:
-            found.append(line)
-    return found
-
-
-SOURCE_URL = "https://github.com/Ty0x7/EchoSpeak"
 
 
 def identity_section(persona: AgentPersona, model: str = "", provider: str = "", short: bool = False) -> str:
@@ -244,7 +222,6 @@ def build_system_prompt(
     skills: str = "",
     capabilities: str = "",
     tool_names: Optional[set[str]] = None,
-    listed_tools: Optional[set[str]] = None,
     can_write: bool = True,
     instructions: str = "",
     environment: str = "",
@@ -267,7 +244,7 @@ def build_system_prompt(
         if assistant_soul.strip() else "",
         ("Configured role description (does not grant permissions): " + persona.description) if persona.description else "",
         identity_section(persona, model, provider, short=short_facts),
-        _for_tools(WORKING_RULES, tool_names, listed_tools),
+        _for_tools(WORKING_RULES, tool_names),
         _code_rules() if code else "",
         WRITING_REPLIES,
         "" if code else _for_tools(SHOWING_ANSWERS, tool_names),

@@ -479,9 +479,6 @@ class Toolbox:
         self.deferred: set[str] = set()
         # Bumped whenever the schemas change mid-turn, so the loop re-sends them.
         self.schema_version = 0
-        # Set by the runtime when this turn's prompt left out rules that only guide deferred tools (prompt.py
-        # TRAVELS_WITH_TOOLS): find_tools then hands those rules over with the tools it loads.
-        self.rules_with_tools = False
         external = [name for name, entry in self.entries.items()
                     if str(getattr(entry, "origin", "native")) in {"skill", "mcp", "connection"}]
         if len(external) > EXTERNAL_INLINE_LIMIT and "find_tools" in requested:
@@ -687,18 +684,10 @@ class Toolbox:
         found = [name for _, name in scored[:8]]
         if not found:
             return f"No tool matches \"{args.get('query')}\". Use find_integrations to connect a new app."
-        listed_before = {name for name in self.names if name not in self.deferred}
         self.deferred.difference_update(found)
         self.schema_version += 1
         lines = [f"- {name}: {_compact_description(self._description(name), 160)}" for name in found]
-        text = "Loaded these tools; call them from your next step:\n" + "\n".join(lines)
-        if self.rules_with_tools:
-            from agent.lean.prompt import rules_for_loaded
-
-            rules = rules_for_loaded(set(found), listed_before)
-            if rules:
-                text += "\nHow to use them:\n" + "\n".join(rules)
-        return text
+        return "Loaded these tools; call them from your next step:\n" + "\n".join(lines)
 
     @property
     def names(self) -> list[str]:
