@@ -104,10 +104,11 @@ def network_holder(info_fd: int) -> list[str]:
 
     Commands join it through namespace files opened once from it (``wrap(..., netns=(user_fd, net_fd))``).
     bwrap writes the holder's pid and network namespace to ``info_fd``. No ``--die-with-parent``: that ties
-    bwrap to the thread that started it, and a tool call's pool thread ends with its batch. The terminal
-    ends it instead, and ``reap_orphans`` after a crash."""
+    bwrap to the thread that started it, and a tool call's pool thread ends with its batch. Instead it waits on
+    its stdin, a pipe whose only write end the backend keeps: it ends when the terminal closes that pipe, or
+    when the backend dies (crash included) and the kernel closes it."""
     return [bwrap_path() or "bwrap", "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev",
-            "--proc", "/proc", "--info-fd", str(info_fd), "--", "sleep", "infinity"]
+            "--proc", "/proc", "--info-fd", str(info_fd), "--", "sh", "-c", "read -r _; exit 0"]
 
 
 def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool = False,
