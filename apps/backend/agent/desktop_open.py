@@ -46,9 +46,12 @@ _URL_SCHEMES = {"http", "https", "file"}
 # Lab run A (26 November 2026): servers started in the sandbox answered inside it, but the sandbox has its own
 # network, so the user's browser (and this check) found nothing listening. With network: true the sandbox shares
 # this PC's network (that asks, as any network use does); a server on this PC (where="host") asks too.
-SERVE_HOW = ("Start the server with the terminal in the background with network: true (without it the sandbox has "
-             "its own network and the browser can't reach the server), or on this PC with where=\"host\"; confirm it "
-             "answers on 127.0.0.1,")
+# Since 16 December 2026 a sandbox server is forwarded to this PC's 127.0.0.1 (terminal.ChatForwards), and the
+# terminal result names the address, which can differ from the port inside the sandbox.
+SERVE_HOW = ("Start the server with the terminal in the background. In the Linux sandbox its result gives the address "
+             "this PC's browser opens (http://127.0.0.1:<port>; the port can differ from the one inside the sandbox); "
+             "otherwise start it with network: true, or on this PC with where=\"host\". Confirm it answers on "
+             "127.0.0.1,")
 # "index.html" is a file name, not a web address, even though it looks like one.
 _FILE_SUFFIXES = {"html", "htm", "xhtml", "js", "mjs", "ts", "tsx", "jsx", "css", "json", "md", "txt", "py", "png",
                   "jpg", "jpeg", "gif", "svg", "webp", "pdf", "wav", "ogg", "mp3", "mp4", "webm", "zip", "sh", "toml",

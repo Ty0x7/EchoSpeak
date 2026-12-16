@@ -211,17 +211,12 @@ def _sandbox_terminal(monkeypatch, tmp_path: Path) -> "term.Terminal":
 
 @live
 def test_live_a_server_from_one_call_answers_the_next_call(monkeypatch, tmp_path):
-    import socket
-
     t = _sandbox_terminal(monkeypatch, tmp_path)
     port = 40000 + os.getpid() % 20000
     try:
         started = t.process_start({"command": f"exec python3 -m http.server {port} --bind 127.0.0.1", "wait_seconds": 2})
-        assert "started in the background" in started and "not to the user's browser" in started
+        assert "started in the background" in started and "Your browser can open it at" in started
         assert "status 200" in t.run({"command": _FETCH.format(port=port), "timeout": 30})
-        # Still the sandbox's own network: this PC's loopback doesn't see the server.
-        with pytest.raises(OSError):
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
     finally:
         term.stop_all_processes()
 
@@ -306,3 +301,66 @@ def test_live_a_chat_command_runs_as_you_with_loopback_only(monkeypatch, tmp_pat
         assert "chat-live" in term._NETWORKS  # it went through the chat network
     finally:
         term.stop_all_processes()
+
+
+# ── The owner's browser reaches a sandbox dev server through a one-way forwarder (owner-approved option b) ──
+
+_URL = __import__("re").compile(r"Your browser can open it at http://127\.0\.0\.1:(\d+)")
+
+
+def _get(port: int, host: str = "127.0.0.1") -> int:
+    import urllib.request
+
+    return urllib.request.urlopen(f"http://{host}:{port}/", timeout=3).status
+
+
+@live
+def test_live_the_users_browser_reaches_a_sandbox_server_on_a_safe_port(monkeypatch, tmp_path):
+    import http.server
+    import threading
+
+    from agent import desktop_open
+
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    host_side = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=host_side.serve_forever, daemon=True).start()
+    try:
+        # Inside, the server takes 8080: on this PC that is a model port, so the browser gets another one.
+        started = t.process_start({"command": "exec python3 -m http.server 8080 --bind 127.0.0.1", "wait_seconds": 3})
+        match = _URL.search(started)
+        assert match, started
+        port = int(match.group(1))
+        assert port != 8080 and port >= 1024
+        assert _get(port) == 200
+        assert desktop_open.local_server_down(f"http://127.0.0.1:{port}/") == ""
+        with pytest.raises(OSError):
+            _get(port, "127.0.0.2")  # bound to 127.0.0.1 only, not every address
+        # One way only: the sandbox still can't reach this PC's ports.
+        assert "refused" in t.run({"command": _FETCH.format(port=host_side.server_address[1]), "timeout": 30})
+        # The chat ends: the forwarder goes with it.
+        term.clear_session_processes("chat-live")
+        with pytest.raises(OSError):
+            _get(port)
+    finally:
+        host_side.shutdown()
+        term.stop_all_processes()
+
+
+@pytest.mark.parametrize("port", [80, 1023, 8080, 8081, 11434, 8094, 8095, 8096, 8797, 8802, 8810, 8819])
+def test_the_forwarder_never_takes_a_reserved_port(port):
+    chosen = term.host_port_for(port)
+    assert chosen != port and chosen >= 1024
+
+
+def test_the_forwarder_skips_echospeaks_own_port_and_busy_ports(monkeypatch):
+    import socket
+
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen()
+    try:
+        assert term.host_port_for(busy.getsockname()[1]) != busy.getsockname()[1]
+        monkeypatch.setattr(term.config.api, "port", 47123, raising=False)
+        assert term.host_port_for(47123) != 47123
+    finally:
+        busy.close()
