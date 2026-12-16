@@ -658,7 +658,8 @@ def test_changed_files_since_a_commit_reads_git_and_fails_closed(tmp_path):
     assert rs.changed_files_since(commit, repo) == []
     (repo / "agent/lean/provider.py").write_text("b\n")  # an uncommitted change counts
     (repo / "new.py").write_text("x\n")
-    assert set(rs.changed_files_since(commit + "+dirty", repo)) == {"agent/lean/provider.py", "new.py"}
+    assert set(rs.changed_files_since(commit, repo)) == {"agent/lean/provider.py", "new.py"}
+    assert rs.changed_files_since(commit + "+dirty", repo) is None  # made from a dirty tree: cannot be diffed (round 4 H2)
     assert rs.changed_files_since("abc", repo) is None and rs.changed_files_since("", repo) is None
     assert rs.changed_files_since("0" * 40, repo) is None  # a commit that is not there
 
@@ -792,3 +793,90 @@ def test_a_data_dir_under_home_is_denied_when_home_differs_from_the_passwd_home(
     monkeypatch.setattr(rs, "TEST_ROOTS", [data / "evals"])
     with pytest.raises(rs.RefusedSource):
         rs.load_recording(run, allowed_roots=[data / "evals"])
+
+
+# -- round 4 ----------------------------------------------------------------------------------------------------
+def _verdict_for(run, tmp_path, changes, name):
+    work = tmp_path / name
+    work.mkdir()
+    replayer = rs.Replayer(_load(run), current_root=str(work), code_changes=changes)
+    _, result = _run(work, rs.ReplayClient(replayer))
+    replayer.finish(result.text, result.stop_reason, result.success, result.error, rs.project_digest(work))
+    return replayer
+
+
+@pytest.mark.parametrize("changed", [
+    "apps/backend/config.py", "apps/backend/agent/model_runtime.py", "apps/backend/agent/lean/runtime.py",
+    "apps/backend/api/routes/settings.py", "apps/backend/agent/echo_code.py", "apps/backend/requirements.txt",
+    "apps/backend/requirements.lock.txt", "pyproject.toml", "apps/backend/agent/lean/chat_provider.py",
+    "apps/backend/agent/lean/provider.py", "apps/backend/agent/lean/prompt.py", "apps/backend/scripts/replay_server.py"])
+def test_any_changed_file_outside_the_covered_list_is_partial(tmp_path, changed):
+    run = _record(tmp_path)
+    replayer = _verdict_for(run, tmp_path, ["apps/backend/agent/lean/loop.py", changed], "w")
+    assert replayer.verdict() == "PARTIAL" and not replayer.passed() and changed in replayer.report()
+
+
+def test_only_covered_code_tests_and_docs_may_hit(tmp_path):
+    run = _record(tmp_path)
+    changes = ["apps/backend/agent/lean/loop.py", "apps/backend/agent/lean/coding.py", "apps/backend/tests/test_x.py",
+               "docs/GUIDE.md", "CHANGES.md"]
+    assert _verdict_for(run, tmp_path, changes, "w").verdict() == "HIT"
+    assert all(rs.is_covered(f) for f in changes) and not rs.is_covered("apps/backend/agent/lean/provider.py")
+
+
+def test_a_renamed_provider_lists_both_paths_so_it_is_partial(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "apps/backend/agent/lean").mkdir(parents=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True, env=env).stdout.strip()  # noqa: E731
+    git("init", "-q")
+    (repo / "apps/backend/agent/lean/provider.py").write_text("def stream():\n    return 1\n" * 20)
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    commit = git("rev-parse", "HEAD")
+    git("mv", "apps/backend/agent/lean/provider.py", "apps/backend/agent/lean/chat_provider.py")
+    changed = rs.changed_files_since(commit, repo)
+    assert "apps/backend/agent/lean/provider.py" in changed and "apps/backend/agent/lean/chat_provider.py" in changed
+    assert not all(rs.is_covered(f) for f in changed)
+
+
+def test_a_dirty_recording_is_partial_never_a_hit(tmp_path):
+    run = _record(tmp_path)
+    meta = json.loads((run / "meta.json").read_text())
+    (run / "meta.json").write_text(json.dumps({**meta, "commit": "a" * 40 + "+dirty"}))
+    assert rs.changed_files_since(_load(run).commit) is None
+    replayer = _verdict_for(run, tmp_path, rs.changed_files_since(_load(run).commit), "w")
+    assert replayer.verdict() == "PARTIAL" and "not checked" in replayer.report()
+
+
+def test_an_empty_project_file_list_is_partial_on_either_side(tmp_path):
+    run = _record(tmp_path)
+    calls = _load(run)
+    replayer = rs.Replayer(calls, current_root=calls.projects_root, code_changes=[])
+    for call in calls:
+        replayer.answer(call["request"])
+    replayer.finish(**{**calls.outcome, "files": {}})  # replay side empty: also a mismatch with the recording
+    assert replayer.verdict() == "MISS"
+    outcome = json.loads((run / "outcome.json").read_text())
+    (run / "outcome.json").write_text(json.dumps({**outcome, "files": {}}))  # recorded side empty
+    calls = _load(run)
+    replayer = rs.Replayer(calls, current_root=calls.projects_root, code_changes=[])
+    for call in calls:
+        replayer.answer(call["request"])
+    replayer.finish(**calls.outcome)
+    assert replayer.verdict() == "PARTIAL" and not replayer.passed() and "empty project-file list" in replayer.report()
+    with pytest.raises(TypeError):  # a writer must name the project
+        rs.RecordingClient(Client([]), tmp_path / "x.jsonl").record_outcome("t", "", True, "")
+
+
+def test_the_report_states_what_is_not_compared_and_a_lone_surrogate_is_unsendable(tmp_path):
+    run = _record(tmp_path)
+    replayer, _, _ = _replay(run, tmp_path)
+    text = replayer.report()
+    assert replayer.verdict() == "HIT" and "Same Echo code path only" in text and "settings, presets" in text and "server flags" in text
+    assert "NO REAL RECORDING CAN BE A HIT YET" in rs.__doc__ and "settings (settings.json" in rs.__doc__
+    calls, direct = _replayer(run)
+    body = json.loads(json.dumps(calls[0]["request"]))
+    body["messages"][1]["content"] = "bad \ud800 text"
+    response, miss = direct.answer(body)
+    assert response is None and miss["field"] == "ENCODING"

@@ -16,8 +16,17 @@ WHAT REPLAY DOES NOT COVER (a HIT says nothing about these; a gate must send the
   endpoint is fixed (127.0.0.1:9, provider "replay"), so the body's ``model`` and provider-dependent fields come from
   that stand-in, not from the real endpoint;
 * tool-schema key order is compared (as the bytes the provider sends), but anything the server does with it is not run.
-If the diff since the recording's commit touches UNCOVERED_FILES (or cannot be read), the verdict is PARTIAL, never HIT.
+* settings (settings.json, model_capability_profiles, output and context limits), presets (~/.config/echospeak/*.ini), the
+  model file and quant, and llama-server's version and flags are NOT compared. A HIT means "same Echo code path only"; it
+  is not bound to a model fingerprint (item C), so no gate may count it before it is.
+The code guard is an allow-list: a HIT needs every file changed since the recording's commit to be in COVERED_FILES /
+COVERED_PREFIXES (the code replay runs, plus tests and docs). Any other change, a rename (both paths are listed), a
+commit that cannot be read, or a recording made from a dirty tree ("+dirty") gives PARTIAL, never HIT.
 A HIT also reproduces one recorded sample: it is "replayed", never a new repeat.
+
+NO REAL RECORDING CAN BE A HIT YET. Real harness_eval runs write no outcome.json, and per-case project names and the stand-in
+provider differ from the live ones. The first Echo-level proof needs ``harness_eval --replay``, which is not built; the wire-level
+self-replay of a real run (feeding its own requests back) only shows the loader and server work, not that Echo replays.
 
 * ``ReplayClient`` is the fake provider: the loop's ``client`` that answers from the recording (in-process).
 * ``make_server`` is the same over HTTP (OpenAI-compatible SSE; HTTP 409 on a miss) for a real isolated backend.
@@ -43,11 +52,19 @@ from typing import Any, Iterable
 # in its exact shape: the answer, and a digest of the project's files (path -> sha256).
 OUTCOME_SCHEMA = {"text": str, "stop_reason": str, "success": bool, "error": str, "files": dict}
 
-# Code the replay does not run. A change here since the recording's commit makes the verdict PARTIAL.
-UNCOVERED_FILES = ("agent/lean/provider.py", "agent/lean/cloud_streams.py", "agent/lean/responses_stream.py",
-                   "agent/cloud_providers.py", "agent/lean/settings.py", "agent/lean/window.py",
-                   "agent/context_windows.py", "agent/lean/gpu_handoff.py", "agent/lean/admission.py", "agent/admission.py",
-                   "agent/privacy.py", "scripts/replay_server.py", "scripts/model_recorder.py")
+# The allow-list of code replay actually exercises (loop and tools, run in-process), plus changes that cannot reach a
+# request: tests and docs. A change to ANY other file since the recording's commit makes the verdict PARTIAL.
+COVERED_FILES = tuple(f"apps/backend/agent/lean/{n}.py" for n in (
+    "loop", "coding", "toolbox", "tool_outputs", "terminal", "approvals", "file_changes", "read_ledger", "read_outline",
+    "verification", "personas", "tool_prompting", "observations"))
+COVERED_PREFIXES = ("apps/backend/tests/", "docs/")
+COVERED_SUFFIXES = (".md",)
+
+
+def is_covered(path: str) -> bool:
+    return path in COVERED_FILES or path.startswith(COVERED_PREFIXES) or path.endswith(COVERED_SUFFIXES)
+
+
 BACKEND = Path(__file__).resolve().parents[1]
 TEST_ROOTS: list[Path] = []  # honoured only when ECHOSPEAK_TESTING is set
 PROJECT_ROOTS = ("~/.cache/echospeak-heval",)  # where harness_eval keeps case projects (never read, only named in meta)
@@ -103,12 +120,12 @@ def changed_files_since(commit: str, repo: Path = BACKEND) -> list[str] | None:
     """Files changed from ``commit`` to the working tree (committed or not), or None when that cannot be told."""
     import subprocess
 
-    commit = str(commit or "").split("+")[0]
+    commit = str(commit or "")  # "<sha>+dirty": made with uncommitted edits we cannot see, so it cannot be diffed
     if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
         return None
     try:
         top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=30, check=True).stdout.strip()
-        diff = subprocess.run(["git", "-C", top, "diff", "--name-only", commit], capture_output=True, text=True, timeout=60, check=True).stdout
+        diff = subprocess.run(["git", "-C", top, "diff", "--no-renames", "--name-only", commit], capture_output=True, text=True, timeout=60, check=True).stdout
         new = subprocess.run(["git", "-C", top, "ls-files", "--others", "--exclude-standard"], capture_output=True, text=True, timeout=60, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return None
@@ -143,7 +160,8 @@ def _scrub(text: str, role: str, run_dir: str | None) -> str:
 
 
 def normalize_request(request: dict[str, Any], run_dir: str | None = None) -> dict[str, Any]:
-    out = json.loads(json.dumps(request, allow_nan=False))  # as httpx encodes: no default, so an unsendable body raises
+    json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")  # as httpx encodes: unsendable raises
+    out = json.loads(json.dumps(request, allow_nan=False))
     for message in out.get("messages") or []:
         if isinstance(message.get("content"), str):
             message["content"] = _scrub(message["content"], str(message.get("role")), run_dir)
@@ -323,6 +341,7 @@ class Replayer:
         self.outcome = calls.outcome
         self.code_changes = code_changes
         self.answer_checked = False
+        self.files_empty = False
         self.position = 0
         self.misses: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -371,6 +390,7 @@ class Replayer:
             self.answer_checked = True
             if self.outcome is None:
                 return
+            self.files_empty = files == {}
             now = {"text": text, "stop_reason": stop_reason, "success": success, "error": error, "files": files}
             for key, kind in OUTCOME_SCHEMA.items():  # every field, always
                 if type(now[key]) is not kind or self.outcome[key] != now[key]:
@@ -395,9 +415,11 @@ class Replayer:
         if self.code_changes is None:
             reasons.append("the code changed since the recording was not checked")
         else:
-            touched = [f for f in self.code_changes if any(f.endswith(u) for u in UNCOVERED_FILES)]
+            touched = [f for f in self.code_changes if not is_covered(f)]
             if touched:
-                reasons.append(f"replay does not run code that changed since the recording: {', '.join(touched[:4])}")
+                reasons.append(f"files replay does not run changed since the recording: {', '.join(touched[:4])}")
+        if self.outcome is not None and (not self.outcome.get("files") or self.files_empty):
+            reasons.append("an empty project-file list on one side, so the files were not compared")
         return reasons
 
     def passed(self) -> bool:
@@ -411,7 +433,8 @@ class Replayer:
                     + ": needs a live run for a verdict, never a pass.")
         if verdict == "HIT":
             return (f"HIT: all {len(self.calls)} requests and the answer matched the recording (model {model_of(self.calls)}). "
-                    "Not covered: stream parsing, routing, headers, the privacy gate and the endpoint (see the module docstring); "
+                    "Same Echo code path only: stream parsing, routing, headers, the privacy gate, the endpoint, settings, presets, "
+                    "the model file and the server flags are not compared (see the module docstring); "
                     "a replayed sample, never a new repeat.")
         first = self.misses[0]
         return (f"MISS at call {first['call']} ({first['field']}): needs a live run, never a pass.\n"
@@ -446,6 +469,7 @@ def _wire_client():
         def _stream(self, body, on_reasoning, on_content, cancel, detect_repetition=True):
             try:  # encoded exactly as httpx does it: no default, no NaN. A body live cannot send is a miss
                 wire = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                wire.encode("utf-8")  # httpx encodes to bytes: a lone surrogate cannot be sent
             except (TypeError, ValueError) as err:
                 if self.on_unsendable:
                     self.on_unsendable(err)
@@ -521,11 +545,11 @@ def RecordingClient(inner: Any, out: Path, model: str = "replay-model", provider
         write(body, 200, response)
         return turn
 
-    def record_outcome(text: str, stop_reason: str = "", success: bool = True, error: str = "", project: Path | None = None) -> None:
+    def record_outcome(text: str, stop_reason: str = "", success: bool = True, error: str = "", *, project: Path) -> None:
         """What Echo answered on this run and what it left in the project, so a replay compares more than the requests."""
         (out.parent / "outcome.json").write_text(json.dumps(
             {"text": text, "stop_reason": stop_reason, "success": success, "error": error,
-             "files": project_digest(project) if project else {}}), encoding="utf-8")
+             "files": project_digest(project)}), encoding="utf-8")
 
     client.hook, client.record_outcome = hook, record_outcome
     return client
