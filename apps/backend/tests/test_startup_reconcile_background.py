@@ -6,6 +6,7 @@ still alive -> background; a reused pid -> ended_unseen; an old record with no i
 live pid -> unknown (cannot confirm); a write cut off midway (intent) -> unknown.
 """
 import json
+import time
 import subprocess
 import sys
 
@@ -259,3 +260,153 @@ def test_real_terminal_background_alive_after_restart_stays_background(tmp_path,
         term._PROCESSES.pop("rp2", None)
         term._kill_group(popen)
         popen.wait()
+
+
+# ---- review r1 (b53fa39) ----
+import os
+import textwrap
+
+
+def _another_work_writes(tmp_path, command="touch x", project="proj"):
+    ledger = StateStore(tmp_path).coordination
+    row = ledger.create(objective="Other", agent_id="echo", project_id=project, tools=["terminal", "file_write"])
+    ctx = ledger.claim(row["id"])
+    ledger.action_intent(ctx, "o1", "terminal", {"command": command}, read_only=False)
+    return ledger
+
+
+def test_process_alive_at_restart_that_dies_later_is_ended_unseen_never_completed(tmp_path):
+    child = _child()
+    _, work_id, action = _start_background(tmp_path, pid=child.pid)
+    StateStore(tmp_path)  # restart: same process, stays background
+    assert _row(tmp_path, action)[0]["status"] == "background"
+    _stop(child)
+    ledger = _another_work_writes(tmp_path)  # its death is noticed by the next write
+    stored, _ = _row(tmp_path, action)
+    assert stored["status"] == "ended_unseen" and stored["recheck_pending"]
+    assert not stored.get("process_receipt")
+    ctx = coordination.WorkContext(ledger, work_id, "a-later-attempt", "owner", "echo")
+    assert ledger.previous_effect(ctx, "terminal", {"command": "npm run dev"}) is None
+    assert "result was not seen" in ledger.recheck_notes(work_id)
+
+
+def test_ended_unseen_never_blocks_a_rerun_via_previous_effect(tmp_path):
+    child = _child()
+    _, work_id, action = _start_background(tmp_path, pid=child.pid)
+    _stop(child)
+    ledger = StateStore(tmp_path).coordination
+    ctx = coordination.WorkContext(ledger, work_id, "a-later-attempt", "owner", "echo")
+    assert ledger.previous_effect(ctx, "terminal", {"command": "npm run dev"}) is None
+
+
+def test_identity_records_the_pid_namespace(tmp_path):
+    child = _child()
+    try:
+        assert coordination.process_identity(child.pid)["ns"] == os.stat("/proc/self/ns/pid").st_ino
+    finally:
+        _stop(child)
+
+
+def test_unreadable_proc_or_other_namespace_is_unsure_not_gone(tmp_path, monkeypatch):
+    child = _child()
+    try:
+        _, work_id, action = _start_background(tmp_path, pid=child.pid)
+        monkeypatch.setattr(coordination, "_pid_namespace", lambda: 424242)
+        StateStore(tmp_path)
+        assert _row(tmp_path, action)[0]["status"] == "unknown"
+        assert "outcome is unknown" in _blocked_by(tmp_path)
+    finally:
+        _stop(child)
+
+
+def test_proc_unreadable_is_unsure_not_gone(tmp_path, monkeypatch):
+    child = _child()
+    try:
+        _, work_id, action = _start_background(tmp_path, pid=child.pid)
+        monkeypatch.setattr(coordination, "_proc_start_time", lambda pid: None)
+        StateStore(tmp_path)
+        assert _row(tmp_path, action)[0]["status"] == "unknown"
+        assert coordination._process_running({"process_identity": _row(tmp_path, action)[0]["process_identity"]})  # live check: cannot confirm, assume running
+    finally:
+        _stop(child)
+
+
+def test_real_other_pid_namespace_is_unsure(tmp_path):
+    """The reviewer's probe: the same ledger opened inside `unshare -p --mount-proc`."""
+    child = _child()
+    try:
+        _, work_id, action = _start_background(tmp_path, pid=child.pid)
+        script = textwrap.dedent("""
+            import sys, json
+            sys.path.insert(0, ".")
+            from agent.state import StateStore
+            StateStore(sys.argv[1])
+            print(json.load(open(sys.argv[1] + "/coordination.json"))["actions"][sys.argv[2]]["status"])
+        """)
+        result = subprocess.run(["unshare", "-r", "-p", "-f", "--mount-proc", sys.executable, "-c", script, str(tmp_path), action],
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode != 0:
+            pytest.skip("cannot create a pid namespace here: " + result.stderr[:100])
+        assert result.stdout.strip() == "unknown"
+    finally:
+        _stop(child)
+
+
+def test_pidless_background_record_stays_unknown(tmp_path):
+    _, work_id, action = _start_background(tmp_path)  # no pid known (docker or old record)
+    StateStore(tmp_path)
+    assert _row(tmp_path, action)[0]["status"] == "unknown"
+
+
+def test_zombie_is_not_a_live_process():
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        for _ in range(100):
+            if open(f"/proc/{child.pid}/stat").read().rsplit(")", 1)[-1].split()[0] == "Z":
+                break
+            import time as _t
+            _t.sleep(0.05)
+        assert coordination._proc_start_time(child.pid) is None
+    finally:
+        child.wait()
+
+
+def _gone_background(tmp_path, project="proj"):
+    child = _child()
+    _, work_id, action = _start_background(tmp_path, pid=child.pid, project=project)
+    _stop(child)
+    return StateStore(tmp_path).coordination, work_id, action
+
+
+def test_every_new_chat_in_the_project_gets_the_note_naming_the_command(tmp_path):
+    ledger, work_id, action = _gone_background(tmp_path)
+    notes = ledger.recheck_notes_for_project("proj", session_id="brand-new-chat")
+    assert "npm run dev" in notes and "result was not seen" in notes
+    assert "may be incomplete" in notes
+    assert ledger.recheck_notes_for_project("another-project", session_id="x") == ""
+
+
+def test_unrelated_write_does_not_clear_the_note_but_a_terminal_recheck_does(tmp_path):
+    ledger, work_id, action = _gone_background(tmp_path)
+    row = ledger.create(objective="Edit", agent_id="echo", project_id="proj", session_id="s1", tools=["terminal", "file_write"])
+    ctx = ledger.claim(row["id"])
+    ledger.recheck_notes(row["id"], acknowledge=True)
+    w = ledger.action_intent(ctx, "w", "file_write", {"path": "README.md"}, read_only=False)
+    ledger.action_result(w, ok=True, outcome="ok")
+    assert _row(tmp_path, action)[0]["recheck_pending"]  # P3: README.md must not clear it
+    t = ledger.action_intent(ctx, "t", "terminal", {"command": "tail dev.log"}, read_only=False)
+    ledger.action_result(t, ok=True, outcome="ok")
+    assert not _row(tmp_path, action)[0]["recheck_pending"]
+
+
+def test_owner_can_dismiss_the_note(tmp_path):
+    ledger, work_id, action = _gone_background(tmp_path)
+    ledger.dismiss_recheck(action)
+    assert not _row(tmp_path, action)[0]["recheck_pending"]
+    assert ledger.recheck_notes_for_project("proj", session_id="x") == ""
+
+
+def test_prune_keeps_work_with_a_pending_note(tmp_path):
+    ledger, work_id, action = _gone_background(tmp_path)
+    ledger.prune(keep_days=30, now=time.time() + 90 * 86400)
+    assert ledger.get(work_id)["id"] == work_id

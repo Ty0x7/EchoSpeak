@@ -38,7 +38,8 @@ def native_work(session_id: str = ""):
     return {"works": [r for r in works if not session_id or session_id in r.get("sessions", [])],
             "proposals": [r for r in coord.view("proposals") if r["status"] in {"pending", "applying"}],
             "responsibilities": responsibilities,
-            "deliveries": [r for r in coord.view("deliveries") if not session_id or r["session_id"] == session_id]}
+            "deliveries": [r for r in coord.view("deliveries") if not session_id or r["session_id"] == session_id],
+            "unseen": coord.unseen_results()}
 
 
 @router.post("/work/{work_id}")
@@ -89,6 +90,16 @@ def native_responsibility(identity: str, request: WorkDecision):
         routine.metadata["event_id"] = request.reconciliation[:300]
         return routine_runner(get_agent)(routine)
     except (ValueError, KeyError, PermissionError, StopIteration) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/actions/{action_id}/dismiss-recheck")
+def dismiss_unseen_result(action_id: str):
+    from agent.coordination_service import coordinator
+    try:
+        coordinator().dismiss_recheck(action_id)
+        return {"ok": True}
+    except (KeyError, PermissionError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
 
 
