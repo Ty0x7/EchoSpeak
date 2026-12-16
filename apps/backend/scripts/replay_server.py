@@ -214,18 +214,27 @@ class Replayer:
                     return
 
     def verdict(self) -> str:
-        """HIT only when every request matched, every recorded call was used and the answer matched; else MISS."""
+        """HIT only when every request matched, every call was used and the answer matched; PARTIAL if no answer was recorded; else MISS."""
         with self._lock:
             if not self.misses and self.position < len(self.calls):
                 self._miss("SHORT", f"{len(self.calls)} recorded calls", f"{self.position} requests")
             elif not self.misses and self.outcome is not None and not self.answer_checked:
                 self._miss("ANSWER", "recorded answer", "answer not compared (call finish())")
-            return "MISS" if self.misses else "HIT"
+            if self.misses:
+                return "MISS"
+            return "HIT" if self.outcome is not None else "PARTIAL"  # no recorded answer: never a plain HIT
+
+    def passed(self) -> bool:
+        """The only pass a gate may count. MISS and PARTIAL both mean "needs a live run"."""
+        return self.verdict() == "HIT"
 
     def report(self) -> str:
-        if self.verdict() == "HIT":
-            note = "" if self.outcome is not None else " (requests only: the recording has no answer to compare)"
-            return f"HIT: all {len(self.calls)} requests matched the recording.{note}"
+        verdict = self.verdict()
+        if verdict == "PARTIAL":
+            return (f"PARTIAL: requests matched, answer not compared (the recording has no outcome.json): "
+                    "needs a live run for a verdict, never a pass.")
+        if verdict == "HIT":
+            return f"HIT: all {len(self.calls)} requests and the answer matched the recording."
         first = self.misses[0]
         return (f"MISS at call {first['call']} ({first['field']}): needs a live run, never a pass.\n"
                 f"  recorded: {first['want'][:300]}\n  sent now: {first['got'][:300]}")

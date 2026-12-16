@@ -387,3 +387,17 @@ def test_an_answer_never_compared_is_not_a_hit(tmp_path):
     for call in calls:
         replayer.answer(call["request"])
     assert replayer.verdict() == "MISS" and replayer.misses[0]["field"] == "ANSWER"
+
+
+def test_a_recording_without_an_answer_is_partial_never_a_hit(tmp_path):
+    run = _record(tmp_path)
+    (run / "outcome.json").unlink()
+    calls = _calls(run)
+    replayer = rs.Replayer(calls, current_root=calls.projects_root)
+    for call in calls:
+        replayer.answer(call["request"])
+    replayer.finish("Done.")
+    assert replayer.verdict() == "PARTIAL" and not replayer.passed()
+    assert "needs a live run" in replayer.report() and replayer.report().startswith("PARTIAL")
+    with_answer = rs.Replayer(_calls(_record(tmp_path / "again")), current_root=None)
+    assert with_answer.outcome is not None and with_answer.verdict() == "MISS"  # nothing replayed yet
