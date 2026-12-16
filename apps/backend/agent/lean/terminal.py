@@ -921,8 +921,7 @@ def _host_command(command: str, shell: str = "") -> str:
 
 
 def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "", *,
-                 confine: Optional[list[Path]] = None, network: bool = False,
-                 netns: Optional[tuple[int, int]] = None) -> subprocess.Popen:
+                 confine: Optional[list[Path]] = None, network: bool = False) -> subprocess.Popen:
     """Start on this PC with no keyboard input, output to files, in its own process group.
 
     With ``confine`` (the writable folders), the command runs inside the bubblewrap sandbox.
@@ -935,467 +934,18 @@ def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "",
         # Extra places to hide (only ever adds hiding): ECHOSPEAK_SANDBOX_HIDE, set by the evaluation harness so the
         # system under test can't read the eval's records or the repository (campaign discovery, 18 November 2026).
         extra = [p for p in os.environ.get("ECHOSPEAK_SANDBOX_HIDE", "").split(os.pathsep) if p.strip()]
-        argv = linux_sandbox.wrap(argv, cwd=cwd, writable=confine, network=network, hidden=[DATA_DIR, *extra],
-                                  netns=netns)
+        argv = linux_sandbox.wrap(argv, cwd=cwd, writable=confine, network=network, hidden=[DATA_DIR, *extra])
         env = linux_sandbox.sandbox_env(env)
     with open(log, "w", encoding="utf-8", errors="replace") as out_handle, \
             open(err, "w", encoding="utf-8", errors="replace") as err_handle:
         popen = subprocess.Popen(
             argv, cwd=str(cwd), stdin=subprocess.DEVNULL,
-            stdout=out_handle, stderr=err_handle, env=env, pass_fds=tuple(netns or ()),
+            stdout=out_handle, stderr=err_handle, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             start_new_session=os.name != "nt",
         )
     _remember(popen, command)
     return popen
-
-
-# ── one sandbox network per chat ─────────────────────────────────────────
-# Every bwrap command used to get a network namespace of its own, so a dev server one command started (npm run dev,
-# python -m http.server) listened on a loopback nobody else could see: the next command's curl got "Connection
-# refused" (owner's zombie session, 15 December 2026). Now a chat's sandboxed commands without network=true share
-# one loopback-only network, held open by a small sleeping process. It still has no route to this PC's ports
-# (8080, 8081, 11434) or the internet. If it can't be set up, commands keep a network each, as before.
-_NETWORKS: dict[str, dict[str, Any]] = {}
-_NS_GET_USERNS = 0xB701  # ioctl: the user namespace that owns a namespace (linux/nsfs.h)
-_NETWORKS_LOCK = threading.Lock()
-
-
-def _net_inode(pid: int) -> int:
-    try:
-        return os.stat(f"/proc/{pid}/ns/net").st_ino
-    except OSError:
-        return 0
-
-
-def _start_network() -> Optional[dict[str, Any]]:
-    import fcntl
-    import select
-
-    from agent.lean import linux_sandbox
-
-    read_fd, write_fd = os.pipe()
-    popen = None
-    try:
-        popen = subprocess.Popen(linux_sandbox.network_holder(write_fd), pass_fds=(write_fd,),
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-        os.close(write_fd)
-        write_fd = -1
-        data, deadline = b"", time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if not select.select([read_fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
-                break
-            chunk = os.read(read_fd, 4096)
-            if not chunk:
-                break
-            data += chunk
-        info = json.loads(data.decode() or "{}")
-        pid, inode = int(info["child-pid"]), int(info["net-namespace"])
-        if not inode or _net_inode(pid) != inode:
-            raise RuntimeError("the network holder isn't running")
-        # Open the network namespace once and check it is the holder's; its owning user namespace comes from that
-        # descriptor (NS_GET_USERNS), not from the pid. From here on commands use these descriptors, so a reused pid
-        # can't point them anywhere else (security review of #414).
-        net_fd = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
-        try:
-            if os.fstat(net_fd).st_ino != inode or popen.poll() is not None:
-                raise RuntimeError("the network holder changed while it was opened")
-            user_fd = fcntl.ioctl(net_fd, _NS_GET_USERNS)
-            os.set_inheritable(user_fd, False)
-        except Exception:
-            os.close(net_fd)
-            raise
-        _remember(popen, "sandbox network")
-        return {"popen": popen, "pid": pid, "inode": inode, "fds": (user_fd, net_fd)}
-    except Exception:
-        logger.debug("Shared sandbox network unavailable; commands get one each", exc_info=True)
-        if popen is not None:
-            _kill_group(popen, grace=1.0)
-        return None
-    finally:
-        os.close(read_fd)
-        if write_fd >= 0:
-            os.close(write_fd)
-
-
-def _end_network(held: dict[str, Any]) -> None:
-    forwards = held.pop("forwards", None)
-    if forwards is not None:
-        forwards.close()
-    for fd in held.get("fds", ()):
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-    popen = held["popen"]
-    if popen.poll() is None:
-        _kill_group(popen, grace=1.0)
-
-
-def session_network(session_id: str) -> Optional[tuple[int, int]]:
-    """Fresh copies of the descriptors (user, network) of this chat's loopback-only network, which the caller
-    closes once its command started. None (no chat, or it can't be set up): the command gets a network of its own."""
-    if not session_id or os.name != "posix" or not shutil.which("nsenter"):
-        return None
-    with _NETWORKS_LOCK:
-        held = _NETWORKS.get(session_id)
-        if held and held["popen"].poll() is not None:
-            _end_network(_NETWORKS.pop(session_id))
-            held = None
-        if held is None:
-            held = _start_network()
-            if held is None:
-                return None
-            _NETWORKS[session_id] = held
-        user_fd = os.dup(held["fds"][0])
-        try:
-            return user_fd, os.dup(held["fds"][1])
-        except OSError:
-            os.close(user_fd)
-            raise
-
-
-def end_session_networks(session_id: Optional[str] = None) -> None:
-    """End one chat's sandbox network (None: all of them). Servers still running in it keep it alive."""
-    with _NETWORKS_LOCK:
-        for key in [k for k in _NETWORKS if session_id is None or k == session_id]:
-            try:
-                _end_network(_NETWORKS.pop(key))
-            except Exception:
-                logger.debug("Ending sandbox network failed", exc_info=True)
-
-
-# ── the user's browser reaches a chat's dev server (owner-approved, 16 December 2026) ─────────────────
-# One way only: a listener on this PC's 127.0.0.1 hands each connection to a helper inside the chat network,
-# which connects to the server there and passes the connected socket back (SCM_RIGHTS); the backend then copies
-# bytes both ways. Nothing in the sandbox gets a route out. The helper joins the network by the held descriptors.
-# Host ports come only from one dedicated range, so the sandbox can never take a port the owner uses (his model
-# and lab servers, EchoSpeak, an OAuth callback, a dev server he starts later); reserved and busy ones are skipped
-# and the result names the real address. Security review of ba64625: teardown that really stops listening, limits
-# (ports and connections per chat), and one reply channel per helper request.
-FORWARD_RANGE = (41000, 41999)
-MAX_FORWARDED_PORTS = 8
-MAX_FORWARD_CONNECTIONS = 64
-_RESERVED_PORTS = frozenset({8080, 8081, 11434, *range(8094, 8097), *range(8797, 8803), *range(8810, 8820)})
-# Requests arrive on one socket; each carries its own reply socket, so a late or lost reply can't reach the wrong
-# request, and slow connects run in threads, so they don't hold up the others.
-_HELPER = r"""
-import json, socket, sys, threading
-rpc = socket.socket(fileno=int(sys.argv[1]))
-
-def ports():
-    found = set()
-    for name in ("tcp", "tcp6"):
-        try:
-            rows = open("/proc/self/net/" + name).read().splitlines()[1:]
-        except OSError:
-            continue
-        found.update(int(r.split()[1].rsplit(":", 1)[1], 16) for r in rows if r.split()[3] == "0A")
-    return sorted(found)[:64]
-
-def connect(port, reply):
-    conn = None
-    for host in ("127.0.0.1", "::1"):
-        try:
-            conn = socket.create_connection((host, port), timeout=3)
-            break
-        except OSError:
-            pass
-    try:
-        if conn is None:
-            reply.send(b"err")
-        else:
-            socket.send_fds(reply, [b"ok"], [conn.fileno()])
-    except OSError:
-        pass
-    for sock in (conn, reply):
-        if sock is not None:
-            sock.close()
-
-while True:
-    try:
-        msg, fds, _, _ = socket.recv_fds(rpc, 64, 1)
-    except OSError:
-        break
-    if not msg:
-        break
-    if not fds:
-        continue
-    reply = socket.socket(fileno=fds[0])
-    if msg == b"ports":
-        try:
-            reply.send(json.dumps(ports()).encode())
-        except OSError:
-            pass
-        reply.close()
-    elif msg.startswith(b"connect "):
-        threading.Thread(target=connect, args=(int(msg.split()[1]), reply), daemon=True).start()
-    else:
-        reply.close()
-"""
-
-
-def _echospeak_ports() -> set[int]:
-    ports = set()
-    try:
-        ports.add(int(getattr(getattr(config, "api", None), "port", 0) or 0))
-    except (TypeError, ValueError):
-        pass
-    try:
-        from agent import endpoint_file
-
-        ports.add(int((endpoint_file.read_endpoint() or {}).get("port") or 0))
-    except Exception:
-        pass
-    return ports - {0}
-
-
-def _port_free(port: int) -> bool:
-    import socket
-
-    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-        try:
-            with socket.socket(family) as probe:
-                probe.settimeout(0.3)
-                if probe.connect_ex((host, port)) == 0:
-                    return False  # something on this PC answers there
-        except OSError:
-            continue
-    return True
-
-
-def host_port_for(port: int, skip: Iterable[int] = ()) -> int:
-    """A port on this PC's 127.0.0.1 for a chat server on ``port``: always from FORWARD_RANGE, never reserved, never
-    EchoSpeak's own, never one something answers on. 0 when the range is full."""
-    blocked = _RESERVED_PORTS | _echospeak_ports() | set(skip)
-    for candidate in range(FORWARD_RANGE[0], FORWARD_RANGE[1] + 1):
-        if candidate >= 1024 and candidate not in blocked and _port_free(candidate):
-            return candidate
-    return 0
-
-
-def _close_listener(listener: Any) -> None:
-    """Stop listening for real: close() alone leaves the port open while another thread waits in accept()."""
-    import socket
-
-    try:
-        listener.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass
-    try:
-        listener.close()
-    except OSError:
-        pass
-
-
-class ChatForwards:
-    """One chat's forwarders: host 127.0.0.1:H (H in FORWARD_RANGE) -> the chat network's port, while a server runs."""
-
-    def __init__(self, session_id: str, fds: tuple[int, int], *, watch: bool = True) -> None:
-        import socket
-
-        self.session_id = session_id
-        self.fds = fds
-        self.send_lock = threading.Lock()  # held only to put one request on the socket
-        self.sync_lock = threading.Lock()  # the result and the watcher don't both add a port
-        self.ports: dict[int, tuple[int, Any]] = {}  # chat port -> (host port, listening socket)
-        self.skipped = 0  # ports past MAX_FORWARDED_PORTS at the last check
-        self.connections = 0
-        self.conn_lock = threading.Lock()
-        self.closed = False
-        self.rpc, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        try:
-            argv, keep = self._helper_command(child.fileno())
-            self.helper = subprocess.Popen(argv, pass_fds=keep, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, start_new_session=True)
-        finally:
-            child.close()
-        _remember(self.helper, "sandbox port forwarder")
-        if watch:
-            threading.Thread(target=self._watch, name="chat-forwards", daemon=True).start()
-
-    def _helper_command(self, child_fd: int) -> tuple[list[str], tuple[int, ...]]:
-        import sys
-
-        user_fd, net_fd = self.fds
-        return ([shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
-                 f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", sys.executable, "-I", "-c", _HELPER,
-                 str(child_fd)], (user_fd, net_fd, child_fd))
-
-    def _ask(self, message: bytes, timeout: float = 5.0) -> tuple[bytes, list[int]]:
-        """One request with its own reply socket: a reply that comes too late is dropped with that socket."""
-        import socket
-
-        mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        try:
-            with self.send_lock:
-                socket.send_fds(self.rpc, [message], [theirs.fileno()])
-            theirs.close()
-            mine.settimeout(timeout)
-            data, fds, _, _ = socket.recv_fds(mine, 4096, 1)
-            return data, fds
-        finally:
-            theirs.close()
-            mine.close()
-
-    def sync(self) -> dict[int, int]:
-        """Forward ports listening in the chat network (at most MAX_FORWARDED_PORTS), drop the ones that stopped.
-        Returns chat port -> host port."""
-        with self.sync_lock:
-            if self.closed:
-                return {}
-            return self._sync()
-
-    def _sync(self) -> dict[int, int]:
-        import socket
-
-        listening = set(json.loads(self._ask(b"ports")[0] or b"[]"))
-        for port in [p for p in self.ports if p not in listening]:
-            _close_listener(self.ports.pop(port)[1])
-        waiting = sorted(listening - set(self.ports))
-        room = max(0, MAX_FORWARDED_PORTS - len(self.ports))
-        self.skipped = max(0, len(waiting) - room)
-        for port in waiting[:room]:
-            tried: set[int] = set()
-            while True:
-                host = host_port_for(port, skip=tried)
-                if not host:
-                    break
-                listener = socket.socket()
-                try:
-                    listener.bind(("127.0.0.1", host))  # this PC's loopback only, never every address
-                    listener.listen(64)
-                except OSError:
-                    listener.close()
-                    tried.add(host)
-                    continue
-                self.ports[port] = (host, listener)
-                threading.Thread(target=self._accept, args=(port, listener), name="chat-forward", daemon=True).start()
-                break
-        return {port: host for port, (host, _) in self.ports.items()}
-
-    def _accept(self, port: int, listener: Any) -> None:
-        while not self.closed:
-            try:
-                client, _ = listener.accept()
-            except OSError:
-                return
-            with self.conn_lock:
-                full = self.connections >= MAX_FORWARD_CONNECTIONS
-                if not full:
-                    self.connections += 1
-            if full:
-                client.close()
-                continue
-            threading.Thread(target=self._serve, args=(port, client), name="chat-forward-conn", daemon=True).start()
-
-    def _serve(self, port: int, client: Any) -> None:
-        import socket
-
-        try:
-            try:
-                data, fds = self._ask(f"connect {port}".encode())
-            except OSError:
-                data, fds = b"", []
-            if data != b"ok" or not fds:
-                for fd in fds:
-                    os.close(fd)
-                client.close()
-                return
-            inside = socket.socket(fileno=fds[0])
-            inside.setblocking(True)  # the helper connected with a timeout, which left the shared socket non-blocking
-            other = threading.Thread(target=_pump, args=(inside, client), daemon=True)
-            other.start()
-            _pump(client, inside)
-            other.join()
-        finally:
-            with self.conn_lock:
-                self.connections -= 1
-
-    def _watch(self) -> None:
-        """Keep forwarding while one of the chat's sandbox servers runs; then close."""
-        while not self.closed:
-            time.sleep(1.0)
-            alive = [p for p in session_processes(self.session_id) if p.server and p.chat_network and _process_alive(p)]
-            try:
-                if alive:
-                    self.sync()
-                else:
-                    self.close_ports()
-            except Exception:
-                logger.debug("Sandbox port forwarding check failed", exc_info=True)
-
-    def close_ports(self) -> None:
-        with self.sync_lock:
-            for _, listener in list(self.ports.values()):
-                _close_listener(listener)
-            self.ports.clear()
-
-    def close(self) -> None:
-        self.closed = True
-        self.close_ports()
-        try:
-            self.rpc.close()
-        except OSError:
-            pass
-        if self.helper.poll() is None:
-            _kill_group(self.helper, grace=1.0)
-
-
-def _pump(src: Any, dst: Any) -> None:
-    import socket
-
-    try:
-        while chunk := src.recv(65536):
-            dst.sendall(chunk)
-    except OSError:
-        pass
-    for sock in (src, dst):
-        try:
-            sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-    try:
-        src.close()
-    except OSError:
-        pass
-
-
-def session_forwards(session_id: str) -> Optional[ChatForwards]:
-    """This chat's forwarders (started on first use), or None when the chat has no sandbox network."""
-    with _NETWORKS_LOCK:
-        held = _NETWORKS.get(session_id)
-        if not session_id or held is None or held["popen"].poll() is not None:
-            return None
-        if held.get("forwards") is None:
-            try:
-                held["forwards"] = ChatForwards(session_id, held["fds"])
-            except Exception:
-                logger.debug("Sandbox port forwarding unavailable", exc_info=True)
-                return None
-        return held["forwards"]
-
-
-def browser_urls(session_id: str, tries: int = 1) -> list[str]:
-    """Addresses on this PC that reach the chat's sandbox servers (asks the chat network, then forwards)."""
-    forwards = session_forwards(session_id)
-    if forwards is None:
-        return []
-    mapping: dict[int, int] = {}
-    for attempt in range(tries):
-        try:
-            mapping = forwards.sync()
-        except Exception:
-            logger.debug("Sandbox port forwarding failed", exc_info=True)
-            return []
-        if mapping or attempt == tries - 1:
-            break
-        time.sleep(0.5)
-    urls = [f"http://127.0.0.1:{host} (port {port} inside the sandbox)" for port, host in sorted(mapping.items())]
-    if forwards.skipped:
-        urls.append(f"{forwards.skipped} more listening port(s) not forwarded: at most {MAX_FORWARDED_PORTS} per chat")
-    return urls
 
 
 # ── processes left behind by a crash ─────────────────────────────────────
@@ -1511,8 +1061,6 @@ class BackgroundProcess:
     owner: Optional[threading.Event] = field(default=None, repr=False)
     session_id: str = ""
     server: bool = False
-    # Runs in the chat's loopback-only sandbox network: later sandbox commands reach it, this PC's browser doesn't.
-    chat_network: bool = False
 
 
 _PROCESSES: dict[str, BackgroundProcess] = {}
@@ -1642,7 +1190,6 @@ def session_processes(session_id: str) -> list[BackgroundProcess]:
 
 
 def clear_session_processes(session_id: str) -> None:
-    end_session_networks(session_id)
     for proc in session_processes(session_id):
         for path in (proc.log_path, proc.err_path):
             if path.parent == _PROC_DIR:
@@ -1678,7 +1225,6 @@ def stop_all_processes() -> None:
             _stop(proc)
         except Exception:
             pass
-    end_session_networks()
 
 
 def _stop(proc: BackgroundProcess) -> None:
@@ -1741,8 +1287,6 @@ class Terminal:
             }[network_policy()]
             return ("terminal runs bash inside Bubblewrap. Writable workspaces: "
                     f"{roots}. Temporary files and package caches are writable. Other unmasked files may be readable; {network}. "
-                    "A server started without network: true answers on 127.0.0.1 to later sandbox commands in this "
-                    "chat; its result gives the address the user's browser opens. "
                     "Paths are the same as for the file tools. Only if a task truly needs the whole computer, set "
                     "where=\"host\"; host approval policy applies.")
         if self.mode == "host":
@@ -1817,15 +1361,8 @@ class Terminal:
             folder.mkdir(parents=True, exist_ok=True)
             log, err = folder / f"{proc_id}.log", folder / f"{proc_id}.err"
             confine = workspace_roots(self.project_root) if where == "bwrap" else None
-            # A bwrap command is a local process like a host one (same logs, same stop). Without network=true it
-            # joins the chat's loopback-only network, so a server started by one command answers the next one.
-            # No chat (session ''): a network of its own, never one shared with other session-less calls.
-            netns = session_network(session) if where == "bwrap" and not network and session else None
-            try:
-                popen = _host_launch(command, cwd, log, err, shell, confine=confine, network=network, netns=netns)
-            finally:
-                for fd in netns or ():
-                    os.close(fd)
+            # A bwrap command is a local process like a host one (same logs, same stop); its network is per command.
+            popen = _host_launch(command, cwd, log, err, shell, confine=confine, network=network)
             # Wait in short slices, showing the newest output line under the step as it runs.
             from agent.lean import progress
 
@@ -1844,8 +1381,7 @@ class Terminal:
                         break
                     if time.monotonic() >= deadline:
                         proc = BackgroundProcess(id=proc_id, command=command, cwd=str(cwd), mode="host", log_path=log,
-                                                 err_path=err, popen=popen, owner=owner, session_id=session,
-                                                 chat_network=bool(netns))
+                                                 err_path=err, popen=popen, owner=owner, session_id=session)
                         return Launch(False, proc=proc)
                     latest = _last_line(log) or _last_line(err)
                     if latest:
@@ -1941,15 +1477,9 @@ class Terminal:
         so_far = _clip(_tail(proc, 4000), 4000) or "(no output yet)"
         headline = ("started in the background (it keeps running)" if server
                     else f"still running after {wait}s, so it keeps going in the background")
-        reach = ""
-        if server and proc.chat_network:
-            urls = browser_urls(proc.session_id, tries=4)
-            reach = (" It answers on 127.0.0.1 to your later sandbox terminal commands in this chat (check it with curl)."
-                     + (f" Your browser can open it at {'; '.join(urls)}. Give the user that address."
-                        if urls else " It isn't listening on a port yet; process_output shows the browser address once it is."))
         return (f"[{headline} · process {proc.id} · {label} · {cwd}]\nOutput so far:\n{so_far}\n"
                 f"Check on it with process_output (process_id={proc.id}); stop it with process_stop. "
-                "Don't start it again." + reach)
+                "Don't start it again.")
 
     def run(self, args: dict[str, Any]) -> str:
         command = str(args.get("command") or args.get("cmd") or "").strip()
@@ -2010,10 +1540,7 @@ class Terminal:
             code = _exit_code(proc)
             state = "finished" + (" (ok)" if code == 0 else f" with exit code {code}" if code is not None else "")
             _release_network(proc)
-        urls = browser_urls(proc.session_id) if proc.chat_network and proc.server and _process_alive(proc) else []
-        reach = f"\nYour browser can open it at {'; '.join(urls)}." if urls else ""
-        return (f"Process {proc.id} is {state}: {proc.command}\nRecent output:\n"
-                f"{_clip(_tail(proc), 6000) or '(no output)'}{reach}")
+        return f"Process {proc.id} is {state}: {proc.command}\nRecent output:\n{_clip(_tail(proc), 6000) or '(no output)'}"
 
     def process_stop(self, args: dict[str, Any]) -> str:
         proc = _PROCESSES.get(str(args.get("process_id") or args.get("id") or ""))
