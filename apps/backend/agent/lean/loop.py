@@ -2587,9 +2587,10 @@ class LeanTurn:
         for n in numbers:
             record["views"][n] = record["views"].get(n, 0) + 1
 
-    def _terminal_read_targets(self, args: dict[str, Any]) -> Optional[list[tuple[Path, int, Optional[int]]]]:
-        """The files and lines a terminal command only prints (read_commands.parse), resolved where the command runs;
-        None for anything else, a relative working folder, or the Docker sandbox (its paths are the container's)."""
+    def _terminal_read_targets(self, args: dict[str, Any]) -> Optional[list[tuple[tuple[Path, ...], list]]]:
+        """The pipelines of a terminal command that only prints files (read_commands.parse), their files resolved
+        where the command runs; None for anything else, a relative working folder, or the Docker sandbox (its paths
+        are the container's)."""
         reads = read_commands.parse(str(args.get("command") or ""))
         if not reads:
             return None
@@ -2606,32 +2607,47 @@ class LeanTurn:
         if not str(base) or str(base) == ".":
             return None
         out = []
-        for file, first, last in reads:
-            target = Path(file).expanduser()
-            out.append(((target if target.is_absolute() else base / target).resolve(), first, last))
+        for files, stages in reads:
+            paths = tuple((target if target.is_absolute() else base / target).resolve()
+                          for target in (Path(f).expanduser() for f in files))
+            out.append((paths, stages))
         return out
 
     def _terminal_read_lines(self, args: dict[str, Any]) -> Optional[list[tuple[str, int, list[tuple[int, str]]]]]:
-        """(path, total, the lines it prints) for each read of a terminal command that only prints lines of files the
-        re-read guard tracks; None when any part is something else."""
+        """(path, total, the lines it prints) for each file a terminal command only prints, when every file is one the
+        re-read guard tracks; None when any part is something else. A pipeline's lines are the positions each stage
+        keeps (`cat F | head -50` prints lines 1-50 of F)."""
         targets = self._terminal_read_targets(args)
         if not targets:
             return None
         from agent.lean.coding import _read_text
 
-        out = []
-        for path, first, last in targets:
-            if str(path) not in self._since_write or not path.is_file():
-                return None
-            text, error = _read_text(path)
-            if error or text is None:
-                return None
-            lines = text.splitlines()  # as file_read reads it
-            total = len(lines)
-            start, end = (max(1, total + first + 1), total) if first < 0 else (first, min(last or total, total))
-            if start > end:
-                return None
-            out.append((str(path), total, [(n, lines[n - 1]) for n in range(start, end + 1)]))
+        texts: dict[str, list[str]] = {}
+        out: list[tuple[str, int, list[tuple[int, str]]]] = []
+        for paths, stages in targets:
+            stream: list[tuple[str, int]] = []
+            for path in paths:
+                key = str(path)
+                if key not in texts:
+                    if key not in self._since_write or not path.is_file():
+                        return None
+                    text, error = _read_text(path)
+                    if error or text is None:
+                        return None
+                    lines, by_sed = text.splitlines(), read_commands.sed_lines(text)
+                    # sed counts \n only; file_read (str.splitlines) also breaks at \r, form feeds and other
+                    # separators. Where they differ the line numbers would not be the guard's: not counted.
+                    if len(lines) != len(by_sed) or any(s.removesuffix("\r") != f for s, f in zip(by_sed, lines)):
+                        return None
+                    texts[key] = lines
+                stream += [(key, n) for n in range(1, len(texts[key]) + 1)]
+            for specs in stages:
+                stream = [stream[i - 1] for i in read_commands.positions(specs, len(stream))]
+            if not stream:
+                return None   # prints nothing (past the end): not a re-read
+            for key in dict.fromkeys(k for k, _ in stream):
+                numbers = sorted({n for k, n in stream if k == key})
+                out.append((key, len(texts[key]), [(n, texts[key][n - 1]) for n in numbers]))
         return out
 
     def _terminal_reread(self, call_id: str, args: dict[str, Any], step: int) -> str:
@@ -2750,7 +2766,7 @@ class LeanTurn:
                     except (TypeError, ValueError):
                         return set()
                     targets = self._terminal_read_targets(args) if isinstance(args, dict) else None
-                    return {str(path) for path, _, _ in targets or []}
+                    return {str(path) for paths, _ in targets or [] for path in paths}
         return set()
 
     def _shrink(self, message: dict[str, Any], keep: int, note: str, advice: str = "") -> str:

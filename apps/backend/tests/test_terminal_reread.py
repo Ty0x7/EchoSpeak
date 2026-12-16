@@ -58,7 +58,7 @@ def test_a_sed_of_new_lines_runs(tmp_path):
 
 
 def test_other_commands_are_unaffected(tmp_path):
-    commands = ["grep -n wave1 index.html", "sed -n '50,150p' index.html | head -5", "cat index.html > copy.html",
+    commands = ["grep -n wave1 index.html", "sed -n '50,150p' index.html | grep wave", "cat index.html > copy.html",
                 "sed -i 's/wave/w/' index.html"]
     results, ran, events = _run(tmp_path, FIRST + [_sed(c) for c in commands])
     assert ran == commands and not _blocked(events)
@@ -86,12 +86,57 @@ def test_a_file_the_guard_does_not_track_is_read_as_before(tmp_path):
     assert ran == [command, command + " ", command + "  "] and not _blocked(events)
 
 
-def test_the_parser_counts_only_pure_reads():
-    from agent.lean.read_commands import parse
+def test_a_pure_read_piped_into_pure_readers_counts_its_effective_lines(tmp_path):
+    # Review of f118c97 (MEDIUM): a pipe only into other readers is still a read; its lines are what the last stage
+    # keeps. Lines 1-200 were shown twice by FIRST; the last 20 lines (527-546) and lines 201-500 only once or never.
+    seen = ["cat index.html | head -50", "cat -n index.html | sed -n '1,9p'", "cat index.html | head -50 | tail -n 10",
+            "sed -n '1,200p' index.html | cat"]
+    fresh = ["cat index.html | tail -n 20", "sed -n '1,500p' index.html | cat", "cat index.html | head -50 | grep x"]
+    # The fresh ones first: the fourth answered read ends the turn (REREAD_STOP).
+    results, ran, events = _run(tmp_path, FIRST + [_sed(c) for c in fresh + seen])
+    assert ran == fresh                                           # before: the seen ones ran too
+    assert all(r.startswith("Not run:") for r in results[3 + len(fresh):3 + len(fresh) + len(seen)])
+    assert len(_blocked(events)) == len(seen)
 
-    assert parse("sed -n '1,5p' a.js; echo ---; tail -n 20 a.js") == [("a.js", 1, 5), ("a.js", -20, None)]
-    assert parse("awk 'NR>=10 && NR<=20 {print}' a.js && nl -ba a.js") == [("a.js", 10, 20), ("a.js", 1, None)]
-    for command in ["grep -n x a.js", "sed -i 's/a/b/' a.js", "cat a.js | head", "cat a.js > b", "cat *.js",
+
+def test_a_multi_expression_sed_counts_every_expression(tmp_path):
+    # Review of f118c97 (MEDIUM): `sed -n '1,5p;9p'` and repeated -e went around the guard.
+    seen = ["sed -n '1,5p;9p' index.html", "sed -n -e '1p' -e '20,30p' index.html", "sed -n '1,5p; 9p' index.html"]
+    fresh = ["sed -n '1,5p;300p' index.html", "sed -n -e '1p' -e '$p' index.html"]
+    results, ran, events = _run(tmp_path, FIRST + [_sed(c) for c in seen + fresh])
+    assert ran == fresh and len(_blocked(events)) == len(seen)
+
+
+def test_a_file_sed_numbers_differently_is_read_as_before(tmp_path):
+    # file_read numbers lines with str.splitlines, which also breaks at a form feed; sed breaks at \n only. Where
+    # the two differ, a sed range is not the file_read range of the same numbers: the command is not counted.
+    (tmp_path / "index.html").write_text(PAGE)
+    page = PAGE.replace("function wave3() {", "function wave3() {\f // page break", 1)
+    box, ran = _project(tmp_path)
+    (tmp_path / "index.html").write_text(page)
+    reads = FIRST + [_sed("sed -n '50,150p' index.html")]
+    turns = [ModelTurn(tool_calls=[ToolCall(f"c{i}", name, args)]) for i, (name, args) in enumerate(reads)]
+    client = Client(turns + [ModelTurn(content="Done.", finish_reason="stop")])
+    events: list = []
+    _turn(box, client, ["allow"] * 4, events).run("Build a zombie game as one index.html in this folder.")
+    assert ran == ["sed -n '50,150p' index.html"]
+
+
+def test_the_parser_counts_only_pure_reads():
+    from agent.lean.read_commands import WHOLE, parse
+
+    assert parse("sed -n '1,5p' a.js; echo ---; tail -n 20 a.js") == [
+        (("a.js",), [[("range", 1, 5)]]), (("a.js",), [[("last", 20, None)]])]
+    assert parse("awk 'NR>=10 && NR<=20 {print}' a.js && nl -ba a.js") == [
+        (("a.js",), [[("range", 10, 20)]]), (("a.js",), [WHOLE])]
+    assert parse("sed -n -e '1p' -e '20,$p' a.js") == [(("a.js",), [[("range", 1, 1), ("range", 20, None)]])]
+    assert parse("sed -n '$p' a.js") == [(("a.js",), [[("last", 1, None)]])]
+    assert parse("cat -n -- a.js | head -50") == [(("a.js",), [WHOLE, [("range", 1, 50)]])]
+    for command in ["cat -s a.js", "cat -A a.js", "cat -n a.js b.js"]:
+        assert parse(command) is not None, command
+    for command in ["grep -n x a.js", "sed -i 's/a/b/' a.js", "cat a.js | grep x", "cat a.js > b", "cat *.js",
                     "sed -n '1,5p' $F", "cat a.js || rm a.js", "cd src && cat a.js", "tail -f log", "echo hi",
-                    "sed -n '1,5p;9p' a.js", "cat $(ls)", "head -n -5 a.js", "sed -n '1,5p' a.js &"]:
+                    "cat $(ls)", "head -n -5 a.js", "sed -n '1,5p' a.js &", "cat a.js | head -5 a.js",
+                    "echo x | cat", "cat -s a.js | head -5", "sed '1,5p' a.js", "sed -n '1,5d' a.js",
+                    "cat a.js |& head", "cat a.js | ", "sed -n '1,5p' a.js b.js"]:
         assert parse(command) is None, command

@@ -5,15 +5,17 @@ changed with what was read and what the file still lacks. In the owner's 11.18.1
 went around it with `terminal sed -n 'a,bp' index.html`: 20+ such reads in 36 steps, 0 edits. This module recognizes
 those commands so the guard can treat them as the file_read they are.
 
-It is deliberately narrow. A command counts only when EVERY part is one of:
-    sed -n 'A,Bp' F   sed -n 'Ap' F   sed -n 'A,$p' F
-    cat F...          cat -n F...     nl F   nl -ba F
-    head F   head -n N F   head -nN F   head -N F
-    tail F   tail -n N F   tail -nN F   tail -N F   tail -n +K F
-    awk 'NR>=A&&NR<=B' F   awk 'NR==A' F   (optionally followed by {print} or {print $0})
-    echo ...                                   (a separator; reads nothing)
-joined by `;` or `&&`. Anything else (a pipe, a redirection, `||`, `&`, a subshell, command or variable substitution,
-a glob, an option not listed, another program) returns None and the command runs as normal.
+It is deliberately narrow. A command counts only when every part is a pipeline whose first stage reads files and
+whose later stages (if any) only filter lines, joined by `;` or `&&`, with `echo` alone as a separator:
+    first stage      sed -n 'A,Bp' F   sed -n 'Ap;Cp' F   sed -n -e 'Ap' -e 'C,$p' F   sed -n '$p' F
+                     cat [-n|-b|-s|-A|-E|-T|-v|--]... F...   nl [-ba] F   awk 'NR>=A&&NR<=B' F   awk 'NR==A' F
+                     head [-n N|-nN|-N] F   tail [-n N|-nN|-N|-n +K] F
+    later stages     the same programs without a file: `| head -50`, `| tail -n 20`, `| cat`, `| sed -n '1,9p'` …
+Anything else (a redirection, `||`, `&`, `|&`, a subshell, command or variable substitution, a glob, an option not
+listed, another program, a filter given a file) returns None and the command runs as normal.
+
+A pipeline's lines are computed from positions: each stage keeps some positions of the stream it is given. Lines are
+numbered as sed numbers them: split on \\n only (LeanTurn checks that file_read numbers them the same way).
 """
 from __future__ import annotations
 
@@ -21,15 +23,19 @@ import re
 import shlex
 from typing import Optional
 
-# One read: (file as written, first line, last line). first/last are 1-based; last None = to the end. A negative
-# first means "the last N lines" (tail): -N.
-Read = tuple[str, int, Optional[int]]
+# A selection of stream positions: ("range", first, last or None for the end) or ("last", n). A stage keeps the
+# union of its selections, in stream order.
+Spec = tuple[str, int, Optional[int]]
+# One pipeline: the files its first stage reads (their lines in order form the stream), then each stage's selection.
+Pipeline = tuple[tuple[str, ...], list[list[Spec]]]
 
-_SED = re.compile(r"(\d+)(?:,(\d+|\$))?p")
+WHOLE: list[Spec] = [("range", 1, None)]
+_SED_EXPR = re.compile(r"\s*(\d+|\$)(?:\s*,\s*(\d+|\$))?\s*p\s*")
 _AWK_PRINT = r"(?:\{\s*print(?:\s+\$0)?\s*;?\s*\})?"
 _AWK_RANGE = re.compile(r"\s*NR\s*>=\s*(\d+)\s*&&\s*NR\s*<=\s*(\d+)\s*" + _AWK_PRINT + r"\s*")
 _AWK_LINE = re.compile(r"\s*NR\s*==\s*(\d+)\s*" + _AWK_PRINT + r"\s*")
-_OPERATORS = {";", "&&"}
+_CAT_OPTIONS = {"-n", "-b", "-s", "-A", "-E", "-T", "-v", "--"}
+_SEPARATORS = {";", "&&"}
 _PUNCTUATION = set(";&|<>()")
 _UNSAFE_FILE = set("*?[]{}~$`\\!#")
 
@@ -57,55 +63,125 @@ def _count(word: str) -> Optional[int]:
     return int(word) if word.isdigit() and int(word) > 0 else None
 
 
-def _segment(words: list[str]) -> Optional[list[Read]]:
-    """The reads of one simple command, [] for echo, None when it is anything else."""
-    if not words:
-        return None
-    cmd, rest = words[0], words[1:]
-    if cmd == "echo":
-        return [] if all("$" not in w for w in rest) else None
-    if cmd == "sed":
-        if len(rest) != 3 or rest[0] != "-n" or not (m := _SED.fullmatch(rest[1])) or not (f := _file(rest[2])):
+def _sed_script(script: str) -> Optional[list[Spec]]:
+    specs: list[Spec] = []
+    for expr in script.split(";"):
+        if not expr.strip():
+            continue
+        m = _SED_EXPR.fullmatch(expr)
+        if not m:
             return None
-        first = int(m.group(1))
-        last = None if m.group(2) == "$" else int(m.group(2) or first)
-        return [(f, first, last)] if first > 0 and (last is None or last >= first) else None
-    if cmd in {"cat", "nl"}:
-        options = {"cat": [["-n"]], "nl": [["-ba"], ["-b", "a"]]}[cmd]
-        for option in options:
-            if rest[:len(option)] == option:
-                rest = rest[len(option):]
+        first, last = m.group(1), m.group(2)
+        if first == "$":
+            if last is not None:
+                return None
+            specs.append(("last", 1, None))
+            continue
+        a = int(first)
+        b = None if last == "$" else int(last or first)
+        if a < 1 or (b is not None and b < a):
+            return None
+        specs.append(("range", a, b))
+    return specs or None
+
+
+def _stage(words: list[str]) -> Optional[tuple[tuple[str, ...], list[Spec]]]:
+    """(files read, the positions kept) for one stage; files is () for a filter. None for anything else."""
+    cmd, rest = words[0], list(words[1:])
+    if cmd == "sed":
+        quiet, scripts = False, []
+        while rest and rest[0].startswith("-"):
+            option = rest.pop(0)
+            if option == "-n":
+                quiet = True
+            elif option in {"-e", "-ne"} and rest:
+                quiet = quiet or option == "-ne"
+                scripts.append(rest.pop(0))
+            else:
+                return None
+        if not scripts:
+            if not rest:
+                return None
+            scripts.append(rest.pop(0))
+        specs: list[Spec] = []
+        for script in scripts:
+            found = _sed_script(script)
+            if found is None:
+                return None
+            specs += found
+        files = [_file(w) for w in rest]
+        if not quiet or len(files) > 1 or any(f is None for f in files):
+            return None
+        return tuple(f for f in files if f), specs
+    if cmd == "cat":
+        options = []
+        while rest and rest[0] in _CAT_OPTIONS:
+            options.append(rest.pop(0))
+            if options[-1] == "--":
                 break
         files = [_file(w) for w in rest]
-        if not files or any(f is None for f in files) or (cmd == "nl" and len(files) != 1):
+        if any(f is None for f in files):
             return None
-        return [(f, 1, None) for f in files if f]
+        return tuple(f for f in files if f), WHOLE
+    if cmd == "nl":
+        if rest[:1] == ["-ba"]:
+            rest = rest[1:]
+        elif rest[:2] == ["-b", "a"]:
+            rest = rest[2:]
+        files = [_file(w) for w in rest]
+        if len(files) > 1 or any(f is None for f in files):
+            return None
+        return tuple(f for f in files if f), WHOLE
     if cmd in {"head", "tail"}:
         n: Optional[int] = 10
         plus = False
-        if len(rest) == 3 and rest[0] == "-n":
+        if len(rest) >= 2 and rest[0] == "-n":
             plus = cmd == "tail" and rest[1].startswith("+")
             n, rest = _count(rest[1][1:] if plus else rest[1]), rest[2:]
-        elif len(rest) == 2 and re.fullmatch(r"-n\d+|-\d+", rest[0]):
+        elif rest and re.fullmatch(r"-n\d+|-\d+", rest[0]):
             n, rest = _count(rest[0].lstrip("-n")), rest[1:]
-        if n is None or len(rest) != 1 or not (f := _file(rest[0])):
+        files = [_file(w) for w in rest]
+        if n is None or len(files) > 1 or any(f is None for f in files):
             return None
+        files_t = tuple(f for f in files if f)
         if cmd == "head":
-            return [(f, 1, n)]
-        return [(f, n, None)] if plus else [(f, -n, None)]
+            return files_t, [("range", 1, n)]
+        return files_t, [("range", n, None)] if plus else [("last", n, None)]
     if cmd == "awk":
-        if len(rest) != 2 or not (f := _file(rest[1])):
+        if not rest or len(rest) > 2:
             return None
+        files = [_file(w) for w in rest[1:]]
+        if any(f is None for f in files):
+            return None
+        files_t = tuple(f for f in files if f)
         if m := _AWK_RANGE.fullmatch(rest[0]):
             first, last = int(m.group(1)), int(m.group(2))
-            return [(f, first, last)] if 0 < first <= last else None
+            return (files_t, [("range", first, last)]) if 0 < first <= last else None
         if m := _AWK_LINE.fullmatch(rest[0]):
             first = int(m.group(1))
-            return [(f, first, first)] if first > 0 else None
+            return (files_t, [("range", first, first)]) if first > 0 else None
     return None
 
 
-def parse(command: str) -> Optional[list[Read]]:
+def _pipeline(stages: list[list[str]]) -> Optional[list[Pipeline]]:
+    """[] for a lone echo, one Pipeline for a read, None for anything else."""
+    if any(not words for words in stages):
+        return None
+    if stages[0][0] == "echo":
+        return [] if len(stages) == 1 and all("$" not in w for w in stages[0][1:]) else None
+    if len(stages) > 1 and stages[0][0] == "cat" and "-s" in stages[0][1:]:
+        return None   # squeezing blank lines moves the positions the later stages count
+    parsed = [_stage(words) for words in stages]
+    if any(p is None for p in parsed):
+        return None
+    first = parsed[0]
+    assert first is not None
+    if not first[0] or any(p[0] for p in parsed[1:] if p):
+        return None   # the first stage must read files; a later one given a file would ignore its input
+    return [(first[0], [p[1] for p in parsed if p])]
+
+
+def parse(command: str) -> Optional[list[Pipeline]]:
     """Every read in `command` when all of it only prints files (see the module docstring), else None."""
     command = str(command or "").strip()
     if not command or any(c in command for c in "`\n\r") or "$(" in command or "${" in command:
@@ -116,27 +192,48 @@ def parse(command: str) -> Optional[list[Read]]:
         tokens = list(lexer)
     except ValueError:  # an unclosed quote
         return None
-    reads: list[Read] = []
-    segment: list[str] = []
-    segments: list[list[str]] = []
+    segments: list[list[list[str]]] = [[[]]]
     for token in tokens:
         if token and set(token) <= _PUNCTUATION:
-            if token not in _OPERATORS or not segment:
+            current = segments[-1]
+            if not current[-1] or token not in _SEPARATORS | {"|"}:
                 return None
-            segments.append(segment)
-            segment = []
+            if token == "|":
+                current.append([])
+            else:
+                segments.append([[]])
             continue
         word = _unquote(token)
         if word is None:
             return None
-        segment.append(word)
-    if segment:
-        segments.append(segment)
-    elif tokens and tokens[-1] != ";":
-        return None   # ends with && and nothing after it
-    for words in segments:
-        found = _segment(words)
+        segments[-1][-1].append(word)
+    if segments[-1] == [[]]:
+        if len(segments) == 1 or tokens[-1] != ";":
+            return None   # empty, or ends with && or |
+        segments.pop()
+    reads: list[Pipeline] = []
+    for stages in segments:
+        found = _pipeline(stages)
         if found is None:
             return None
         reads += found
     return reads or None
+
+
+def positions(specs: list[Spec], length: int) -> list[int]:
+    """The 1-based stream positions a stage keeps, in stream order."""
+    keep: set[int] = set()
+    for kind, a, b in specs:
+        if kind == "last":
+            keep.update(range(max(1, length - a + 1), length + 1))
+        else:
+            keep.update(range(a, min(b if b is not None else length, length) + 1))
+    return sorted(keep)
+
+
+def sed_lines(text: str) -> list[str]:
+    """The file's lines as sed numbers them: split on \\n only; a final newline ends the last line."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
