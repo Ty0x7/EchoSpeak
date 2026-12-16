@@ -34,7 +34,7 @@ from agent.coordination import WorkBudgetExhausted
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger
+from agent.lean import file_access, read_ledger, task_note
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -201,6 +201,9 @@ def app_note(text: str) -> str:
 
 # Stretches of the step limit a turn may use in all when it keeps making progress (LeanTurn.auto_continue).
 AUTO_CONTINUE_LIMIT = 5
+# With a checklist, stretches in which steps were finished don't count toward that, up to this many in all (the
+# setting's own maximum, settings.auto_continue_stretches; tasks-design-1215 SPEC §3.6).
+HARD_STRETCHES = 20
 # A claim about remembering: "I've saved that", "noted, I'll remember it", "I've updated my records".
 _MEMORY_CLAIM = re.compile(r"(?i)\b(sav(?:e|ed|ing)|remember(?:ed)?|noted|notes|records?|memor(?:y|ized|ised))\b")
 # The user telling us something changed: "moved to", "switched to", "they reset it, it's 9699 now", "instead".
@@ -403,7 +406,7 @@ def advances_work(name: str, args: dict[str, Any]) -> bool:
     Read-only tools and shell reads (`cat`, `head`, `git log`; agent/learning/episodes.command_kind) don't count
     toward renewing the work deadline: the owner's turns of 27-29 November gathered that way for the whole budget.
     """
-    if name in READ_ONLY_TOOLS:
+    if name in READ_ONLY_TOOLS or name == "task_list":   # the checklist is bookkeeping (tasks-design-1215 §3.6)
         return False
     if name in CHECK_TOOLS:
         return not _shell_read(str(args.get("command") or args.get("cmd") or ""))
@@ -487,6 +490,18 @@ class LeanTurn:
         self._crowded: set[str] = set()
         # Ranges (first lines) of each file read since the last file_search / file_find over it (PAGING_NOTE_AT).
         self._paged: dict[str, set[int]] = {}
+        # The last tool failure in this request, for the task note (task_note.py, card H2), and whether the last
+        # fit summarized the turn (the note then goes into the request with the summary).
+        self._last_error = ""
+        self._fit_compacted = False
+        # From the first trim of a turn (or the start of a continued one) the note is kept in view: one copy, in the
+        # request or within the last REMIND_EVERY steps (tasks-design-1215 SPEC §3.5). The step it was last put back.
+        self._note_on = False
+        self._note_step = 0
+        self._step_now = 0
+        # Lines for the model from the checklist (an auto-tick, a stale nudge), put on the newest tool result.
+        self._list_lines: list[str] = []
+        self._free_steps = 0
         self._reread_stop = ""
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
@@ -613,6 +628,15 @@ class LeanTurn:
         # Measures engineering work against its objective (agent/lean/verification.py): sees every finished
         # call, adds structured feedback to check results, and states completion under the answer.
         self.verifier: Optional[Any] = None
+        # The agent's checklist (task_list.py), when this turn offers the tool (card H2); and whether the note goes
+        # on the request from the first step (a "continue" that carries a list on).
+        self.task_list: Optional[Any] = None
+        self.task_note_at_start = False
+        self._list_sigs: set[str] = set()
+        self._work_sigs: set[str] = set()
+        self._tick_mark = 0
+        self._budget_ticks = 0
+        self._unticked_stretches = 0
         self.grace_prompt = ""
         # The agent the user talks to carries on past its step limit while it is still getting somewhere, instead of
         # stopping for "Continue" (owner report, 19 November 2026); at most auto_continue_limit × the limit in all.
@@ -939,6 +963,12 @@ class LeanTurn:
         self._since_write, self._reread_stop = {}, ""
         self._crowded = set()
         self._paged = {}
+        self._last_error = ""
+        self._note_on, self._note_step, self._list_lines, self._free_steps = False, 0, [], 0
+        self._list_sigs, self._unticked_stretches, self._work_sigs = set(), 0, set()
+        self._tick_mark = self._budget_ticks = self.task_list.accepted if self.task_list is not None else 0
+        open_nudged = False
+        list_nudged = False
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -978,6 +1008,10 @@ class LeanTurn:
                 {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": call.arguments}} for call in calls]})
             self._run_tools(calls, messages, step, call_counts)
 
+        if self.task_note_at_start and self.task_list is not None and self.task_list.live():
+            # A "continue" that carries the checklist on: the note goes on the request from the start (SPEC §3.4).
+            self._note_on = True
+            self._attach_task_note(messages, at_request=True)
         while True:
             if self.cancel.is_set():
                 error = "cancelled"
@@ -990,12 +1024,15 @@ class LeanTurn:
                 self.emit({"type": "agent_token", "step": step, "data": final_text})
                 stop_reason = "deterministic_reply"
                 break
-            if not (step < self._steps_allowed(max_steps + self._extended)
-                    or self._continue_past(messages, step, max_steps, call_counts)):
+            if not (step < self._steps_allowed(max_steps + self._extended + self._free_steps)
+                    or self._continue_past(messages, step - self._free_steps, max_steps, call_counts)):
                 stop_reason = "max_steps"
                 break
             step += 1
-            has_next_step = step < self._steps_allowed(max_steps + self._extended)
+            self._step_now = step
+            if self.task_list is not None:
+                self.task_list.step = step
+            has_next_step = step < self._steps_allowed(max_steps + self._extended + self._free_steps)
             # Safe checkpoint: tool results are in, the next model call hasn't started.
             self._absorb_steering(messages, step)
             if getattr(self.toolbox, "schema_version", 0) != tools_version:
@@ -1304,6 +1341,17 @@ class LeanTurn:
                         self.emit({"type": "verification_nudge", "step": step, "note": problem[:300]})
                         self._retract_text(step)
                         continue
+                    open_line = (self.task_list.open_steps_line() if self.task_list is not None and not stop_reason
+                                 else "")
+                    if open_line and not content.rstrip().endswith("?") and not self.cancel.is_set():
+                        # A reply with steps still open and no question for the user: back once (SPEC §3.6); a
+                        # second such reply ends the turn, and the list is stopped below.
+                        if not open_nudged and has_next_step:
+                            open_nudged = True
+                            add_note(messages, open_line)
+                            self.emit({"type": "task_list_open", "step": step, "note": open_line})
+                            self._retract_text(step)
+                            continue
                     invented = (evidence.unseen_quotes(content, "\n".join(str(m.get("content") or "") for m in messages
                                                                            if m.get("role") != "assistant"))
                                 if quote_nudges < 1 and not stop_reason and has_next_step else [])
@@ -1490,7 +1538,33 @@ class LeanTurn:
                 self._append_text("text", step, note)
                 self.emit({"type": "agent_token", "step": step, "data": note})
                 break
-            if self.goal and step % REMIND_EVERY == 0 and messages[-1].get("role") == "tool":
+            list_only = bool(calls) and all(call.name == "task_list" for call in calls)
+            if (list_only and self.task_list is not None
+                    and self._free_steps < 2 * self.task_list.created_total + 4):
+                # Bookkeeping steps don't use up the step limit, up to a cap (SPEC §3.6).
+                self._free_steps += 1
+            if self.task_list is not None and messages[-1].get("role") == "tool":
+                if (line := self.task_list.stale_line(step)):
+                    self._list_lines.append(line)
+                if (not list_nudged and step >= 10 and not self.task_list.live() and self.task_list.parked is None
+                        and len(self._work_sigs) >= 3):
+                    # Once a request: several edits or runs and no checklist yet (SPEC §3.4).
+                    list_nudged = True
+                    self._list_lines.append("This is taking several steps. Call task_list with the steps still to "
+                                            "do so the user can follow.")
+                    self.emit({"type": "task_list_nudge", "step": step})
+                for line in self._list_lines:
+                    messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + app_note(line)
+            self._list_lines = []
+            step_line = self.task_list.step_line() if self.task_list is not None else ""
+            if step_line or (self._note_on and self.task_list is not None):
+                # With a checklist, one line naming the open step replaces the goal reminder before the first trim;
+                # after it, the task note is put back at least every REMIND_EVERY steps instead (SPEC §3.5).
+                if (step_line and not self._note_on and step % REMIND_EVERY == 0
+                        and messages[-1].get("role") == "tool"):
+                    messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + app_note(step_line)
+                    self.emit({"type": "goal_reminder", "step": step, "checklist": True})
+            elif self.goal and step % REMIND_EVERY == 0 and messages[-1].get("role") == "tool":
                 # Appended to the tool result, not sent as its own message: some chat
                 # templates (Gemma) require strict user/assistant alternation.
                 messages[-1]["content"] = (str(messages[-1].get("content") or "") + "\n\n"
@@ -1575,6 +1649,14 @@ class LeanTurn:
                       "I couldn't put together a reply this time. Try asking again or rephrasing.")
             self._append_text("text", step, visible)
             self.emit({"type": "agent_token", "step": step, "data": visible})
+        if self.task_list is not None:
+            # Every way a turn ends leaves the list finished or stopped with the reason (SPEC §3.4, §3.6).
+            if success and not error and not self.cancel.is_set() and not stop_reason:
+                self.task_list.on_answer()
+            reason = ("stopped by you" if self.cancel.is_set() else
+                      {"max_steps": "step limit", "repeat_reads": "the same reads again", "refusals": "refused actions",
+                       "output_limit": "output limit"}.get(stop_reason, "") or ("error" if error else "replied"))
+            self.task_list.stop(reason)
         if self.cancel.is_set():
             # Stop ends this turn's own background work too; its servers keep running and are listed (C3).
             try:
@@ -3103,16 +3185,25 @@ class LeanTurn:
         limit = max_steps + self._extended
         if not self.auto_continue or self.cancel.is_set() or step < limit or self._steps_allowed(limit) < limit:
             return False
-        if limit + max_steps > max_steps * max(1, int(self.auto_continue_limit or 1)):
+        # With a checklist, a stretch in which a step was finished doesn't use up one of the auto_continue_limit
+        # stretches, up to HARD_STRETCHES in all (tasks-design-1215 SPEC §3.6); without one, nothing changes.
+        ticked = self.task_list is not None and self.task_list.accepted > self._tick_mark
+        if self.task_list is not None:
+            self._tick_mark = self.task_list.accepted
+        unticked = self._unticked_stretches + (0 if ticked else 1)
+        if unticked >= max(1, int(self.auto_continue_limit or 1)) or limit + max_steps > max_steps * HARD_STRETCHES:
             return False
         seen, outcomes = self._segment
         recent = self._outcomes[outcomes:]
         # Re-reads aren't subtracted here: tried in the conversation audit (19 November), it ended a live LT1 run at
         # step 24 with 5 of 10 tests passing while the work was still moving (ranged reads count as new actions).
-        new_actions = len(call_counts) - seen
-        self._segment = (len(call_counts), len(self._outcomes))
-        if new_actions < max(2, max_steps // 6) or not recent or sum(recent) * 3 < len(recent):
+        # task_list calls are bookkeeping, never new actions.
+        actions = len(call_counts) - len(self._list_sigs)
+        new_actions = actions - seen
+        self._segment = (actions, len(self._outcomes))
+        if (new_actions < max(2, max_steps // 6) or not recent or sum(recent) * 3 < len(recent)) and not ticked:
             return False
+        self._unticked_stretches = unticked
         self._extended += max_steps
         text = f"Continued automatically after {limit} steps: the work was still making progress."
         self.timeline.append({"kind": "note", "step": step, "text": text, "at": time.time()})
@@ -3127,7 +3218,9 @@ class LeanTurn:
         if not (self.interactive and self.auto_continue and self.auto_continue_limit > 1 and not self.cancel.is_set()):
             return
         recent = self._outcomes[self._budget_segment:]
-        if len(self._budget_successes) - self._budget_seen < 2 or sum(recent) * 3 < len(recent):
+        # An accepted checklist tick counts as one of the two distinct actions (SPEC §3.6).
+        ticks = (self.task_list.accepted - self._budget_ticks) if self.task_list is not None else 0
+        if len(self._budget_successes) - self._budget_seen + min(ticks, 1) < 2 or sum(recent) * 3 < len(recent):
             return
         context = self.work_context
         limit = context.coordinator.extend_budget(context, exhausted)
@@ -3135,6 +3228,7 @@ class LeanTurn:
             return
         self._budget_segment = len(self._outcomes)
         self._budget_seen = len(self._budget_successes)
+        self._budget_ticks = self.task_list.accepted if self.task_list is not None else 0
         self.emit({"type": "work_budget_extended", "step": step, "resource": exhausted.resource, "limit": limit})
 
     def _absorb_steering(self, messages: list[dict[str, Any]], step: int) -> bool:
@@ -3443,7 +3537,8 @@ class LeanTurn:
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
             return False, "The user stopped this request.", "skipped"
-        return False, denial_message(name), "denied"
+        clause = self.task_list.denied(name) if self.task_list is not None else ""
+        return False, denial_message(name) + clause, "denied"
 
     def _ask_user(self, call: Any, args: dict[str, Any], step: int) -> tuple[bool, str]:
         """Show a question card and wait for the user's answer (agent/lean/ask.py)."""
@@ -3679,11 +3774,24 @@ class LeanTurn:
         if len(preview) > 1600:
             preview = preview[:1600] + "…"
         cards = list(widgets or []) if ok else []
-        self._outcomes.append(bool(ok))
+        if name == "task_list":
+            # Bookkeeping: never a success or a new action in the progress counts (SPEC §3.6).
+            self._list_sigs.add(self._sig(name, args))
+        else:
+            self._outcomes.append(bool(ok))
+        if ok and name != "task_list" and self.task_list is not None:
+            self.task_list.work_calls += 1      # the evidence a tick needs (task_list.py)
+            if self.verifier is not None and name in CHECK_TOOLS and (line := self.task_list.on_check()):
+                self._list_lines.append(line)   # a check step that the ledger shows passing ticks itself
+        if not ok:
+            first = next((line.strip() for line in str(output or "").splitlines() if line.strip()), outcome or "failed")
+            self._last_error = f"{label} (step {step}): {first[:200]}"
         # Only actions count toward renewing the work deadline. A read with a new offset counted as progress, and
         # 8 of 8 owner budget stops (27-29 November) would have renewed, 3 of them with no edit at all.
         if self.auto_continue and self.interactive and outcome == "ok" and advances_work(name, args):
             self._budget_successes.add(self._sig(name, args))
+        if outcome == "ok" and advances_work(name, args):
+            self._work_sigs.add(self._sig(name, args))    # distinct edits and runs, for the make-a-list nudge
         for effect in effects:
             if effect.get("kind") == "screen":
                 self._screen_changed = float(effect.get("changed", 1.0))
@@ -3738,7 +3846,98 @@ class LeanTurn:
                 logger.debug("Lean tool run persistence failed", exc_info=True)
 
     # ── context ─────────────────────────────────────────────────────────
-    def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
+    def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> str:
+        """Fit the conversation to the window (_fit_messages) and keep the task note in view (card H2).
+
+        Returns what the fit did: "" (nothing), "trimmed" or "compacted". From the first change on, the turn keeps
+        one copy of the note, in the request or within the last REMIND_EVERY steps (tasks-design-1215 SPEC §3.5): it
+        is put back after every change, when it is missing, and when the copy at the tail is REMIND_EVERY steps old.
+        """
+        did = self._fit_messages(messages, tools, aggressive)
+        if did:
+            self._note_on = True
+        if not self._note_on:
+            return did
+        copy = self._note_copy(messages)
+        stale = copy is not None and copy != self._request_index() and self._step_now - self._note_step >= REMIND_EVERY
+        if did or copy is None or stale:
+            self._attach_task_note(messages)
+            if self._fit_messages(messages, tools, aggressive):
+                self._attach_task_note(messages)
+        return did
+
+    def _request_index(self) -> int:
+        return 1 + self._history_in_messages
+
+    @staticmethod
+    def _note_copy(messages: list[dict[str, Any]]) -> Optional[int]:
+        """The index of the message holding the task note, if any (the newest when there are several)."""
+        found = None
+        for index, message in enumerate(messages):
+            content = message.get("content")
+            if isinstance(content, str) and "<echospeak-note>[" + task_note.HEADING in content:
+                found = index
+        return found
+
+    def _task_state(self) -> "task_note.TaskState":
+        """The task note's content, from this request's state (no model call)."""
+        from agent.lean import work_record
+
+        request = str(getattr(self, "_goal", "") or "")
+        objective = ""
+        verifier = self.verifier
+        if verifier is not None and getattr(verifier, "objective", ""):
+            objective = str(verifier.objective)
+            if getattr(verifier, "check_command", ""):
+                objective += f" · check `{verifier.check_command}`"
+            checks = list(getattr(verifier, "checks", None) or [])
+            if checks:
+                objective += f" · last: {checks[-1].line()}"
+        state = task_note.TaskState(
+            request=request,
+            continuing=task_note.continued_request(request, self.history, work_record.is_continuation),
+            goal=str(self.goal or ""), objective=objective,
+            edited=sorted(self._written), read=list(self._read_shapes), last_error=self._last_error,
+            root=str(getattr(self.toolbox, "project_root", "") or ""), step=self._step_now)
+        if self.task_list is not None:
+            state.done_count, state.steps, state.kept, state.next_line = self.task_list.note_parts()
+        return state
+
+    def _attach_task_note(self, messages: list[dict[str, Any]], at_request: bool = False) -> None:
+        """The task note on the newest message, and on no other (one copy in the prompt)."""
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, str) and task_note.HEADING in content:
+                message["content"] = task_note.strip(content)
+        # After a summary (or at the start of a continued turn) it goes into the request with the summary
+        # (tasks-design-1215 SPEC §3.5); otherwise on the newest message, where the goal reminder goes (user and
+        # assistant turns keep alternating).
+        user_index = self._request_index()
+        to_request = (self._fit_compacted or at_request) and user_index < len(messages)
+        at = user_index if to_request else len(messages) - 1
+        state = self._task_state()
+        if messages[at].get("role") == "user" and at == user_index:
+            state.request = ""  # the note goes on the request itself: it needn't repeat it
+        note = task_note.render(state)
+        if not note or at < 1 or not isinstance(messages[at].get("content"), str):
+            return
+        messages[at]["content"] = str(messages[at].get("content") or "") + "\n\n" + app_note(note)
+        self._note_step = self._step_now
+        self.emit({"type": "task_note", "step": self._step_now, "tokens": task_note.tokens(note),
+                   "on_request": at == user_index})
+
+    def _fit_messages(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> str:
+        """The fit itself: "compacted", "trimmed" (cleared, shrunk or dropped history) or "" when nothing changed."""
+        before = (len(messages), [m.get("content") for m in messages])
+        compactions = self.compactions
+        self._fit_steps(messages, tools, aggressive)
+        self._fit_compacted = self.compactions != compactions
+        if self._fit_compacted:
+            return "compacted"
+        changed = len(messages) != before[0] or any(m.get("content") is not c for m, c in zip(messages, before[1]))
+        return "trimmed" if changed else ""
+
+    def _fit_steps(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
         endpoint = getattr(self.client, "endpoint", None)
         window = settings.context_tokens(endpoint)
         # Room for this step's reply. Half the output limit (4,096) is a quarter of a 16k window, and with the real

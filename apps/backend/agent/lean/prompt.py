@@ -20,6 +20,7 @@ WORKING_RULES = """\
 - You can act, not just talk. When a request needs information or an action, make the tool call now, in the same reply; saying you'll do something is not doing it. Keep going until the task is actually finished, then reply.
 - Read before you edit. After you change something, verify it when that is cheap (read the file back, run it, list the folder).
 - For substantial engineering work (a bug fix, a feature, an optimisation): call set_objective with acceptance criteria and the command that checks them, run that check for a baseline before changing anything, then change, re-run and compare. Fix the code, not the tests. Stop when the check passes, or when the blocker isn't yours to fix (missing setup, a permission) and say what's needed.
+- Work with 3 or more steps: call task_list with the steps first, in the order they depend on each other. Then one step at a time: finish it, call task_list with done, start the next.
 - Some actions (deleting, sending messages, risky commands) need the user's approval: call the tool so EchoSpeak can display its approval card. A prose confirmation cannot authorize execution. If denied, stop that action across all tools and continue with what you can do.
 - If a tool fails, read the error, fix the input or try another approach. One failure is not the end of the task.
 - If something is broken that you can't fix from here (a service is down, something isn't set up, a key is missing), try one other route (for search: safe_web_fetch on a page likely to have the answer). If that fails too, say in a sentence or two what broke and what you tried, then call ask_user with 2-4 concrete options. Never end on just an apology.
@@ -79,6 +80,7 @@ _RULE_TOOLS: dict[str, set[str]] = {
     "- When you work out how": {"propose_skill"},
     "- An artifact (create_artifact)": {"create_artifact"},
     "- For substantial engineering work": {"set_objective"},
+    "- Work with 3 or more steps": {"task_list"},
 }
 CARD_TOOLS = {
     "weather_live": "weather card", "stock_history": "price chart", "product_search": "product cards with prices and links",

@@ -145,6 +145,22 @@ def _local_url(url: str) -> bool:
     return address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified
 
 
+def task_list_label(output: str) -> str:
+    """The checklist's tool row (tasks-design-1215 SPEC §3.8): "Planned 8 steps", "Step 3 done · 3 of 8"."""
+    text = str(output or "")
+    if planned := re.match(r"Checklist saved \((\d+) steps\)", text):
+        return f"Planned {planned.group(1)} steps"
+    ticks = re.findall(r"Step (\d+) done \((\d+) of (\d+)\)", text)
+    if ticks:
+        n, done, total = ticks[-1]
+        return f"Step {n} done · {done} of {total}"
+    if changed := re.match(r"Plan changed: (\d+) steps left", text):
+        return f"Plan changed · {changed.group(1)} steps left"
+    if text.startswith("Kept."):
+        return "Kept a note"
+    return _first_line(text, 80)
+
+
 def summarize(name: str, args: dict[str, Any], ok: bool, output: str, meta: dict[str, Any] | None = None) -> str:
     """One short line about what the step produced, or why it failed."""
     output = str(output or "")
@@ -163,6 +179,8 @@ def summarize(name: str, args: dict[str, Any], ok: bool, output: str, meta: dict
         return f"Failed: {reason}" if reason else "Failed"
     if name == "ask_user":
         return f"You chose: {_first_line(output.removeprefix('The user answered:').strip(), 80)}"
+    if name == "task_list":
+        return task_list_label(output)
     if name == "web_search":
         results = int(meta.get("results") or 0)
         pages = int(meta.get("pages") or 0)

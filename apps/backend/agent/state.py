@@ -430,6 +430,8 @@ class ThreadSessionState(BaseModel):
     suspended_task_ids: list[str] = Field(default_factory=list)
     pending_approval_ids: list[str] = Field(default_factory=list)
     source_metadata: dict[str, Any] = Field(default_factory=dict)
+    # The agent's checklist for its current or last request (agent/lean/task_list.py), so "continue" picks it up.
+    task_list: dict[str, Any] = Field(default_factory=dict)
     semantic_schema_version: int = 0
     semantic_state_migrated_at: float = 0.0
     legacy_semantic_state: dict[str, Any] = Field(default_factory=dict)
