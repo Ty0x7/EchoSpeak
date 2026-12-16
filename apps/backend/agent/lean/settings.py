@@ -74,6 +74,18 @@ def context_tokens(endpoint: Any = None) -> int:
     return max(local, 64000)
 
 
+def task_list_on() -> bool:
+    """The task_list tool and the checklist section of the task note (tasks-design-1215 SPEC §3.1). Off leaves the rest
+    of the task note (card H2) working."""
+    return _as_bool(_setting("lean_task_list", True))
+
+
+def task_order_on() -> bool:
+    """The checklist's order rules (task_list.order: read before edit on the same file, report last, a check after
+    the last change). Off keeps the model's order exactly."""
+    return _as_bool(_setting("lean_task_order", True))
+
+
 def read_outline_first() -> bool:
     """A long file read without a range answers with the file's map and opening lines (coding.file_read, #248)."""
     # On by default since the #248 measurement (RR1 + RR2, Bonsai and Qwen 3.5, 3 runs per arm): set 0 to restore pages.

@@ -393,6 +393,14 @@ def message_trace(message_id: str, session_id: str = Query(...)) -> dict[str, An
         raise HTTPException(404, detail="No trace for that reply; traces are kept for seven days") from exc
 
 
+@router.get("/task-list")
+def task_list(thread_id: str = Query(...)) -> Optional[dict[str, Any]]:
+    """The agent's current checklist in this chat as a `task_list` event payload, or null (agent/lean/task_list.py):
+    for a client that opens a chat with no run in progress."""
+    from agent.lean import task_list as task_list_mod
+    return task_list_mod.snapshot_for(thread_id)
+
+
 @router.get("/approvals")
 def list_approvals(session_id: str = Query(default="")) -> dict[str, Any]:
     from agent.state import get_state_store
