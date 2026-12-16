@@ -123,11 +123,13 @@ def first_request(owner_setup, profile: str, message: str = ""):
 def test_fixed_overhead_is_at_least_2500_tokens_below_11_18_9(owner_setup, profile):
     """By the character-ratio estimate (see the module docstring), not a tokenizer: it errs high on 11.18.9."""
     turn = first_request(owner_setup, profile)
-    # The task checklist (card H2, tasks-design-1215 SPEC §3.11) is an approved addition with its own budget, held by
-    # tests/test_task_list.py (schema + rule ≤ 230): the bar here holds the rest of the fixed part to H1's cut.
+    # Two approved additions have their own budgets: card H1b's search-first rule (tests/test_search_first.py, under
+    # 60 tokens) and the task checklist (card H2, tasks-design-1215 SPEC §3.11; tests/test_task_list.py, schema + rule
+    # ≤ 230). The bar here holds the rest of the fixed part to H1's cut.
     from agent.lean import task_list
-    system, tools = estimate(turn.system_prompt.replace(task_list.RULE + "\n", ""),
-                             [s for s in turn.toolbox.schemas() if s["function"]["name"] != task_list.NAME])
+    from tests.test_search_first import RULE as SEARCH_FIRST
+    prompt = turn.system_prompt.replace(SEARCH_FIRST + "\n", "").replace(task_list.RULE + "\n", "")
+    system, tools = estimate(prompt, [s for s in turn.toolbox.schemas() if s["function"]["name"] != task_list.NAME])
     bar = BASELINE_11189[profile] - CUT
     assert system + tools <= bar, (f"{profile}: system {system} + tools {tools} = {system + tools} estimated tokens; "
                                    f"11.18.9 sent {BASELINE_11189[profile]}, the bar is {bar}")
