@@ -8,6 +8,17 @@ The one rule: if the new code sends the model anything different from the record
 pass; it means "needs a live run". Nothing is invented, and nothing but the three things in ``normalize_request`` is
 ignored when comparing.
 
+WHAT REPLAY DOES NOT COVER (a HIT says nothing about these; a gate must send them to a live run):
+* stream parsing: ``ChatClient._stream``, ThinkTagScrubber, tool-call fragment merging, missing-id generation,
+  _RepeatedProse / detect_repetition, stream_error / incomplete handling. The answer is rebuilt from the recording's
+  summary, not parsed from a stream;
+* routing and the endpoint: resolve_endpoint, ports, headers, the privacy gate, the served-window lookup. The stand-in
+  endpoint is fixed (127.0.0.1:9, provider "replay"), so the body's ``model`` and provider-dependent fields come from
+  that stand-in, not from the real endpoint;
+* tool-schema key order is compared (as the bytes the provider sends), but anything the server does with it is not run.
+If the diff since the recording's commit touches UNCOVERED_FILES (or cannot be read), the verdict is PARTIAL, never HIT.
+A HIT also reproduces one recorded sample: it is "replayed", never a new repeat.
+
 * ``ReplayClient`` is the fake provider: the loop's ``client`` that answers from the recording (in-process).
 * ``make_server`` is the same over HTTP (OpenAI-compatible SSE; HTTP 409 on a miss) for a real isolated backend.
 * ``RecordingClient`` writes a recording in the same format around any client (used to make synthetic fixtures).
@@ -28,15 +39,87 @@ from pathlib import Path
 from typing import Any, Iterable
 
 # Allow-lists everywhere. The WHOLE request body is compared (model, stream, stream_options, max_tokens, every field);
-# nothing is ignored. Sources are accepted only from roots given explicitly. outcome.json only in its exact shape.
-OUTCOME_SCHEMA = {"text": str, "stop_reason": str, "success": bool, "error": str}
+# nothing is ignored. Sources come only from the fixed default roots (callers may only narrow them). outcome.json only
+# in its exact shape: the answer, and a digest of the project's files (path -> sha256).
+OUTCOME_SCHEMA = {"text": str, "stop_reason": str, "success": bool, "error": str, "files": dict}
+
+# Code the replay does not run. A change here since the recording's commit makes the verdict PARTIAL.
+UNCOVERED_FILES = ("agent/lean/provider.py", "agent/lean/cloud_streams.py", "agent/lean/responses_stream.py",
+                   "agent/cloud_providers.py", "agent/lean/settings.py", "agent/lean/window.py",
+                   "agent/context_windows.py", "agent/lean/gpu_handoff.py", "agent/lean/admission.py", "agent/admission.py",
+                   "agent/privacy.py", "scripts/replay_server.py", "scripts/model_recorder.py")
+BACKEND = Path(__file__).resolve().parents[1]
+TEST_ROOTS: list[Path] = []  # honoured only when ECHOSPEAK_TESTING is set
+PROJECT_ROOTS = ("~/.cache/echospeak-heval",)  # where harness_eval keeps case projects (never read, only named in meta)
+
+
+def _real_home() -> Path:
+    import pwd
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)  # not $HOME, which a process can point elsewhere
+
+
+def _homes() -> list[Path]:
+    """The passwd home and $HOME (they differ in a user namespace, where the uid maps to root). Denies cover both."""
+    homes = [_real_home()]
+    if os.environ.get("HOME"):
+        homes.append(Path(os.environ["HOME"]))
+    return [Path(os.path.realpath(h)) for h in dict.fromkeys(homes)]
+
+
+def default_roots() -> list[Path]:
+    """The fixed allow-list: harness_eval's OUT dir and the campaign evidence. Callers may only narrow it."""
+    roots = [BACKEND / "data" / "evals" / "harness", *[h / "Work/echo-labs/evidence" for h in _homes()]]
+    if os.environ.get("ECHOSPEAK_TESTING"):  # the tests' own tmp dirs (named by the test; never set in production)
+        roots += TEST_ROOTS
+    return [Path(os.path.realpath(r)) for r in roots]
+
+
+def data_dirs() -> list[Path]:
+    """Every EchoSpeak data dir: never a source, and never inside or below a root."""
+    dirs = [h / rel for h in _homes() for rel in (".local/share/ai.echospeak.desktop", ".local/share/echospeak", ".config/echospeak")]
+    for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME"):
+        if os.environ.get(name):
+            dirs += [Path(os.environ[name]) / "ai.echospeak.desktop", Path(os.environ[name]) / "echospeak"]
+    if os.environ.get("ECHOSPEAK_DATA_DIR"):
+        dirs.append(Path(os.environ["ECHOSPEAK_DATA_DIR"]))
+    return [Path(os.path.realpath(d)) for d in dirs]
+
+
+def project_digest(root: Path) -> dict[str, str]:
+    """path -> sha256 of every regular file under ``root`` (symlinks are not followed)."""
+    out: dict[str, str] = {}
+    root = Path(root)
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs.sort()
+        for name in sorted(files):
+            file = Path(base) / name
+            if file.is_file() and not file.is_symlink():
+                out[str(file.relative_to(root))] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return out
+
+
+def changed_files_since(commit: str, repo: Path = BACKEND) -> list[str] | None:
+    """Files changed from ``commit`` to the working tree (committed or not), or None when that cannot be told."""
+    import subprocess
+
+    commit = str(commit or "").split("+")[0]
+    if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        return None
+    try:
+        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+        diff = subprocess.run(["git", "-C", top, "diff", "--name-only", commit], capture_output=True, text=True, timeout=60, check=True).stdout
+        new = subprocess.run(["git", "-C", top, "ls-files", "--others", "--exclude-standard"], capture_output=True, text=True, timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [line.strip() for line in (diff + new).splitlines() if line.strip()]
 
 
 # The prompt's last line (agent/lean/prompt.py now_line): "- Now: Monday, June 01, 2026 10:00 AM CST".
 _NOW = re.compile(r"^(- Now: )[A-Z][a-z]+, [A-Z][a-z]+ \d{2}, \d{4} \d{2}:\d{2} [AP]M [^\s]{0,12}(?=\s*\Z)", re.M)
 # pytest's summary line only: "3 passed in 0.12s", "== 1 failed, 2 passed, 1 warning in 4.56s ==", "... in 1.2s (0:00:01)".
-_PYTEST = re.compile(r"^((?:=+ )?\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)\b[^\n]*? in )"
-                     r"\d+\.\d+s((?: \(\d+:\d{2}:\d{2}\))?(?: =+)?)$", re.M)
+_W = r"(?:passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?|rerun)"
+_PYTEST = re.compile(rf"^((?:=+ )?\d+ {_W}(?:, \d+ {_W})* in )\d+\.\d+s((?: \(\d+:\d{{2}}:\d{{2}}\))?(?: =+)?)$", re.M)
 ROOT_TOKEN = "<run-dir>"
 
 
@@ -60,7 +143,7 @@ def _scrub(text: str, role: str, run_dir: str | None) -> str:
 
 
 def normalize_request(request: dict[str, Any], run_dir: str | None = None) -> dict[str, Any]:
-    out = json.loads(json.dumps(request, default=str))
+    out = json.loads(json.dumps(request, allow_nan=False))  # as httpx encodes: no default, so an unsendable body raises
     for message in out.get("messages") or []:
         if isinstance(message.get("content"), str):
             message["content"] = _scrub(message["content"], str(message.get("role")), run_dir)
@@ -76,13 +159,19 @@ class Recording(list):
     run_dir: Path
     projects_root: str | None = None
     outcome: dict[str, Any] | None = None
+    commit: str = ""
     sha256: str = ""
+
+
+def parse_mountinfo(text: str) -> set[str]:
+    """Mount points from /proc/self/mountinfo; the kernel writes space, tab, newline and backslash as octal escapes."""
+    return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4]) for line in text.splitlines() if len(line.split()) > 4}
 
 
 def _mount_points() -> set[str]:
     try:
         with open("/proc/self/mountinfo", encoding="utf-8") as fh:
-            return {line.split()[4].replace("\\040", " ") for line in fh if len(line.split()) > 4}
+            return parse_mountinfo(fh.read())
     except OSError:
         raise RefusedSource("cannot read the mount table, so bind mounts cannot be ruled out: refused") from None
 
@@ -102,11 +191,28 @@ def _regular_file(path: Path, root_dev: int) -> Path:
     return path
 
 
-def check_source(path: Path, allowed_roots: Iterable[Path]) -> dict[str, Any]:
+def check_source(path: Path, allowed_roots: Iterable[Path] | None = None) -> dict[str, Any]:
     return _check_source(path, allowed_roots)[0]
 
 
-def _check_source(path: Path, allowed_roots: Iterable[Path]) -> tuple[dict[str, Any], Path, int]:
+def effective_roots(allowed_roots: Iterable[Path] | None) -> list[Path]:
+    """The default roots, or the caller's, which may only NARROW them. A root that is `/`, the home dir, or equal to or
+    above any EchoSpeak data dir is refused."""
+    defaults = default_roots()
+    if allowed_roots is None:
+        roots = defaults
+    else:
+        roots = [Path(os.path.realpath(Path(r).expanduser())) for r in allowed_roots]
+        for r in roots:
+            if not any(r == d or d in r.parents for d in defaults):
+                raise RefusedSource(f"{r}: outside the default allow-list (callers may only narrow it)")
+    for r in roots:
+        if r == Path("/") or r in _homes() or any(r == d or r in d.parents for d in data_dirs()):
+            raise RefusedSource(f"{r}: too broad, or an EchoSpeak data dir, so refused as a root")
+    return roots
+
+
+def _check_source(path: Path, allowed_roots: Iterable[Path] | None) -> tuple[dict[str, Any], Path, int]:
     """(meta, real run dir, the allowed root's device). The run's meta.json, if this is a recorded test task. Allow-list: every condition must hold, else RefusedSource.
 
     * its real path is under one of ``allowed_roots`` (given explicitly by the caller), with no mount point below the root;
@@ -114,12 +220,15 @@ def _check_source(path: Path, allowed_roots: Iterable[Path]) -> tuple[dict[str, 
     * every file we read is a regular file, alone (st_nlink == 1) and on the root's device;
     * meta.json names a registered test set, and every case in it belongs to that set.
     """
-    roots = [Path(os.path.realpath(Path(r).expanduser())) for r in allowed_roots]
+    roots = effective_roots(allowed_roots)
     given = Path(os.path.abspath(Path(path).expanduser()))
     run = Path(os.path.realpath(given))
     root = next((r for r in roots if run == r or r in run.parents), None)
     if root is None:
         raise RefusedSource(f"{run}: not under an allowed root")
+    for d in data_dirs():  # a hard deny that holds inside any root
+        if run == d or d in run.parents:
+            raise RefusedSource(f"{run}: an EchoSpeak data dir is never a source")
     for candidate in (given, run):
         if any(part.lower() == "private" for part in candidate.parts):
             raise RefusedSource(f"{run}: a private folder is never a source")
@@ -149,17 +258,23 @@ def _check_source(path: Path, allowed_roots: Iterable[Path]) -> tuple[dict[str, 
     if stray:
         raise RefusedSource(f"{run}: cases {stray[:3]} do not belong to set {meta['set']!r}")
     projects = Path(os.path.realpath(str(meta.get("projects_root") or "")))
-    if not meta.get("projects_root") or (run != projects and run not in projects.parents):
-        raise RefusedSource(f"{run}: its project folder is not inside the run directory")
+    heval = [Path(os.path.realpath(h / r[2:])) for h in _homes() for r in PROJECT_ROOTS]
+    inside = run == projects or run in projects.parents
+    known = any(projects == h or h in projects.parents for h in heval)  # harness_eval's own project cache, named only
+    if not meta.get("projects_root") or not (inside or known):
+        raise RefusedSource(f"{run}: its project folder is neither inside the run directory nor harness_eval's project cache")
+    if any(projects == d or d in projects.parents for d in data_dirs()):
+        raise RefusedSource(f"{run}: its project folder is an EchoSpeak data dir")
     return meta, run, root_dev
 
 
 def _valid_outcome(value: Any) -> bool:
     return (isinstance(value, dict) and set(value) == set(OUTCOME_SCHEMA)
-            and all(type(value[k]) is t for k, t in OUTCOME_SCHEMA.items()))
+            and all(type(value[k]) is t for k, t in OUTCOME_SCHEMA.items())
+            and all(isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for k, v in value["files"].items()))
 
 
-def load_recording(path: Path, allowed_roots: Iterable[Path]) -> Recording:
+def load_recording(path: Path, allowed_roots: Iterable[Path] | None = None) -> Recording:
     meta, run, root_dev = _check_source(path, allowed_roots)
     file = _regular_file(run / "model-calls.jsonl", root_dev)
     try:
@@ -174,6 +289,7 @@ def load_recording(path: Path, allowed_roots: Iterable[Path]) -> Recording:
             raise RefusedSource(f"{file}: call {row.get('seq')} has no request or no response")
     recording = Recording(rows)
     recording.run_dir, recording.projects_root = run, str(meta.get("projects_root"))
+    recording.commit = str(meta.get("commit") or "")
     recording.sha256 = hashlib.sha256(raw).hexdigest()
     recording.outcome = None
     if os.path.lexists(run / "outcome.json"):  # what Echo answered on the recorded run; exact shape or refused
@@ -197,12 +313,15 @@ def load_recording(path: Path, allowed_roots: Iterable[Path]) -> Recording:
 
 # ── the replayer: compare, then answer or report a miss ─────────────────────────────────────────────────────────
 class Replayer:
-    def __init__(self, calls: Recording, current_root: str | None = None) -> None:
+    def __init__(self, calls: Recording, current_root: str | None = None, code_changes: list[str] | None = None) -> None:
+        """``code_changes``: the files changed since the recording's commit (changed_files_since). None means it was not
+        checked, which makes the verdict PARTIAL: replay cannot vouch for code it did not see."""
         if not isinstance(calls, Recording):  # only what load_recording accepted: it ran the source check
             raise TypeError("Replayer takes a Recording from load_recording(), not a bare list")
         self.calls, self.current_root = list(calls), current_root
         self.recorded_root = calls.projects_root
         self.outcome = calls.outcome
+        self.code_changes = code_changes
         self.answer_checked = False
         self.position = 0
         self.misses: list[dict[str, Any]] = []
@@ -225,7 +344,12 @@ class Replayer:
             if any(m.get("reasoning_content") for m in sent) and not any((c.get("response") or {}).get("reasoning_full") for c in self.calls):
                 return None, self._miss("reasoning_content", "recording keeps no full reasoning", "reasoning_content sent back")
             want = normalize_request(recorded["request"], self.recorded_root)
-            got = normalize_request(request, self.current_root)
+            try:
+                got = normalize_request(request, self.current_root)
+            except (TypeError, ValueError) as err:  # live could not even send this body (httpx encodes with no default)
+                return None, self._miss("ENCODING", "a body live can send", f"{type(err).__name__}: {err}")
+            if json.dumps(want.get("tools")) != json.dumps(got.get("tools")):  # tool schemas: key order is bytes on the wire
+                return None, self._miss("tools", want.get("tools"), got.get("tools"))
             if want != got:  # the whole request, deny by default
                 for field in sorted(set(want) | set(got)):
                     if field == "messages":
@@ -241,13 +365,13 @@ class Replayer:
             response["__status"] = int(recorded.get("status") or 200)
             return response, None
 
-    def finish(self, text: str, stop_reason: str = "", success: bool = True, error: str = "") -> None:
+    def finish(self, text: str, stop_reason: str = "", success: bool = True, error: str = "", files: dict | None = None) -> None:
         """Compare the ANSWER Echo produced (after the post-answer guards) with the recorded one; a difference is a miss."""
         with self._lock:
             self.answer_checked = True
             if self.outcome is None:
                 return
-            now = {"text": text, "stop_reason": stop_reason, "success": success, "error": error}
+            now = {"text": text, "stop_reason": stop_reason, "success": success, "error": error, "files": files}
             for key, kind in OUTCOME_SCHEMA.items():  # every field, always
                 if type(now[key]) is not kind or self.outcome[key] != now[key]:
                     self._miss("ANSWER:" + key, self.outcome[key], now[key])
@@ -262,7 +386,19 @@ class Replayer:
                 self._miss("ANSWER", "recorded answer", "answer not compared (call finish())")
             if self.misses:
                 return "MISS"
-            return "HIT" if self.outcome is not None else "PARTIAL"  # no recorded answer: never a plain HIT
+            return "HIT" if not self.partial_reasons() else "PARTIAL"  # nothing to vouch for the rest: never a plain HIT
+
+    def partial_reasons(self) -> list[str]:
+        reasons = []
+        if self.outcome is None:
+            reasons.append("the recording has no outcome.json, so the answer and the project files were not compared")
+        if self.code_changes is None:
+            reasons.append("the code changed since the recording was not checked")
+        else:
+            touched = [f for f in self.code_changes if any(f.endswith(u) for u in UNCOVERED_FILES)]
+            if touched:
+                reasons.append(f"replay does not run code that changed since the recording: {', '.join(touched[:4])}")
+        return reasons
 
     def passed(self) -> bool:
         """The only pass a gate may count. MISS and PARTIAL both mean "needs a live run"."""
@@ -271,11 +407,12 @@ class Replayer:
     def report(self) -> str:
         verdict = self.verdict()
         if verdict == "PARTIAL":
-            return (f"PARTIAL: requests matched, answer not compared (the recording has no outcome.json): "
-                    "needs a live run for a verdict, never a pass.")
+            return ("PARTIAL: requests matched, but " + "; ".join(self.partial_reasons())
+                    + ": needs a live run for a verdict, never a pass.")
         if verdict == "HIT":
             return (f"HIT: all {len(self.calls)} requests and the answer matched the recording (model {model_of(self.calls)}). "
-                    "The request body is the exact one the provider code builds; its stream parsing is not exercised.")
+                    "Not covered: stream parsing, routing, headers, the privacy gate and the endpoint (see the module docstring); "
+                    "a replayed sample, never a new repeat.")
         first = self.misses[0]
         return (f"MISS at call {first['call']} ({first['field']}): needs a live run, never a pass.\n"
                 f"  recorded: {first['want'][:300]}\n  sent now: {first['got'][:300]}")
@@ -301,12 +438,19 @@ def _wire_client():
         def __init__(self, model: str, provider: str = "replay") -> None:
             super().__init__(Endpoint("http://127.0.0.1:9/v1", "", model, provider, True))
             self.hook: Any = None
+            self.on_unsendable: Any = None
 
         def _prepare_window(self) -> None:  # no GPU handoff, no window lookup
             return
 
         def _stream(self, body, on_reasoning, on_content, cancel, detect_repetition=True):
-            return self.hook(json.loads(json.dumps(body, default=str)), on_reasoning, on_content)
+            try:  # encoded exactly as httpx does it: no default, no NaN. A body live cannot send is a miss
+                wire = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            except (TypeError, ValueError) as err:
+                if self.on_unsendable:
+                    self.on_unsendable(err)
+                raise ReplayMiss(f"MISS (ENCODING): live could not send this body ({err}); needs a live run") from None
+            return self.hook(json.loads(wire), on_reasoning, on_content)
 
     return WireClient
 
@@ -340,7 +484,11 @@ def ReplayClient(replayer: Replayer, provider: str = "replay"):  # noqa: N802
                          usage={"prompt": int(usage.get("prompt", usage.get("prompt_tokens", 0)) or 0),
                                 "completion": int(usage.get("completion", usage.get("completion_tokens", 0)) or 0)} if usage else {})
 
-    client.hook = hook
+    def unsendable(err):
+        with replayer._lock:
+            replayer._miss("ENCODING", "a body live can send", f"{type(err).__name__}: {err}")
+
+    client.hook, client.on_unsendable = hook, unsendable
     return client
 
 
@@ -373,10 +521,11 @@ def RecordingClient(inner: Any, out: Path, model: str = "replay-model", provider
         write(body, 200, response)
         return turn
 
-    def record_outcome(text: str, stop_reason: str = "", success: bool = True, error: str = "") -> None:
-        """What Echo answered on this run, so a replay can compare the answer, not only the requests."""
+    def record_outcome(text: str, stop_reason: str = "", success: bool = True, error: str = "", project: Path | None = None) -> None:
+        """What Echo answered on this run and what it left in the project, so a replay compares more than the requests."""
         (out.parent / "outcome.json").write_text(json.dumps(
-            {"text": text, "stop_reason": stop_reason, "success": success, "error": error}), encoding="utf-8")
+            {"text": text, "stop_reason": stop_reason, "success": success, "error": error,
+             "files": project_digest(project) if project else {}}), encoding="utf-8")
 
     client.hook, client.record_outcome = hook, record_outcome
     return client

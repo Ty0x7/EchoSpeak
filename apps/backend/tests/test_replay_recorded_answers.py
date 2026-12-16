@@ -39,6 +39,8 @@ _ROOTS: list[Path] = []
 @pytest.fixture(autouse=True)
 def compacted(monkeypatch, tmp_path):
     monkeypatch.setattr(read_ledger.ReadLedger, "shown", lambda self, *a, **kw: ([], []))
+    monkeypatch.setenv("ECHOSPEAK_TESTING", "1")  # the default roots then include the tests' tmp dirs
+    monkeypatch.setattr(rs, "TEST_ROOTS", [tmp_path])
     _ROOTS[:] = [tmp_path]  # the allowed root for these tests: the tests' own tmp dir, given explicitly
 
 
@@ -71,21 +73,22 @@ def _record(tmp_path: Path) -> Path:
                                                 "projects_root": str(work), "commit": "abc"}))
     recorder = rs.RecordingClient(Client(_fake_model()), run / "model-calls.jsonl", model="synthetic-model")
     _, result = _run(work, recorder)
-    recorder.record_outcome(result.text, result.stop_reason, result.success, result.error)
+    recorder.record_outcome(result.text, result.stop_reason, result.success, result.error, project=work)
     return run
 
 
 def _replayer(run: Path, root: str | None = None):
     calls = _load(run)
-    return calls, rs.Replayer(calls, current_root=root or calls.projects_root)
+    return calls, rs.Replayer(calls, current_root=root or calls.projects_root, code_changes=[])
 
 
 def _replay(run: Path, tmp_path: Path, name: str = "replay"):
     work = tmp_path / name
     work.mkdir()
-    replayer = rs.Replayer(_load(run), current_root=str(work))
+    replayer = rs.Replayer(_load(run), current_root=str(work), code_changes=[])
     events, result = _run(work, rs.ReplayClient(replayer))
-    replayer.finish(result.text, result.stop_reason, result.success, result.error)  # the answer is compared too
+    # the answer and what Echo left in the project are compared too
+    replayer.finish(result.text, result.stop_reason, result.success, result.error, rs.project_digest(work))
     return replayer, events, result
 
 
@@ -394,14 +397,18 @@ def test_a_recording_with_a_missing_call_or_an_empty_response_is_refused(tmp_pat
                                   '{"text": "Done.", "stop_reason": "", "success": "yes", "error": ""}',
                                   '{"text": "Done.", "stop_reason": 0, "success": true, "error": ""}',
                                   '{"text": 5, "stop_reason": "", "success": true, "error": ""}',
-                                  '{"text": "Done.", "stop_reason": "", "success": 1, "error": ""}'])
+                                  '{"text": "Done.", "stop_reason": "", "success": 1, "error": ""}',
+                                  '{"text": "Done.", "stop_reason": "", "success": true, "error": "", "files": []}',
+                                  '{"text": "Done.", "stop_reason": "", "success": true, "error": "", "files": {"a": "nothex"}}',
+                                  '{"text": "Done.", "stop_reason": "", "success": true, "error": "", "files": {"a": 5}}'])
 def test_a_malformed_outcome_is_refused_never_a_hit(tmp_path, body):
     run = _record(tmp_path)
     (run / "outcome.json").write_text(body)
     _expect_refused(run)
 
 
-@pytest.mark.parametrize("change", [{"text": "Done!"}, {"stop_reason": "unverified_claim"}, {"success": False}, {"error": "boom"}])
+@pytest.mark.parametrize("change", [{"text": "Done!"}, {"stop_reason": "unverified_claim"}, {"success": False}, {"error": "boom"},
+                                    {"files": {}}, {"files": {"index.html": "0" * 64}}])
 def test_every_field_of_the_answer_is_compared(tmp_path, change):
     run = _record(tmp_path)
     calls, replayer = _replayer(run)
@@ -417,7 +424,7 @@ def test_every_field_of_the_answer_is_compared(tmp_path, change):
     _, wrong_type = _replayer(run)
     for call in calls:
         wrong_type.answer(call["request"])
-    wrong_type.finish(calls.outcome["text"], calls.outcome["stop_reason"], 1, calls.outcome["error"])  # 1 is not True
+    wrong_type.finish(calls.outcome["text"], calls.outcome["stop_reason"], 1, calls.outcome["error"], calls.outcome["files"])  # 1 is not True
     assert wrong_type.verdict() == "MISS"
 
 
@@ -552,3 +559,236 @@ def test_unicode_and_whitespace_are_not_normalised():
     assert not _same(_msgs(NOW, "a"), _msgs(NOW, "a "))
     assert not _same(_msgs(NOW, "a\r\nb"), _msgs(NOW, "a\nb"))
     assert not _same(_msgs(NOW + "\n", "x"), _msgs(NOW, "x"))
+
+
+# -- round 3 --------------------------------------------------------------------------------------------------
+class _Unsendable:
+    """What a forgotten str() leaves behind: str() works, but httpx's JSON encoder cannot send it."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self):
+        return self.text
+
+
+def test_a_body_live_cannot_send_is_a_miss_not_a_hit(tmp_path, monkeypatch):
+    run = _record(tmp_path)
+    real = loop_mod.LeanTurn._call_model
+
+    def forgot_str(self, messages, tools, step, **kw):  # a regression: the user's text is an object, not a str
+        messages[-1] = {**messages[-1], "content": _Unsendable(str(messages[-1].get("content")))} if messages[-1]["role"] == "user" else messages[-1]
+        return real(self, messages, tools, step, **kw)
+    monkeypatch.setattr(loop_mod.LeanTurn, "_call_model", forgot_str)
+    replayer, _, result = _replay(run, tmp_path)
+    assert replayer.verdict() == "MISS" and replayer.misses[0]["field"] == "ENCODING" and result.text != "Done."
+    calls, direct = _replayer(run)  # and straight at the replayer, with a Path in the body
+    body = json.loads(json.dumps(calls[0]["request"]))
+    body["messages"][1]["content"] = Path("/x")
+    response, miss = direct.answer(body)
+    assert response is None and miss["field"] == "ENCODING"
+    client = rs.ReplayClient(rs.Replayer(calls, current_root=calls.projects_root, code_changes=[]))
+    with pytest.raises(rs.ReplayMiss):
+        client.stream_turn([{"role": "user", "content": float("nan")}])  # NaN is not sendable either
+
+
+def test_the_project_files_are_compared_an_emptied_index_html_is_a_miss(tmp_path, monkeypatch):
+    run = _record(tmp_path)
+    ok, _, _ = _replay(run, tmp_path, "same")
+    assert ok.verdict() == "HIT"
+    real = loop_mod.LeanTurn.run
+
+    def empties_the_page(self, *a, **kw):  # an end-of-turn step wipes the file and says nothing
+        result = real(self, *a, **kw)
+        (tmp_path / "broken" / "index.html").write_text("")
+        return result
+    monkeypatch.setattr(loop_mod.LeanTurn, "run", empties_the_page)
+    replayer, _, result = _replay(run, tmp_path, "broken")
+    assert result.text == "Done." and replayer.position == len(replayer.calls)  # requests and text all matched
+    assert replayer.verdict() == "MISS" and replayer.misses[0]["field"] == "ANSWER:files"
+
+
+def test_the_recorded_digest_covers_the_projects_files(tmp_path):
+    run = _record(tmp_path)
+    files = json.loads((run / "outcome.json").read_text())["files"]
+    assert set(files) == {"index.html"} and files == rs.project_digest(run / "projects")
+
+
+def test_tool_schema_key_order_is_compared(tmp_path):
+    run = _record(tmp_path)
+    rows = [json.loads(line) for line in (run / "model-calls.jsonl").read_text().splitlines()]
+    schema = {"type": "object", "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}}}
+    rows[0]["request"]["tools"] = [{"type": "function", "function": {"name": "t", "parameters": schema}}]
+    (run / "model-calls.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    calls, replayer = _replayer(run)
+    body = json.loads(json.dumps(calls[0]["request"]))
+    body["tools"][0]["function"]["parameters"]["properties"] = dict(reversed(list(schema["properties"].items())))
+    assert body["tools"] == calls[0]["request"]["tools"]  # equal as dicts: only the key order differs
+    response, miss = replayer.answer(body)
+    assert response is None and miss["field"] == "tools"
+    _, same = _replayer(run)
+    assert same.answer(json.loads(json.dumps(calls[0]["request"])))[1] is None  # the same order is a hit
+
+
+def test_a_code_change_in_what_replay_does_not_run_is_partial(tmp_path):
+    run = _record(tmp_path)
+    for changes, verdict in (([], "HIT"), (["apps/backend/agent/lean/loop.py"], "HIT"),
+                             (None, "PARTIAL"), (["apps/backend/agent/lean/provider.py"], "PARTIAL"),
+                             (["apps/backend/agent/lean/cloud_streams.py"], "PARTIAL"), (["apps/backend/agent/cloud_providers.py"], "PARTIAL")):
+        work = tmp_path / f"w{abs(hash(str(changes)))}"
+        work.mkdir()
+        replayer = rs.Replayer(_load(run), current_root=str(work), code_changes=changes)
+        _, result = _run(work, rs.ReplayClient(replayer))
+        replayer.finish(result.text, result.stop_reason, result.success, result.error, rs.project_digest(work))
+        assert replayer.verdict() == verdict and replayer.passed() is (verdict == "HIT"), changes
+        if verdict == "PARTIAL":
+            assert "needs a live run" in replayer.report() and replayer.report().startswith("PARTIAL")
+
+
+def test_changed_files_since_a_commit_reads_git_and_fails_closed(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "agent/lean").mkdir(parents=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True, env=env).stdout.strip()  # noqa: E731
+    git("init", "-q")
+    (repo / "agent/lean/provider.py").write_text("a\n")
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    commit = git("rev-parse", "HEAD")
+    assert rs.changed_files_since(commit, repo) == []
+    (repo / "agent/lean/provider.py").write_text("b\n")  # an uncommitted change counts
+    (repo / "new.py").write_text("x\n")
+    assert set(rs.changed_files_since(commit + "+dirty", repo)) == {"agent/lean/provider.py", "new.py"}
+    assert rs.changed_files_since("abc", repo) is None and rs.changed_files_since("", repo) is None
+    assert rs.changed_files_since("0" * 40, repo) is None  # a commit that is not there
+
+
+# -- the fixed default roots: callers may only narrow them ------------------------------------------------------
+def test_the_default_roots_are_fixed_and_callers_only_narrow_them(tmp_path, monkeypatch):
+    monkeypatch.delenv("ECHOSPEAK_TESTING")
+    roots = rs.default_roots()
+    assert rs.BACKEND / "data/evals/harness" in roots and rs._real_home() / "Work/echo-labs/evidence" in roots
+    run = _record(tmp_path)
+    with pytest.raises(rs.RefusedSource):
+        rs.load_recording(run)  # the default roots do not include a tmp dir outside testing
+    with pytest.raises(rs.RefusedSource):
+        rs.load_recording(run, allowed_roots=[tmp_path])  # a caller cannot widen the list
+    monkeypatch.setenv("ECHOSPEAK_TESTING", "1")
+    assert len(rs.load_recording(run)) == 4 and len(rs.load_recording(run, allowed_roots=[tmp_path])) == 4  # default / narrowed
+
+
+def test_a_configured_data_dir_is_never_a_root_or_a_source(tmp_path, monkeypatch):
+    run = _record(tmp_path)
+    custom = tmp_path / "owner-custom-data"
+    monkeypatch.setenv("ECHOSPEAK_DATA_DIR", str(custom))
+    with pytest.raises(rs.RefusedSource):  # never a root ...
+        rs.load_recording(run, allowed_roots=[custom])
+    custom_run = _record(custom)
+    with pytest.raises(rs.RefusedSource):  # ... and never a source, even inside an allowed root
+        rs.load_recording(custom_run, allowed_roots=[tmp_path])
+    monkeypatch.setenv("ECHOSPEAK_DATA_DIR", str(tmp_path))  # a root above it, or equal to it, is refused too
+    with pytest.raises(rs.RefusedSource):
+        rs.load_recording(run, allowed_roots=[tmp_path])
+
+
+def _with_heval_projects(run: Path):
+    """Point the run's projects at harness_eval's cache, so only the run's own location can refuse it."""
+    meta = json.loads((run / "meta.json").read_text())
+    (run / "meta.json").write_text(json.dumps({**meta, "projects_root": str(rs._real_home() / ".cache/echospeak-heval/projects/x")}))
+
+
+def test_the_owners_data_dirs_are_a_hard_deny_inside_any_root(tmp_path, monkeypatch):
+    fake_home = tmp_path / "fakehome"
+    monkeypatch.setattr(rs, "_real_home", lambda: fake_home)
+    homes = [fake_home / ".local/share/ai.echospeak.desktop", fake_home / ".local/share/echospeak", fake_home / ".config/echospeak"]
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    for data in homes + [tmp_path / "xdg" / "ai.echospeak.desktop"]:
+        run = _record(data / "evals")
+        _with_heval_projects(run)
+        monkeypatch.setattr(rs, "TEST_ROOTS", [data / "evals"])  # a root that sits inside the data dir
+        with pytest.raises(rs.RefusedSource):
+            rs.load_recording(run, allowed_roots=[data / "evals"])
+        (run / "meta.json").write_text((run / "meta.json").read_text())  # unchanged; the deny is the run's own place
+
+
+def test_a_root_that_is_slash_home_or_above_a_data_dir_is_refused(tmp_path, monkeypatch):
+    fake_home = tmp_path / "fakehome"
+    monkeypatch.setattr(rs, "_real_home", lambda: fake_home)
+    monkeypatch.setenv("HOME", str(fake_home))
+    for root, where in ((fake_home, fake_home / "work"), (fake_home / ".local/share", fake_home / ".local/share/other")):
+        run = _record(where)
+        _with_heval_projects(run)
+        monkeypatch.setattr(rs, "TEST_ROOTS", [root])
+        with pytest.raises(rs.RefusedSource):
+            rs.load_recording(run, allowed_roots=[root])
+    monkeypatch.setattr(rs, "TEST_ROOTS", [Path("/")])
+    run = _record(tmp_path / "plain")
+    with pytest.raises(rs.RefusedSource):
+        rs.effective_roots([Path("/")])
+    assert run.exists()
+
+
+# -- real harness_eval recordings keep their projects in the heval cache --------------------------------------
+def test_projects_in_the_heval_cache_are_named_never_read(tmp_path):
+    run = _record(tmp_path)
+    meta = json.loads((run / "meta.json").read_text())
+    heval = rs._real_home() / ".cache/echospeak-heval/projects" / run.name
+    (run / "meta.json").write_text(json.dumps({**meta, "projects_root": str(heval)}))
+    assert _load(run).projects_root == str(heval)
+    for elsewhere in (str(rs._real_home() / ".cache/other/projects/x"), str(tmp_path / "unrelated"),
+                      str(rs._real_home() / ".local/share/ai.echospeak.desktop/projects")):
+        (run / "meta.json").write_text(json.dumps({**meta, "projects_root": elsewhere}))
+        _expect_refused(run)
+
+
+def test_a_project_folder_that_is_a_data_dir_is_refused_even_in_the_heval_cache(tmp_path, monkeypatch):
+    run = _record(tmp_path)
+    meta = json.loads((run / "meta.json").read_text())
+    projects = rs._real_home() / ".cache/echospeak-heval/projects" / "mine"
+    (run / "meta.json").write_text(json.dumps({**meta, "projects_root": str(projects)}))
+    assert _load(run)
+    monkeypatch.setenv("ECHOSPEAK_DATA_DIR", str(projects))  # his configured data dir lives there
+    _expect_refused(run)
+
+
+# -- L1-L3 -----------------------------------------------------------------------------------------------------
+def test_the_server_answers_only_the_chat_completions_path(tmp_path):
+    run = _record(tmp_path)
+    calls = _calls(run)
+    server = rs.make_server(rs.Replayer(calls))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/v1/embeddings",
+                                     json.dumps(calls[0]["request"]).encode(), {"Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req, timeout=10)
+        assert err.value.code == 404 and server.replayer.position == 0  # nothing was consumed
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_pytest_rule_matches_pytests_summary_shape_only():
+    assert not _same(_msgs(NOW, "3 errors found, retrying in 2.5s"), _msgs(NOW, "3 errors found, retrying in 9.5s"))
+    assert not _same(_msgs(NOW, "2 passed checks took longer, in 1.5s"), _msgs(NOW, "2 passed checks took longer, in 9.5s"))
+    for line in ("3 passed in 0.12s", "=== 1 failed, 2 passed, 1 warning in 4.56s ===", "5 passed, 2 skipped in 1.00s (0:00:01)"):
+        assert _same(_msgs(NOW, line), _msgs(NOW, line.replace("0.12", "7.77").replace("4.56", "8.88").replace("1.00", "2.00")))
+
+
+def test_the_mount_table_is_read_with_its_octal_escapes():
+    text = ("36 35 98:0 /mnt1 /mnt/with\\040space rw - ext3 /dev/x rw\n"
+            "37 35 98:0 /m2 /mnt/tab\\011bar rw - ext3 /dev/x rw\n"
+            "38 35 98:0 /m3 /mnt/back\\134slash rw - ext3 /dev/x rw\n")
+    assert rs.parse_mountinfo(text) == {"/mnt/with space", "/mnt/tab\tbar", "/mnt/back\\slash"}
+
+
+def test_a_data_dir_under_home_is_denied_when_home_differs_from_the_passwd_home(tmp_path, monkeypatch):
+    """In a user namespace the passwd home is /root while $HOME is his: both are denied."""
+    monkeypatch.setattr(rs, "_real_home", lambda: tmp_path / "passwd-home")
+    monkeypatch.setenv("HOME", str(tmp_path / "env-home"))
+    data = tmp_path / "env-home/.local/share/ai.echospeak.desktop"
+    run = _record(data / "evals")
+    _with_heval_projects(run)
+    monkeypatch.setattr(rs, "TEST_ROOTS", [data / "evals"])
+    with pytest.raises(rs.RefusedSource):
+        rs.load_recording(run, allowed_roots=[data / "evals"])
