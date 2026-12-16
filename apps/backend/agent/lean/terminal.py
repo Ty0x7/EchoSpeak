@@ -921,7 +921,8 @@ def _host_command(command: str, shell: str = "") -> str:
 
 
 def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "", *,
-                 confine: Optional[list[Path]] = None, network: bool = False) -> subprocess.Popen:
+                 confine: Optional[list[Path]] = None, network: bool = False,
+                 netns: Optional[int] = None) -> subprocess.Popen:
     """Start on this PC with no keyboard input, output to files, in its own process group.
 
     With ``confine`` (the writable folders), the command runs inside the bubblewrap sandbox.
@@ -934,7 +935,8 @@ def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "",
         # Extra places to hide (only ever adds hiding): ECHOSPEAK_SANDBOX_HIDE, set by the evaluation harness so the
         # system under test can't read the eval's records or the repository (campaign discovery, 18 November 2026).
         extra = [p for p in os.environ.get("ECHOSPEAK_SANDBOX_HIDE", "").split(os.pathsep) if p.strip()]
-        argv = linux_sandbox.wrap(argv, cwd=cwd, writable=confine, network=network, hidden=[DATA_DIR, *extra])
+        argv = linux_sandbox.wrap(argv, cwd=cwd, writable=confine, network=network, hidden=[DATA_DIR, *extra],
+                                  netns=netns)
         env = linux_sandbox.sandbox_env(env)
     with open(log, "w", encoding="utf-8", errors="replace") as out_handle, \
             open(err, "w", encoding="utf-8", errors="replace") as err_handle:
@@ -946,6 +948,93 @@ def _host_launch(command: str, cwd: Path, log: Path, err: Path, shell: str = "",
         )
     _remember(popen, command)
     return popen
+
+
+# ── one sandbox network per chat ─────────────────────────────────────────
+# Every bwrap command used to get a network namespace of its own, so a dev server one command started (npm run dev,
+# python -m http.server) listened on a loopback nobody else could see: the next command's curl got "Connection
+# refused" (owner's zombie session, 15 December 2026). Now a chat's sandboxed commands without network=true share
+# one loopback-only network, held open by a small sleeping process. It still has no route to this PC's ports
+# (8080, 8081, 11434) or the internet. If it can't be set up, commands keep a network each, as before.
+_NETWORKS: dict[str, dict[str, Any]] = {}
+_NETWORKS_LOCK = threading.Lock()
+
+
+def _net_inode(pid: int) -> int:
+    try:
+        return os.stat(f"/proc/{pid}/ns/net").st_ino
+    except OSError:
+        return 0
+
+
+def _start_network() -> Optional[dict[str, Any]]:
+    import select
+
+    from agent.lean import linux_sandbox
+
+    read_fd, write_fd = os.pipe()
+    popen = None
+    try:
+        popen = subprocess.Popen(linux_sandbox.network_holder(write_fd), pass_fds=(write_fd,),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        os.close(write_fd)
+        write_fd = -1
+        data, deadline = b"", time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if not select.select([read_fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+                break
+            chunk = os.read(read_fd, 4096)
+            if not chunk:
+                break
+            data += chunk
+        info = json.loads(data.decode() or "{}")
+        pid, inode = int(info["child-pid"]), int(info["net-namespace"])
+        if not inode or _net_inode(pid) != inode:
+            raise RuntimeError("the network holder isn't running")
+        _remember(popen, "sandbox network")
+        return {"popen": popen, "pid": pid, "inode": inode}
+    except Exception:
+        logger.debug("Shared sandbox network unavailable; commands get one each", exc_info=True)
+        if popen is not None:
+            _kill_group(popen, grace=1.0)
+        return None
+    finally:
+        os.close(read_fd)
+        if write_fd >= 0:
+            os.close(write_fd)
+
+
+def _end_network(held: dict[str, Any]) -> None:
+    popen = held["popen"]
+    if popen.poll() is None:
+        _kill_group(popen, grace=1.0)
+
+
+def session_network(session_id: str) -> Optional[int]:
+    """The pid whose loopback-only network this chat's sandboxed commands join (None: a network each)."""
+    if os.name != "posix" or not shutil.which("nsenter"):
+        return None
+    with _NETWORKS_LOCK:
+        held = _NETWORKS.get(session_id)
+        if held and held["popen"].poll() is None and _net_inode(held["pid"]) == held["inode"]:
+            return held["pid"]
+        if held:
+            _end_network(_NETWORKS.pop(session_id))
+        held = _start_network()
+        if held:
+            _NETWORKS[session_id] = held
+        return held["pid"] if held else None
+
+
+def end_session_networks(session_id: Optional[str] = None) -> None:
+    """End one chat's sandbox network (None: all of them). Servers still running in it keep it alive."""
+    with _NETWORKS_LOCK:
+        for key in [k for k in _NETWORKS if session_id is None or k == session_id]:
+            try:
+                _end_network(_NETWORKS.pop(key))
+            except Exception:
+                logger.debug("Ending sandbox network failed", exc_info=True)
 
 
 # ── processes left behind by a crash ─────────────────────────────────────
@@ -1061,6 +1150,8 @@ class BackgroundProcess:
     owner: Optional[threading.Event] = field(default=None, repr=False)
     session_id: str = ""
     server: bool = False
+    # Runs in the chat's loopback-only sandbox network: later sandbox commands reach it, this PC's browser doesn't.
+    chat_network: bool = False
 
 
 _PROCESSES: dict[str, BackgroundProcess] = {}
@@ -1190,6 +1281,7 @@ def session_processes(session_id: str) -> list[BackgroundProcess]:
 
 
 def clear_session_processes(session_id: str) -> None:
+    end_session_networks(session_id)
     for proc in session_processes(session_id):
         for path in (proc.log_path, proc.err_path):
             if path.parent == _PROC_DIR:
@@ -1225,6 +1317,7 @@ def stop_all_processes() -> None:
             _stop(proc)
         except Exception:
             pass
+    end_session_networks()
 
 
 def _stop(proc: BackgroundProcess) -> None:
@@ -1287,6 +1380,8 @@ class Terminal:
             }[network_policy()]
             return ("terminal runs bash inside Bubblewrap. Writable workspaces: "
                     f"{roots}. Temporary files and package caches are writable. Other unmasked files may be readable; {network}. "
+                    "A server started without network: true answers on 127.0.0.1 to later sandbox commands in this "
+                    "chat, not to the user's browser. "
                     "Paths are the same as for the file tools. Only if a task truly needs the whole computer, set "
                     "where=\"host\"; host approval policy applies.")
         if self.mode == "host":
@@ -1361,8 +1456,10 @@ class Terminal:
             folder.mkdir(parents=True, exist_ok=True)
             log, err = folder / f"{proc_id}.log", folder / f"{proc_id}.err"
             confine = workspace_roots(self.project_root) if where == "bwrap" else None
-            # A bwrap command is a local process like a host one (same logs, same stop); its network is per command.
-            popen = _host_launch(command, cwd, log, err, shell, confine=confine, network=network)
+            # A bwrap command is a local process like a host one (same logs, same stop). Without network=true it
+            # joins the chat's loopback-only network, so a server started by one command answers the next one.
+            netns = session_network(session) if where == "bwrap" and not network else None
+            popen = _host_launch(command, cwd, log, err, shell, confine=confine, network=network, netns=netns)
             # Wait in short slices, showing the newest output line under the step as it runs.
             from agent.lean import progress
 
@@ -1381,7 +1478,8 @@ class Terminal:
                         break
                     if time.monotonic() >= deadline:
                         proc = BackgroundProcess(id=proc_id, command=command, cwd=str(cwd), mode="host", log_path=log,
-                                                 err_path=err, popen=popen, owner=owner, session_id=session)
+                                                 err_path=err, popen=popen, owner=owner, session_id=session,
+                                                 chat_network=bool(netns))
                         return Launch(False, proc=proc)
                     latest = _last_line(log) or _last_line(err)
                     if latest:
@@ -1477,9 +1575,12 @@ class Terminal:
         so_far = _clip(_tail(proc, 4000), 4000) or "(no output yet)"
         headline = ("started in the background (it keeps running)" if server
                     else f"still running after {wait}s, so it keeps going in the background")
+        reach = (" A server here answers on 127.0.0.1 to your later sandbox terminal commands in this chat (check it "
+                 "with curl), but not to the user's browser: to show it to them, start it with network: true or "
+                 "where=\"host\" instead." if server and proc.chat_network else "")
         return (f"[{headline} · process {proc.id} · {label} · {cwd}]\nOutput so far:\n{so_far}\n"
                 f"Check on it with process_output (process_id={proc.id}); stop it with process_stop. "
-                "Don't start it again.")
+                "Don't start it again." + reach)
 
     def run(self, args: dict[str, Any]) -> str:
         command = str(args.get("command") or args.get("cmd") or "").strip()

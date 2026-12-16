@@ -55,6 +55,15 @@ def test_network_is_off_unless_allowed(tmp_path):
     assert "--unshare-net" not in sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], network=True, home=tmp_path)
 
 
+def test_a_chat_network_is_joined_never_this_pcs(tmp_path):
+    home = _home(tmp_path)
+    joined = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, netns=4242)
+    assert joined[1:7] == ["-t", "4242", "--user", "--net", "--preserve-credentials", sb.bwrap_path() or "bwrap"]
+    assert "--unshare-net" not in joined
+    allowed = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=home, network=True, netns=4242)
+    assert "4242" not in allowed  # network=true runs as before; the chat network is only for offline commands
+
+
 def test_socket_variables_are_dropped():
     env = sb.sandbox_env({"PATH": "/usr/bin", "SSH_AUTH_SOCK": "/run/user/1/ssh", "DBUS_SESSION_BUS_ADDRESS": "x"})
     assert env == {"PATH": "/usr/bin"}
@@ -169,3 +178,62 @@ def test_live_terminal_run_is_confined(monkeypatch, tmp_path):
     assert (project / "made.txt").read_text().strip() == "inside"
     assert not outside.exists()
     assert "Read-only file system" in out
+
+
+# ── A server started in one call answers the next one (owner's zombie session, 16 December 2026) ──
+
+_FETCH = """python3 - <<'PY'
+import time, urllib.request
+for _ in range(60):
+    try:
+        print("status", urllib.request.urlopen("http://127.0.0.1:{port}/", timeout=1).status)
+        break
+    except OSError:
+        time.sleep(0.1)
+else:
+    print("refused")
+PY"""
+
+
+def _sandbox_terminal(monkeypatch, tmp_path: Path) -> "term.Terminal":
+    project = tmp_path / "project"
+    project.mkdir()
+    _mode(monkeypatch, "bwrap", bwrap=True)
+    monkeypatch.setattr(term, "network_policy", lambda: "ask")
+    monkeypatch.setattr(term, "workspace_roots", lambda root="": [project])
+    t = term.Terminal(str(project))
+    monkeypatch.setattr(t, "_cwd", lambda raw: (project, ""))
+    return t
+
+
+@live
+def test_live_a_server_from_one_call_answers_the_next_call(monkeypatch, tmp_path):
+    import socket
+
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    port = 40000 + os.getpid() % 20000
+    try:
+        started = t.process_start({"command": f"exec python3 -m http.server {port} --bind 127.0.0.1", "wait_seconds": 2})
+        assert "started in the background" in started and "not to the user's browser" in started
+        assert "status 200" in t.run({"command": _FETCH.format(port=port), "timeout": 30})
+        # Still the sandbox's own network: this PC's loopback doesn't see the server.
+        with pytest.raises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    finally:
+        term.stop_all_processes()
+
+
+@live
+def test_live_the_sandbox_still_cannot_reach_this_pcs_ports(monkeypatch, tmp_path):
+    import http.server
+    import threading
+
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        t.process_start({"command": "exec sleep 30", "wait_seconds": 1})  # the session's network now exists
+        assert "refused" in t.run({"command": _FETCH.format(port=server.server_address[1]), "timeout": 30})
+    finally:
+        server.shutdown()
+        term.stop_all_processes()

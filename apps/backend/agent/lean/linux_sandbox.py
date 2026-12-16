@@ -13,7 +13,9 @@ docs/research/provider-and-isolation.md):
 - Credentials: credential folders and files in your home (ssh, gpg, cloud CLIs, keyrings,
   browser profiles), EchoSpeak's own data folder and your session's runtime folder
   (/run/user/<uid>: D-Bus, ssh-agent, keyring and Wayland sockets) are hidden.
-- Network: none (its own network namespace) unless the command asked and was allowed.
+- Network: none unless the command asked and was allowed. A chat's commands share one network of
+  their own with only a loopback device (``network_holder``), so a dev server one command starts
+  answers on 127.0.0.1 to the next one. That network has no route to this PC's ports or the internet.
 - Processes: its own PID namespace (it can't see or signal your programs), a new session
   (no typing into your terminal), no new privileges (sudo and setuid don't work) and no
   capabilities.
@@ -97,8 +99,17 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def network_holder(info_fd: int) -> list[str]:
+    """A process that only holds a loopback-only network (and the user namespace that owns it) for a chat.
+
+    Commands join it with ``wrap(..., netns=<its pid>)``. bwrap writes the holder's pid and network
+    namespace to ``info_fd``; it ends with its bwrap parent."""
+    return [bwrap_path() or "bwrap", "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev",
+            "--proc", "/proc", "--die-with-parent", "--info-fd", str(info_fd), "--", "sleep", "infinity"]
+
+
 def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool = False,
-         hidden: Iterable[Path] = (), home: Optional[Path] = None) -> list[str]:
+         hidden: Iterable[Path] = (), home: Optional[Path] = None, netns: Optional[int] = None) -> list[str]:
     """The bwrap command line that runs ``argv`` confined as described in the module docstring.
 
     Order matters, because bwrap applies mounts in order:
@@ -107,6 +118,10 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     3. the hidden ones, so a workspace set to your home folder still can't read ~/.ssh;
     4. workspaces that lie inside a hidden folder are mounted again, so they stay usable
        (EchoSpeak's own data folder holds the projects in tests).
+
+    Without ``network``, the command gets a network of its own, or with ``netns`` (a ``network_holder``
+    pid) it joins that one: the chat's shared loopback-only network. If the holder is gone, nsenter fails
+    and the command doesn't run; it never falls back to this PC's network.
     """
     exe = bwrap_path() or "bwrap"
     home = (home or Path.home()).resolve()
@@ -128,9 +143,12 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
         if any(_inside(root, path) for path in masked):
             args += ["--bind", str(root), str(root)]
     args += ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
-    if not network:
+    if not network and not netns:
         args.append("--unshare-net")
     args += ["--new-session", "--die-with-parent", "--cap-drop", "ALL", "--chdir", str(cwd), "--", *argv]
+    if netns and not network:
+        args = [shutil.which("nsenter") or "nsenter", "-t", str(int(netns)), "--user", "--net",
+                "--preserve-credentials", *args]
     return args
 
 
