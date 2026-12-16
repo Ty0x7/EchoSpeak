@@ -3368,7 +3368,8 @@ class LeanTurn:
                               "summary": approval.summary, "reason": reason, "decision": "", "at": time.time()})
         self.emit({"type": "approval_request", "step": step, "tool_call_id": call.id, **_redacted_card(approval.public())})
         with self._span("approval.wait", step=step, tool=name, rule=self._policy_rules.get(call.id, "") or "approval") as span:
-            decision = broker.wait(approval, self.cancel)
+            with self._clock_paused():
+                decision = broker.wait(approval, self.cancel)
             span.set(decision=decision)
         if policy_reason:
             policy.audit(policy.Decision("ask", policy_reason, self._policy_rules.get(call.id) or "rule_of_two"), name=name, args=args,
@@ -3394,6 +3395,27 @@ class LeanTurn:
         if decision == "cancelled":
             return False, "The user stopped this request.", "skipped"
         return False, denial_message(name), "denied"
+
+    @contextlib.contextmanager
+    def _clock_paused(self):
+        """The work clock stands still while a card waits for the owner (agent/coordination.work_seconds)."""
+        context = self.work_context
+        paused = False
+        if context is not None:
+            try:
+                # A card waits at most the approval timeout; the pause is capped there (a crash can't leave it open).
+                context.coordinator.pause_clock(context, at_most=settings.approval_timeout_seconds() + 5)
+                paused = True
+            except Exception:
+                logger.debug("Could not pause the work clock", exc_info=True)
+        try:
+            yield
+        finally:
+            if paused:
+                try:
+                    context.coordinator.resume_clock(context)
+                except Exception:
+                    logger.debug("Could not resume the work clock", exc_info=True)
 
     def _ask_user(self, call: Any, args: dict[str, Any], step: int) -> tuple[bool, str]:
         """Show a question card and wait for the user's answer (agent/lean/ask.py)."""
@@ -3440,7 +3462,8 @@ class LeanTurn:
                               "tool": ask.ASK_USER, "summary": question, "question": question, "options": options,
                               "allow_other": allow_other, "reason": "", "decision": "", "answer": "", "at": time.time()})
         self.emit({"type": "approval_request", "step": step, "tool_call_id": call.id, **_redacted_card(pending.public())})
-        decision = broker.wait(pending, self.cancel)
+        with self._clock_paused():
+            decision = broker.wait(pending, self.cancel)
         for item in self.timeline:
             if item.get("kind") == "approval" and item.get("id") == pending.id:
                 item["decision"] = decision
