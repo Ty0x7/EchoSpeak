@@ -1,8 +1,8 @@
 # Changes
 
-## v11.18.11 — Agent reports stay out of your game work, Qwen4 gets its tool list right, and the work clock waits for you
+## v11.18.11 — Agent reports stay out of your game work, and Qwen4 gets its tool list right
 
-Companion-saved Claude Code and Codex reports no longer ride into unrelated requests through the automatic recall; they come back when you ask about agents' work, and memory search always finds them (#403). A false "tools not shown" verdict no longer sends Qwen4 a second, text copy of the tool list on every call (about 668 tokens; #404). Time an approval card waits for your answer no longer counts against the work budget, only for cards you answer and capped at an hour per attempt (#406). None yet checked live. [Local milestone notes](docs/releases/v11.18.11.md)
+Companion-saved Claude Code and Codex reports no longer ride into unrelated requests through the automatic recall; they come back when you ask about agents' work, and memory search always finds them (#403). A false "tools not shown" verdict no longer sends Qwen4 a second, text copy of the tool list on every call (about 668 tokens; #404). Both not yet checked live. [Local milestone notes](docs/releases/v11.18.11.md)
 
 ## v11.18.10 — A text-only model can stay in a chat that has a screenshot
 
