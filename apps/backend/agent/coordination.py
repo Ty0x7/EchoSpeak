@@ -29,27 +29,6 @@ WORK_BUDGET_DEFAULTS = {"tokens": 64000, "seconds": 900, "children": 6}
 WORK_BUDGET_CAPS = {"tokens": 256000, "seconds": 3600, "children": 6}
 
 
-# The most waiting on cards one attempt is credited, in all: answered cards can't stretch an attempt without limit.
-PAUSE_CAP_S = 3600.0
-
-
-def work_seconds(attempt: dict, now: float | None = None) -> float:
-    """Seconds an attempt has worked: wall time since it started, less the time it waited for cards the owner
-    answered (pause_clock / resume_clock; the owner's yes of 15 December 2026, tasks-design-1215 SPEC §3.6 PR 1b,
-    clock part only). A card still open, or one that timed out or was cancelled, is charged as work time: only an
-    answer credits the wait, so a loop of unanswered cards can't buy itself time (review of #406)."""
-    now = time.time() if now is None else now
-    return max(0.0, now - float(attempt["started_at"]) - float(attempt.get("paused_s") or 0.0))
-
-
-def _credit(attempt: dict, now: float) -> float:
-    """What the open pause earns when the owner answered: the wait up to now, at most as long as the card could wait
-    (its `at_most`, required when the clock is paused) and at most what is left of PAUSE_CAP_S."""
-    waited = max(0.0, now - float(attempt["paused_since"]))
-    room = max(0.0, PAUSE_CAP_S - float(attempt.get("paused_s") or 0.0))
-    return min(waited, float(attempt["pause_at_most"]), room)
-
-
 class WorkBudgetExhausted(PermissionError):
     def __init__(self, resource: str, limit: int):
         super().__init__(f"Work budget exhausted ({resource})")
@@ -323,7 +302,7 @@ class Coordinator:
             limit = row["budget"][resource]
             if limit != exhausted.limit or limit >= WORK_BUDGET_CAPS[resource]:
                 return None
-            used = row["tokens"] if resource == "tokens" else work_seconds(attempt)
+            used = row["tokens"] if resource == "tokens" else time.time() - attempt["started_at"]
             new_limit = min(WORK_BUDGET_CAPS[resource], limit + WORK_BUDGET_DEFAULTS[resource])
             if used < limit or used >= new_limit:
                 return None
@@ -331,28 +310,6 @@ class Coordinator:
             row["updated_at"] = time.time()
             return new_limit
         return self._tx(change)
-
-    def pause_clock(self, context: WorkContext, at_most: float) -> None:
-        """An approval or question card is waiting for the owner. `at_most` is how long the card can wait (its
-        timeout): an answer never credits more."""
-        def change(data):
-            attempt = data["attempts"].get(context.attempt_id)
-            if attempt and not attempt.get("paused_since"):
-                attempt["paused_since"] = time.time()
-                attempt["pause_at_most"] = float(at_most)
-        self._tx(change)
-
-    def resume_clock(self, context: WorkContext, answered: bool) -> None:
-        """The card is gone. If the owner answered it (approved, denied or replied), the wait up to now is his time,
-        not the job's; a timeout or a cancel is charged as work."""
-        def change(data):
-            attempt = data["attempts"].get(context.attempt_id)
-            if attempt and attempt.get("paused_since"):
-                if answered:
-                    attempt["paused_s"] = float(attempt.get("paused_s") or 0.0) + _credit(attempt, time.time())
-                attempt["paused_since"] = None
-                attempt["pause_at_most"] = None
-        self._tx(change)
 
     def check(self, context: WorkContext, tool: str = "") -> dict:
         row = self.get(context.work_id, principal=context.principal)
@@ -364,7 +321,7 @@ class Coordinator:
         attempt = next(r for r in self.view("attempts", principal=context.principal) if r["id"] == context.attempt_id)
         if row["status"] not in {"running", "waiting_approval"} or attempt["status"] != "running":
             raise PermissionError(f"Work is {row['status']}")
-        for resource, used in (("tokens", row["tokens"]), ("seconds", work_seconds(attempt))):
+        for resource, used in (("tokens", row["tokens"]), ("seconds", time.time() - attempt["started_at"])):
             if used >= row["budget"][resource]:
                 raise WorkBudgetExhausted(resource, row["budget"][resource])
         if tool and (tool not in (row["tools"] or []) or (context.tools is not None and tool not in context.tools)):
