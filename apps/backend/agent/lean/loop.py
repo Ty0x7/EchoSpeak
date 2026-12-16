@@ -3739,14 +3739,105 @@ class LeanTurn:
         return window, budget, size
 
     def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
-        """Fit the prompt to the window (_fit_steps) and say so when that changed it (card H3: the owner saw the
+        """Fit the prompt to the window and say so when that changed it (_say_trimmed; card H3: the owner saw the
         context meter drop from 98% to 68% with no word why; context-space-1215, TURN-2245.md section 6)."""
-        window, _, size = self._fit_room(aggressive)
+        window, budget, size = self._fit_room(aggressive)
         before = size(messages, tools)
         results = [(m, m.get("content")) for m in messages if m.get("role") == "tool"]
         history, compactions = self._history_in_messages, self.compactions
         self._cut_newest = False
-        self._fit_steps(messages, tools, aggressive)
+        say = True
+        try:
+            # 0. Tool-result clearing: once the context is half full, raw output from
+            #    tools used many steps ago is cut to its head. The agent already acted
+            #    on it, and long sessions stay coherent instead of hitting the wall.
+            #    Results the model hasn't seen yet (the newest batch) are never cleared
+            #    here: at 32K one parallel batch of reads used to be outlined before it
+            #    was read, and the model paged through the same files again
+            #    (owner GTA_CLONE sessions, 27-29 November 2026). Steps 1-4 still apply
+            #    when the context really doesn't fit.
+            #    Above 32K it is driven by overflow instead (card H3): at half full a 64K window cut 22 results of a load
+            #    that fitted whole (46K of 48K), and 128K cut 9 of 16 reads with 25K to spare (context-space-1215 §10.2,
+            #    observation B). There, clearing starts when one more large result would not fit and stops, oldest
+            #    first, once there is room for two.
+            clear_at, clear_to = (budget // 2, None) if window <= CLEAR_HALF_UP_TO else (budget - RESULT_ROOM,
+                                                                                          budget - 2 * RESULT_ROOM)
+            if size(messages, tools) > clear_at:
+                last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+                tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool" and i < last_call]
+                for index in tool_indexes[:-6]:
+                    if clear_to is not None and size(messages, tools) <= clear_to:
+                        break
+                    content = str(messages[index].get("content") or "")
+                    if len(content) > 2000:
+                        messages[index]["content"] = self._shrink(messages[index], 1500, "older tool output cleared",
+                                                                  self._crowded_out(messages, index))
+            if size(messages, tools) <= budget:
+                return
+            # 1. Shrink older tool results, keeping the most recent ones intact.
+            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+            keep_recent = 2 if aggressive else 4
+            for index in tool_indexes[:-keep_recent] if len(tool_indexes) > keep_recent else []:
+                content = str(messages[index].get("content") or "")
+                if len(content) > 600:
+                    messages[index]["content"] = self._shrink(messages[index], 500, "older tool output trimmed to save context",
+                                                              self._crowded_out(messages, index))
+                if size(messages, tools) <= budget:
+                    return
+            # 2. Drop the oldest history messages (plain text, never this turn's work).
+            #    Older chat is still covered by the chat summary in the system prompt.
+            while size(messages, tools) > budget and self._history_in_messages > 0:
+                messages.pop(1)
+                self._history_in_messages -= 1
+            # 3. Summarize this turn's earlier steps instead of cutting them.
+            if size(messages, tools) > budget and self._compact_turn(messages, keep_steps=2 if aggressive else 3):
+                if size(messages, tools) <= budget:
+                    return
+            # 4. Last resort: shrink every tool result except the newest one.
+            if size(messages, tools) > budget:
+                tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+                for index in tool_indexes[:-1]:
+                    if index < len(messages) and messages[index].get("role") == "tool":
+                        content = str(messages[index].get("content") or "")
+                        if messages[index].get("name") == "file_read":
+                            # Path, size and a short outline (≤ 400 characters), never the file's first lines.
+                            short = read_outline.summary(content, "trimmed", max_chars=400,
+                                                         advice=self._crowded_out(messages, index) or read_outline.READ_AGAIN)
+                            if short is not None:
+                                self._forget_read_coverage(read_outline.read_path(content))
+                                messages[index]["content"] = short
+                                continue
+                            if read_outline.is_summary(content):
+                                if len(content) > 450:
+                                    messages[index]["content"] = content[:400] + " …"
+                                continue
+                        if len(content) > 300:
+                            messages[index]["content"] = self._clear_note(messages[index], 250, "trimmed")
+            # 5. Still over: the newest result itself, cut to the room left and saved in full behind a read_output handle
+            #    (card H3). At 16K the fixed prompt plus one whole 4K read was over the budget in 16 of 17 calls, so the
+            #    reply got less than its reserve; one turn went over the window (context-space-1215 §10.2, observation A).
+            if size(messages, tools) > budget:
+                tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+                if tool_indexes:
+                    newest = messages[tool_indexes[-1]]
+                    content = str(newest.get("content") or "")
+                    own = size([newest], [])
+                    room = budget - (size(messages, tools) - own)
+                    keep = max(NEWEST_FLOOR_CHARS, int(room * 3.4 / max(getattr(self, "_token_scale", 1.0), 0.1)) - 200)
+                    if len(content) > keep + 200:
+                        newest["content"] = self._clear_note(newest, keep, "cut to fit the context window")
+                        self._cut_newest = True
+        except BaseException:
+            say = False     # the fit failed: nothing to report
+            raise
+        finally:
+            if say:
+                self._say_trimmed(messages, tools, window, size, before, results, history, compactions)
+
+    def _say_trimmed(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], window: int,
+                     size: Callable[[list, list], int], before: int, results: list[tuple[dict[str, Any], Any]],
+                     history: int, compactions: int) -> None:
+        """One context_trimmed event when the fit changed the prompt (card H3)."""
         shortened = sum(1 for m, content in results if m.get("content") is not content)
         summarized = self.compactions != compactions
         dropped = history - self._history_in_messages
@@ -3796,89 +3887,6 @@ class LeanTurn:
         advice = "Serve the model with a 16K window or more." if local else "Choose a model with a larger window."
         return (f"{WINDOW_TOO_SMALL_PREFIX} ({window:,} tokens) is too small: instructions, tools and this request need "
                 f"about {need:,} before any reply. {advice}")
-
-    def _fit_steps(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
-        window, budget, size = self._fit_room(aggressive)
-        # 0. Tool-result clearing: once the context is half full, raw output from
-        #    tools used many steps ago is cut to its head. The agent already acted
-        #    on it, and long sessions stay coherent instead of hitting the wall.
-        #    Results the model hasn't seen yet (the newest batch) are never cleared
-        #    here: at 32K one parallel batch of reads used to be outlined before it
-        #    was read, and the model paged through the same files again
-        #    (owner GTA_CLONE sessions, 27-29 November 2026). Steps 1-4 still apply
-        #    when the context really doesn't fit.
-        #    Above 32K it is driven by overflow instead (card H3): at half full a 64K window cut 22 results of a load
-        #    that fitted whole (46K of 48K), and 128K cut 9 of 16 reads with 25K to spare (context-space-1215 §10.2,
-        #    observation B). There, clearing starts when one more large result would not fit and stops, oldest
-        #    first, once there is room for two.
-        clear_at, clear_to = (budget // 2, None) if window <= CLEAR_HALF_UP_TO else (budget - RESULT_ROOM,
-                                                                                      budget - 2 * RESULT_ROOM)
-        if size(messages, tools) > clear_at:
-            last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
-            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool" and i < last_call]
-            for index in tool_indexes[:-6]:
-                if clear_to is not None and size(messages, tools) <= clear_to:
-                    break
-                content = str(messages[index].get("content") or "")
-                if len(content) > 2000:
-                    messages[index]["content"] = self._shrink(messages[index], 1500, "older tool output cleared",
-                                                              self._crowded_out(messages, index))
-        if size(messages, tools) <= budget:
-            return
-        # 1. Shrink older tool results, keeping the most recent ones intact.
-        tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-        keep_recent = 2 if aggressive else 4
-        for index in tool_indexes[:-keep_recent] if len(tool_indexes) > keep_recent else []:
-            content = str(messages[index].get("content") or "")
-            if len(content) > 600:
-                messages[index]["content"] = self._shrink(messages[index], 500, "older tool output trimmed to save context",
-                                                          self._crowded_out(messages, index))
-            if size(messages, tools) <= budget:
-                return
-        # 2. Drop the oldest history messages (plain text, never this turn's work).
-        #    Older chat is still covered by the chat summary in the system prompt.
-        while size(messages, tools) > budget and self._history_in_messages > 0:
-            messages.pop(1)
-            self._history_in_messages -= 1
-        # 3. Summarize this turn's earlier steps instead of cutting them.
-        if size(messages, tools) > budget and self._compact_turn(messages, keep_steps=2 if aggressive else 3):
-            if size(messages, tools) <= budget:
-                return
-        # 4. Last resort: shrink every tool result except the newest one.
-        if size(messages, tools) > budget:
-            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-            for index in tool_indexes[:-1]:
-                if index < len(messages) and messages[index].get("role") == "tool":
-                    content = str(messages[index].get("content") or "")
-                    if messages[index].get("name") == "file_read":
-                        # Path, size and a short outline (≤ 400 characters), never the file's first lines.
-                        short = read_outline.summary(content, "trimmed", max_chars=400,
-                                                     advice=self._crowded_out(messages, index) or read_outline.READ_AGAIN)
-                        if short is not None:
-                            self._forget_read_coverage(read_outline.read_path(content))
-                            messages[index]["content"] = short
-                            continue
-                        if read_outline.is_summary(content):
-                            if len(content) > 450:
-                                messages[index]["content"] = content[:400] + " …"
-                            continue
-                    if len(content) > 300:
-                        messages[index]["content"] = self._clear_note(messages[index], 250, "trimmed")
-        # 5. Still over: the newest result itself, cut to the room left and saved in full behind a read_output handle
-        #    (card H3). At 16K the fixed prompt plus one whole 4K read was over the budget in 16 of 17 calls, so the
-        #    reply got less than its reserve; one turn went over the window (context-space-1215 §10.2, observation A).
-        if size(messages, tools) > budget:
-            tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-            if tool_indexes:
-                newest = messages[tool_indexes[-1]]
-                content = str(newest.get("content") or "")
-                own = size([newest], [])
-                room = budget - (size(messages, tools) - own)
-                keep = max(NEWEST_FLOOR_CHARS, int(room * 3.4 / max(getattr(self, "_token_scale", 1.0), 0.1)) - 200)
-                if len(content) > keep + 200:
-                    newest["content"] = self._clear_note(newest, keep, "cut to fit the context window")
-                    self._cut_newest = True
-
 
     def _compact_turn(self, messages: list[dict[str, Any]], *, keep_steps: int) -> bool:
         """Replace this turn's older steps with a model-written summary.

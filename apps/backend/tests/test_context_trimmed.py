@@ -197,15 +197,13 @@ def test_later_trims_in_a_turn_update_one_line_instead_of_adding_lines(monkeypat
 
 def test_a_summary_keeps_its_own_line_between_trims(monkeypatch):
     events: list[dict[str, Any]] = []
-    turn = _turn(16384, events, monkeypatch)
+    client = ScriptedClient([ModelTurn(content="Goal: find X. Tried q1-q12.")])
+    turn = _turn(16384, events, monkeypatch, client)
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "find X"}] + _steps(10, 4400)
     turn._fit_context(messages, [])                                  # a trim: the turn's trim line
-
-    def summarize(m, t, a=False):                                    # what _compact_turn leaves: a note, fewer steps
-        turn.timeline.append({"kind": "note", "step": 0, "text": "Earlier steps summarized to fit the context window"})
-        turn.compactions += 1
-        m[2:6] = []
-    monkeypatch.setattr(turn, "_fit_steps", summarize)
+    assert _trimmed(events)[-1]["kind"] == "trim"
+    # Then a load that needs a summary (as test_a_summary_says_so_with_the_meter_before_and_after).
+    messages[:] = [{"role": "system", "content": "sys " * 9000}, {"role": "user", "content": "find X"}] + _steps(12, 1200)
     turn._fit_context(messages, [])
     summary = _trimmed(events)[-1]
     assert summary["kind"] == "summary" and not summary.get("replaces")
