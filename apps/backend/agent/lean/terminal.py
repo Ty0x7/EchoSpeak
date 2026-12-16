@@ -1432,9 +1432,10 @@ def _registry() -> Path:
 def _start_time(pid: int) -> str:
     """The kernel's start time of ``pid`` (field 22 of /proc/<pid>/stat), or '' if it isn't running."""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return stat.rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
+        # Bytes: a process picks its own name (comm), and it need not be UTF-8 (review r5 of #414, L4).
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+        return stat.rsplit(b")", 1)[1].split()[19].decode("ascii")
+    except (OSError, IndexError, ValueError):
         return ""
 
 

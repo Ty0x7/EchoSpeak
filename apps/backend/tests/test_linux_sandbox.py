@@ -82,7 +82,7 @@ _DEADLINE = float(os.environ.get("ECHOSPEAK_TEST_DEADLINE", "60"))
 
 
 @pytest.fixture(autouse=True)
-def _deadline_and_cleanup():
+def _deadline_and_cleanup(request):
     """A hang fails this test after _DEADLINE s instead of stalling the suite (#414 hung the sealed full suite), and
     whatever a test started in the sandbox ends with it: servers, chat networks and their forwarders.
 
@@ -97,6 +97,17 @@ def _deadline_and_cleanup():
 
     def expire(signum, frame):
         fired.append(1)
+        if len(fired) >= 3:  # review r5 (L2): a catch-all retry loop would never end; end the run instead
+            import faulthandler
+            import sys
+
+            capture = request.config.pluginmanager.getplugin("capturemanager")
+            if capture is not None:
+                capture.suspend_global_capture(in_=False)  # so the reason reaches the run's log, not the capture
+            sys.stderr.write(f"\ntest hit its {_DEADLINE:g} s deadline 3 times; ending the run\n")
+            faulthandler.dump_traceback(all_threads=True)
+            sys.stderr.flush()
+            os._exit(70)
         signal.setitimer(signal.ITIMER_REAL, min(_DEADLINE, 10.0))  # still bounded if this one is swallowed too
         raise _TestDeadline(f"test hit its {_DEADLINE:g} s deadline")
 
@@ -109,16 +120,19 @@ def _deadline_and_cleanup():
         if armed:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
-        from agent.lean import terminal
+        try:
+            from agent.lean import terminal
 
-        holders = [held["popen"] for held in terminal._NETWORKS.values()]
-        terminal.stop_servers()
-        terminal.stop_all_processes()
-        for popen in holders:  # exact pids only: the holders this test made
-            if popen.poll() is None:
-                popen.kill()
-        if fired:
-            pytest.fail(f"test hit its {_DEADLINE:g} s deadline ({len(fired)} time(s)), even if it caught the timeout")
+            holders = [held["popen"] for held in terminal._NETWORKS.values()]
+            terminal.stop_servers()
+            terminal.stop_all_processes()
+            for popen in holders:  # exact pids only: the holders this test made
+                if popen.poll() is None:
+                    popen.kill()
+        finally:  # review r5 (L3): a cleanup error doesn't hide the deadline
+            if fired:
+                pytest.fail(f"test hit its {_DEADLINE:g} s deadline ({len(fired)} time(s)), even if it caught the "
+                            "timeout")
 
 
 def _run(tmp_path: Path, script: str, *, network: bool = False) -> subprocess.CompletedProcess:
@@ -567,10 +581,10 @@ def test_live_the_sandbox_gets_no_namespace_descriptors(monkeypatch, tmp_path):
 
 def _holder_alive(pid: int) -> bool:
     try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        state = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[0]
     except (OSError, IndexError):
         return False
-    return state != "Z"
+    return state != b"Z"
 
 
 @live
@@ -620,24 +634,82 @@ def test_choosing_a_host_port_never_connects_to_a_forward():
 
 # ── Security review r4 of f74722c: a timeout always fails the test, even inside `except OSError` ──
 
-def test_a_swallowed_deadline_still_fails_the_test(tmp_path):
+_PROBE_HEADER = ("import time\n"
+                 "from tests.test_linux_sandbox import _deadline_and_cleanup  # noqa: F401  (autouse: applies here)\n\n")
+# Review r5 (L1): each probe pins one part of the deadline. With a 1 s deadline:
+_PROBES = _PROBE_HEADER + """
+def test_uncatchable_by_except_exception():   # the deadline is a BaseException: the call itself fails
+    try:
+        time.sleep(30)
+    except Exception:
+        pass
+
+def test_caught_once_still_fails():            # caught on purpose: teardown fails it anyway
+    try:
+        time.sleep(30)
+    except BaseException:
+        return
+
+def test_caught_twice_is_rearmed():            # the deadline re-arms, so a second hang is cut short too
+    for _ in range(2):
+        try:
+            time.sleep(5)
+        except BaseException:
+            pass
+"""
+_RETRY_FOREVER = _PROBE_HEADER + """
+def test_catch_all_retry_loop():               # never gives up: after 3 deadlines the run is ended
+    while True:
+        try:
+            time.sleep(30)
+        except BaseException:
+            pass
+"""
+
+
+def _run_probe(tmp_path: Path, name: str, source: str) -> subprocess.CompletedProcess:
     import sys
 
-    hang = 30  # far past the probe's 1 s deadline, well inside this test's own
-    probe = tmp_path / "test_deadline_probe.py"
-    probe.write_text(
-        "import time\n"
-        "from tests.test_linux_sandbox import _deadline_and_cleanup  # noqa: F401  (autouse: applies here)\n\n"
-        "def test_hang_inside_except_oserror():\n"
-        "    try:\n"
-        f"        time.sleep({hang})\n"
-        "    except OSError:\n"
-        "        pass  # code that catches OSError or socket.timeout used to swallow the deadline\n")
-    backend = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
+    probe = tmp_path / name
+    probe.write_text(source)
+    return subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.conftest", "-c", "pytest.ini",
-         "--rootdir", ".", str(probe)],
-        cwd=backend, capture_output=True, text=True, timeout=45,
-        env={**os.environ, "ECHOSPEAK_TEST_DEADLINE": "1"})
-    assert result.returncode != 0, result.stdout[-2000:]
-    assert "deadline" in result.stdout.lower(), result.stdout[-2000:]
+         "--rootdir", ".", "-o", "addopts=", str(probe)],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=45,
+        env={**os.environ, "ECHOSPEAK_TEST_DEADLINE": "1", "COLUMNS": "400"})
+
+
+def test_a_swallowed_deadline_still_fails_the_test(tmp_path):
+    result = _run_probe(tmp_path, "test_probe_swallowed.py", _PROBES)
+    out = result.stdout
+    assert result.returncode == 1, out[-3000:]
+    import re
+
+    summary = out.strip().splitlines()[-1]
+    assert re.match(r"1 failed, 2 passed, (\d+ warnings?, )?3 errors in ", summary), out[-3000:]
+    assert "FAILED" in out and "test_uncatchable_by_except_exception - tests.test_linux_sandbox._TestDeadline" in out, \
+        out[-3000:]
+    assert "ERROR" in out and "test_caught_once_still_fails - Failed: test hit its 1 s deadline (1 time(s))" in out, \
+        out[-3000:]
+    assert "test_caught_twice_is_rearmed - Failed: test hit its 1 s deadline (2 time(s))" in out, out[-3000:]
+
+
+def test_a_catch_all_retry_loop_is_ended_after_three_deadlines(tmp_path):
+    result = _run_probe(tmp_path, "test_probe_retry.py", _RETRY_FOREVER)
+    assert result.returncode == 70, (result.returncode, result.stdout[-1500:], result.stderr[-1500:])
+    assert "hit its 1 s deadline 3 times; ending the run" in result.stderr, result.stderr[-1500:]
+
+
+def test_start_time_survives_a_non_utf8_process_name():
+    import sys
+
+    child = subprocess.Popen([sys.executable, "-c",
+                              "import ctypes, sys, time; ctypes.CDLL(None).prctl(15, b'\\xff\\xfeprobe', 0, 0, 0); "
+                              "print('ready', flush=True); time.sleep(20)"], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        assert term._start_time(child.pid)  # read, not a UnicodeDecodeError
+        assert _holder_alive(child.pid)
+    finally:
+        child.kill()
+        child.wait(timeout=10)
