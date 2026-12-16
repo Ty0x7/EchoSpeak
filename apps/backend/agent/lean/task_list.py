@@ -566,7 +566,8 @@ def load(session_id: str) -> dict[str, Any]:
     try:
         from agent.state import get_state_store
 
-        return dict(get_state_store().get_thread_state(session_id).task_list or {})
+        state = get_state_store().peek_thread_state(session_id)   # reading never creates a thread record
+        return dict(state.task_list or {}) if state is not None else {}
     except Exception:
         return {}
 

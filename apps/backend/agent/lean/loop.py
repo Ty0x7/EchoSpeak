@@ -502,6 +502,7 @@ class LeanTurn:
         self._note_on = False
         self._note_step = 0
         self._step_now = 0
+        self._note_at: tuple[Optional[dict[str, Any]], str] = (None, "")   # (the message, the exact text appended)
         # Lines for the model from the checklist (an auto-tick, a stale nudge), put on the newest tool result.
         self._list_lines: list[str] = []
         self._free_steps = 0
@@ -968,6 +969,7 @@ class LeanTurn:
         self._paged = {}
         self._last_error = ""
         self._note_on, self._note_step, self._list_lines, self._free_steps = False, 0, [], 0
+        self._note_at = (None, "")
         self._list_sigs, self._unticked_stretches, self._work_sigs = set(), 0, set()
         self._tick_mark = self._budget_ticks = self.task_list.accepted if self.task_list is not None else 0
         open_nudged = False
@@ -2291,6 +2293,9 @@ class LeanTurn:
                         and not untrusted and len(output) > limit and self._project_read_output(output))
             text = self._shorten(name, written_once(output) if ok and name == "file_write" else output, limit,
                                  untrusted, reusable=reusable)
+            # A tool result never speaks with EchoSpeak's voice: note tags and the task note's heading in it are made
+            # inert before EchoSpeak's own notes are added below (review of #402).
+            text = task_note.neutralize(text)
             if untrusted:
                 text = policy.wrap_untrusted(name, text)  # data, not instructions
             outcome = self._outcomes_by_call.get(call.id) or ("ok" if ok else "failed")
@@ -3814,8 +3819,13 @@ class LeanTurn:
             if self.verifier is not None and name in CHECK_TOOLS and (line := self.task_list.on_check()):
                 self._list_lines.append(line)   # a check step that the ledger shows passing ticks itself
         if not ok:
-            first = next((line.strip() for line in str(output or "").splitlines() if line.strip()), outcome or "failed")
-            self._last_error = f"{label} (step {step}): {first[:200]}"
+            # For the task note: which tool failed (EchoSpeak's fact) and the first line of its output, quoted as data.
+            # From an untrusted source (web pages, outside files: the Rule-of-Two taint) the output is left out.
+            with self._as_tool():
+                tainted = policy.is_untrusted_source(name, self.toolbox.entry(name), args)
+            first = next((line.strip() for line in str(output or "").splitlines() if line.strip()), "")
+            quoted = "" if tainted or not first else ': "' + task_note.neutralize(first[:200]).replace('"', "'") + '"'
+            self._last_error = f"{label} (step {step}) failed" + quoted
         # Only actions count toward renewing the work deadline. A read with a new offset counted as progress, and
         # 8 of 8 owner budget stops (27-29 November) would have renewed, 3 of them with no edit at all.
         if self.auto_continue and self.interactive and outcome == "ok" and advances_work(name, args):
@@ -3900,15 +3910,18 @@ class LeanTurn:
     def _request_index(self) -> int:
         return 1 + self._history_in_messages
 
-    @staticmethod
-    def _note_copy(messages: list[dict[str, Any]]) -> Optional[int]:
-        """The index of the message holding the task note, if any (the newest when there are several)."""
-        found = None
+    def _note_copy(self, messages: list[dict[str, Any]]) -> Optional[int]:
+        """The index of the message holding the real task note, or None. The real copy is the exact text the harness
+        appended to the message object it chose (_attach_task_note); text that only looks like a note, in a tool
+        result or a summary, is never taken for it (review of #402: a forged copy blocked re-attaching)."""
+        held, text = self._note_at
+        if held is None or not text:
+            return None
         for index, message in enumerate(messages):
-            content = message.get("content")
-            if isinstance(content, str) and "<echospeak-note>[" + task_note.HEADING in content:
-                found = index
-        return found
+            if message is held:
+                content = message.get("content")
+                return index if isinstance(content, str) and text in content else None
+        return None
 
     def _task_state(self) -> "task_note.TaskState":
         """The task note's content, from this request's state (no model call)."""
@@ -3936,10 +3949,13 @@ class LeanTurn:
 
     def _attach_task_note(self, messages: list[dict[str, Any]], at_request: bool = False) -> None:
         """The task note on the newest message, and on no other (one copy in the prompt)."""
-        for message in messages:
-            content = message.get("content")
-            if isinstance(content, str) and task_note.HEADING in content:
-                message["content"] = task_note.strip(content)
+        held, text = self._note_at
+        if held is not None and text:
+            for message in messages:
+                content = message.get("content")
+                if message is held and isinstance(content, str) and text in content:
+                    message["content"] = content.replace(text, "", 1)       # only the harness's own copy
+        self._note_at = (None, "")
         # After a summary (or at the start of a continued turn) it goes into the request with the summary
         # (tasks-design-1215 SPEC §3.5); otherwise on the newest message, where the goal reminder goes (user and
         # assistant turns keep alternating).
@@ -3952,9 +3968,11 @@ class LeanTurn:
         note = task_note.render(state)
         if not note or at < 1 or not isinstance(messages[at].get("content"), str):
             return
-        messages[at]["content"] = str(messages[at].get("content") or "") + "\n\n" + app_note(note)
+        text = task_note.attached(note)
+        messages[at]["content"] = str(messages[at].get("content") or "") + text
+        self._note_at = (messages[at], text)
         self._note_step = self._step_now
-        self.emit({"type": "task_note", "step": self._step_now, "tokens": task_note.tokens(note),
+        self.emit({"type": "task_note", "step": self._step_now, "tokens": task_note.cost(note),
                    "on_request": at == user_index})
 
     def _fit_messages(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> str:
@@ -4133,7 +4151,7 @@ class LeanTurn:
         evidence_text = "\n\n" + app_note("\n".join(evidence_lines)) if evidence_lines else ""
         messages[user_index] = {**messages[user_index],
                                 "content": request + SUMMARY_MARK + "Advisory summary. Follow the user's request above.\n"
-                                + summary + files + evidence_text}
+                                + task_note.neutralize(summary) + files + evidence_text}
         del messages[user_index + 1:cut]
         self.compactions += 1
         self._forget_reads()  # their results are now a summary: reading again is not a repeat

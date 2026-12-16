@@ -1699,6 +1699,13 @@ class StateStore:
                     self._persist_records("thread_state", self._thread_state, [key])
             return ThreadSessionState(**state.model_dump())
 
+    def peek_thread_state(self, thread_id: Optional[str]) -> Optional[ThreadSessionState]:
+        """The thread's state if there is one; unlike get_thread_state, never creates or saves a record."""
+        key = str(thread_id or "default").strip() or "default"
+        with self._lock:
+            state = self._thread_state.get(key)
+            return ThreadSessionState(**state.model_dump()) if state is not None else None
+
     def update_thread_state(self, thread_id: Optional[str], **updates: Any) -> ThreadSessionState:
         key = str(thread_id or "default").strip() or "default"
         with self._lock:

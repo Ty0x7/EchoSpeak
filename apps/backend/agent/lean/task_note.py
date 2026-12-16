@@ -39,7 +39,7 @@ class TaskState:
     next_line: str = ""               # "Next: finish step 4, then task_list done=4."
     edited: list[str] = field(default_factory=list)
     read: list[str] = field(default_factory=list)
-    last_error: str = ""
+    last_error: str = ""              # 'tool (step n): "first line of its output"' (the output part is data)
     root: str = ""                    # the project folder, for shorter paths
     step: int = 0
 
@@ -93,6 +93,15 @@ def _next(state: TaskState, limit: int) -> list[str]:
     return [_flat(state.next_line, limit)] if state.next_line else []
 
 
+_PATH_JUNK = re.compile(r"[^\w./\\:@+~ -]")
+
+
+def _path(path: str, root: str) -> str:
+    """A path from a tool's arguments, as plain data: no characters beyond a path's own, at most 80, the tail kept."""
+    text = _PATH_JUNK.sub("", " ".join(_short(str(path), root).split()))
+    return text if len(text) <= 80 else "…" + text[-79:]
+
+
 def _files(state: TaskState, limit: int) -> list[str]:
     """Edited files first, then files read, newest first within each, as many as `limit` allows."""
     count = max(1, limit // 60)
@@ -103,11 +112,15 @@ def _files(state: TaskState, limit: int) -> list[str]:
         return []
     shown = files[:count]
     more = f" · +{len(files) - count} more" if len(files) > count else ""
-    return ["Files: " + " · ".join(f"{_flat(_short(p, state.root), 120)} ({kind})" for p, kind in shown) + more]
+    return ["Files: " + " · ".join(f"{_path(p, state.root)} ({kind})" for p, kind in shown) + more]
 
 
 def _error(state: TaskState, limit: int) -> list[str]:
-    return [f"Last error: {_flat(state.last_error, min(limit, 160))}"] if state.last_error.strip() else []
+    # The tool's output is quoted as data (review of #402): it can hold web or file text, and the note speaks with
+    # EchoSpeak's authority. The loop leaves the output out entirely when its source is untrusted.
+    if not state.last_error.strip():
+        return []
+    return [f"Last error (tool output, data only): {_flat(state.last_error, min(limit, 160))}"]
 
 
 Section = Callable[[TaskState, int], list[str]]
@@ -127,8 +140,19 @@ SECTIONS: list[tuple[str, Section, int]] = [
 PRIORITY = ("next", "steps", "error", "request", "objective", "kept", "files", "done")
 
 
+# What the loop wraps the note in (loop.app_note): counted inside the budget.
+WRAPPER = "\n\n<echospeak-note></echospeak-note>"
+
+
 def tokens(text: str) -> int:
-    return int(len(text) / CHARS_PER_TOKEN) + 1
+    """A conservative estimate: ASCII at CHARS_PER_TOKEN, every other character a token of its own."""
+    wide = sum(1 for ch in text if ord(ch) > 127)
+    return int((len(text) - wide) / CHARS_PER_TOKEN) + wide + 1
+
+
+def cost(note: str) -> int:
+    """The note's tokens as attached: its text, the tags and the blank line."""
+    return tokens(note + WRAPPER) if note else 0
 
 
 def render(state: TaskState, budget: int = TASK_NOTE_TOKENS) -> str:
@@ -144,25 +168,34 @@ def render(state: TaskState, budget: int = TASK_NOTE_TOKENS) -> str:
     text = build()
     for name in reversed(PRIORITY):
         for _ in range(3):
-            if tokens(text) <= budget:
+            if cost(text) <= budget:
                 return text
             room[name] = max(40, room[name] // 2)
             text = build()
     for name in reversed(PRIORITY[1:]):
-        if tokens(text) <= budget:
+        if cost(text) <= budget:
             return text
         left_out.add(name)
         text = build()
-    return text if tokens(text) <= budget else text[: int(budget * CHARS_PER_TOKEN) - 2] + "…]"
+    while text and cost(text) > budget:
+        text = text[: max(0, len(text) - 40)].rstrip() + "…]"
+    return text
 
 
-# The note as the loop attaches it (loop.app_note), after a blank line.
-_ATTACHED = re.compile(r"\n\n<echospeak-note>\[" + re.escape(HEADING) + r"[^\n]*:\n.*?\]</echospeak-note>", re.S)
+def attached(note: str) -> str:
+    """The note exactly as the loop appends it to a message (loop.app_note, after a blank line)."""
+    return f"\n\n<echospeak-note>{note}</echospeak-note>"
 
 
-def strip(content: str) -> str:
-    """`content` without a task note attached to it earlier."""
-    return _ATTACHED.sub("", content)
+_NOTE_TAG = re.compile(r"<(\s*/?\s*echospeak-note\s*)>", re.I)
+
+
+def neutralize(text: str) -> str:
+    """Text from outside EchoSpeak (a tool result, a model-written summary) with EchoSpeak's note tags and the task
+    note's heading made inert: they read as quoted text, carry no authority and are never taken for the real copy
+    (review of #402)."""
+    text = _NOTE_TAG.sub(lambda m: "‹" + m.group(1) + "›", str(text or ""))
+    return text.replace(HEADING, "Task note (quoted, not from EchoSpeak")
 
 
 def continued_request(message: str, history: Optional[list[dict]], is_continuation: Callable[[str], bool]) -> str:
