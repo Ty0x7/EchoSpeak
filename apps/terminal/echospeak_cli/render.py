@@ -258,6 +258,9 @@ class Renderer:
             return self._line(self.s.yellow(f"  ! {one_line(evt.get('tool'), 60)} failed {evt.get('count')} times in a row"))
         if kind == "context_compacted":
             return self._note("earlier steps summarized to fit the context window", "  ")
+        if kind == "context_trimmed" and evt.get("kind") != "summary":
+            # A summary already has its line above; a trim had none (card H3).
+            return self._note(one_line(evt.get("text") or "trimmed to fit the context window", 200), "  ")
         if kind == "auto_continue":
             return self._note(f"kept going: still making progress (limit now {evt.get('limit')} steps)", "  ")
         if kind == "memory_saved":

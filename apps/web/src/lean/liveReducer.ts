@@ -21,6 +21,7 @@ export const LEAN_EVENT_TYPES = new Set([
   "token_usage",
   "memory_saved",
   "context_compacted",
+  "context_trimmed",
   "run_outcome",
   "job_continue",
   "task_board",
@@ -32,6 +33,15 @@ export const LEAN_EVENT_TYPES = new Set([
   "steer_applied",
   "tool_state",
 ]);
+
+const COMPACTED_NOTE = "Earlier steps summarized to fit the context window";
+
+/** "Context 98% → 68%: trimmed to fit", from the event's numbers when it has no text of its own. */
+function trimmedLine(evt: LeanEvent): string {
+  const window = Number(evt.window || 0);
+  const pct = (tokens: unknown) => (window > 0 ? Math.round((100 * Number(tokens || 0)) / window) : 0);
+  return `Context ${pct(evt.before)}% → ${pct(evt.after)}%: trimmed to fit`;
+}
 
 /** Only numeric facts (results, pages, products) are kept from a step's meta. */
 function numericMeta(raw: unknown): Record<string, number> | undefined {
@@ -268,8 +278,20 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
     case "context_compacted":
       return patchMessage(state, id, (m) => ({
         ...m,
-        segments: [...m.segments, { kind: "note", step: 0, text: "Earlier steps summarized to fit the context window" }],
+        segments: [...m.segments, { kind: "note", step: 0, text: COMPACTED_NOTE, at }],
       }));
+    case "context_trimmed": {
+      // Card H3: say when the prompt was trimmed or summarized, with the meter before and after. A summary's
+      // context_compacted note just before gets the numbers instead of a second line.
+      const text = String(evt.text || "") || trimmedLine(evt);
+      return patchMessage(state, id, (m) => {
+        const last = m.segments[m.segments.length - 1];
+        if (evt.kind === "summary" && last && last.kind === "note" && last.text === COMPACTED_NOTE) {
+          return { ...m, segments: [...m.segments.slice(0, -1), { ...last, text, at }] };
+        }
+        return { ...m, segments: [...m.segments, { kind: "note", step: Number(evt.step || 0), text, at }] };
+      });
+    }
     case "approval_resolved":
       return patchMessage(state, id, (m) => ({
         ...m,

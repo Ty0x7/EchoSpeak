@@ -239,6 +239,13 @@ class Pending:
     verified: bool
 
 
+def _pct(tokens, window) -> int:
+    try:
+        return round(100 * float(tokens) / float(window))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0
+
+
 class Run:
     def __init__(self, request_id: str, started: float, *, glyphs, session_agent: str = "", verbose: bool = False,
                  tool_lines: int = 3) -> None:
@@ -468,6 +475,13 @@ class Run:
         if kind == "delegation":
             return [B.Note(g.handoff, f"{one_line(evt.get('from'), 40)} handed work to {one_line(evt.get('to'), 40)}: "
                                       f"{one_line(evt.get('task'), 300)}", "dim", 0)]
+        if kind == "context_trimmed":
+            # Card H3: the owner watched the context meter drop 98% → 68% with no word why. Not verbose-only: one dim
+            # line with the meter before and after, written by the backend ("Context 98% → 68%: earlier steps
+            # summarized to fit").
+            text = one_line(evt.get("text"), 200) or (f"Context {_pct(evt.get('before'), evt.get('window'))}% → "
+                                                       f"{_pct(evt.get('after'), evt.get('window'))}%: trimmed to fit")
+            return [B.Note("·", text, "dim", 2)]
         if kind == "context_compacted":
             # Echo manages its own context; the owner sees it in verbose mode and the transcript.
             return [B.Note("·", "Earlier steps summarized to fit the context window", "dim", 2)] if self.verbose else []

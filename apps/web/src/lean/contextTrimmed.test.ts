@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import { emptyLive, leanReducer } from "./liveReducer";
+import type { LeanEvent } from "./types";
+
+// Card H3: the owner watched the context meter drop 98% → 68% with no word why (TURN-2245.md section 6). The
+// backend now emits context_trimmed with the meter before and after; the chat shows it as one note.
+const run = (events: LeanEvent[]) => events.reduce(leanReducer, emptyLive("r1"));
+const ev = (rest: Record<string, any>): LeanEvent => ({ request_id: "r1", message_id: "m1", agent_id: "echo", at: 100, ...rest }) as LeanEvent;
+const start = ev({ type: "agent_start", agent: { id: "echo", name: "Echo" } });
+const notes = (state: ReturnType<typeof run>) =>
+  state.messages.m1.segments.filter((s) => s.kind === "note").map((s) => (s as { text: string }).text);
+
+describe("context trimmed", () => {
+  it("shows a trim as one note with the meter before and after", () => {
+    const state = run([start, ev({ type: "context_trimmed", kind: "trim", before: 12452, after: 11305, window: 16384,
+      results: 3, text: "Context 76% → 69%: 3 older tool results shortened to fit" })]);
+    // Before: the event was not in the allow-list, so nothing showed.
+    expect(notes(state)).toEqual(["Context 76% → 69%: 3 older tool results shortened to fit"]);
+    expect((state.messages.m1.segments[0] as { at?: number }).at).toBe(100000);
+  });
+
+  it("gives a summary's note the numbers instead of adding a second line", () => {
+    const state = run([start, ev({ type: "context_compacted", steps: 4 }), ev({ type: "context_trimmed", kind: "summary",
+      before: 16056, after: 11141, window: 16384, text: "Context 98% → 68%: earlier steps summarized to fit" })]);
+    expect(notes(state)).toEqual(["Context 98% → 68%: earlier steps summarized to fit"]);
+  });
+
+  it("writes the numbers itself when the event has no text", () => {
+    const state = run([start, ev({ type: "context_trimmed", kind: "trim", before: 12452, after: 11305, window: 16384 })]);
+    expect(notes(state)).toEqual(["Context 76% → 69%: trimmed to fit"]);
+  });
+});
