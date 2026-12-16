@@ -65,7 +65,9 @@ def _owner(clock, broker, monkeypatch, seconds, decision, ledger=None):
             broker.resolve(card.id, (card.options or ["ok"])[0])
         _done(broker, card)
         return decision
-    monkeypatch.setattr(broker, "wait", wait)
+    # On the class, not the shared instance: undoing an instance patch leaves the real bound wait on the instance,
+    # which then hides every later class patch (test_these_tests_leave_the_shared_broker_as_they_found_it).
+    monkeypatch.setattr(type(broker), "wait", lambda self, card, cancel: wait(card, cancel))
 
 
 def _turn(context, calls, ran):
@@ -104,7 +106,7 @@ def test_answered_question_cards_do_not_use_up_the_budget(tmp_path, clock, monke
     _owner(clock, get_approval_broker(), monkeypatch, 590, "answered", ledger)
     calls = [ToolCall(f"q{n}", ask.ASK_USER, json.dumps({"question": f"Which way, {n}?", "options": ["Left", "Right"]}))
              for n in (1, 2)]
-    monkeypatch.setattr(get_approval_broker(), "wait", _no_card_for(get_approval_broker().wait, "work", clock))
+    monkeypatch.setattr(type(get_approval_broker()), "wait", _no_card_for(get_approval_broker().wait, "work", clock))
     ran: list[int] = []
     _turn(context, calls + _work_calls(1), ran).run("Do the work")
     assert ran == [0]                                    # before: 1,180 s of waiting ended the job first
@@ -113,7 +115,7 @@ def test_answered_question_cards_do_not_use_up_the_budget(tmp_path, clock, monke
 
 def _no_card_for(wait, tool, clock):
     """The work tool's own card is approved at once; the question cards keep the owner's 590 s."""
-    def inner(card, cancel):
+    def inner(self, card, cancel):
         if getattr(card, "tool", "") == tool:
             broker = get_approval_broker()
             _done(broker, card)
@@ -163,3 +165,25 @@ def test_a_pause_the_backend_never_closed_is_charged(tmp_path, clock, monkeypatc
     assert work_after(ledger, context, clock) >= 990     # 590 s waiting + 400 s, all charged
     with pytest.raises(WorkBudgetExhausted):             # and the budget check itself charges them: 990 s > 900
         ledger.check(context)
+
+
+def test_these_tests_leave_the_shared_broker_as_they_found_it():
+    """Runs last in this file. test_secret_files (and others) patch ApprovalBroker.wait on the class. Patching the
+    shared broker instance here left, after pytest's undo, the real bound wait on the instance, which shadowed the
+    class patch: the next test's card then waited the full approval timeout (the suite hung, 16 Dec 2026)."""
+    from agent.lean import approvals
+
+    broker = get_approval_broker()
+    patch = pytest.MonkeyPatch()
+    patch.setattr(approvals.ApprovalBroker, "wait", lambda self, card, cancel: "deny")   # as test_secret_files does
+    card = broker.open(session_id="s", request_id="r", tool="work", summary="work", args={}, reason="")
+    cancel, out = threading.Event(), []
+    try:
+        waiter = threading.Thread(target=lambda: out.append(broker.wait(card, cancel)), daemon=True)
+        waiter.start()
+        waiter.join(5)
+        assert out == ["deny"], "the class patch did not reach the shared broker: its card would wait the full timeout"
+    finally:
+        cancel.set()
+        patch.undo()
+        _done(broker, card)
