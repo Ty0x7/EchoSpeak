@@ -58,7 +58,7 @@ def env(tmp_path, monkeypatch):
 
 
 def _session(monkeypatch, session_id: str, model: str = "qwen3.5:9b") -> lean_runtime.LeanSession:
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     return lean_runtime.LeanSession(
         agent=SimpleNamespace(memory=None, llm_provider=SimpleNamespace(value="ollama"),
                               model_runtime=SimpleNamespace(model_id=model)),
@@ -797,7 +797,7 @@ def test_the_work_record_says_not_delivered_instead_of_completed(env, monkeypatc
     direct = env.rooms.direct(next(p.id for p in env.people.list() if p.name == "Glados"), "Glados")
     glados = next(p for p in env.people.list() if p.name == "Glados")
     events: list[dict[str, Any]] = []
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     session = lean_runtime.LeanSession(
         agent=SimpleNamespace(memory=None, llm_provider=SimpleNamespace(value="ollama"),
                               model_runtime=SimpleNamespace(model_id="qwen3.5:9b")),
@@ -928,7 +928,7 @@ def test_agent_sessions_is_read_only_outside_content_and_offered_to_echo(env, mo
     assert session_logs.NAME in talking.toolbox.names and session_logs.NAME in working.toolbox.names
     # A guest never gets it: it reads the owner's own logs.
     chat = env.chats.create_thread(title="Guest", source="web")
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     guest = lean_runtime.LeanSession(
         agent=SimpleNamespace(memory=None, llm_provider=SimpleNamespace(value="ollama"),
                               model_runtime=SimpleNamespace(model_id="m")),

@@ -57,7 +57,7 @@ def env(tmp_path, monkeypatch):
 
 
 def _chat_session(monkeypatch, chats, recalled=(), model="qwen/qwen3-8b"):
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: list(recalled))
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: list(recalled))
     thread = chats.create_thread(title="Chat", source="web")
     return lean_runtime.LeanSession(
         agent=SimpleNamespace(memory=None, llm_provider=SimpleNamespace(value="lmstudio"),

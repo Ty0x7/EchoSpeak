@@ -97,7 +97,7 @@ def env(tmp_path, monkeypatch):
 
 def _chat_turn(env, monkeypatch, message: str, model: str = "Qwen4-35B-A3B") -> LeanTurn:
     chat = env.chats.create_thread(title="Talk", source="web")
-    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8: [])
+    monkeypatch.setattr(lean_runtime.LeanSession, "_recall", lambda self, query, limit=8, **_k: [])
     session = lean_runtime.LeanSession(
         agent=SimpleNamespace(memory=None, llm_provider=SimpleNamespace(value="ollama"),
                               model_runtime=SimpleNamespace(model_id=model)),

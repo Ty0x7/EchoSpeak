@@ -1312,7 +1312,9 @@ class LeanSession:
         if clock_query:
             memories = self._recall(clock_query, content_filter=lambda fact: memory_quality.saved_clock_matches(clock_query, fact))
         else:
-            memories = [] if guest else self._recall(goal)
+            from agent.companion import knowledge as companion_knowledge  # agent reports only on agent questions
+            memories = [] if guest else self._recall(goal, content_filter=companion_knowledge.recall_filter(
+                goal, points_back=recall.points_back(goal)))
         if self.model_first:
             memories = chat_mode.visible_memories(memories)
         if not self._owner_side(persona) or (work_context and work_context.coordinator.get(work_context.work_id, principal=work_context.principal).get("parent_id")):
