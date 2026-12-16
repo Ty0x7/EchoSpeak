@@ -74,21 +74,35 @@ def test_socket_variables_are_dropped():
 live = pytest.mark.skipif(not sb.available()[0], reason="bubblewrap can't create a sandbox on this machine")
 
 
+class _TestDeadline(BaseException):
+    """Not an Exception (nor OSError, as TimeoutError is): `except OSError` or `except Exception` can't swallow it."""
+
+
+_DEADLINE = float(os.environ.get("ECHOSPEAK_TEST_DEADLINE", "60"))
+
+
 @pytest.fixture(autouse=True)
 def _deadline_and_cleanup():
-    """A hang fails this test after 60 s instead of stalling the suite (#414 hung the sealed full suite), and
-    whatever a test started in the sandbox ends with it: servers, chat networks and their forwarders."""
+    """A hang fails this test after _DEADLINE s instead of stalling the suite (#414 hung the sealed full suite), and
+    whatever a test started in the sandbox ends with it: servers, chat networks and their forwarders.
+
+    Review r4: the timeout raised TimeoutError, an OSError, so code catching OSError swallowed it and the test passed.
+    Now it raises a BaseException, re-arms itself so a second hang is bounded too, and teardown fails the test
+    whenever the deadline fired, caught or not."""
     import signal
     import threading
 
     armed = threading.current_thread() is threading.main_thread()
+    fired: list[int] = []
 
     def expire(signum, frame):
-        raise TimeoutError("test took longer than 60 s")
+        fired.append(1)
+        signal.setitimer(signal.ITIMER_REAL, min(_DEADLINE, 10.0))  # still bounded if this one is swallowed too
+        raise _TestDeadline(f"test hit its {_DEADLINE:g} s deadline")
 
     if armed:
         previous = signal.signal(signal.SIGALRM, expire)
-        signal.setitimer(signal.ITIMER_REAL, 60)
+        signal.setitimer(signal.ITIMER_REAL, _DEADLINE)
     try:
         yield
     finally:
@@ -103,6 +117,8 @@ def _deadline_and_cleanup():
         for popen in holders:  # exact pids only: the holders this test made
             if popen.poll() is None:
                 popen.kill()
+        if fired:
+            pytest.fail(f"test hit its {_DEADLINE:g} s deadline ({len(fired)} time(s)), even if it caught the timeout")
 
 
 def _run(tmp_path: Path, script: str, *, network: bool = False) -> subprocess.CompletedProcess:
@@ -572,6 +588,7 @@ def test_live_a_holder_ends_when_its_backend_dies():
     pid = 0
     try:
         pid = int(child.stdout.readline())
+        started = term._start_time(pid)
         os.kill(child.pid, signal.SIGKILL)  # a crash: no cleanup runs
         child.wait(timeout=10)
         deadline = time.monotonic() + 10
@@ -581,7 +598,7 @@ def test_live_a_holder_ends_when_its_backend_dies():
     finally:
         if child.poll() is None:
             os.kill(child.pid, signal.SIGKILL)
-        if pid and _holder_alive(pid):
+        if pid and _holder_alive(pid) and term._start_time(pid) == started:  # still that holder, not a reused pid
             os.killpg(pid, signal.SIGKILL)  # this holder's own group (it started a session), nothing else
 
 
@@ -599,3 +616,28 @@ def test_choosing_a_host_port_never_connects_to_a_forward():
         forwards.close()
         first.close()
         second.close()
+
+
+# ── Security review r4 of f74722c: a timeout always fails the test, even inside `except OSError` ──
+
+def test_a_swallowed_deadline_still_fails_the_test(tmp_path):
+    import sys
+
+    hang = 30  # far past the probe's 1 s deadline, well inside this test's own
+    probe = tmp_path / "test_deadline_probe.py"
+    probe.write_text(
+        "import time\n"
+        "from tests.test_linux_sandbox import _deadline_and_cleanup  # noqa: F401  (autouse: applies here)\n\n"
+        "def test_hang_inside_except_oserror():\n"
+        "    try:\n"
+        f"        time.sleep({hang})\n"
+        "    except OSError:\n"
+        "        pass  # code that catches OSError or socket.timeout used to swallow the deadline\n")
+    backend = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.conftest", "-c", "pytest.ini",
+         "--rootdir", ".", str(probe)],
+        cwd=backend, capture_output=True, text=True, timeout=45,
+        env={**os.environ, "ECHOSPEAK_TEST_DEADLINE": "1"})
+    assert result.returncode != 0, result.stdout[-2000:]
+    assert "deadline" in result.stdout.lower(), result.stdout[-2000:]

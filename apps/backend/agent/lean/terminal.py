@@ -1012,6 +1012,8 @@ def _start_network() -> Optional[dict[str, Any]]:
     except Exception:
         logger.debug("Shared sandbox network unavailable; commands get one each", exc_info=True)
         if popen is not None:
+            if popen.stdin is not None:
+                popen.stdin.close()  # the holder's lifeline: closing it ends the holder by itself
             _kill_group(popen, grace=1.0)
         return None
     finally:
