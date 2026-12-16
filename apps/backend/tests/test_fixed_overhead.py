@@ -123,10 +123,7 @@ def first_request(owner_setup, profile: str, message: str = ""):
 def test_fixed_overhead_is_at_least_2500_tokens_below_11_18_9(owner_setup, profile):
     """By the character-ratio estimate (see the module docstring), not a tokenizer: it errs high on 11.18.9."""
     turn = first_request(owner_setup, profile)
-    # Card H1b's search-first rule is an approved addition with its own budget, held by tests/test_search_first.py
-    # (under 60 tokens): the bar here holds the rest of the fixed part to H1's cut.
-    from tests.test_search_first import RULE as SEARCH_FIRST
-    system, tools = estimate(turn.system_prompt.replace(SEARCH_FIRST + "\n", ""), turn.toolbox.schemas())
+    system, tools = estimate(turn.system_prompt, turn.toolbox.schemas())
     bar = BASELINE_11189[profile] - CUT
     assert system + tools <= bar, (f"{profile}: system {system} + tools {tools} = {system + tools} estimated tokens; "
                                    f"11.18.9 sent {BASELINE_11189[profile]}, the bar is {bar}")
