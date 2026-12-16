@@ -1,6 +1,6 @@
 [package]
 name = "echospeak-desktop"
-version = "11.18.11"
+version = "11.18.12"
 description = "EchoSpeak Windows desktop host"
 authors = ["EchoSpeak Project"]
 edition = "2021"
