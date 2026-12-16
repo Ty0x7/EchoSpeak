@@ -387,6 +387,9 @@ class Check:
         return (1, max(self.failed, 0) + max(self.errors, 0), -max(self.passed, 0))
 
     def line(self) -> str:
+        return f"{self.kind} `{self.command[:80]}`: " + self.result()
+
+    def result(self) -> str:
         parts = []
         if self.failed >= 0:
             parts.append(f"{self.failed} failed, {max(self.passed, 0)} passed" + (f", {self.errors} errors" if self.errors > 0 else ""))
@@ -395,7 +398,7 @@ class Check:
         parts.append("exit 0" if self.exit_code == 0 else f"exit {self.exit_code}")
         if self.metric is not None:
             parts.append(f"{self.metric:g} {self.unit}".strip())
-        return f"{self.kind} `{self.command[:80]}`: " + ", ".join(parts)
+        return ", ".join(parts)
 
 
 @dataclass
@@ -778,7 +781,7 @@ class VerificationLedger:
             if target.startswith("Target not met"):
                 status, detail = "partial", target
             elif failing:
-                status, detail = "partial", f"{failing[-1].line()} still fails"
+                status, detail = "partial", self._still_fails(failing[-1])
             else:
                 status = "verified" if self.objective else "checks_pass"
         else:
@@ -808,6 +811,19 @@ class VerificationLedger:
             "started_failing": bool(first is not None and not first.ok),
             "recovered": bool(first is not None and not first.ok and status in {"verified", "checks_pass"}),
         }
+
+    def _still_fails(self, failed: Check) -> str:
+        """A failed check whose own command wasn't run again. When a later, different command doing the same kind of
+        check passed (`npx tsc && npx vite build` after `npm run build`), that is said too: "still fails" alone hid
+        the passing build in the owner's 16 December session. The status stays partial, since the failed command
+        itself wasn't re-run."""
+        compile_kinds = {"build", "typecheck"}
+        later = next((c for c in reversed(self.checks) if c.ok and c.step > failed.step and (
+            c.kind == failed.kind or {c.kind, failed.kind} <= compile_kinds)), None)
+        if later is None:
+            return f"{failed.line()} still fails"
+        return (f"the last {failed.kind} `{failed.command[:80]}` failed ({failed.result()}); "
+                f"a later {later.kind} `{later.command[:80]}` passed")
 
     def summary_note(self) -> str:
         """One line under the answer: what the evidence says about completion. Empty when nothing was checked."""

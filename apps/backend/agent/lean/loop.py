@@ -469,6 +469,8 @@ class LeanTurn:
         self._call_counts: dict[str, int] = {}
         self._read_sigs: set[str] = set()
         self._test_sigs: set[str] = set()
+        # Terminal commands run in this request: after a file changes, running one again can give a new result.
+        self._command_sigs: set[str] = set()
         # Files read in this request, by path: how often in full while unchanged (file size and time), and their
         # outline for compaction. The third whole read says why re-reading can't fit (owner's GTA session,
         # 19 November 2026: 37 of 49 steps were re-reads).
@@ -923,7 +925,7 @@ class LeanTurn:
         self._budget_successes.clear()
         self._budget_seen = 0
         call_counts: dict[str, int] = {}
-        self._call_counts, self._read_sigs, self._test_sigs = call_counts, set(), set()
+        self._call_counts, self._read_sigs, self._test_sigs, self._command_sigs = call_counts, set(), set(), set()
         self._forget_read_coverage()
         self._ledger = read_ledger.ReadLedger()
         for carried in self.carried_reads:
@@ -1896,8 +1898,10 @@ class LeanTurn:
             signature = self._sig(name, args)
             if name in READ_ONLY_TOOLS:
                 self._read_sigs.add(signature)
-            if name in CHECK_TOOLS and check_kind(str(args.get("command") or args.get("cmd") or "")) == "test":
-                self._test_sigs.add(signature)
+            if name in CHECK_TOOLS:
+                self._command_sigs.add(signature)
+                if check_kind(str(args.get("command") or args.get("cmd") or "")) == "test":
+                    self._test_sigs.add(signature)
             call_counts[signature] = call_counts.get(signature, 0) + 1
             problem = arg_error or ("" if call_counts[signature] < 3 or name in {"creation_status", "take_screenshot", "vision_qa", "computer_action"} | computer_names else "repeat")
             if not problem and signature in self._refused:
@@ -3642,6 +3646,12 @@ class LeanTurn:
                 # Progress (a file changed, tests ran): re-reading what it affects is the work, not a loop
                 # (PR #349 review r2: a test-fix loop re-reads the same test file after every fix).
                 self._since_write.clear()
+            if ok and name in work_record._FILE_VERBS:
+                # Any file changed: the same command can give a different result now. The owner's 16 December
+                # session was refused `npm run build` right after editing tsconfig.json ("already called ... 2
+                # times"). Commands with no change in between stay repeats; refusals stay bound (self._refused).
+                for signature in self._command_sigs:
+                    self._call_counts[signature] = 0
         if name in CHECK_TOOLS:
             self._unchecked.clear()  # something ran after the changes, pass or fail
         elif ok:
