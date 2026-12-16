@@ -64,7 +64,7 @@ _NOT_IN_CODE = {
     "product_search", "video_search", "image_search", "stock_history", "weather_live", "sports_live",
 }
 # Small local models see these up front; the rest load through find_tools (agent/lean/toolbox.py focus).
-CODE_FOCUS = BUILDER_FOCUS | {"web_search", "safe_web_fetch", "memory_search", "set_objective", "read_output"}
+CODE_FOCUS = BUILDER_FOCUS | {"web_search", "safe_web_fetch", "memory_search", "set_objective"}
 
 # One assistant (docs/research/agent-first.md): attaching a project adds engineering tools to Echo; it
 # doesn't take the conversation ones away. Before, a trusted project swapped Echo for the Code profile,

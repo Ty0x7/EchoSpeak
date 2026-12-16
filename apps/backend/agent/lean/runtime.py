@@ -1246,7 +1246,7 @@ class LeanSession:
             toolbox.focus(code_mode.focus(), named_in=message)
         elif not guest and self._small_builder(persona):
             # A builder on a local model sees its file, terminal and team tools; the rest load on demand.
-            toolbox.focus(BUILDER_FOCUS, named_in=message)
+            toolbox.focus(BUILDER_FOCUS | {"read_output"}, named_in=message)
         elif not guest and self._local_model(persona):
             # Any other agent on a local model: everyday tools up front, the rest through find_tools (R12).
             toolbox.focus(chat_mode.COMPACT_FOCUS if chat_run is not None and chat_run.profile == "compact" else CHAT_FOCUS,
