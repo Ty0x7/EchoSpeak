@@ -13,7 +13,8 @@ Both happen only where ``authorize`` allows it (project-scoped by default).
 
 The memory text always names the agent and says the work was reported and not
 independently verified. Instruction-like lines are already gone (see ``digest``), and
-the memory type is ``project``, never ``instruction``. Nothing here changes Echo's SOUL,
+the memory type is ``project``, never ``instruction``, tagged ``kind="agent_report"`` so the automatic recall
+leaves it out of unrelated work by construction (``wants_reports``). Nothing here changes Echo's SOUL,
 permissions or learning rewards. The same report never produces a second memory:
 ``source_item_id`` is the event id and ``semantic_key`` is the agent turn.
 """
@@ -31,6 +32,7 @@ from config import DATA_DIR, config
 
 from agent.companion.digest import Digest
 from agent.companion.observe import AGENT_LABELS
+from agent.companion.report_shape import AGENT_REPORT, is_report  # noqa: F401  (is_report: #403's text layer)
 
 
 def label(agent: str) -> str:
@@ -100,9 +102,6 @@ def memory_text(event: dict[str, Any], digest: Digest) -> str:
     return ". ".join(p.rstrip(". ") for p in parts)[:1800] + "."
 
 
-# The opening memory_text writes: "<Agent> reported on YYYY-MM-DD HH:MM[ in project X] (session abcd1234): ".
-_REPORT_PREFIX = re.compile(r"^[A-Z][\w .'-]{0,40}? reported on \d{4}-\d{2}-\d{2} \d{2}:\d{2}\b[^\n]{0,200}?\(session \w+\): ")
-
 # A request about other agents' work NAMES the source: Claude (Code), Codex, "my/the agents" or an EchoSpeak session
 # next to an action or question word, a PR by number, or "reports from/by <agent>". Bare "agent", "report", "PR",
 # "last report" or "PR status" are game words too ("the pr status bar is wrong", "the last report card in the
@@ -119,11 +118,6 @@ _ABOUT_AGENTS = re.compile(
     """)
 
 
-def is_report(text: str) -> bool:
-    """Is this memory a condensed agent report written by ``remember``?"""
-    return bool(_REPORT_PREFIX.match(str(text or "")))
-
-
 def about_agents_work(request: str) -> bool:
     """Does the request name Claude Code, Codex or the agents with what they did, or a PR by number?"""
     return bool(_ABOUT_AGENTS.search(str(request or "")))
@@ -138,7 +132,16 @@ def recall_filter(request: str, *, points_back: bool = False):
     and in memory_search; only the automatic recall leaves them out unless the request is about agents' work or
     points back at earlier work (``points_back``, from agent.lean.recall: the companion may not import agent.lean).
     """
-    return None if points_back or about_agents_work(request) else (lambda text: not is_report(text))
+    return None if wants_reports(request, points_back=points_back) else (lambda text: not is_report(text))
+
+
+def wants_reports(request: str, *, points_back: bool = False) -> bool:
+    """Should the automatic recall for this request include memories of the ``agent_report`` kind?
+
+    The kind is the first layer: a report saved since 16 Dec 2026 stays out by its field whatever its text says.
+    ``recall_filter`` is the second layer, for reports saved before the kind existed and not yet migrated.
+    """
+    return bool(points_back or about_agents_work(request))
 
 
 def _project_for(cwd: str) -> tuple[str, str]:
@@ -196,7 +199,7 @@ def remember(event: dict[str, Any], digest: Digest, *, scope_mode: Optional[str]
 
         memory = get_agent_memory()
     item_id = memory.add_memory_item(
-        memory_text(event, digest), memory_type="project", source="echo-companion",
+        memory_text(event, digest), memory_type="project", source="echo-companion", kind=AGENT_REPORT,
         project_path=root or None, project_id=project_id, scope=scope,
         source_item_id=event["id"], semantic_key=f"companion:{event['agent']}:{event['session_id']}:{event.get('turn_id') or event['id']}",
     )

@@ -1173,8 +1173,14 @@ class AgentMemory:
         supersede_legacy_fields: bool = False,
         exact_duplicate: bool = False,
         supersede_prose_clock: bool = False,
+        kind: str = "",
     ) -> Optional[str]:
-        """Persist canonical memory first, then synchronize the retrieval index."""
+        """Persist canonical memory first, then synchronize the retrieval index.
+
+        ``kind`` marks a record the automatic recall treats apart from its type; today only
+        ``agent_report`` (agent.companion.report_shape), which runtime_memory_projection leaves out
+        unless the caller asks for it.
+        """
         cleaned = str(text or "").strip()
         if not cleaned:
             return None
@@ -1274,6 +1280,7 @@ class AgentMemory:
             "thread_id": thread_value,
             "namespace": namespace_key,
             "source": str(source or "auto"),
+            **({"kind": str(kind)} if kind else {}),
             "project_path": project_path_value,
             "project_id": project_id_value,
             "owner_id": owner,
@@ -1295,6 +1302,7 @@ class AgentMemory:
             "supersedes": supersedes, "superseded_by": "", "contradiction_ids": [],
             "semantic_key": str(semantic_key or ""), "version": 1,
             "checksum": hashlib.sha256(cleaned.encode("utf-8")).hexdigest(),
+            **({"kind": str(kind)} if kind else {}),
             "metadata": metadata,
         }
         # Keep provenance and retire the old values in the same canonical write.
@@ -1731,6 +1739,7 @@ class AgentMemory:
                 "source_item_id": str(record.get("source_item_id") or ""),
                 "index_state": str(record.get("index_state") or "pending"),
                 "semantic_key": str(record.get("semantic_key") or ""),
+                "kind": str(record.get("kind") or meta.get("kind") or ""),
                 "supersedes": str(record.get("supersedes") or ""),
                 "superseded_by": str(record.get("superseded_by") or ""),
                 "status": str(record.get("status") or ("active" if record.get("active", True) else "forgotten")),
@@ -1759,8 +1768,13 @@ class AgentMemory:
         limit: int = 8,
         max_chars: int = 3200,
         content_filter: Optional[Callable[[str], bool]] = None,
+        include_agent_reports: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Compile one authorized deterministic projection for both model stages."""
+        """Compile one authorized deterministic projection for both model stages.
+
+        Records of kind ``agent_report`` (other agents' reports, carried in by the Companion) are left out
+        unless ``include_agent_reports``: a new caller gets the owner's own facts only.
+        """
         owner = self._owner_id(owner_id)
         all_tokens = set(re.findall(r"[a-z0-9]{2,}", str(query or "").casefold()))
         # "is", "my", "the" would make every memory look related and crowd out the real matches.
@@ -1779,6 +1793,8 @@ class AgentMemory:
             if contains_credential(record.get("semantic_key")) or contains_credential(record_project_id):
                 continue
             if content_filter is not None and not content_filter(content):
+                continue
+            if not include_agent_reports and "agent_report" in {str(record.get("kind") or ""), str(metadata.get("kind") or "")}:
                 continue
             memory_type = str(record.get("memory_type") or metadata.get("type") or "note").strip().lower()
             if memory_type == "conversation":

@@ -1310,11 +1310,14 @@ class LeanSession:
                 and getattr(self.agent, "memory", None) is not None):
             clock_query = memory_quality.saved_clock_query(message)
         if clock_query:
-            memories = self._recall(clock_query, content_filter=lambda fact: memory_quality.saved_clock_matches(clock_query, fact))
+            memories = self._recall(clock_query, content_filter=lambda fact: memory_quality.saved_clock_matches(clock_query, fact),
+                                    agent_reports=False)
         else:
             from agent.companion import knowledge as companion_knowledge  # agent reports only on agent questions
+            points_back = recall.points_back(goal)
+            # First layer: the agent_report kind, by field. Second layer (#403): the report text shape, for old records.
             memories = [] if guest else self._recall(goal, content_filter=companion_knowledge.recall_filter(
-                goal, points_back=recall.points_back(goal)))
+                goal, points_back=points_back), agent_reports=companion_knowledge.wants_reports(goal, points_back=points_back))
         if self.model_first:
             memories = chat_mode.visible_memories(memories)
         if not self._owner_side(persona) or (work_context and work_context.coordinator.get(work_context.work_id, principal=work_context.principal).get("parent_id")):
@@ -2729,7 +2732,10 @@ class LeanSession:
         return lines
 
     def _recall(self, query: str, limit: int = 8, *,
-                content_filter: Optional[Callable[[str], bool]] = None) -> list[dict[str, Any]]:
+                content_filter: Optional[Callable[[str], bool]] = None,
+                agent_reports: bool = True) -> list[dict[str, Any]]:
+        """Ranked memories for ``query``. memory_search keeps the default and finds agent reports too; the
+        automatic recall at turn start passes ``agent_reports`` from companion knowledge.wants_reports."""
         memory = getattr(self.agent, "memory", None)
         if memory is None or not query:
             return []
@@ -2741,6 +2747,7 @@ class LeanSession:
                 query, session_id=self.session_id, project_id=project_id,
                 project_path=self.project_root or None, limit=limit,
                 **({"content_filter": content_filter} if content_filter is not None else {}),
+                include_agent_reports=agent_reports,
             ) or [])
             if rows and hasattr(memory, "note_recalled"):
                 # Used facts stay; ones nobody recalls for months are retired at idle (agent/lean/memory_tidy.py).
