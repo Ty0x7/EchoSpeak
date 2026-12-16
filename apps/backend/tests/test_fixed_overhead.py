@@ -155,15 +155,16 @@ def test_a_request_that_needs_a_moved_tool_gets_it_up_front(owner_setup, profile
     assert tools <= {s["function"]["name"] for s in turn.toolbox.schemas()}
 
 
-def test_rules_for_a_waiting_tool_arrive_with_find_tools(owner_setup):
+def test_the_two_cuts_issue_198_measured_are_not_made(owner_setup):
+    """#198: a ~320-token trim (usage rules only for tools listed up front; the terminal's describe() line sent once)
+    regressed the held-out FAH1 case on qwen3.5:9b at 16K. H1 keeps both: the research rules stay while web_search
+    waits behind find_tools, and the terminal schema still carries describe() beside the Environment line."""
     turn = first_request(owner_setup, "project")
-    assert "- For research, split" not in turn.system_prompt and "- For comparisons, prices" not in turn.system_prompt
-    loaded = turn.toolbox.run("find_tools", {"query": "web search"}).output
-    assert "web_search" in loaded and "How to use them:" in loaded
-    assert "- For research, split" in loaded and "- For comparisons, prices" in loaded
-    # Loaded once: a second search for the same tools doesn't repeat the rules.
-    again = turn.toolbox.run("find_tools", {"query": "web search"}).output
-    assert "How to use them:" not in again
+    assert "web_search" in turn.toolbox.deferred
+    assert "- For research, split" in turn.system_prompt and "- For comparisons, prices" in turn.system_prompt
+    terminal = next(s for s in turn.toolbox.schemas() if s["function"]["name"] == "terminal")
+    assert "Default folder is the project folder" in terminal["function"]["description"]
+    assert "inside Bubblewrap" in terminal["function"]["description"] and "inside Bubblewrap" in turn.system_prompt
 
 
 def test_follow_up_tools_are_listed_when_they_become_useful(owner_setup):

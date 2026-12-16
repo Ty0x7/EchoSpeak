@@ -1553,12 +1553,11 @@ class Terminal:
         return [
             NativeTool(
                 name="terminal",
-                # Where commands run and what they may write is the Environment section's terminal line
-                # (self.describe(), always sent with this tool); card H1 dropped the copy that was here too.
+                # self.describe() stays here as well as in Environment: dropping either copy is the change issue #198
+                # measured regressing the held-out FAH1 case, so card H1 keeps both.
                 description=(
-                    "Run a program: builds, tests, git, package managers, scripts, CLIs. Where it runs and what it may "
-                    "write: the terminal line in Environment. Put where/network in their own arguments, never inside "
-                    "command. For files use the file tools (scoped to the project and undoable): file_read, file_find / "
+                    "Run a program: builds, tests, git, package managers, scripts, CLIs. Put where/network in their own "
+                    f"arguments, never inside command. {self.describe()} Default folder is the project folder. For files use the file tools (scoped to the project and undoable): file_read, file_find / "
                     "file_search, file_write / file_edit. Commands get no keyboard input: use non-interactive forms "
                     "(git commit -m, npm init -y). A command still running at timeout keeps going in the background "
                     "with a process_id for process_output / process_stop; servers and watchers go there by themselves. "

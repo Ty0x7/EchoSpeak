@@ -1434,8 +1434,6 @@ class LeanSession:
                 # Guests get no description of the owner's settings.
                 capabilities="" if guest else capabilities.report(toolbox),
                 tool_names=set(toolbox.names),
-                # Rules that only guide a deferred tool wait for it and arrive with find_tools (card H1).
-                listed_tools={name for name in toolbox.names if name not in toolbox.deferred},
                 can_write=capabilities.can_write_files(toolbox),
                 model=facts_model,
                 provider=facts_provider,
@@ -1443,7 +1441,6 @@ class LeanSession:
                 short_facts=not guest and self._local_model(persona),
                 clock=False,      # the clock and git status go on the request (request_note): see below
             )
-            toolbox.rules_with_tools = True
             if research_run is not None:
                 research_run.user_message = goal
                 if research_run.earlier_sources:
