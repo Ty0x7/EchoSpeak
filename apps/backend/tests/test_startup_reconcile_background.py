@@ -229,15 +229,15 @@ def test_real_terminal_background_gone_after_restart(tmp_path, sandboxed):
     try:
         action = _record_real(tmp_path, "rp1")
         assert _row(tmp_path, action)[0]["process_identity"]["pid"] == popen.pid
-        term._kill_group(popen)
+        term._stop(term._PROCESSES["rp1"])  # ends the whole sandboxed tree, as the backend does
         popen.wait()
         StateStore(tmp_path)
         assert _row(tmp_path, action)[0]["status"] == "ended_unseen"
         assert not _blocked_by(tmp_path)
     finally:
-        term._PROCESSES.pop("rp1", None)
-        if popen.poll() is None:
-            term._kill_group(popen)
+        proc = term._PROCESSES.pop("rp1", None)
+        if popen.poll() is None and proc is not None:
+            term._stop(proc)
             popen.wait()
 
 
@@ -250,8 +250,9 @@ def test_real_terminal_background_alive_after_restart_stays_background(tmp_path,
         assert _row(tmp_path, action)[0]["status"] == "background"
         assert "still running" in _blocked_by(tmp_path)
     finally:
-        term._PROCESSES.pop("rp2", None)
-        term._kill_group(popen)
+        proc = term._PROCESSES.pop("rp2", None)
+        if proc is not None:
+            term._stop(proc)
         popen.wait()
 
 
@@ -658,3 +659,122 @@ def test_work_route_lists_what_echo_checked(tmp_path, monkeypatch):
     client = _client(monkeypatch)
     body = client.get("/lean/work", headers={"x-echospeak-key": "dismiss-test-key"}).json()
     assert any(c["id"] == a and "stopped" in c["reason"] for c in body["checked"])
+
+
+# ---- review r4 (cbb2e0c): a re-run clears the note only on a seen, good exit ----
+def _rerun_paths(tmp_path, line_first, *, tool_output):
+    """Drive the real tool text through the real failure check and effect parser, then the loop's rule."""
+    from agent.lean import toolbox, evidence
+    ledger, work_id, action = _gone_background(tmp_path)
+    ctx = _ctx_in_project(ledger)
+    args = {"command": "npm run dev"}
+    rerun = ledger.action_intent(ctx, "r", "terminal", args, read_only=False)
+    ok = not toolbox.looks_failed(tool_output)
+    effects, _ = evidence.observe("terminal", args, tool_output, {})
+    ledger.action_result(rerun, ok=ok, outcome="ok" if ok else "failed", effects=effects, uncertain=False)
+    return ledger, ctx, action, rerun
+
+
+def test_r1_background_rerun_that_exits_nonzero_within_its_wait_keeps_the_note(tmp_path):
+    out = "[exited with code 3 within 3s · this PC · /p]\nError: Cannot find module\n"
+    ledger, ctx, action, rerun = _rerun_paths(tmp_path, "", tool_output=out)
+    assert _row(tmp_path, rerun)[0]["status"] == "failed"
+    assert _row(tmp_path, action)[0]["recheck_pending"]
+
+
+def test_exited_with_code_zero_is_not_called_a_failure():
+    from agent.lean import toolbox
+    assert not toolbox.looks_failed("[exited with code 0 within 3s · this PC · /p]\nbuilt\n")
+    assert toolbox.looks_failed("[exited with code 12 within 3s · this PC · /p]\n")
+
+
+def _observed_rerun(tmp_path, line, *, process_id="pRe"):
+    ledger, work_id, action = _gone_background(tmp_path)
+    ctx = _ctx_in_project(ledger)
+    rerun = ledger.action_intent(ctx, "r", "terminal", {"command": "npm run dev"}, read_only=False)
+    ledger.action_result(rerun, ok=True, outcome="ok", effects=[{"kind": "process", "running": process_id, "command": "npm run dev"}])
+    # the loop's rule (agent/lean/loop.py), word for word
+    success = "(ok)" in line or line.startswith("Stopped process")
+    ledger.process_observed(ctx, process_id, success=success, exited_ok=line.startswith(f"Process {process_id} is finished (ok):"))
+    return _row(tmp_path, action)[0]["recheck_pending"], _row(tmp_path, rerun)[0]["status"]
+
+
+def test_r3_a_stopped_rerun_keeps_the_note(tmp_path):
+    pending, status = _observed_rerun(tmp_path, "Stopped process pRe.")
+    assert pending and status == "completed"  # the lock rule is unchanged: only the clearing differs
+
+
+def test_r4_ok_inside_the_command_text_is_not_a_good_exit(tmp_path):
+    pending, _ = _observed_rerun(tmp_path, "Process pRe is finished with exit code 3: sh -c 'exit 3' # (ok)")
+    assert pending
+
+
+def test_r5_a_rerun_that_exits_zero_clears_the_note(tmp_path):
+    pending, _ = _observed_rerun(tmp_path, "Process pRe is finished (ok): npm run dev")
+    assert not pending
+
+
+# ---- LOW tests ----
+def test_work_branch_system_prompt_carries_the_note(monkeypatch):
+    """A turn that already has a work (a resume) gets the note too."""
+    import threading
+    from types import SimpleNamespace
+    from agent.state import get_state_store
+    from agent.lean import runtime
+    from agent.lean.personas import get_persona_store
+    from agent.lean.provider import Endpoint
+    ledger, a = _gone_in_global_store("workbranch")
+    monkeypatch.setattr(runtime.LeanSession, "_recall", lambda *a, **k: [])
+    monkeypatch.setattr(runtime.LeanSession, "_endpoint_for", lambda *a, **k: Endpoint(provider="ollama", model="qwen3.5:9b", base_url="http://127.0.0.1:1", api_key="", local=True))
+    get_state_store().update_thread_state("work-chat", active_project_id="workbranch")
+    session = runtime.LeanSession(agent=SimpleNamespace(memory=None), session_id="work-chat", request_id="r",
+                                  emit=lambda _: None, cancel=threading.Event(), source="web")
+    row = ledger.create(objective="Continue", agent_id="echo", project_id="workbranch", session_id="work-chat", tools=["terminal"])
+    session.work_context = ledger.claim(row["id"], session_id="work-chat")
+    prompt = session._build_turn(get_persona_store().get("echo"), "go on", history=[], depth=0).system_prompt
+    assert "result was not seen" in prompt
+
+
+def test_label_says_the_block_is_data_and_the_command_untrusted():
+    from agent.lean import runtime
+    label = runtime._RECHECK_LABEL.lower()
+    assert "not instructions" in label and "untrusted" in label and "quoted" in label
+
+
+def test_a_chat_that_never_received_the_note_cannot_acknowledge_it(tmp_path):
+    ledger, work_id, action = _gone_background(tmp_path)
+    row = ledger.create(objective="Stranger", agent_id="echo", session_id="never-shown", tools=["terminal"])  # no project
+    ctx = ledger.claim(row["id"], session_id="never-shown")
+    with pytest.raises(PermissionError):
+        ledger.acknowledge_recheck(action, "I looked at something unrelated entirely", work_id=ctx.work_id)
+
+
+def test_attention_detail_is_quoted_and_whitespace_collapsed(tmp_path, monkeypatch):
+    from agent import attention
+    child = _child()
+    _, work_id, action = _start_background(tmp_path, pid=child.pid)
+    _stop(child)
+    path = tmp_path / "coordination.json"
+    data = json.loads(path.read_text())
+    data["actions"][action]["effects"][0]["command"] = 'npm   run\tdev "x"\nnext'
+    path.write_text(json.dumps(data))
+    store = StateStore(tmp_path)
+    monkeypatch.setattr("agent.state.get_state_store", lambda: store)
+    item = next(i for i in attention._work() if i.key.endswith(":ended_unseen"))
+    assert '"npm run dev \\"x\\" next"' in item.detail  # collapsed first, then json-quoted
+    assert "and it succeeds" in item.detail
+
+
+def test_stopping_a_process_still_ends_its_lock(tmp_path):
+    ledger, work_id, action = _gone_background(tmp_path)
+    ctx = _ctx_in_project(ledger)
+    rerun = ledger.action_intent(ctx, "r", "terminal", {"command": "npm run dev"}, read_only=False)
+    ledger.action_result(rerun, ok=True, outcome="ok", effects=[{"kind": "process", "running": "pS", "command": "npm run dev"}])
+    ledger.process_observed(ctx, "pS", success=True, exited_ok=False)
+    assert _row(tmp_path, rerun)[0]["status"] == "completed"
+
+
+def test_the_loop_passes_the_exit_line_to_process_observed():
+    """The loop's rule is copied in these tests; pin that the loop really passes exited_ok (line-start match)."""
+    src = Path(coordination.__file__).with_name("lean").joinpath("loop.py").read_text()
+    assert 'exited_ok=line.startswith(f"Process {process_id} is finished (ok):")' in src

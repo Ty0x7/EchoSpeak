@@ -227,7 +227,7 @@ _FAILURE_PREFIXES = (
 )
 # Structured failure lines some tools print instead of a sentence: "[WEATHER_LIVE] ok=false …",
 # "ExitCode=1 Status=fail …", "Channel 'x' not found in server 'y'".
-_FAILURE_LINE = re.compile(r"^(?:\[[A-Z_]+\]\s+ok=false\b|exitcode=-?\d+\s+status=fail\b|channel '[^'\n]*' not found in server\b"
+_FAILURE_LINE = re.compile(r"^(?:\[[A-Z_]+\]\s+ok=false\b|\[exited with code (?!0\b)-?\d+\b|exitcode=-?\d+\s+status=fail\b|channel '[^'\n]*' not found in server\b"
                            r"|server '[^'\n]*' not found\.)",
                            re.IGNORECASE)
 

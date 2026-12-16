@@ -3711,7 +3711,8 @@ class LeanTurn:
                 process_id = str(args.get("process_id") or args.get("id") or "")
                 line = (result.output or "").split("\n", 1)[0]
                 if line.startswith(f"Stopped process {process_id}.") or line.startswith(f"Process {process_id} is finished"):
-                    context.coordinator.process_observed(context, process_id, success="(ok)" in line or line.startswith("Stopped process"))
+                    context.coordinator.process_observed(context, process_id, success="(ok)" in line or line.startswith("Stopped process"),
+                                                          exited_ok=line.startswith(f"Process {process_id} is finished (ok):"))
             span.set(ok=bool(result.ok), output_chars=len(result.output or ""), outcome=result.outcome,
                      effects=[e.get("kind") for e in result.effects][:8])
             if not result.ok:
