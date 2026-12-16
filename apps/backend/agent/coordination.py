@@ -597,21 +597,22 @@ class Coordinator:
 
     @staticmethod
     def _clear_rechecks(data, row, work):
-        """A later successful action in the same work, project or resource is the re-check Echo was asked for."""
+        """The re-check Echo was asked for: a later successful action on the same resource, in the same work
+        (the one that ran it, or one that read the note through work_status), after the restart."""
         for other in data["actions"].values():
             if other["status"] != "ended_unseen" or not other.get("recheck_pending") or other is row:
                 continue
-            other_work = data["works"].get(other["work_id"], {})
-            same = (other["work_id"] == row["work_id"]
-                    or (work.get("project_id") and work.get("project_id") == other_work.get("project_id"))
-                    or (row.get("resource") and row["resource"] == other.get("resource")))
-            if same and row["created_at"] >= other.get("ended_at", 0):
+            if not row.get("resource") or row["resource"] != other.get("resource"):
+                continue
+            if row["work_id"] != other["work_id"] and row["work_id"] not in other.get("acked_by", []):
+                continue
+            if row["created_at"] >= other.get("ended_at", 0):
                 other["recheck_pending"] = False
 
-    def recheck_notes(self, work_id, *, principal="owner") -> str:
-        """Plain words for Echo about background work whose process ended while the backend was restarting."""
-        with self.store._lock:
-            data = self._read()
+    def recheck_notes(self, work_id, *, principal="owner", acknowledge=False) -> str:
+        """Plain words for Echo about background work whose process ended while the backend was restarting.
+        With acknowledge, the reading work is recorded: its own later successful action on that resource clears it."""
+        def collect(data):
             work = data["works"].get(work_id)
             if work is None or work.get("principal") != principal:
                 return ""
@@ -622,10 +623,18 @@ class Coordinator:
                 other = data["works"].get(action["work_id"], {})
                 if not (action["work_id"] == work_id or (work.get("project_id") and work.get("project_id") == other.get("project_id"))):
                     continue
+                if acknowledge and work_id not in action.setdefault("acked_by", []):
+                    action["acked_by"].append(work_id)
                 command = next((e.get("command") for e in action.get("effects", []) if e.get("command")), action["tool"])
                 lines.append(f"The background process for \"{str(command)[:120]}\" ended while Echo was restarting and its result was not seen. "
                              "Do not assume it succeeded: check it, for example read its logs or run the check again.")
             return "\n".join(lines)
+        if not acknowledge:
+            with self.store._lock:
+                return collect(self._read())
+        notes = []
+        self._tx(lambda data: notes.append(collect(data)))
+        return notes[0]
 
     def process_observed(self, context, process_id, *, success):
         # Process IDs are unique per backend run, so a stop seen from any chat of the same owner

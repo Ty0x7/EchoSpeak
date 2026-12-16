@@ -168,13 +168,24 @@ def test_work_status_tool_tells_echo_to_recheck(tmp_path):
     store = StateStore(tmp_path)
     text = store.coordination.recheck_notes(work_id)
     assert "npm run dev" in text and "check" in text.lower()
-    # a later successful action on the same work or project clears the note
+    # an unrelated work doing a write in the project does not clear it
     ledger = store.coordination
-    row = ledger.create(objective="Check", agent_id="echo", project_id="proj", tools=["terminal"])
-    ctx = ledger.claim(row["id"])
-    a = ledger.action_intent(ctx, "chk", "terminal", {"command": "ls"}, read_only=False)
+    other = ledger.create(objective="Other", agent_id="echo", project_id="proj", tools=["terminal"])
+    octx = ledger.claim(other["id"])
+    a = ledger.action_intent(octx, "o", "terminal", {"command": "ls"}, read_only=False)
     ledger.action_result(a, ok=True, outcome="ok")
-    assert ledger.recheck_notes(work_id) == ""
+    assert ledger.recheck_notes(work_id) != ""
+    # the same work, after reading the note, re-checking on the same resource does
+    ledger.finish(octx, status="completed")
+    other_notes = ledger.recheck_notes(other["id"], acknowledge=True)
+    assert "npm run dev" in other_notes
+    # a second action in the acknowledging work, after the restart, clears it
+    ledger2 = StateStore(tmp_path).coordination
+    ctx2 = ledger2.claim(ledger2.create(objective="Re-check", agent_id="echo", project_id="proj", tools=["terminal"])["id"])
+    ledger2.recheck_notes(ctx2.work_id, acknowledge=True)
+    b = ledger2.action_intent(ctx2, "chk", "terminal", {"command": "tail log"}, read_only=False)
+    ledger2.action_result(b, ok=True, outcome="ok")
+    assert ledger2.recheck_notes(work_id) == ""
 
 
 def test_activity_shows_ended_unseen_in_plain_words(tmp_path, monkeypatch):
@@ -186,3 +197,65 @@ def test_activity_shows_ended_unseen_in_plain_words(tmp_path, monkeypatch):
     monkeypatch.setattr("agent.state.get_state_store", lambda: store)
     titles = [i.title for i in attention._work()]
     assert "A background process ended while Echo was restarting" in titles
+
+
+# ---- the real terminal launch path (bubblewrap runs as a local process: the backend holds its launcher's pid)
+import time
+from pathlib import Path
+from agent.lean import linux_sandbox
+from agent.lean import terminal as term
+
+live = pytest.mark.skipif(not linux_sandbox.available()[0], reason="bubblewrap can't create a sandbox on this machine")
+
+
+def _launch_real(tmp_path, proc_id, *, sandboxed):
+    log, err = tmp_path / f"{proc_id}.log", tmp_path / f"{proc_id}.err"
+    popen = term._host_launch("sleep 60", tmp_path, log, err, "",
+                              confine=[tmp_path] if sandboxed else None)
+    term._PROCESSES[proc_id] = term.BackgroundProcess(id=proc_id, command="sleep 60", cwd=str(tmp_path), mode="host",
+                                                      log_path=log, err_path=err, popen=popen)
+    return popen
+
+
+def _record_real(tmp_path, proc_id):
+    store = StateStore(tmp_path)
+    ledger = store.coordination
+    row = ledger.create(objective="Run the dev server", agent_id="echo", project_id="proj", tools=["terminal"])
+    ctx = ledger.claim(row["id"])
+    action = ledger.action_intent(ctx, "call", "terminal", {"command": "sleep 60"}, read_only=False)
+    # no pid in the effect, as the real terminal result: only the process id
+    ledger.action_result(action, ok=True, outcome="ok", effects=[{"kind": "process", "running": proc_id, "command": "sleep 60"}])
+    ledger.finish(ctx, status="completed", verification="observed")
+    return action
+
+
+@pytest.mark.parametrize("sandboxed", [False, pytest.param(True, marks=live)])
+def test_real_terminal_background_gone_after_restart(tmp_path, sandboxed):
+    popen = _launch_real(tmp_path, "rp1", sandboxed=sandboxed)
+    try:
+        action = _record_real(tmp_path, "rp1")
+        assert _row(tmp_path, action)[0]["process_identity"]["pid"] == popen.pid
+        term._kill_group(popen)
+        popen.wait()
+        StateStore(tmp_path)
+        assert _row(tmp_path, action)[0]["status"] == "ended_unseen"
+        assert not _blocked_by(tmp_path)
+    finally:
+        term._PROCESSES.pop("rp1", None)
+        if popen.poll() is None:
+            term._kill_group(popen)
+            popen.wait()
+
+
+@pytest.mark.parametrize("sandboxed", [False, pytest.param(True, marks=live)])
+def test_real_terminal_background_alive_after_restart_stays_background(tmp_path, sandboxed):
+    popen = _launch_real(tmp_path, "rp2", sandboxed=sandboxed)
+    try:
+        action = _record_real(tmp_path, "rp2")
+        StateStore(tmp_path)
+        assert _row(tmp_path, action)[0]["status"] == "background"
+        assert "still running" in _blocked_by(tmp_path)
+    finally:
+        term._PROCESSES.pop("rp2", None)
+        term._kill_group(popen)
+        popen.wait()
