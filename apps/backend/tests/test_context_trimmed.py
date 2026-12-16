@@ -154,3 +154,21 @@ def test_at_32k_and_below_clearing_still_starts_at_half_full(monkeypatch):
     turn._fit_context(messages, [])
     tools = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
     assert all("older tool output cleared" in str(messages[i].get("content")) for i in tools[:-6])
+
+
+def test_a_small_trim_is_not_said_every_step(monkeypatch):
+    # At 16K, step 0 clears one more old result most steps: a few points of the meter. The 16K steady probe turn
+    # would have shown 26 lines in 31 calls; a drop under TRIM_NOTE_MIN_POINTS stays quiet.
+    from agent.lean.loop import TRIM_NOTE_MIN_POINTS
+
+    events: list[dict[str, Any]] = []
+    turn = _turn(16384, events, monkeypatch)
+    # Just over half full with seven small results: step 0 clears the one older than the newest six (~2 points).
+    request = "find X " + "context " * int((_budget(16384) // 2 - 5400) * 3.4 / 8)
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": request}] + _steps(7, 2600)
+    messages.append({"role": "assistant", "content": "next", "tool_calls": []})
+    before = _estimate_tokens(messages, [])
+    turn._fit_context(messages, [])
+    after = _estimate_tokens(messages, [])
+    assert after < before and (before - after) * 100 < TRIM_NOTE_MIN_POINTS * 16384   # it did trim, a little
+    assert not _trimmed(events)

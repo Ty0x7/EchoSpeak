@@ -3723,6 +3723,10 @@ class LeanTurn:
         if not (shortened or summarized or dropped):
             return
         after = size(messages, tools)
+        if not summarized and (before - after) * 100 < TRIM_NOTE_MIN_POINTS * window:
+            # A small trim (one old result cleared each step at 16K) moves the meter a few points: saying so every
+            # step was 26 lines in a 31-call probe turn. A summary, or a drop of TRIM_NOTE_MIN_POINTS or more, is said.
+            return
         text = trimmed_line(before, after, window, summarized=summarized, shortened=shortened - self._cut_newest,
                             dropped=dropped, newest=self._cut_newest)
         self.emit({"type": "context_trimmed", "kind": "summary" if summarized else "trim", "before": before,
@@ -3942,6 +3946,9 @@ CLEAR_HALF_UP_TO = 32768
 RESULT_ROOM = 4096          # one large result (a 4K read), in tokens
 NEWEST_FLOOR_CHARS = 1500   # the newest result is never cut below this
 MIN_REPLY = 256             # the least a reply needs: under it, a request can't even start (card H3)
+# The owner sees a trim when the context meter drops this many points or more, and every summary (card H3: he saw
+# 98% → 68% and 76% → 69% unexplained).
+TRIM_NOTE_MIN_POINTS = 5
 
 
 def trimmed_line(before: int, after: int, window: int, *, summarized: bool = False, shortened: int = 0,
