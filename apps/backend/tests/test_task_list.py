@@ -21,7 +21,7 @@ from agent.lean.provider import ModelTurn, ToolCall
 from agent.lean.task_list import TaskList
 from agent.lean.toolbox import NativeTool, Toolbox
 from tests.test_auto_continue import Model
-from tests.test_fixed_overhead import estimate, first_request, owner_setup  # noqa: F401 (fixture)
+from tests.test_overhead_fallback import estimate, first_request, owner_setup  # noqa: F401 (fixture)
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -47,11 +47,16 @@ def test_offered_in_engineering_not_in_chat(owner_setup):
     assert task_list.NAME not in chat.toolbox.names and task_list.RULE not in chat.system_prompt
 
 
-def test_schema_and_rule_stay_small():
-    schema = [{"type": "function", "function": {"name": task_list.NAME, "description": task_list.DESCRIPTION,
-                                                "parameters": task_list.SCHEMA}}]
-    system, tools = estimate(task_list.RULE, schema)
-    assert system + tools <= 230, (system, tools)
+def test_schema_and_rule_stay_small(owner_setup):
+    """Tasks' own budget, 230 tokens (owner, 16 December 2026: "Yes, accept Tasks' 220 tokens as its own budget"),
+    for the rule and the schema exactly as a project turn sends them."""
+    from tests.test_overhead_fallback import TASKS_BUDGET
+
+    turn = first_request(owner_setup, "project")
+    sent = [s for s in turn.toolbox.schemas() if s["function"]["name"] == task_list.NAME]
+    assert len(sent) == 1 and turn.system_prompt.count(task_list.RULE + "\n") == 1
+    system, tools = estimate(task_list.RULE + "\n", sent)
+    assert system + tools <= TASKS_BUDGET, (system, tools)
 
 
 def test_the_setting_turns_the_tool_off_and_keeps_the_note(owner_setup, monkeypatch):
