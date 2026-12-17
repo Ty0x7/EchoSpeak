@@ -1,8 +1,13 @@
 """Copy-only backup, verify and restore of the EchoSpeak data folder.
 
-Never deletes, never overwrites, never touches the live data folder except to read it.
+Never deletes anything and never overwrites anything. The live data folder is only read. (Opening a
+WAL-mode database read-only can leave empty -wal/-shm files beside it; they hold no data.)
 SQLite files are copied with the online backup API, never as raw bytes of a live database.
 Symlinks are recorded in the manifest and never followed.
+
+Not copied: webview storage and logs outside the data folder, and whatever symlinks point at.
+Credentials are sealed with a key held by the desktop keyring for the folder's path, so restored
+sign-ins open only on the same machine, user and path.
 """
 from __future__ import annotations
 
@@ -15,24 +20,33 @@ import stat
 import time
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
 
 MANIFEST_NAME = "MANIFEST.json"
+INCOMPLETE_NAME = "INCOMPLETE"
 PAYLOAD_DIR = "data"
 FORMAT = 1
 READS_FORMATS = [1]
-_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+SQLITE_DEADLINE_S = 60.0
 _DB_SIDECARS = ("-wal", "-shm", "-journal")
 _SECRET_WORDS = ("secret", "token", "credential", "password", "apikey", "api_key", "api-key", "auth_key",
-                 "endpoint.json", ".pem", ".key", "id_rsa", ".env")
+                 "oauth", "endpoint.json", ".pem", ".key", "id_rsa", ".env")
+_FLAGS_O = getattr(os, "O_NOFOLLOW", 0)
 
 
 class BackupError(Exception):
     pass
 
 
-def default_backup_root(data_dir: Path) -> Path:
-    """Next to the data folder, named so it is obvious."""
-    return data_dir.parent / "echospeak-backups"
+def default_backup_root() -> Path:
+    """Outside the whole app folder, so an uninstall or reset of the app does not take backups with it."""
+    return Path.home() / "echospeak-backups"
+
+
+def app_folder(data_dir: Path) -> Path:
+    """The folder that holds the data folder and the app's other state (webview storage, logs)."""
+    data_dir = Path(data_dir)
+    return data_dir.parent if data_dir.name == "runtime" else data_dir
 
 
 def _sha256(path: Path) -> str:
@@ -48,9 +62,28 @@ def is_secret(rel: str) -> bool:
     return any(w in low for w in _SECRET_WORDS)
 
 
-def _is_sqlite(path: Path) -> bool:
-    if not path.name.lower().endswith(_DB_SUFFIXES):
+def _under(path: Path, guard: Path) -> bool:
+    """True if path is guard or inside it, by realpath and by device+inode of every ancestor (bind mounts)."""
+    try:
+        g = os.stat(guard)
+    except OSError:
         return False
+    p = Path(os.path.realpath(path))
+    for q in [p, *p.parents]:
+        try:
+            st = os.stat(q)
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == (g.st_dev, g.st_ino):
+            return True
+    return False
+
+
+def _overlaps(a: Path, b: Path) -> bool:
+    return _under(a, b) or _under(b, a)
+
+
+def _is_sqlite(path: Path) -> bool:
     try:
         with open(path, "rb") as f:
             return f.read(16) == b"SQLite format 3\x00"
@@ -58,110 +91,188 @@ def _is_sqlite(path: Path) -> bool:
         return False
 
 
-def _is_sidecar(path: Path) -> bool:
-    for suf in _DB_SIDECARS:
-        if path.name.endswith(suf) and (path.with_name(path.name[: -len(suf)])).exists():
-            return True
-    return False
+class _Walk:
+    """Entries below root without following symlinks: (rel, kind, path), kind dir/file/symlink/other."""
+
+    def __init__(self, root: Path, notes: Optional[list] = None):
+        self.root, self.notes = Path(root), notes
+
+    def __iter__(self):
+        for dp, dirs, files in os.walk(self.root, followlinks=False):
+            rootp = Path(dp)
+            keep = []
+            for d in sorted(dirs):
+                p = rootp / d
+                rel = str(p.relative_to(self.root))
+                if p.is_symlink():
+                    yield rel, "symlink", p
+                else:
+                    keep.append(d)
+                    yield rel, "dir", p
+            dirs[:] = keep
+            for name in sorted(files):
+                p = rootp / name
+                rel = str(p.relative_to(self.root))
+                try:
+                    mode = p.lstat().st_mode
+                except FileNotFoundError:
+                    if self.notes is not None:
+                        self.notes.append(f"vanished while listing: {rel}")
+                    continue
+                if stat.S_ISLNK(mode):
+                    yield rel, "symlink", p
+                elif stat.S_ISREG(mode):
+                    yield rel, "file", p
+                else:
+                    yield rel, "other", p
 
 
-def _copy_sqlite(src: Path, dst: Path) -> int:
-    """Consistent copy of a live database; returns its user_version."""
-    source = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
+class _Busy(Exception):
+    pass
+
+
+def _tables(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0])
+
+
+def _copy_sqlite(src: Path, dst: Path, rel: str) -> tuple[int, bool]:
+    """Consistent, bounded copy of a live database. Returns (user_version, healthy)."""
+    uri = Path(os.path.abspath(src)).as_uri() + "?mode=ro"
+    deadline = time.monotonic() + SQLITE_DEADLINE_S
+
+    def progress(_status, _remaining, _total):
+        if time.monotonic() > deadline:
+            raise _Busy()
+
+    source = sqlite3.connect(uri, uri=True, timeout=5)
     try:
+        try:
+            src_tables = _tables(source)
+            user_version = int(source.execute("PRAGMA user_version").fetchone()[0])
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                raise BackupError(f"database {rel} is locked by another process; backup stopped") from None
+            raise
         target = sqlite3.connect(str(dst))
         try:
-            source.backup(target)
+            source.backup(target, pages=200, progress=progress, sleep=0.05)
+        except _Busy:
+            raise BackupError(f"database {rel} stayed locked for {int(SQLITE_DEADLINE_S)} s; backup stopped") from None
         finally:
             target.close()
-        return int(source.execute("PRAGMA user_version").fetchone()[0])
     finally:
         source.close()
+    check = sqlite3.connect(str(dst))
+    try:
+        ok = check.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        if src_tables and _tables(check) == 0:
+            raise BackupError(f"database {rel} was copied empty although the source has {src_tables} tables")
+    finally:
+        check.close()
+    return user_version, ok
 
 
-def _inside(child: Path, parent: Path) -> bool:
-    child, parent = child.resolve(), parent.resolve()
-    return child == parent or parent in child.parents
-
-
-def _walk(data_dir: Path):
-    """Yield (relpath, kind, path) without following symlinks. kind: file, symlink, other."""
-    for root, dirs, files in os.walk(data_dir, followlinks=False):
-        rootp = Path(root)
-        keep = []
-        for d in sorted(dirs):
-            p = rootp / d
-            if p.is_symlink():
-                yield str(p.relative_to(data_dir)), "symlink", p
-            else:
-                keep.append(d)
-        dirs[:] = keep
-        for name in sorted(files):
-            p = rootp / name
-            rel = str(p.relative_to(data_dir))
-            if p.is_symlink():
-                yield rel, "symlink", p
-            elif stat.S_ISREG(p.lstat().st_mode):
-                yield rel, "file", p
-            else:
-                yield rel, "other", p
+def _mkdirs(root: Path, rel: str) -> None:
+    cur = root
+    for part in Path(rel).parts:
+        cur = cur / part
+        if not cur.exists():
+            cur.mkdir(mode=0o700)
+        os.chmod(cur, 0o700)
 
 
 def create_backup(data_dir: Path, dest_root: Path, app_version: str,
                   log: Callable[[str], None] = lambda _m: None) -> Path:
-    data_dir = Path(data_dir)
-    dest_root = Path(dest_root)
+    data_dir, dest_root = Path(data_dir), Path(dest_root)
     if not data_dir.is_dir():
         raise BackupError(f"data folder not found: {data_dir}")
-    if _inside(dest_root, data_dir):
-        raise BackupError("the backup folder must be outside the data folder")
-    dest_root.mkdir(parents=True, exist_ok=True)
-    folder = dest_root / ("echospeak-backup-" + time.strftime("%Y%m%d-%H%M%S"))
+    for guard in (app_folder(data_dir), data_dir):
+        if _under(dest_root, guard):
+            raise BackupError(f"the backup folder must be outside the app folder ({app_folder(data_dir)}); "
+                              f"choose another --to, for example ~/echospeak-backups")
     try:
-        os.mkdir(folder, 0o700)  # exclusive: refuses an existing folder
-    except FileExistsError:
-        raise BackupError(f"backup folder already exists, nothing was changed: {folder}") from None
+        dest_root.mkdir(parents=True, exist_ok=True)
+        folder = dest_root / ("echospeak-backup-" + time.strftime("%Y%m%d-%H%M%S"))
+        try:
+            os.mkdir(folder, 0o700)  # exclusive: refuses an existing folder
+        except FileExistsError:
+            raise BackupError(f"backup folder already exists, nothing was changed: {folder}") from None
+        fd = os.open(folder / INCOMPLETE_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, b"This backup was not finished. Do not use it.\n")
+        os.close(fd)
+    except OSError as exc:
+        raise BackupError(f"cannot create the backup folder under {dest_root}: {exc}") from None
+    try:
+        _fill(folder, data_dir, app_version, log)
+    except (OSError, sqlite3.Error, BackupError) as exc:
+        raise BackupError(f"{exc}. The unfinished folder was kept and is marked {INCOMPLETE_NAME}; "
+                          f"it is safe to delete by hand: {folder}") from None
+    return folder
+
+
+def _fill(folder: Path, data_dir: Path, app_version: str, log: Callable[[str], None]) -> None:
     payload = folder / PAYLOAD_DIR
     payload.mkdir(mode=0o700)
-    files, symlinks, skipped, secrets, dbs = [], [], [], [], {}
-    for rel, kind, src in _walk(data_dir):
+    notes: list[str] = []
+    entries = list(_Walk(data_dir, notes))
+    sqlite_files = {rel for rel, kind, p in entries if kind == "file" and _is_sqlite(p)}
+    files, dirs, symlinks, skipped, secrets, dbs, unhealthy = [], [], [], list(notes), [], {}, []
+    for rel, kind, src in entries:
+        if kind == "dir":
+            _mkdirs(payload, rel)
+            dirs.append(rel)
+            continue
         if kind == "symlink":
             symlinks.append({"path": rel, "target": os.readlink(src)})
             continue
-        if kind == "other" or _is_sidecar(src):
+        if kind == "other" or any(rel.endswith(s) and rel[: -len(s)] in sqlite_files for s in _DB_SIDECARS):
             skipped.append(rel)
             continue
         dst = payload / rel
-        dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         secret = is_secret(rel)
-        if _is_sqlite(src):
-            dbs[rel] = _copy_sqlite(src, dst)
-        else:
-            shutil.copyfile(src, dst)
-        os.chmod(dst, 0o600 if secret else (src.stat().st_mode & 0o777) or 0o600)
+        try:
+            st = src.stat()
+            if rel in sqlite_files:
+                try:
+                    dbs[rel], healthy = _copy_sqlite(src, dst, rel)
+                except sqlite3.DatabaseError as exc:
+                    if isinstance(exc, sqlite3.OperationalError):
+                        raise
+                    shutil.copyfile(src, dst)  # unreadable as a database: keep the bytes, say so
+                    dbs[rel], healthy = -1, False
+                if not healthy:
+                    unhealthy.append(rel)
+                os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+            else:
+                shutil.copy2(src, dst)
+        except FileNotFoundError:
+            skipped.append(f"vanished while copying: {rel}")
+            continue
+        mode = 0o600 if secret else ((st.st_mode & 0o700) or 0o600)
+        os.chmod(dst, mode)
         if secret:
             secrets.append(rel)
-        files.append({"path": rel, "size": dst.stat().st_size, "sha256": _sha256(dst), "secret": secret})
+        files.append({"path": rel, "size": dst.stat().st_size, "sha256": _sha256(dst), "mode": mode, "secret": secret})
     manifest = {
-        "format": FORMAT,
-        "reads_formats": READS_FORMATS,
-        "app_version": app_version,
+        "format": FORMAT, "reads_formats": READS_FORMATS, "app_version": app_version,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "database_schema_versions": dbs,
-        "files": files,
-        "symlinks": symlinks,
-        "skipped": skipped,
+        "database_schema_versions": dbs, "unhealthy_databases": unhealthy,
+        "files": files, "dirs": dirs, "symlinks": symlinks, "skipped": skipped,
     }
     fd = os.open(folder / MANIFEST_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    problems = verify_backup(folder)
+    problems = verify_backup(folder, allow_incomplete=True)
     if problems:
         raise BackupError("the new backup failed its own check: " + "; ".join(problems[:5]))
+    os.unlink(folder / INCOMPLETE_NAME)  # our own marker
     log(f"files {len(files)}, databases {len(dbs)}, symlinks recorded (not followed) {len(symlinks)}, skipped {len(skipped)}")
+    for s in skipped:
+        log(f"skipped: {s}")
     for s in secrets:
         log(f"secret copied with mode 600: {s}")
-    return folder
+    for s in unhealthy:
+        log(f"WARNING: database copied but NOT healthy (the source is damaged): {s}")
 
 
 def load_manifest(folder: Path) -> dict:
@@ -170,54 +281,116 @@ def load_manifest(folder: Path) -> dict:
         m = json.loads(mp.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise BackupError(f"no readable {MANIFEST_NAME} in {folder}: {exc}") from None
+    if not isinstance(m, dict):
+        raise BackupError("manifest is malformed: not an object")
     if m.get("format") not in READS_FORMATS:
         raise BackupError(f"unknown backup format {m.get('format')!r}; this version reads {READS_FORMATS}")
+    bad = None
+    files, dirs = m.get("files"), m.get("dirs")
+    if not isinstance(files, list):
+        bad = "files is not a list"
+    elif not isinstance(dirs, list) or not all(isinstance(d, str) for d in dirs):
+        bad = "dirs is not a list of strings"
+    elif not isinstance(m.get("symlinks", []), list):
+        bad = "symlinks is not a list"
+    else:
+        for e in files:
+            if not (isinstance(e, dict) and isinstance(e.get("path"), str) and isinstance(e.get("size"), int)
+                    and isinstance(e.get("mode"), int) and isinstance(e.get("sha256"), str) and len(e["sha256"]) == 64):
+                bad = f"bad file entry: {str(e)[:80]}"
+                break
+    if bad:
+        raise BackupError(f"manifest is malformed: {bad}")
     return m
 
 
 def _safe_rel(rel: str) -> bool:
     p = Path(rel)
-    return bool(rel) and not p.is_absolute() and ".." not in p.parts
+    return bool(rel) and not p.is_absolute() and ".." not in p.parts and str(p) != "."
 
 
 def _check_tree(root: Path, manifest: dict) -> list[str]:
-    problems, expected = [], set()
+    problems, expected_files, expected_dirs = [], set(), set()
+    for rel in manifest["dirs"]:
+        if not _safe_rel(rel):
+            problems.append(f"unsafe path in manifest: {rel}")
+        else:
+            expected_dirs.add(rel)
     for entry in manifest["files"]:
         rel = entry["path"]
         if not _safe_rel(rel):
             problems.append(f"unsafe path in manifest: {rel}")
             continue
-        expected.add(rel)
+        expected_files.add(rel)
         p = root / rel
-        if p.is_symlink() or not p.is_file():
+        try:
+            st = p.lstat()
+        except OSError:
             problems.append(f"missing: {rel}")
-        elif p.stat().st_size != entry["size"]:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            problems.append(f"missing: {rel} (not a regular file)")
+        elif st.st_nlink > 1:
+            problems.append(f"hard-linked, shares data with another path: {rel}")
+        elif st.st_size != entry["size"]:
             problems.append(f"size differs: {rel}")
         elif _sha256(p) != entry["sha256"]:
             problems.append(f"content differs: {rel}")
+        elif entry.get("secret") and stat.S_IMODE(st.st_mode) != 0o600:
+            problems.append(f"secret file is not mode 600: {rel}")
+        elif stat.S_IMODE(st.st_mode) != entry["mode"]:
+            problems.append(f"mode differs: {rel}")
     if root.is_dir():
-        for rel, kind, _p in _walk(root):
-            if rel not in expected:
+        for rel, kind, _p in _Walk(root):
+            if kind == "dir":
+                if rel not in expected_dirs:
+                    problems.append(f"folder not in manifest: {rel}")
+                elif stat.S_IMODE(_p.lstat().st_mode) != 0o700:
+                    problems.append(f"folder is not mode 700: {rel}")
+            elif rel not in expected_files:
                 problems.append(f"not in manifest: {rel}")
     return problems
 
 
-def verify_backup(folder: Path) -> list[str]:
-    """Empty list means the backup matches its manifest."""
+def verify_backup(folder: Path, allow_incomplete: bool = False) -> list[str]:
+    """Empty list means the backup matches its manifest. Detects corruption, not deliberate tampering."""
+    folder = Path(folder)
     m = load_manifest(folder)
-    return _check_tree(Path(folder) / PAYLOAD_DIR, m)
+    problems = []
+    for entry in sorted(os.listdir(folder)):
+        if entry == INCOMPLETE_NAME:
+            if not allow_incomplete:
+                problems.append("marked INCOMPLETE: the backup did not finish")
+        elif entry not in (MANIFEST_NAME, PAYLOAD_DIR):
+            problems.append(f"unexpected entry outside {PAYLOAD_DIR}/: {entry}")
+    if stat.S_IMODE(folder.lstat().st_mode) != 0o700:
+        problems.append("backup folder is not mode 700")
+    if stat.S_IMODE((folder / MANIFEST_NAME).lstat().st_mode) != 0o600:
+        problems.append(f"{MANIFEST_NAME} is not mode 600")
+    payload = folder / PAYLOAD_DIR
+    if not payload.is_dir() or payload.is_symlink():
+        problems.append(f"missing {PAYLOAD_DIR}/")
+        return problems
+    if stat.S_IMODE(payload.lstat().st_mode) != 0o700:
+        problems.append(f"{PAYLOAD_DIR}/ is not mode 700")
+    return problems + _check_tree(payload, m)
 
 
-def restore_backup(folder: Path, dest: Path, live_data_dir: Optional[Path] = None,
+def _open_dir(name: str, dir_fd: int) -> int:
+    return os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _FLAGS_O, dir_fd=dir_fd)
+
+
+def restore_backup(folder: Path, dest: Path, live_data_dir: Path,
                    log: Callable[[str], None] = lambda _m: None) -> Path:
     folder, dest = Path(folder), Path(dest)
+    if live_data_dir is None:
+        raise BackupError("internal: the live data folder must be given")
     m = load_manifest(folder)
-    if live_data_dir is not None:
-        live = Path(live_data_dir)
-        if _inside(dest, live) or _inside(live, dest):
-            raise BackupError("refusing: the target is, or overlaps, the live data folder. "
+    for live in (Path(live_data_dir), app_folder(Path(live_data_dir))):
+        if _overlaps(dest, live):
+            raise BackupError("refusing: the target is, or overlaps, the live data folder or app folder. "
                               "Restore to a new folder, then swap it in by hand.")
-    if _inside(dest, folder) or _inside(folder, dest):
+    if _overlaps(dest, folder):
         raise BackupError("refusing: the target overlaps the backup")
     if dest.is_symlink():
         raise BackupError("refusing: the target is a symlink")
@@ -226,17 +399,55 @@ def restore_backup(folder: Path, dest: Path, live_data_dir: Optional[Path] = Non
     problems = verify_backup(folder)
     if problems:
         raise BackupError("the backup does not match its manifest, nothing restored: " + "; ".join(problems[:5]))
-    dest.mkdir(parents=True, exist_ok=True, mode=0o700)
-    src_root = folder / PAYLOAD_DIR
-    for entry in m["files"]:
-        rel = entry["path"]
-        dst = dest / rel
-        dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        shutil.copyfile(src_root / rel, dst)
-        os.chmod(dst, 0o600 if entry.get("secret") else ((src_root / rel).stat().st_mode & 0o777) or 0o600)
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        _restore_files(folder / PAYLOAD_DIR, dest, m)
+    except (OSError, BackupError) as exc:
+        raise BackupError(f"{exc}. The target was left as it is: {dest}") from None
     problems = _check_tree(dest, m)
     if problems:
         raise BackupError("the restored copy does not match the manifest: " + "; ".join(problems[:5]))
     for s in m.get("symlinks", []):
         log(f"symlink recorded, not recreated: {s['path']} -> {s['target']}")
     return dest
+
+
+def _restore_files(src_root: Path, dest: Path, m: dict) -> None:
+    """Writes through one open directory handle, with O_EXCL and O_NOFOLLOW: a file or symlink planted
+    after the emptiness check is refused instead of followed or overwritten."""
+    top = os.open(dest, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _FLAGS_O)
+    handles = {"": top}
+    try:
+        if os.listdir(top):
+            raise BackupError(f"refusing: the target is not empty: {dest}")
+        os.fchmod(top, 0o700)
+
+        def dir_fd(rel: str) -> int:
+            if rel in handles:
+                return handles[rel]
+            parent, _, name = rel.rpartition("/")
+            pfd = dir_fd(parent)
+            try:
+                os.mkdir(name, 0o700, dir_fd=pfd)
+            except FileExistsError:
+                pass  # made earlier by this restore; a planted symlink fails the NOFOLLOW open below
+            handles[rel] = _open_dir(name, pfd)
+            os.fchmod(handles[rel], 0o700)
+            return handles[rel]
+
+        for rel in m["dirs"]:
+            dir_fd(Path(rel).as_posix())
+        for entry in m["files"]:
+            rel = Path(entry["path"]).as_posix()
+            parent, _, name = rel.rpartition("/")
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _FLAGS_O, 0o600, dir_fd=dir_fd(parent))
+            src = src_root / entry["path"]
+            with open(src, "rb") as r, os.fdopen(fd, "wb") as w:
+                shutil.copyfileobj(r, w, 1 << 20)
+                w.flush()
+                os.fchmod(w.fileno(), 0o600 if entry.get("secret") else entry["mode"])
+                st = src.stat()
+                os.utime(w.fileno(), ns=(st.st_atime_ns, st.st_mtime_ns))
+    finally:
+        for fd in handles.values():
+            os.close(fd)

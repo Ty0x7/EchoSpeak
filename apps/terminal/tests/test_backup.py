@@ -86,7 +86,7 @@ def test_backup_refuses_existing_target_and_inside_data(data, tmp_path, monkeypa
     with pytest.raises(backup.BackupError, match="already exists"):
         backup.create_backup(data, root, "1")
     assert (root / "echospeak-backup-FIXED" / "keep.txt").read_text() == "mine"
-    with pytest.raises(backup.BackupError, match="outside the data folder"):
+    with pytest.raises(backup.BackupError, match="outside the app folder"):
         backup.create_backup(data, data / "inner", "1")
 
 
@@ -148,10 +148,241 @@ def test_nothing_is_deleted(data, tmp_path):
 
 def test_cli_end_to_end_default_location(data, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ECHOSPEAK_DATA_DIR", str(data))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     assert cli.main(["backup"]) == 0
-    made = list((data.parent / "echospeak-backups").iterdir())
+    assert not (data.parent / "echospeak-backups").exists()
+    made = list((home / "echospeak-backups").iterdir())
     assert len(made) == 1
     assert cli.main(["backup", "--verify", str(made[0])]) == 0
     assert cli.main(["restore", str(made[0]), "--to", str(data)]) == 1
     assert cli.main(["restore", str(made[0]), "--to", str(tmp_path / "out")]) == 0
     assert "live data folder was not touched" in capsys.readouterr().out
+
+
+# ---- round 2 ----
+@pytest.mark.parametrize("odd", ["a#b", "a?b", "a%20b", "a b&c"])
+def test_database_in_a_path_with_uri_characters(tmp_path, odd):
+    d = tmp_path / odd / "runtime"
+    d.mkdir(parents=True)
+    c = sqlite3.connect(d / "x.db")
+    c.execute("CREATE TABLE t(v)")
+    c.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(100)])
+    c.commit()
+    c.close()
+    before = sorted(os.listdir(tmp_path))
+    folder = backup.create_backup(d, tmp_path / "bk", "1")
+    assert sorted(os.listdir(tmp_path)) == sorted(before + ["bk"])  # no stray file next to the data folder
+    assert sqlite3.connect(folder / "data" / "x.db").execute("SELECT count(*) FROM t").fetchone() == (100,)
+
+
+def test_empty_copy_of_a_database_with_tables_is_refused(data, tmp_path, monkeypatch):
+    # a copy that is empty while the source has tables must raise
+    calls = {"n": 0}
+
+    def fake_tables(conn):
+        calls["n"] += 1
+        return 3 if calls["n"] == 1 else 0
+
+    monkeypatch.setattr(backup, "_tables", fake_tables)
+    with pytest.raises(backup.BackupError, match="copied empty"):
+        backup.create_backup(data, tmp_path / "bk", "1")
+
+
+def test_default_and_explicit_targets_inside_app_folder_refused(data, tmp_path):
+    for target in (data.parent / "echospeak-backups", data.parent, data / "x"):
+        with pytest.raises(backup.BackupError, match="outside the app folder"):
+            backup.create_backup(data, target, "1")
+    link = tmp_path / "alias"
+    link.symlink_to(data.parent)
+    with pytest.raises(backup.BackupError, match="outside the app folder"):
+        backup.create_backup(data, link / "sub", "1")
+
+
+def test_errors_are_clean_and_partial_folder_is_marked(data, tmp_path, monkeypatch):
+    def boom(src, dst, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(backup.shutil, "copy2", boom)
+    root = tmp_path / "bk"
+    with pytest.raises(backup.BackupError, match="No space left") as e:
+        backup.create_backup(data, root, "1")
+    left = list(root.iterdir())
+    assert len(left) == 1 and (left[0] / backup.INCOMPLETE_NAME).exists() and str(left[0]) in str(e.value)
+    with pytest.raises(backup.BackupError):
+        backup.restore_backup(left[0], tmp_path / "r", live_data_dir=data)
+
+
+def test_vanished_files_are_skipped_with_a_note(data, tmp_path, monkeypatch):
+    (data / "tmp.json.tmp.123").write_text("x")
+    real = backup.shutil.copy2
+
+    def vanish(src, dst, **kw):
+        if str(src).endswith(".tmp.123"):
+            raise FileNotFoundError(str(src))
+        return real(src, dst, **kw)
+    monkeypatch.setattr(backup.shutil, "copy2", vanish)
+    lines = []
+    folder = backup.create_backup(data, tmp_path / "bk", "1", log=lines.append)
+    assert any("vanished" in l for l in lines)
+    assert not (folder / backup.INCOMPLETE_NAME).exists()
+    assert backup.verify_backup(folder) == []
+
+
+def test_locked_database_stops_cleanly(data, tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, "SQLITE_DEADLINE_S", 1.0)
+    c = sqlite3.connect(data / "j.db", isolation_level=None)
+    c.execute("PRAGMA journal_mode=DELETE")
+    c.execute("CREATE TABLE t(v)")
+    c.execute("BEGIN EXCLUSIVE")
+    t0 = __import__("time").monotonic()
+    try:
+        with pytest.raises(backup.BackupError, match="j.db"):
+            backup.create_backup(data, tmp_path / "bk", "1")
+    finally:
+        c.execute("ROLLBACK")
+        c.close()
+    assert __import__("time").monotonic() - t0 < 30
+
+
+def test_mtimes_survive_backup_and_restore(data, tmp_path):
+    os.utime(data / "a.txt", (1_000_000_000, 1_000_000_000))
+    os.utime(data / "chats.db", (1_100_000_000, 1_100_000_000))
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    dest = backup.restore_backup(folder, tmp_path / "r", live_data_dir=data)
+    for root in (folder / "data", dest):
+        assert int((root / "a.txt").stat().st_mtime) == 1_000_000_000
+        assert int((root / "chats.db").stat().st_mtime) == 1_100_000_000
+
+
+def test_verify_catches_modes_extras_empty_dirs_and_hardlinks(data, tmp_path):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    assert backup.verify_backup(folder) == []
+    sec = folder / "data" / "settings.secrets.json"
+    os.chmod(sec, 0o644)
+    assert any("mode 600" in p for p in backup.verify_backup(folder))
+    os.chmod(sec, 0o600)
+    (folder / "data" / "emptydir").mkdir(mode=0o700)
+    assert any("emptydir" in p for p in backup.verify_backup(folder))
+    (folder / "data" / "emptydir").rmdir()
+    (folder / "stray.txt").write_text("x")
+    assert any("stray.txt" in p for p in backup.verify_backup(folder))
+    (folder / "stray.txt").unlink()
+    os.chmod(folder, 0o755)
+    assert any("backup folder" in p for p in backup.verify_backup(folder))
+    os.chmod(folder, 0o700)
+    outside = tmp_path / "hl"
+    os.link(folder / "data" / "a.txt", outside)
+    assert any("hard-linked" in p for p in backup.verify_backup(folder))
+
+
+def test_empty_source_dirs_are_kept(data, tmp_path):
+    (data / "emptyd" / "inner").mkdir(parents=True)
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    dest = backup.restore_backup(folder, tmp_path / "r", live_data_dir=data)
+    assert (dest / "emptyd" / "inner").is_dir()
+
+
+@pytest.mark.parametrize("bad", ['{"format": 1}', '{"format": 1, "files": "x", "dirs": []}', "[]",
+                                 '{"format": 1, "files": [{"path": "a"}], "dirs": []}'])
+def test_malformed_manifest_gives_clean_error(data, tmp_path, bad, capsys):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    (folder / "MANIFEST.json").write_text(bad)
+    assert cli.main(["backup", "--verify", str(folder)]) == 1
+    err = capsys.readouterr().err
+    assert "malformed" in err or "unknown backup format" in err
+    with pytest.raises(backup.BackupError):
+        backup.load_manifest(folder)
+
+
+def test_restore_modes_700_and_logs_private(data, tmp_path):
+    (data / "logs").mkdir()
+    (data / "logs" / "app.log").write_text("l")
+    os.chmod(data / "logs" / "app.log", 0o644)
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    existing = tmp_path / "r"
+    existing.mkdir(mode=0o755)
+    os.chmod(existing, 0o755)
+    dest = backup.restore_backup(folder, existing, live_data_dir=data)
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o700
+    assert stat.S_IMODE((dest / "sub").stat().st_mode) == 0o700
+    assert stat.S_IMODE((dest / "logs" / "app.log").stat().st_mode) == 0o600
+
+
+def test_restore_never_follows_a_planted_symlink(data, tmp_path):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    dest = tmp_path / "r"
+    dest.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # plant a symlink where a folder is about to be created
+    os.symlink(outside, dest / "sub")
+    with pytest.raises(backup.BackupError):
+        backup.restore_backup(folder, dest, live_data_dir=data)
+    assert os.listdir(outside) == []
+
+
+def test_live_dir_is_required(data, tmp_path):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    with pytest.raises(TypeError):
+        backup.restore_backup(folder, tmp_path / "r")
+
+
+def test_bind_mount_style_alias_via_inode(data, tmp_path, monkeypatch):
+    # a different path with the same device+inode as the live folder is refused (what a bind mount looks like)
+    real_realpath = os.path.realpath
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    real_stat = os.stat
+
+    def fake_stat(p, *a, **k):
+        if str(p) == str(alias):
+            return real_stat(data.parent, *a, **k)
+        return real_stat(p, *a, **k)
+    monkeypatch.setattr(backup.os, "stat", fake_stat)
+    with pytest.raises(backup.BackupError, match="outside the app folder"):
+        backup.create_backup(data, alias / "sub", "1")
+    with pytest.raises(backup.BackupError, match="overlaps"):
+        folder_dummy = tmp_path / "nofolder"
+        folder_dummy.mkdir()
+        (folder_dummy / "MANIFEST.json").write_text('{"format":1,"files":[],"dirs":[]}')
+        backup.restore_backup(folder_dummy, alias, live_data_dir=data)
+
+
+def test_sqlite_detected_by_header_not_name(tmp_path):
+    d = tmp_path / "app" / "runtime"
+    d.mkdir(parents=True)
+    c = sqlite3.connect(d / "state.data")
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA wal_autocheckpoint=0")
+    c.execute("CREATE TABLE t(v)")
+    c.execute("INSERT INTO t VALUES ('in-wal')")
+    c.commit()
+    folder = backup.create_backup(d, tmp_path / "bk", "1")
+    c.close()
+    assert sqlite3.connect(folder / "data" / "state.data").execute("SELECT v FROM t").fetchall() == [("in-wal",)]
+
+
+def test_a_file_named_like_a_sidecar_of_a_non_database_is_kept(data, tmp_path):
+    (data / "notes").write_text("n")
+    (data / "notes-wal").write_text("keep me")
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    assert (folder / "data" / "notes-wal").read_text() == "keep me"
+
+
+def test_corrupt_database_is_copied_and_reported_unhealthy(data, tmp_path):
+    (data / "bad.db").write_bytes(b"SQLite format 3\x00" + os.urandom(5000))
+    lines = []
+    folder = backup.create_backup(data, tmp_path / "bk", "1", log=lines.append)
+    assert any("NOT healthy" in l and "bad.db" in l for l in lines)
+    assert backup.load_manifest(folder)["unhealthy_databases"] == ["bad.db"]
+
+
+def test_oauth_file_is_treated_as_secret():
+    assert backup.is_secret("mcp/oauth.json")
+
+
+def test_deadline_stops_a_stalled_copy(data, tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, "SQLITE_DEADLINE_S", -1.0)
+    with pytest.raises(backup.BackupError, match="chats.db stayed locked"):
+        backup.create_backup(data, tmp_path / "bk", "1")
