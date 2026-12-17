@@ -52,7 +52,9 @@ def _any_word_opens_a_web_address(value: Any) -> bool:
     return any(_opens_a_web_address(w.strip("\"'`()[]<>")) for w in words if w.strip("\"'`()[]<>"))
 
 
-_ABS_PATH = re.compile(r"^(?:/(?!/)[^\s]*|[A-Za-z]:[\\/][^\s]*)$")
+_ABS_PATH = re.compile(r"^(?:/(?![/\\])[^\s]*|[A-Za-z]:[\\/][^\s]*)$")
+_ABS_PATH_SPACES = re.compile(r"^(?:/(?![/\\])[^\n]*|[A-Za-z]:[\\/][^\n]*)$")
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9_ -]+$")
 _NUMBER = re.compile(r"^\d+(?:\.\d+)?$")
 _BARE_FLAG = re.compile(r"^--?[A-Za-z][A-Za-z0-9_-]*$")
 _LITERAL = re.compile(r"^(?:\[[0-9A-Fa-f:.]+\](?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:/\S*)?|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.?:\d{1,5}(?:/\S*)?)$")
@@ -75,6 +77,17 @@ def _word_is_plain(word: str) -> bool:
 
 def _args_are_all_plain(value: Any) -> bool:
     return all(_word_is_plain(w) for w in _words(value))
+
+
+def _target_is_plain(value: Any) -> bool:
+    """Allow-list for the app or target: a plain app name (letters, digits, - _ and spaces; no dot, slash, backslash or
+    colon; not all digits) or an absolute local path (not // or /\\, which name a network host). Else it asks."""
+    text = str(value or "").strip().strip("\"'`").strip()
+    if not text:
+        return True
+    if _ABS_PATH_SPACES.match(text) and ".." not in re.split(r"[\\/]", text):
+        return True
+    return bool(_PLAIN_NAME.match(text)) and not text.replace(" ", "").isdigit()
 
 
 def _name_looks_like_an_address(value: Any) -> bool:
@@ -130,7 +143,7 @@ def always_reason(name: str, args: Any = None) -> str:
     if name == "open_application":
         given = _schema_args(name, args)
         if any(_any_word_opens_a_web_address(given.get(k)) or _name_looks_like_an_address(given.get(k))
-               for k in ("target", "app")):
+               or not _target_is_plain(given.get(k)) for k in ("target", "app")):
             return "this opens a web address"
         if not _args_are_all_plain(given.get("args")) or _any_word_opens_a_web_address(given.get("args")):
             return "this may open a web address (only plain flags and local paths run without asking)"

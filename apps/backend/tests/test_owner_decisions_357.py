@@ -321,3 +321,32 @@ def test_a_video_transcript_after_outside_content_is_held_like_a_page_fetch():
     decision = policy.evaluate("youtube_transcript", {"url": "https://youtu.be/x"}, entry=None,
                                tainted_by=["web_search"], interactive=False)
     assert decision.action == "deny" and decision.rule == "rule_of_two"
+
+
+@pytest.mark.parametrize("target", [
+    "evil.py/x", "evil.zip/?d=1", "3405803781", "evil.example.", "\\\\evil.example\\s", "file://evil.example/x",
+    "firefox.exe", "//evil.example/s", "/\\evil.example/s", "evil.example:8080", "my.app",
+])
+def test_open_application_target_or_app_outside_the_allow_list_always_asks(target):
+    # `firefox.exe` asks too; that is accepted.
+    from agent.lean import approvals
+
+    assert approvals.always_asks("open_application", {"target": target})
+    assert approvals.always_asks("open_application", {"app": target})
+
+
+@pytest.mark.parametrize("target", ["firefox", "code", "google chrome", "/usr/bin/firefox", "C:\\Program Files\\x.exe",
+                                    "C:/Program Files/x.exe", "/home/x/My Notes/file.txt"])
+def test_open_application_plain_names_and_local_paths_do_not_always_ask(target):
+    from agent.lean import approvals
+
+    assert not approvals.always_asks("open_application", {"target": target})
+    assert not approvals.always_asks("open_application", {"app": target})
+
+
+@pytest.mark.parametrize("arg", ["//evil.example/s", "/\\evil.example/s"])
+def test_a_network_path_is_not_a_local_path_in_args(arg):
+    from agent.lean import approvals
+
+    assert approvals.always_asks("open_application", {"name": "chrome", "args": arg})
+    assert approvals.always_asks("open_application", {"name": "chrome", "args": "--app=" + arg})
