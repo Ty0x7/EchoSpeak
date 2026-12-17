@@ -14,6 +14,7 @@ from typing import Any, Optional
 from ..render import NORMAL_STOPS, one_line, plain_error, sanitize
 from . import blocks as B
 from . import diffview as DV
+from . import tasks as TK
 from .mdstream import MdStream
 from .motion import fmt_elapsed, thinking_words
 
@@ -285,6 +286,12 @@ class Run:
         self.trim_notes: dict[str, B.Note] = {}   # per agent turn (message_id): each turn counts its own trims
         self.compact_note: Optional[B.Note] = None
         self.redraw = False
+        # The agent's Tasks checklist (backend `task_list` events, whole snapshots; tui/tasks.py): the newest revision,
+        # when its list and its current step were first seen on this clock, and the end lines already printed.
+        self.tasks: Optional[dict] = None
+        self.tasks_since = started
+        self.task_step: tuple[Any, float] = (None, started)
+        self.tasks_ended: set[tuple[str, str]] = set()
         self.changes: list[DV.Change] = []    # files this run changed (tool_end meta.file_change), for /diff
         self.approval_changes: dict[str, DV.Change] = {}   # approval id -> the proposed change it showed
 
@@ -539,6 +546,8 @@ class Run:
         if kind == "task_board":
             tasks = evt.get("tasks") if isinstance(evt.get("tasks"), list) else []
             return [B.TaskBoard(tasks)] if tasks else []
+        if kind == "task_list":
+            return self._task_list(evt, now)
         if kind == "token_usage":
             try:
                 self.tokens += int(evt.get("completion") or 0)
@@ -598,6 +607,31 @@ class Run:
         if kind == "audio_omitted":
             return [B.Note("·", one_line(evt.get("message"), 300), "dim", 2)]
         return []
+
+    def _task_list(self, evt: dict, now: float) -> list[B.Block]:
+        """Keep the newest snapshot; one line in the transcript when the list ends (SPEC 3.9). Ticks are tool rows."""
+        previous = self.tasks
+        kept = TK.accept(previous, evt)
+        if kept is previous:
+            return []
+        if previous is None or previous.get("list_id") != kept.get("list_id"):
+            self.tasks_since = now
+        self.tasks = kept
+        now_item = TK.current(kept)
+        step = now_item.get("n") if now_item else None
+        if step != self.task_step[0]:
+            self.task_step = (step, now)
+        state = str(kept.get("state") or "")
+        line = TK.end_line(kept)
+        key = (str(kept.get("list_id") or ""), state)
+        if not line or key in self.tasks_ended:
+            return []
+        self.tasks_ended.add(key)
+        g = self.g
+        glyph = g.ok if state == "finished" else g.stopped
+        elapsed = fmt_elapsed(now - self.tasks_since)
+        text = line + (f" {g.sep} {elapsed}" if state == "finished" else "")
+        return [B.Note(glyph, text, "dim" if state == "finished" else "bold", 2)]
 
     def _tool_end(self, evt: dict, m: Optional[Msg], now: float) -> list[B.Block]:
         tid = str(evt.get("id") or "")
