@@ -9,7 +9,7 @@ import { LAUNCH_12_TEXT } from "./launch/drafts/launch12";
 // and checks, for each:
 //   - no number stands outside a link (the name of the release the page is about, "12.0.0", is the one exception);
 //   - a link with a number names a file in the repository and quotes the words of that file that hold the number:
-//     [61 new tests](docs/releases/v11.18.14.md "61 new tests (the coordinator's sealed run of the file: 61 passed)")
+//     [47 sandbox tests](docs/releases/v11.18.14.md "47 sandbox tests pass")
 //   - the file exists and still says the quoted words (bold marks, code marks and line breaks aside);
 //   - every number of the link stands in the quote as a whole number, so "37" is not found inside "137" or "3.7";
 //   - a link to a pull request or issue is labelled with that request's own number;
@@ -89,7 +89,7 @@ const PULL = "https://github.com/Ty0x7/EchoSpeak/pull";
 
 describe("the evidence check itself", () => {
   it("accepts a number whose quoted words are in the linked file", () => {
-    expect(problems(`[61 new tests](${NOTE} "61 new tests (the coordinator's sealed run of the file: 61 passed)") pass ([#423](${PULL}/423)).`, "t")).toEqual([]);
+    expect(problems(`[47 sandbox tests](${NOTE} "47 sandbox tests pass") ([#423](${PULL}/423)).`, "t")).toEqual([]);
   });
   it("refuses a number with no link", () => {
     expect(problems("61 new tests pass.", "t")).toEqual(["t: number outside a link: 61"]);

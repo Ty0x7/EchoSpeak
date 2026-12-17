@@ -5,7 +5,7 @@
  *
  * Publishing rule (docs/publishing.md): every number links to a committed file that contains it. A link names the
  * file by its repository path and quotes the words that hold the number:
- * `[61 new tests](docs/releases/v11.18.14.md "61 new tests (the coordinator's sealed run of the file: 61 passed)")`.
+ * `[47 sandbox tests](docs/releases/v11.18.14.md "47 sandbox tests pass")`.
  * The page opens the file on GitHub and shows the quote when the link is pointed at; evidence.test.ts checks that the
  * file still says those words and that they hold the number.
  */

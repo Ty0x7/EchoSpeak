@@ -111,8 +111,8 @@ release, the update file is changed in a website pull request, which the owner m
 - If the raw runs behind a number are no longer available, the page says so next to the number or in its limits.
 - A number with no evidence is removed, or the sentence says it was not measured.
 - On the front page and on a launch page, a number's link names the file and quotes the words of it that hold the
-  number: `[61 new tests](docs/releases/v11.18.14.md "61 new tests (the coordinator's sealed run of the file: 61
-  passed)")`. The page shows the quote when the link is pointed at. A test (`apps/web/src/site/evidence.test.ts`)
+  number: `[47 sandbox tests](docs/releases/v11.18.14.md "47 sandbox tests pass")`. The page shows the quote when
+  the link is pointed at. A test (`apps/web/src/site/evidence.test.ts`)
   fails when a number stands outside a link, when the file is missing or no longer says the quoted words, or when
   the number is not in the quote as a whole number. So editing a quoted sentence in a report or a release note
   fails the test until the page's claim is read again and its quote updated.
