@@ -152,3 +152,9 @@ def test_revision_route_is_cheap_and_matches():
     from settings_events import current
 
     assert asyncio.run(settings_routes.settings_revision_route()) == current()
+
+
+@pytest.mark.parametrize("old,expected", [("false", False), ("0", False), ("off", False), ("no", False), ("", False),
+                                          (False, False), (None, False), ("true", True), ("on", True), (True, True), (1, True)])
+def test_read_aloud_migration_reads_the_old_value_like_the_settings_reader_does(old, expected):
+    assert config_module._migrate_read_aloud({"voice_read_aloud_terminal": old})["voice_read_aloud"] is expected

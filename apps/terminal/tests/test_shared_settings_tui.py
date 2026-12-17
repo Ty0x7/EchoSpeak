@@ -141,3 +141,20 @@ def test_read_aloud_uses_the_shared_key():
         await tui.cmd_voice(["on"])
         assert ("PUT", "/settings", {"voice_read_aloud": True}) in tui.client.writes
     session(go, EffortClient())
+
+
+def test_shift_tab_starts_from_what_is_saved_not_from_a_three_second_old_copy():
+    async def go(tui):
+        tui.client.settings["lean_approval_mode"] = "always"      # the app just changed it; the poll hasn't run
+        assert tui.approval_mode == "smart"
+        await tui._cycle_mode()
+        puts = [w for w in tui.client.writes if w[1] == "/settings" and "lean_approval_mode" in w[2]]
+        assert puts[-1][2] == {"lean_approval_mode": "smart"}     # next after always, not after smart
+    session(go, EffortClient())
+
+
+def test_bodies_do_not_end_in_two_full_stops():
+    source = (TERMINAL / "echospeak_cli" / "tui" / "app.py").read_text(encoding="utf-8")
+    assert 'control.APPROVAL_MODES["never"] + "."' not in source
+    assert 'control.APPROVAL_MODES[mode] + "."' not in source
+    assert 'f"{label}: {desc}."' not in source

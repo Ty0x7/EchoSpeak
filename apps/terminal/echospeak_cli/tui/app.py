@@ -2866,7 +2866,7 @@ class EchoTUI:
         if not plan:
             self.note(f"{label} is already on")
             return
-        body = [("", f"{label}: {desc}.")]
+        body = [("", f"{label}: {desc.rstrip('.')}.")]
         if len(plan) > 1:
             body.append(("", f"It needs {control.switch_label(control.MASTER)}, which is off, so both will be turned on."))
         body.append(("class:dim", "Global: the desktop app and every agent use it. Agents still ask before risky actions."))
@@ -2974,7 +2974,7 @@ class EchoTUI:
             self.note(f"approval mode is already {control.mode_name(mode)}")
             return
         if mode == "never":
-            body = [("", control.APPROVAL_MODES["never"] + "."),
+            body = [("", control.APPROVAL_MODES["never"].rstrip(".") + "."),
                     ("class:dim", "Agents will act without asking you, everywhere (the app too). " + control.APPROVAL_LIMITS
                      + " Type don't ask to confirm.")]
             act = await self.ask("Turn approvals off?", [Option("Type don't ask to confirm", "never", text_entry=True),
@@ -2986,7 +2986,7 @@ class EchoTUI:
         elif confirm:
             act = await self.ask(f"Change the approval mode to {control.mode_name(mode)}?",
                                  [Option("No", False, "n"), Option("Yes, change it", True, "y")],
-                                 body=[("", control.APPROVAL_MODES[mode] + "."),
+                                 body=[("", control.APPROVAL_MODES[mode].rstrip(".") + "."),
                                        ("class:dim", "Global: the app uses it too.")],
                                  attention=mode != "always", selected=-1, kind="confirm",
                                  footer="y/n or ↑↓ then enter · esc cancel")
@@ -2998,6 +2998,10 @@ class EchoTUI:
         self.say_notice(f"approval mode: {control.mode_name(self.approval_mode)}", 2.5)
 
     async def _cycle_mode(self) -> None:
+        try:
+            await self._load_settings()    # step from what is saved now, not from the copy the last poll left
+        except (ApiError, ConnectError):
+            pass
         mode = control.next_approval_mode(self.approval_mode)
         try:
             await self.call(control.put_setting, self.client, "lean_approval_mode", mode)

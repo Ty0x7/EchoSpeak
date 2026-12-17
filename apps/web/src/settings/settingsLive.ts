@@ -64,9 +64,10 @@ export function watchSettings(apiBase: string, listener: SettingsListener): () =
   };
 }
 
-/** After this window saved a change itself: remember its revision so the watcher doesn't report it back. */
+/** After this window saved a change itself: skip its own revision so the watcher doesn't report it back, but only
+ * when it is exactly the next one. Any other jump means someone else saved in between, and the next poll re-reads. */
 export function noteOwnRevision(apiBase: string, revision: unknown): void {
   const hub = hubs.get(apiBase);
   const n = Number(revision);
-  if (hub && Number.isFinite(n) && n > 0) hub.revision = n;
+  if (hub && hub.revision !== null && Number.isFinite(n) && n === hub.revision + 1) hub.revision = n;
 }

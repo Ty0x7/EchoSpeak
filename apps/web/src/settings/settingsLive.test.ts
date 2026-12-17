@@ -58,4 +58,15 @@ describe("hearing about a change made in the other look", () => {
     await flush(POLL_MS * 3);
     expect((globalThis as any).fetch.mock.calls.length).toBe(calls);
   });
+
+  it("does not skip another look's change that came just before this window's own save", async () => {
+    const seen: any[] = [];
+    const stop = watchSettings("http://d", (s) => seen.push(s));
+    await flush(10);
+    revision = 3; saved = { lean_approval_mode: "never" };   // the terminal saved (2), then this window saved (3)
+    noteOwnRevision("http://d", 3);
+    await flush();
+    expect(seen.length).toBe(1);                              // re-read, so the terminal's change is not lost
+    stop();
+  });
 });

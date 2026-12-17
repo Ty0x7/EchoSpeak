@@ -766,13 +766,16 @@ export const Dashboard: React.FC<{
   } = useProviderSettings({ apiBase, activeThreadIdRef, cancelSessionTurn });
   // How hard the model thinks is a saved setting shared with the terminal (settings.json `chat_*`); localStorage
   // only mirrors it for the Companion window, which reads it from there.
+  const [settingError, setSettingError] = useState("");
   const [thinkingEnabled, setThinkingEnabled] = useSavedSetting<boolean>(
     apiBase, "chat_thinking_enabled", window.localStorage.getItem("echospeak.chat.thinking_enabled") !== "false", parseBool,
     (value) => window.localStorage.setItem("echospeak.chat.thinking_enabled", String(value)),
+    "echospeak.chat.thinking_enabled", setSettingError,
   );
   const [reasoningEffort, setReasoningEffort] = useSavedSetting<ReasoningEffort>(
     apiBase, "chat_reasoning_effort", parseEffort(window.localStorage.getItem("echospeak.chat.reasoning_effort")) ?? "medium", parseEffort,
     (value) => window.localStorage.setItem("echospeak.chat.reasoning_effort", value),
+    "echospeak.chat.reasoning_effort", setSettingError,
   );
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -2334,7 +2337,7 @@ export const Dashboard: React.FC<{
                     <ComposerInput
                       coding={mainPage === "code"}
                       threads={threads} projects={projects} activeThreadId={activeThreadId}
-                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError}
+                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError || settingError}
                       folderPathFromDrop={folderPathFromDrop} attachFolder={attachFolder} onRemoveFolder={async () => {
                         const response = await fetch(`${apiBase}/projects/deactivate?thread_id=${encodeURIComponent(activeThreadId)}`, { method: "POST" });
                         if (!response.ok) return;

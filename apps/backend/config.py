@@ -455,6 +455,8 @@ def _migrate_read_aloud(payload: dict) -> dict:
     if isinstance(payload, dict) and "voice_read_aloud_terminal" in payload:
         payload = dict(payload)
         old = payload.get("voice_read_aloud_terminal")
+        if isinstance(old, str):   # the same reading as apply_overrides: "false", "0", "off" are off
+            old = old.strip().lower() in {"1", "true", "yes", "on"}
         if "voice_read_aloud" not in payload:
             payload["voice_read_aloud"] = bool(old)
     return payload

@@ -41,6 +41,7 @@ export function useVoice({
   const [voiceReadAloud, setVoiceReadAloud] = useSavedSetting<boolean>(
     apiBase, "voice_read_aloud", window.localStorage.getItem("echospeak.voice.read_aloud") === "true", parseBool,
     (value) => window.localStorage.setItem("echospeak.voice.read_aloud", String(value)),
+    "echospeak.voice.read_aloud", (message) => setVoiceNotice(message),
   );
   const [voiceConversationMode, setVoiceConversationMode] = useState<boolean>(false);
   const [wakeWordEnabled, setWakeWordEnabled] = useState<boolean>(
