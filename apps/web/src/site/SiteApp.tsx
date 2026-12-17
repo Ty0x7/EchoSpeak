@@ -1,7 +1,8 @@
-import React, { useLayoutEffect, useState } from "react";
+import React, { Suspense, useLayoutEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 import { Docs } from "./Docs";
 import { Home } from "./Home";
+import { DRAFT_PAGES } from "./launch/drafts";
 import { ResearchIndex, ResearchPost } from "./research/Research";
 
 function ScrollToRoute() {
@@ -37,6 +38,10 @@ function SiteRoutes() {
         <Route path="/docs/:section" element={<Docs />} />
         <Route path="/research" element={<ResearchIndex />} />
         <Route path="/research/:slug" element={<ResearchPost />} />
+        {/* Unpublished launch pages: none unless the site is built with VITE_SITE_DRAFTS=1 (launch/drafts.ts). */}
+        {DRAFT_PAGES.map(({ path, Page }) => (
+          <Route key={path} path={path} element={<Suspense fallback={null}><Page /></Suspense>} />
+        ))}
         <Route path="*" element={<Home />} />
       </Routes>
     </>
