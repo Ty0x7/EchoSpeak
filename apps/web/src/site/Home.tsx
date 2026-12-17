@@ -1,10 +1,11 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Face, PlatformActions, Icon, SiteFooter, SiteHeader } from "./Chrome";
-import { AgentWalkthrough, WorkspaceShowcase } from "./Showcases";
+import { AgentWalkthrough } from "./Showcases";
 import "./site.css";
 import "./home.css";
 import { useLatestRelease } from "./release";
+import { LatestUpdate, UpdateStreams } from "./updates/Updates";
 
 function Hero() {
   return (
@@ -137,9 +138,10 @@ export function Home({ finishOpening }: { finishOpening?: () => void }) {
         <SiteHeader />
         <main id="main-content" tabIndex={-1}>
           <Hero />
-          <WorkspaceShowcase />
+          <LatestUpdate />
           <AgentWalkthrough />
           <LocalWork />
+          <UpdateStreams />
           <ResearchTeaser />
           <DownloadSection />
         </main>

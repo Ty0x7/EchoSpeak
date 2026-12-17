@@ -67,6 +67,13 @@ hides it. Publishing it, on the owner's yes, is moving the file up one folder an
 `draft` line. `src/site/research/posts.test.ts` checks that no draft is reachable. (`listed: false` is different: that
 page is published at its address, only left out of the list.)
 
+A launch page that is not released yet follows the same rule. It lives in `apps/web/src/site/launch/drafts/` and is
+built only when the site is built with `VITE_SITE_DRAFTS=1`, which the Website workflow never sets. So it is not
+linked, has no address and is not in the published site, even after its pull request merges. To read it on your own
+computer, from `apps/web`: `VITE_SITE_DRAFTS=1 npx vite --config vite.site.config.ts`, then open
+`#/releases/12.0.0`. Publishing it, on the owner's yes, is moving the page out of `drafts/` and giving it a route in
+`SiteApp.tsx`. `src/site/launchDrafts.test.ts` checks that nothing on the site reaches a draft.
+
 ## 2. Four kinds of content, kept separate
 
 | Kind | What it is | Where it goes | What it must not become |
@@ -82,6 +89,17 @@ version it measured. Neither stands in for the other.
 When one piece of work produces more than one kind (a new model setting and a measured finding about it, for
 example), write each as its own page and link them.
 
+### The front page
+
+The front page shows the latest update near the top, and further down the latest harness update and the latest
+model update. Each is one file in `apps/web/content/updates/`, with its kind, name, title, date, full page, summary
+and status in the header and the details below. The newest file of all is the latest update; the newest of each kind
+fills its place further down. The full page of a small update is its note under `docs/releases/`; of a model, its
+page under `docs/local-models/`; of a major release, its launch page.
+
+A release does not change the front page by itself, because a version bump never republishes the site. After a
+release, the update file is changed in a website pull request, which the owner merges like any other website change.
+
 ## 3. One rule across all four
 
 **Every number on any page links to its evidence.**
@@ -91,6 +109,10 @@ example), write each as its own page and link them.
 - A number in a chart or in a summary line follows the same rule as a number in the text.
 - If the raw runs behind a number are no longer available, the page says so next to the number or in its limits.
 - A number with no evidence is removed, or the sentence says it was not measured.
+- For the front-page updates and a launch page this is checked by a test (`apps/web/src/site/evidence.test.ts`): a
+  number outside a link fails, and so does a link to a file that does not exist or does not contain the number. The
+  test looks for the number's characters in the file. It cannot tell whether the sentence around it says the same
+  thing, so a person still reads each claim against its source.
 
 The December 2026 audit of the first five posts ([PR #294](https://github.com/Ty0x7/EchoSpeak/pull/294), which adds
 `docs/research/research-audit-2026-12.md`) is the worked example: it found two rates recorded only on an unmerged branch, four statements with no

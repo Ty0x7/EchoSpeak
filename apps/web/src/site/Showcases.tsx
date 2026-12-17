@@ -1,85 +1,14 @@
-import React, { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { LeanMessageData, LeanSegment } from "../lean/types";
 import "../lean/lean.css";
-import { useTheme } from "../theme/theme";
 import { Icon } from "./Chrome";
-import desktopDark from "./assets/showcase-desktop.webp";
-import desktopDarkClose from "./assets/showcase-desktop-close.webp";
-import desktopLight from "./assets/showcase-desktop-light.webp";
-import desktopLightClose from "./assets/showcase-desktop-light-close.webp";
-import terminalDark from "./assets/showcase-terminal.webp";
-import terminalLight from "./assets/showcase-terminal-light.webp";
 import "./showcases.css";
 
 const AgentMessage = lazy(async () => {
   const { LeanMessage } = await import("../lean/LeanMessage");
   return { default: LeanMessage };
 });
-
-const workspaceViews = [
-  { id: "desktop", label: "Desktop", icon: "chat", width: 1500, height: 850,
-    dark: desktopDark, light: desktopLight, close: { dark: desktopDarkClose, light: desktopLightClose },
-    alt: "EchoSpeak desktop with the Lantern workspace attached. In Planning a focus session, Echo calculates that 18 of 25 minutes remain." },
-  { id: "terminal", label: "Terminal", icon: "terminal", width: 1060, height: 640,
-    dark: terminalDark, light: terminalLight, close: null,
-    alt: "The EchoSpeak terminal resumes Planning a focus session in Lantern and shows the same reply of 18 minutes remaining." },
-] as const;
-
-export function WorkspaceShowcase() {
-  const { theme } = useTheme();
-  const [selected, setSelected] = useState(0);
-  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
-  const other = 1 - selected;
-
-  function changeTab(event: KeyboardEvent<HTMLButtonElement>) {
-    const next = { ArrowRight: other, ArrowLeft: other, Home: 0, End: 1 }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    setSelected(next);
-    tabs.current[next]?.focus();
-  }
-
-  return (
-    <section id="watch" className="shell h-workspace" aria-label="Recorded desktop and terminal preview" tabIndex={-1}>
-      <div className="h-workspace-bar">
-        <div role="tablist" aria-label="Conversation view">
-          {workspaceViews.map(({ id, label, icon }, index) => (
-            <button key={id} id={`workspace-tab-${id}`} role="tab" type="button"
-              ref={(node) => { tabs.current[index] = node; }} aria-controls={`workspace-view-${id}`}
-              tabIndex={selected === index ? 0 : -1} aria-selected={selected === index}
-              onClick={() => setSelected(index)} onKeyDown={changeTab}>
-              <Icon name={icon} size={17} />{label}
-            </button>
-          ))}
-        </div>
-        <span className={selected === 1 ? "h-terminal-label" : undefined}>
-          <span className="h-recorded-label">Recorded in EchoSpeak</span>
-          {selected === 1 && <span className="h-terminal-hint">Swipe to read</span>}
-        </span>
-      </div>
-      <div className="h-window-deck" data-view={workspaceViews[selected].id}>
-        {workspaceViews.map(({ id, width, height, alt, close, ...view }, index) => (
-          <div className="h-workspace-view" key={id} id={`workspace-view-${id}`}
-            role="tabpanel" aria-labelledby={`workspace-tab-${id}`} hidden={selected !== index}>
-            <div className="h-workspace-capture" tabIndex={id === "terminal" ? 0 : undefined}
-              aria-label={id === "terminal" ? "Terminal screenshot. Scroll sideways on narrow screens." : undefined}>
-              <picture>
-                {close && <source media="(max-width: 680px)" srcSet={close[theme]} width={824} height={458} />}
-                <img src={view[theme]} width={width} height={height} alt={alt} decoding="async"
-                  loading={index === 0 ? "eager" : "lazy"} />
-              </picture>
-            </div>
-          </div>
-        ))}
-        <div className="h-workspace-layer" aria-hidden="true">
-          <img src={workspaceViews[other][theme]} width={workspaceViews[other].width}
-            height={workspaceViews[other].height} alt="" decoding="async" loading="lazy" />
-        </div>
-      </div>
-    </section>
-  );
-}
 
 type Tool = Extract<LeanSegment, { kind: "tool" }>;
 
@@ -184,7 +113,7 @@ export function AgentWalkthrough() {
   };
 
   return (
-    <section className="shell h-agents" aria-labelledby="agents-title">
+    <section id="watch" className="shell h-agents" aria-labelledby="agents-title" tabIndex={-1}>
       <div className="h-agents-copy">
         <h2 id="agents-title">Give an agent a job to finish.</h2>
         <p>Follow an agent as it reads your project, makes a change and checks the result.</p>

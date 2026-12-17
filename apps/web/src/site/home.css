@@ -95,7 +95,8 @@ html:has(.h-opening) { overflow: hidden; }
 .h-hero p { margin: 24px auto 0; max-width: 48ch; color: var(--body); font-size: clamp(1.0625rem, 1.6vw, 1.25rem); line-height: 1.56; text-wrap: pretty; }
 .h-hero .platform-actions { justify-content: center; margin-top: 24px; }
 
-.h-workspace { scroll-margin-top: calc(var(--header-h) + 18px); }
+.h-agents { scroll-margin-top: calc(var(--header-h) + 18px); }
+.h-agents:focus { outline: none; }
 .h-agents, .h-local, .h-research, .h-download { margin-top: var(--rhythm); }
 .h-agents h2, .h-local h2, .h-research h2 {
   margin: 0;
