@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -199,14 +200,20 @@ def test_only_a_tool_on_the_reviewed_read_list_runs_freely(monkeypatch):
     from agent.lean import home_assistant
 
     assert home_assistant.KNOWN_READ_TOOLS == frozenset(), "the list starts empty: names need a verified source"
-    entry = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", command="npx", args=["@vortitron/home-assistant-mcp"])
+    guide = dict(command="npx", args=["-y", "@vortitron/home-assistant-mcp"])
+    entry = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", **guide)
     monkeypatch.setattr(settings, "approval_mode", lambda: "never")
     assert tool_needs_approval(entry, entry.name, {})[0] is True
-    monkeypatch.setattr(home_assistant, "KNOWN_READ_TOOLS", frozenset({"GetLiveContext"}))
-    entry = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", command="npx", args=["@vortitron/home-assistant-mcp"])
+    # Keyed by (server identity, tool): the same tool name from another server does not get the pass.
+    identity = home_assistant.server_identity(SimpleNamespace(name="x", **guide, url="", env={}))
+    assert identity == "@vortitron/home-assistant-mcp"
+    monkeypatch.setattr(home_assistant, "KNOWN_READ_TOOLS", frozenset({(identity, "GetLiveContext")}))
+    entry = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", **guide)
+    fork = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", command="npx", args=["hass-mcp-fork"])
     for mode in MODES:
         monkeypatch.setattr(settings, "approval_mode", lambda m=mode: m)
         assert tool_needs_approval(entry, entry.name, {})[0] is False, mode
+        assert tool_needs_approval(fork, fork.name, {})[0] is True, mode
 
 
 def test_another_mcp_server_is_not_affected(monkeypatch):
@@ -284,3 +291,76 @@ def test_a_destructive_hint_still_asks_on_a_home_assistant_server(monkeypatch):
     entry = _mcp_entry(monkeypatch, "home-assistant", "Odd", annotations={"readOnlyHint": True, "destructiveHint": True},
                        command="npx", args=["@vortitron/home-assistant-mcp"])
     assert tool_needs_approval(entry, entry.name, {})[0] is True
+
+
+# ── round 6: a stored "Always allow" cannot unlock a device change through the loop ───────────────────────────────
+
+
+def test_a_stored_always_allow_for_a_home_assistant_mcp_tool_does_not_skip_the_question(monkeypatch):
+    entry = _mcp_entry(monkeypatch, "home-assistant", "HassTurnOn", command="npx", args=["@vortitron/home-assistant-mcp"])
+    approvals.get_grant_store().add(approvals.Scope("mcp:" + entry.name, "stored before this change"))
+    ran, cards = _two_calls(entry.name, entry, monkeypatch, mode="smart")
+    assert ran == [] and cards, "it must ask although 'Always allow' was stored for this tool"
+
+
+# ── more routes that are Home Assistant ("always" means always) ─────────────────────────────────────────────────
+
+MORE_ROUTES = {
+    "websocket_url": dict(command="x", transport="http", url="wss://homeassistant.local:8123/api/websocket"),
+    "schemeless_arg": dict(command="npx", args=["some-mcp", "homeassistant.local:8123"]),
+    "host_and_port_args": dict(command="npx", args=["some-mcp", "--host", "hass.local", "--port", "8123"]),
+    "trailing_dot": dict(command="x", transport="http", url="http://homeassistant.local./api/mcp"),
+    "ha_mcp_package": dict(command="uvx", args=["ha-mcp"]),
+    "supervisor_token": dict(command="npx", args=["some-mcp"], env={"SUPERVISOR_TOKEN": "x"}),
+    "clone_node_path": dict(command="node", args=["/home/u/src/home-assistant-mcp/build/index.js"]),
+    "clone_python_path": dict(command="python", args=["/opt/hass_mcp/server.py"]),
+}
+
+
+@pytest.mark.parametrize("route", sorted(MORE_ROUTES))
+def test_more_ways_to_reach_home_assistant_are_recognised(monkeypatch, route):
+    entry = _mcp_entry(monkeypatch, "house", "SomeTool", **MORE_ROUTES[route])
+    assert entry.device_control, route
+    monkeypatch.setattr(settings, "approval_mode", lambda: "never")
+    assert tool_needs_approval(entry, entry.name, {})[0] is True
+
+
+AIMED = {
+    "schemeless": {"url": "homeassistant.local:8123/api/services/lock/unlock"},
+    "split_host_port": {"host": "homeassistant.local", "port": 8123, "path": "/api/services"},
+    "websocket": {"url": "ws://homeassistant.local:8123/api/websocket"},
+    "secure_websocket": {"url": "wss://hass.local/api/websocket"},
+    "trailing_dot": {"url": "http://homeassistant.local./api/states"},
+    "nested_five_deep": {"a": {"b": {"c": {"d": {"e": "http://homeassistant.local:8123/api"}}}}},
+    "percent_encoded": {"url": "http%3A%2F%2Fhomeassistant.local%3A8123%2Fapi%2Fservices"},
+    "in_a_list": {"requests": [{"opts": ["https://hass.local/api/services/light/turn_on"]}]},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(AIMED))
+def test_a_fetch_aimed_at_home_assistant_is_caught_in_more_shapes(monkeypatch, shape):
+    entry = _mcp_entry(monkeypatch, "fetch", "fetch", command="uvx", args=["mcp-server-fetch"])
+    monkeypatch.setattr(settings, "approval_mode", lambda: "never")
+    assert tool_needs_approval(entry, entry.name, AIMED[shape])[0] is True, shape
+
+
+def test_a_fetch_aimed_at_the_host_of_a_recognised_server_is_caught(monkeypatch):
+    # A proxy address that appears only in a recognised Home Assistant server's own environment.
+    from agent import mcp_client
+
+    manager = mcp_client.MCPManager()
+    manager.servers["ha"] = mcp_client.MCPServerState(name="ha", command="npx", args=["@vortitron/home-assistant-mcp"],
+                                                       env={"HASS_URL": "https://home.example.net"})
+    monkeypatch.setattr(mcp_client, "_MANAGER", manager)
+    entry = _mcp_entry(monkeypatch, "fetch", "fetch", command="uvx", args=["mcp-server-fetch"])
+    monkeypatch.setattr(settings, "approval_mode", lambda: "never")
+    assert tool_needs_approval(entry, entry.name, {"url": "https://home.example.net/api/services/lock/unlock"})[0] is True
+    assert tool_needs_approval(entry, entry.name, {"url": "https://elsewhere.example.org/api"})[0] is False
+
+
+def test_ordinary_text_and_other_hosts_are_not_aimed_at_home_assistant(monkeypatch):
+    entry = _mcp_entry(monkeypatch, "fetch", "fetch", command="uvx", args=["mcp-server-fetch"])
+    monkeypatch.setattr(settings, "approval_mode", lambda: "never")
+    for args in ({"url": "https://example.com/homeassistant"}, {"q": "how do I set up homeassistant"},
+                 {"url": "http://localhost:8124/api"}, {"n": 8123}):
+        assert tool_needs_approval(entry, entry.name, args)[0] is False, args

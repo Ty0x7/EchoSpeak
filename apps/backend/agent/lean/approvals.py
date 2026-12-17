@@ -46,9 +46,8 @@ def changes_a_device(entry: Any, args: Any = None) -> bool:
     if str(getattr(entry, "origin", "")) == "mcp":
         from agent.lean import home_assistant
 
-        raw = str(getattr(entry, "name", "")).split("__", 2)[-1]
-        if bool(getattr(entry, "device_control", False)) and raw not in home_assistant.KNOWN_READ_TOOLS:
-            return True
+        if bool(getattr(entry, "device_control", False)):
+            return True  # a tool on the reviewed read list is registered as a read, so is_action is false above
         return bool(args) and home_assistant.targets_home_assistant(args)
     return bool(getattr(entry, "device_control", False))
 
