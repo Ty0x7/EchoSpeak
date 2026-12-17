@@ -929,6 +929,10 @@ class LeanTurn:
             note = (f"The sandbox stopped working during this turn{reason}. Echo's commands are refused until it's back; "
                     "nothing runs on this PC.")
             logger.warning("The sandbox stopped working during this turn{}; commands are refused, nothing runs on this PC", reason)
+        # Saved with the message like every other note, so a reload or a resumed chat still shows it.
+        timeline = getattr(self, "timeline", None)
+        if timeline is not None:
+            timeline.append({"kind": "note", "step": 0, "text": note, "check": "sandbox_fallback", "at": time.time()})
         self.emit({"type": "answer_note", "step": 0, "check": "sandbox_fallback", "note": note})
 
     def _run(self, user_message: str, *, announce: bool = True) -> TurnResult:
