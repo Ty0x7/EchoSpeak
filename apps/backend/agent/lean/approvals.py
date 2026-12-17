@@ -9,6 +9,8 @@ of the whole turn ending.
 from __future__ import annotations
 from agent.atomic_replace import replace as atomic_replace
 
+import contextlib
+import contextvars
 import re
 import threading
 import time
@@ -138,6 +140,26 @@ class Scope:
     autonomous: bool = False
 
 
+# A push or a GitHub change leaves the machine: its card is asked every time, never granted ahead, never auto-approved.
+LEAVES_MACHINE_REASON = "this sends your work off your machine (git push or a GitHub change)"
+
+_SCOPE: contextvars.ContextVar[tuple[str, str]] = contextvars.ContextVar("approval_scope", default=("", ""))
+
+
+@contextlib.contextmanager
+def approval_scope(project_root: str = "", thread_id: str = ""):
+    """Which project folder and chat the call being judged belongs to (read by terminal.approval_for)."""
+    token = _SCOPE.set((str(project_root or ""), str(thread_id or "")))
+    try:
+        yield
+    finally:
+        _SCOPE.reset(token)
+
+
+def current_scope() -> tuple[str, str]:
+    return _SCOPE.get()
+
+
 DESKTOP_SCOPE = Scope("desktop_control", "Control the mouse and keyboard", autonomous=True)
 
 
@@ -150,9 +172,13 @@ def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "")
     if name in DESKTOP_CONTROL_TOOLS or rule == "screen_control":
         return DESKTOP_SCOPE
     if name in {"terminal", "terminal_run", "process_start"}:
+        from agent.lean.terminal import SAFE_DELETE_REASON
+
         command = str(args.get("command") or args.get("cmd") or "")
-        if dangerous_command(command) or "delete or overwrite" in reason:
+        if reason != SAFE_DELETE_REASON and (dangerous_command(command) or "delete or overwrite" in reason):
             return None
+        if reason == SAFE_DELETE_REASON:
+            return Scope("terminal:build_cleanup", "Delete build output and files undo can restore, in the sandbox", autonomous=True)
         if "outside the sandbox" in reason:
             return Scope("terminal:host", "Run commands on this PC that aren't dangerous", autonomous=True)
         if "internet" in reason:

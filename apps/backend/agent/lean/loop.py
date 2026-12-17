@@ -3396,18 +3396,23 @@ class LeanTurn:
         self._policy_reasons[call.id] = (f"{access.folder}{via} is outside the folders this conversation can read."
                                          f"{system} Allowing it lets Echo read files there, not change them")
 
+    def _needs_approval(self, entry: Any, name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        """tool_needs_approval, told which project and chat the call belongs to (the terminal's delete check uses both)."""
+        with approvals.approval_scope(str(getattr(self.toolbox, "project_root", "") or ""), self.session_id):
+            return tool_needs_approval(entry, name, args)
+
     def _may_run_unasked_in_parallel(self, call: Any, name: str, args: dict[str, Any]) -> bool:
         """A read-only call nothing would ask about: no policy ask and no approval rule (lost-work checks
         concern writes, which never run in parallel)."""
         if not self.toolbox.is_parallel_safe(name) or call.id in self._policy_reasons:
             return False
-        needs, _reason = tool_needs_approval(self.toolbox.entry(name), name, args)
+        needs, _reason = self._needs_approval(self.toolbox.entry(name), name, args)
         return not needs and settings.approval_mode() not in {"always"}
 
     def _approve(self, call: Any, name: str, args: dict[str, Any], step: int) -> tuple[bool, str, str]:
         """(allowed, the result text when not, and its outcome: refused, denied, held or skipped)."""
         entry = self.toolbox.entry(name)
-        needs, reason = tool_needs_approval(entry, name, args)
+        needs, reason = self._needs_approval(entry, name, args)
         consent = str(getattr((getattr(self.toolbox, "native", None) or {}).get(name), "consent", "") or "")
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
@@ -3430,7 +3435,7 @@ class LeanTurn:
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
         # content asks every time.
         grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and name not in approvals.ALWAYS_ASK_TOOLS
-                     and not consent)
+                     and not consent and reason != approvals.LEAVES_MACHINE_REASON)
         if policy_reason and grantable and broker.granted(self.session_id, grant):
             policy.audit(policy.Decision("allow", policy_reason, "screen_control"), name=name, args=args,
                          session_id=self.session_id, agent=self.persona.id, outcome="allowed for this chat")

@@ -138,19 +138,55 @@ def docker_network() -> str:
 
 
 # In the sandbox the workspace folders are still your real files.
-_WORKSPACE_DESTRUCTIVE = re.compile(
+_GIT_OPTS = r"(?:\s+(?:-[Cc]\s+\S+|--[\w-]+(?:=\S+|\s+(?!push\b)\S+)?|-[a-zA-Z]))*"
+_GH_OPTS = r"(?:\s+(?:-R\s+\S+|--repo(?:=|\s+)\S+|--hostname(?:=|\s+)\S+))*"
+_LEAVES_MACHINE = re.compile(
+    r"(?ix)(^|[\s;&|(/\\\"'`])(git" + _GIT_OPTS + r"\s+push\b|"
+    r"git\b[^;&|]*\balias\.\S*|"  # an alias can be a push: `git -c alias.p=push p`
+    r"gh" + _GH_OPTS + r"\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|"
+    r"gh" + _GH_OPTS + r"\s+api\b)"
+)
+_LOCAL_DESTRUCTIVE = re.compile(
     r"(?ix)(^|[\s;&|(])(rm\s|rmdir|unlink\s|shred\s|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--|"
-    r"git\s+push|git\s+rebase|git\s+restore|git\s+branch\s+-D|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|"
-    r"gh\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|gh\s+api|"
+    r"git\s+rebase|git\s+restore|git\s+branch\s+-D|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|"
     r"find\s+.*-delete|truncate\s)"
 )
+_WORKSPACE_DESTRUCTIVE = re.compile(_LOCAL_DESTRUCTIVE.pattern + "|" + _LEAVES_MACHINE.pattern.replace("(?ix)", "", 1))
 
 
-def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
+def _approvals():
+    from agent.lean import approvals
+
+    return approvals
+
+from agent.lean.approvals import LEAVES_MACHINE_REASON  # noqa: E402
+
+SAFE_DELETE_REASON = "this deletes build output or files undo can restore, inside the sandbox"
+
+
+def _safe_delete(command: str, args: dict[str, Any], project_root: str) -> bool:
+    from agent.lean.safe_delete import only_safe_deletes
+
+    scope_root, thread_id = _approvals().current_scope()
+    project_root = project_root or scope_root
+    roots = workspace_roots(project_root)
+    if not roots:
+        return False
+    # The folder the command will really run in: the same lookup Terminal.run uses.
+    cwd, error = Terminal(project_root)._cwd(args.get("cwd"))
+    if error or cwd is None:
+        return False
+    return only_safe_deletes(command, cwd, roots, thread_id=thread_id, project_root=project_root)
+
+
+def approval_for(args: dict[str, Any], project_root: str = "") -> tuple[bool, str]:
     """When a terminal command needs the user's OK. Called by approvals.py."""
     from agent.lean.approvals import dangerous_command
 
     command = str(args.get("command") or args.get("cmd") or "")
+    if _LEAVES_MACHINE.search(command):
+        # Before the network check: a push needs the internet, and that card must not stand in for this one.
+        return True, LEAVES_MACHINE_REASON
     if resolved_mode() == "host":
         if dangerous_command(command):
             return True, "this command can change or delete things"
@@ -165,6 +201,8 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
     if args.get("network") and network_policy() == "ask":
         return True, "this command needs internet access"
     if _WORKSPACE_DESTRUCTIVE.search(command):
+        if _safe_delete(command, args, project_root):
+            return True, SAFE_DELETE_REASON  # autonomous mode runs it (approvals.scope_for); other modes still ask
         return True, "this can delete or overwrite files in your project"
     return False, ""
 
@@ -1916,6 +1954,10 @@ class Terminal:
         if error:
             return None, error, Path("."), ""
         where = self.effective_where(args)
+        from agent.lean import safe_delete
+        from agent.tools import get_tool_execution_context
+
+        safe_delete.note_command(str(get_tool_execution_context().get("thread_id") or ""), command)
         if where != "bwrap" and os.getenv("ECHOSPEAK_TERMINAL_REQUIRE_SANDBOX") == "1":
             return None, "Error: not run. This evaluation requires the Linux sandbox.", cwd, where
         if where == "host" and str(args.get("shell") or "").lower() == "bash" and os.name == "nt" and not git_bash():
