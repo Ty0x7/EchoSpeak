@@ -118,10 +118,10 @@ def test_after_a_summary_the_note_goes_into_the_rewritten_request(monkeypatch):
     events: list = []
     turn = summary_turn(ScriptedClient([ModelTurn(content="Read the draw code; the rounding call looks wrong.")]), events)
     turn._history_in_messages = 0
-    turn._goal = "Fix the black screen in game.js"
+    turn._goal = "Fix the wrong total in app.js"
     turn._written = {"/p/game.js"}
     turn._last_error = "terminal (step 3): npm test exited 1"
-    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "Fix the black screen in game.js"}]
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "Fix the wrong total in app.js"}]
     for n in range(1, 8):
         call = {"id": f"c{n}", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}
         messages += [{"role": "assistant", "content": f"step {n} " + "thinking " * 700, "tool_calls": [call]},
@@ -135,7 +135,7 @@ def test_after_a_summary_the_note_goes_into_the_rewritten_request(monkeypatch):
     assert _text(messages).count(task_note.HEADING) == 1
 
 
-# tasks-design-1215 SPEC §3.12 test 11 (the rest of the checklist's tests are in tests/test_task_list.py): with a list,
+# design spec §3.12 test 11 (the rest of the checklist's tests are in tests/test_task_list.py): with a list,
 # no note before the first trim; after it, before every model call, exactly one copy, in the request or within the last
 # 8 steps, at most 400 tokens, with the files and the last error; and the newest text naming the current step is right.
 def test_one_note_after_the_first_trim(tmp_path, monkeypatch):

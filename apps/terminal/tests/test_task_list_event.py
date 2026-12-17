@@ -1,4 +1,4 @@
-"""The backend's `task_list` event (card H2, tasks-design-1215 SPEC §3.8): a live tick adds no transcript block in the
+"""The backend's `task_list` event (card H2, design spec §3.8): a live tick adds no transcript block in the
 TUI (the Tasks section and the tool rows show it; tests/test_tasks_view.py), and the plain CLI prints one line."""
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from echospeak_cli.tui.theme import Glyphs  # noqa: E402
 
 EVENT = {"type": "task_list", "request_id": "r", "message_id": "m", "at": 1.0, "step": 3, "list_id": "tl_9f2c",
          "revision": 2, "state": "active", "change": "ticked", "current": 2, "done": 1, "total": 3,
-         "title": "Fix the black screen", "reason": "",
+         "title": "Fix the wrong total", "reason": "",
          "items": [{"n": 1, "text": "Read game.js", "status": "done", "by": "model", "unverified": False},
                    {"n": 2, "text": "Fix game.js", "status": "in_progress"},
                    {"n": 3, "text": "Run the tests", "status": "pending"}]}

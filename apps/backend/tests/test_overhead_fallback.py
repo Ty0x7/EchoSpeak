@@ -1,7 +1,7 @@
 """The fixed overhead (system prompt + tool schemas) on the fallback branches: search-first (H1b) and Tasks (H2) on
 main's instructions, without H1's trim.
 
-The owner's decision of 16 December 2026: if the second live check of the H1 trim fails, ship search-first and Tasks
+The owner's decision: if the second live check of the H1 trim fails, ship search-first and Tasks
 on today's instructions without the trim. H1's -2,500 bar does not apply here; this file holds these branches to
 their own bar instead:
 - **no net growth**: everything a turn sends except the Tasks checklist stays at or under main 973d0c8's, measured
@@ -102,10 +102,10 @@ def first_request(owner_setup, profile: str, message: str = ""):
     return session._build_turn(persona, message, history=[], depth=0)
 
 
-# main 973d0c8 by the same estimate (system, tools), measured in a fresh worktree on 16 December 2026.
+# main 973d0c8 by the same estimate (system, tools), measured in a fresh worktree.
 MAIN_973D0C8 = {"project": 4272 + 3526, "chat": 3624 + 3195}
 TASKS = "task_list"
-TASKS_BUDGET = 230   # the Tasks rule and schema, as sent (owner, 16 December 2026; tests/test_task_list.py)
+TASKS_BUDGET = 230   # the Tasks rule and schema, as sent (owner decision; tests/test_task_list.py)
 
 
 def test_tasks_stays_in_its_own_budget(owner_setup):
@@ -118,7 +118,7 @@ def test_tasks_stays_in_its_own_budget(owner_setup):
 
 def without_tasks(turn) -> tuple[int, int]:
     """The turn's fixed part by the estimate, less the Tasks rule and schema when the turn has them (their own budget,
-    owner, 16 December 2026). Each is taken out exactly once, as the turn sends it."""
+    owner decision). Each is taken out exactly once, as the turn sends it."""
     prompt, schemas = turn.system_prompt, turn.toolbox.schemas()
     listed = [s for s in schemas if s["function"]["name"] == TASKS]
     if listed:
@@ -131,7 +131,7 @@ def without_tasks(turn) -> tuple[int, int]:
 
 @pytest.mark.parametrize("profile", ["project", "chat"])
 def test_no_net_growth_over_main(owner_setup, profile):
-    """Owner, 16 December 2026: search-first and Tasks may ship without H1's trim. They don't grow the rest of the
+    """Owner decision: search-first and Tasks may ship without H1's trim. They don't grow the rest of the
     fixed part past main's: search-first pays for its rule (read_output waits on the coding profile)."""
     system, tools = without_tasks(first_request(owner_setup, profile))
     assert system + tools <= MAIN_973D0C8[profile], (

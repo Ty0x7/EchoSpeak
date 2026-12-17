@@ -1,6 +1,6 @@
 """The agent's checklist: the task_list tool, its note section and its effect on the loop (card H2).
 
-tasks-design-1215 SPEC §3.12, PR 1. The model sends the plan and then one number per finished step; the harness owns
+design spec §3.12, PR 1. The model sends the plan and then one number per finished step; the harness owns
 every state. Scripted models only: no model server and no port. Numbers in the test names' comments are the SPEC's.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ REPO = Path(__file__).resolve().parents[3]
 
 def _list(**kw: Any) -> tuple[TaskList, list[dict]]:
     events: list[dict] = []
-    tl = TaskList("Fix the black screen in game.js", request_id="r", emit=events.append, **kw)
+    tl = TaskList("Fix the wrong total in app.js", request_id="r", emit=events.append, **kw)
     return tl, events
 
 
@@ -48,8 +48,7 @@ def test_offered_in_engineering_not_in_chat(owner_setup):
 
 
 def test_schema_and_rule_stay_small(owner_setup):
-    """Tasks' own budget, 230 tokens (owner, 16 December 2026: "Yes, accept Tasks' 220 tokens as its own budget"),
-    for the rule and the schema exactly as a project turn sends them."""
+    """Tasks' own budget, 230 tokens (an owner decision), for the rule and the schema exactly as a project turn sends them."""
     from tests.test_overhead_fallback import TASKS_BUDGET
 
     turn = first_request(owner_setup, "project")
@@ -326,7 +325,7 @@ def test_event_snapshot_and_revision(store):
     from api.routes.lean import task_list as get_task_list
 
     events: list[dict] = []
-    tl = TaskList("Fix the black screen", request_id="req", emit=events.append, save=task_list.saver("s5"))
+    tl = TaskList("Fix the wrong total", request_id="req", emit=events.append, save=task_list.saver("s5"))
     tl.run({"tasks": ["Read game.js", "Fix game.js", "Run the tests"]})
     tl.work_calls = 3
     tl.run({"done": 1, "note": "resize() ran before ctx existed"})
