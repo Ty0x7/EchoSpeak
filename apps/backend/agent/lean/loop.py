@@ -335,6 +335,15 @@ REREAD_STOP = 4
 # and a wide read (more than CROWDED_WIDE lines) of lines already shown since it last changed is answered with that
 # instead of the lines. Narrow windows around the code to change still go through.
 CROWDED_WIDE = 80
+# Card H1b (zombie session, 15 December 2026, READ-PATTERNS.md): the models paged through the same file range after
+# range (85 reads of another range of an already-read file) where a search and a ~40-line read would have found the
+# code (9 times). The third range of one file in a request with no file_search / file_find over it since gets one
+# line naming the file's functions and pointing to file_search. Not when the crowded advice already says it.
+PAGING_NOTE_AT = 3
+PAGING_NAMES = 16
+# Only a file longer than three of the rule's "about 40 lines" windows: a 30-line file read in 3 chunks is not paging
+# (review of #399).
+PAGING_MIN_LINES = 3 * 40
 
 
 def crowded_advice(name: str) -> str:
@@ -486,6 +495,8 @@ class LeanTurn:
         # Terminal commands that only print lines of tracked files (agent/lean/read_commands.py), by call id: their
         # lines are counted like a file_read's once the command has run (Refs #348).
         self._terminal_reads: dict[str, list[tuple[str, int, list[tuple[int, str]]]]] = {}
+        # Ranges (first lines) of each file read since the last file_search / file_find over it (PAGING_NOTE_AT).
+        self._paged: dict[str, set[int]] = {}
         self._reread_stop = ""
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
@@ -941,6 +952,7 @@ class LeanTurn:
         self._since_write, self._reread_stop = {}, ""
         self._crowded = set()
         self._terminal_reads = {}
+        self._paged = {}
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -2262,6 +2274,8 @@ class LeanTurn:
             if name in TERMINAL_READERS and (reads := self._terminal_reads.pop(call.id, None)) and ok:
                 for path, _total, numbered in reads:
                     self._count_views(path, [n for n, _ in numbered])
+            if ok and name in ("file_search", "file_find"):
+                self._searched(_args)
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
@@ -2273,6 +2287,9 @@ class LeanTurn:
                     text += "\n\n" + app_note(reread)
                     self.emit({"type": "reread", "step": step, "path": read_outline.read_path(output)[-200:],
                                "count": self._path_reads.get(read_outline.read_path(output), (0,))[0]})
+                if not refused and (paging := self._paging_note(output, crowded="too long to keep in view whole" in text)):
+                    text += "\n" + app_note(paging)
+                    self.emit({"type": "paging_note", "step": step, "path": read_outline.read_path(output)[-200:]})
             if self.result_note is not None and not refused:
                 try:
                     advice = self.result_note(name, _args, ok)
@@ -2357,6 +2374,10 @@ class LeanTurn:
 
         self.output_access = access
         self.toolbox.native["read_output"] = tool_outputs.tool(self.session_id, access=access)
+        keep = getattr(self.toolbox, "focused_keep", None)
+        if keep is not None and "read_output" not in keep and isinstance(getattr(self.toolbox, "deferred", None), set):
+            # A focused local profile lists it when a result is first saved (_list_read_output).
+            self.toolbox.deferred.add("read_output")
 
     def _ledger_target(self, candidate: str) -> Optional[Path]:
         """A terminal read's file, when it is inside the attached project and not a secret."""
@@ -2470,6 +2491,7 @@ class LeanTurn:
                                         project_root=str(getattr(self.toolbox, "project_root", "") or ""),
                                         authority=self.output_authority, reusable=reusable)
                 self._checkpoint_outputs[ref] = name
+                self._list_read_output()
                 return tool_outputs.preview(output, ref, limit, tool=name, objective=getattr(self, "_goal", ""))
             except OSError:
                 logger.warning("Could not save a long tool output; trimming it instead")
@@ -2674,6 +2696,55 @@ class LeanTurn:
         return (f"Not run: this command only prints lines of {Path(path).name}{more}, and the file_read rule for "
                 f"lines already shown applies to it.\n" + again)
 
+    def _paging_note(self, output: str, crowded: bool = False) -> str:
+        """H1b: one line on the PAGING_NOTE_AT-th range of a file read with no search over it since: its function
+        names (read_outline.file_map) and file_search. '' otherwise, and when the crowded advice covers it."""
+        parsed = read_outline.parse(output)
+        if parsed is None:
+            return ""
+        path, total, numbered = parsed
+        if not numbered or (numbered[0][0] == 1 and numbered[-1][0] >= total):
+            return ""  # the whole file: not a range
+        if total <= PAGING_MIN_LINES:
+            return ""  # small enough that reading it in parts is not paging
+        ranges = self._paged.setdefault(path, set())
+        if numbered[0][0] in ranges:
+            return ""
+        ranges.add(numbered[0][0])
+        if len(ranges) != PAGING_NOTE_AT or crowded or path in self._crowded:
+            return ""
+        from agent.lean.coding import _read_text
+
+        text, error = _read_text(Path(path))
+        names = read_outline.file_map(text.splitlines(), path, limit=PAGING_NAMES) if text and not error else []
+        return (f"That is the third part of {Path(path).name} you've paged through. To find one thing, "
+                "file_search for its name or a keyword and read about 40 lines around the hit"
+                + (f". Its functions: {' · '.join(names)}" if names else "") + ".")
+
+    def _edited_paging(self, paths: Any) -> None:
+        """A file the request changed starts counting ranges again: reading it after your own edit is not paging
+        (review of #399)."""
+        changed = set()
+        for path in paths or ():
+            base = Path(str(path)).expanduser()
+            changed.add(str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)))
+        for path in list(self._paged):
+            if str(Path(path).resolve(strict=False)) in changed:
+                self._paged.pop(path)
+
+    def _searched(self, args: dict[str, Any]) -> None:
+        """A file_search / file_find: the files under its path start counting ranges again (_paging_note)."""
+        where = str((args or {}).get("path") or "").strip()
+        if not where or where in (".", "./"):
+            self._paged.clear()
+            return
+        base = Path(where).expanduser()
+        prefix = str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)).rstrip("/")
+        for path in list(self._paged):
+            resolved = str(Path(path).resolve(strict=False))
+            if resolved == prefix or resolved.startswith(prefix + "/"):
+                self._paged.pop(path)
+
     def _forget_read_coverage(self, path: str = "") -> None:
         if not path:
             self._path_reads.clear()
@@ -2783,6 +2854,14 @@ class LeanTurn:
                 return short
         return self._clear_note(message, keep, note)
 
+    def _list_read_output(self) -> None:
+        """A result was just saved behind an out-… handle: read_output, waiting behind find_tools on a local coding
+        profile (code_mode.CODE_FOCUS), is listed from the next call on. It was callable by name all along."""
+        deferred = getattr(self.toolbox, "deferred", None)
+        if deferred and "read_output" in deferred:
+            deferred.discard("read_output")
+            self.toolbox.schema_version = getattr(self.toolbox, "schema_version", 0) + 1
+
     def _clear_note(self, message: dict[str, Any], keep: int, note: str) -> str:
         """Cut an old result to its head; when it can be saved, say how to reopen it."""
         content = str(message.get("content") or "")
@@ -2793,6 +2872,7 @@ class LeanTurn:
                                         untrusted="<untrusted-content" in content, execution_id=self.execution_id,
                                         authority=self.output_authority)
                 self._checkpoint_outputs[ref] = name
+                self._list_read_output()
                 return content[:keep] + f"\n…[{note}; the full result is saved as {ref}, read it with read_output]"
             except OSError:
                 pass
@@ -3838,6 +3918,7 @@ class LeanTurn:
             observed = evidence.written_files(effects)
             # Files seen on disk count; a path the harness couldn't resolve falls back to the call's own arguments.
             self._written |= observed or written_names(name, args)
+            self._edited_paging(observed or written_names(name, args))
             if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS and quarantine.files_on():
                 self._note_authored(getattr(call, "id", ""), name, args)
         for item in self.timeline:
