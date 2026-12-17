@@ -1,4 +1,4 @@
-"""The Tasks checklist in the TUI (card L3, tasks-design-1215 SPEC 3.9): wording shared with the app, the window,
+"""The Tasks checklist in the TUI (card L3, design spec 3.9): wording shared with the app, the window,
 the live section, Ctrl+T, /tasks and the end line. The words are held to one fixture the app's test reads too
 (apps/web/src/lean/tasks.fixtures.json)."""
 from __future__ import annotations

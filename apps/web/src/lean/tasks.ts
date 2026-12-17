@@ -1,5 +1,5 @@
 /**
- * The "Tasks" checklist view (tasks-design-1215 SPEC section 3.10): pure functions from a `task_list` snapshot to
+ * The "Tasks" checklist view (design spec section 3.10): pure functions from a `task_list` snapshot to
  * text. The terminal words everything the same way (apps/terminal/echospeak_cli/tui/tasks.py); both are held to one
  * fixture, tasks.fixtures.json (tasksView.test.ts here, tests/test_tasks_view.py there). Change the words in all
  * three or none. No clock reads, no DOM.
@@ -34,6 +34,8 @@ export const TITLE = "Tasks";
 export const SLOTS = 5;
 export const NEEDS_OK = "needs your OK";
 export const SAY_CONTINUE = "say continue";
+/** A done step nothing checked (the harness's check step closed with no passing check). */
+export const NOT_VERIFIED = "not verified";
 
 /** The snapshot to keep: the newer revision of the same list; a different list replaces; garbage is ignored. */
 export function acceptTasks(old: TaskSnapshot | undefined, next: unknown): TaskSnapshot | undefined {
@@ -58,12 +60,17 @@ export function counts(snap: TaskSnapshot): [number, number] {
 }
 
 export const currentItem = (snap: TaskSnapshot) => snap.items.find((i) => i.status === "in_progress");
+/** " · N dropped" when steps were dropped from a list that is over. */
+export const droppedWords = (snap: TaskSnapshot) => {
+  const n = snap.items.filter((i) => i.status === "dropped").length;
+  return n ? ` · ${n} dropped` : "";
+};
 export const header = (snap: TaskSnapshot) => `${TITLE} ${counts(snap)[0]} of ${counts(snap)[1]}`;
 export const stoppedWords = (snap: TaskSnapshot) => (snap.reason ? `stopped: ${oneLine(snap.reason, 80)}` : "stopped");
 
 /** The collapsed row: the header and the step in progress (or why it stopped). */
 export function oneRow(snap: TaskSnapshot): string {
-  if (snap.state === "finished") return `${TITLE} ${counts(snap)[1]} of ${counts(snap)[1]} done`;
+  if (snap.state === "finished") return `${TITLE} ${counts(snap)[1]} of ${counts(snap)[1]} done${droppedWords(snap)}`;
   if (snap.state === "stopped") return `${header(snap)} · ${stoppedWords(snap)}`;
   const item = currentItem(snap);
   return item ? `${header(snap)} · ${oneLine(item.text, 80)}` : header(snap);
@@ -71,7 +78,7 @@ export function oneRow(snap: TaskSnapshot): string {
 
 /** The one line kept in the chat when the list ends ("" while it is still going). */
 export function endLine(snap: TaskSnapshot): string {
-  if (snap.state === "finished") return `${TITLE} ${counts(snap)[1]} of ${counts(snap)[1]} done`;
+  if (snap.state === "finished") return `${TITLE} ${counts(snap)[1]} of ${counts(snap)[1]} done${droppedWords(snap)}`;
   if (snap.state === "stopped") return `${header(snap)} · ${stoppedWords(snap)} · ${SAY_CONTINUE}`;
   return "";
 }
@@ -91,5 +98,6 @@ export function taskWindow(snap: TaskSnapshot, slots = SLOTS): { rows: TaskItem[
 }
 
 export const MARKS: Record<TaskItem["status"], string> = { done: "✓", in_progress: "◉", pending: "○", dropped: "–" };
-export const rowText = (item: TaskItem) => `${item.n} ${oneLine(item.text, 80)}`;
+export const rowText = (item: TaskItem) =>
+  `${item.n} ${oneLine(item.text, 80)}${item.status === "done" && item.unverified ? ` · ${NOT_VERIFIED}` : ""}`;
 export const moreText = (more: number) => `+${more} more`;

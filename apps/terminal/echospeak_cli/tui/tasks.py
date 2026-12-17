@@ -1,4 +1,4 @@
-"""The "Tasks" checklist view (tasks-design-1215 SPEC section 3.9): pure functions from a `task_list` snapshot to text.
+"""The "Tasks" checklist view (design spec section 3.9): pure functions from a `task_list` snapshot to text.
 
 The desktop app words everything the same way (apps/web/src/lean/tasks.ts); both are held to one fixture,
 apps/web/src/lean/tasks.fixtures.json (tests/test_tasks_view.py here, tasksView.test.ts there). Change the words in
@@ -17,6 +17,7 @@ TITLE = "Tasks"
 SLOTS = 5                    # rows in the window, "+N more" included (the same in the app)
 NEEDS_OK = "needs your OK"
 SAY_CONTINUE = "say continue"
+NOT_VERIFIED = "not verified"   # a done step nothing checked (the harness's check step closed with no passing check)
 
 OPEN = ("pending", "in_progress")
 
@@ -55,6 +56,13 @@ def current(snap: dict) -> Optional[dict]:
     return next((i for i in _items(snap) if i.get("status") == "in_progress"), None)
 
 
+def dropped_words(snap: dict) -> str:
+    """' · N dropped' when steps were dropped from a list that is over: its count of done steps says what ended, this
+    says what did not happen."""
+    n = sum(1 for i in _items(snap) if i.get("status") == "dropped")
+    return f" · {n} dropped" if n else ""
+
+
 def header(snap: dict) -> str:
     done, total = counts(snap)
     return f"{TITLE} {done} of {total}"
@@ -69,7 +77,7 @@ def one_row(snap: dict) -> str:
     """The collapsed row: the header and the step in progress (or why it stopped)."""
     head = header(snap)
     if snap.get("state") == "finished":
-        return f"{TITLE} {counts(snap)[1]} of {counts(snap)[1]} done"
+        return f"{TITLE} {counts(snap)[1]} of {counts(snap)[1]} done{dropped_words(snap)}"
     if snap.get("state") == "stopped":
         return f"{head} · {stopped_words(snap)}"
     item = current(snap)
@@ -81,7 +89,7 @@ def end_line(snap: dict) -> str:
     state = snap.get("state")
     done, total = counts(snap)
     if state == "finished":
-        return f"{TITLE} {total} of {total} done"
+        return f"{TITLE} {total} of {total} done{dropped_words(snap)}"
     if state == "stopped":
         return f"{header(snap)} · {stopped_words(snap)} · {SAY_CONTINUE}"
     return ""
@@ -118,7 +126,8 @@ def mark(item: dict, glyphs: Any) -> str:
 
 
 def row_text(item: dict) -> str:
-    return f"{int(item.get('n') or 0)} {_text(item)}"
+    unchecked = f" · {NOT_VERIFIED}" if item.get("status") == "done" and item.get("unverified") else ""
+    return f"{int(item.get('n') or 0)} {_text(item)}{unchecked}"
 
 
 def more_text(more: int) -> str:
@@ -143,8 +152,6 @@ def _full_lines(snap: dict, glyphs: Any) -> list[str]:
         line = f"{mark(item, glyphs)} {row_text(item)}"
         if item.get("status") == "dropped":
             line += f" · dropped{': ' + one_line(sanitize(item.get('reason')), 80) if item.get('reason') else ''}"
-        elif item.get("status") == "done" and item.get("unverified"):
-            line += " · not checked"
         lines.append(line)
         for note in (item.get("notes") or [])[-FULL_NOTES:]:
             lines.append(f"    {glyphs.elbow} {one_line(sanitize(note), 120)}")

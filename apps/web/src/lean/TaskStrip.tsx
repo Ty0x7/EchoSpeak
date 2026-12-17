@@ -20,7 +20,7 @@ const remembered = (): boolean | null => {
 
 /**
  * The agent's Tasks checklist: a strip in the layout between the chat and the composer, not an overlay
- * (tasks-design-1215 SPEC 3.10). Expanded it shows up to five rows (the terminal's window); collapsed, one row.
+ * (design spec 3.10). Expanded it shows up to five rows (the terminal's window); collapsed, one row.
  * Done: "Tasks 8 of 8 done" for a few seconds, then it leaves. Stopped with steps open: the one row stays until it is
  * closed, and a reopened chat gets it from GET /lean/task-list. All words come from tasks.ts.
  */

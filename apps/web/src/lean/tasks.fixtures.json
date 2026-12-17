@@ -295,6 +295,82 @@
     ],
     "more": ""
    }
+  },
+  {
+   "name": "a done step that was never verified says so",
+   "snapshot": {
+    "list_id": "g",
+    "revision": 3,
+    "state": "active",
+    "done": 1,
+    "total": 2,
+    "items": [
+     {
+      "n": 1,
+      "text": "Run the tests",
+      "status": "done",
+      "unverified": true
+     },
+     {
+      "n": 2,
+      "text": "Report back",
+      "status": "in_progress"
+     }
+    ]
+   },
+   "expect": {
+    "header": "Tasks 1 of 2",
+    "one_row": "Tasks 1 of 2 · Report back",
+    "end_line": "",
+    "rows": [
+     "1 Run the tests · not verified",
+     "2 Report back"
+    ],
+    "status": [
+     "done",
+     "in_progress"
+    ],
+    "more": ""
+   }
+  },
+  {
+   "name": "a list that ends with dropped steps says how many",
+   "snapshot": {
+    "list_id": "h",
+    "revision": 6,
+    "state": "finished",
+    "done": 1,
+    "total": 1,
+    "items": [
+     {
+      "n": 1,
+      "text": "Fix a",
+      "status": "done"
+     },
+     {
+      "n": 2,
+      "text": "Fix b",
+      "status": "dropped"
+     },
+     {
+      "n": 3,
+      "text": "Report",
+      "status": "dropped"
+     }
+    ]
+   },
+   "expect": {
+    "header": "Tasks 1 of 1",
+    "one_row": "Tasks 1 of 1 done · 2 dropped",
+    "end_line": "Tasks 1 of 1 done · 2 dropped",
+    "rows": [
+     "1 Fix a"
+    ],
+    "status": [
+     "done"
+    ],
+    "more": ""
+   }
   }
  ]
 }
