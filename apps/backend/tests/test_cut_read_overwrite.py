@@ -281,13 +281,6 @@ def _partial_then(root: Path, call: tuple[str, dict], name: str = "big.txt") -> 
     return [_read(root, name, limit=2000), call]
 
 
-def test_a_request_to_overwrite_the_file_is_not_refused_after_looking_at_it(tmp_path, monkeypatch):
-    root = _project(tmp_path, {"big.txt": BIG})
-    out = _play(monkeypatch, root, "Overwrite big.txt with a fresh two-line file. I don't need what is in it now.",
-                _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})))
-    assert out["text"]["big.txt"] == REWRITE
-
-
 def test_a_card_the_user_answers_decides_instead_of_a_hard_refusal(tmp_path, monkeypatch):
     root = _project(tmp_path, {"big.txt": BIG})
     steps = _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE}))
@@ -399,24 +392,30 @@ NOT_AN_OVERWRITE = [
     "Make big.txt faster; I'll empty the cache myself.",
     "Do not overwrite big.txt. Only fix the typo on row 5.",
     "Don't replace big.txt, just add a row.",
+    "I don't want you to overwrite big.txt, just fix row 5.",
+    "Never rewrite big.txt from scratch; patch it.",
+    "Overwrite big.txt with a fresh two-line file.",
+    "Please rewrite big.txt from scratch.",
+    "Replace big.txt with a new version.",
+    "overwrite the file big.txt please",
+    "Overwrite sub/big.txt with a fresh file.",
 ]
 
 
 @pytest.mark.parametrize("request_text", NOT_AN_OVERWRITE)
-def test_ordinary_edit_requests_do_not_switch_the_check_off(tmp_path, monkeypatch, request_text):
+def test_no_wording_of_a_request_switches_the_check_off_when_nobody_can_be_asked(tmp_path, monkeypatch, request_text):
     root = _project(tmp_path, {"big.txt": BIG})
     out = _play(monkeypatch, root, request_text, _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})))
     assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
 
 
-@pytest.mark.parametrize("request_text", [
-    "Overwrite big.txt with a fresh two-line file.", "Please rewrite big.txt from scratch.",
-    "Replace big.txt with a new version.", "overwrite the file big.txt please",
-])
-def test_with_nobody_to_ask_an_explicit_overwrite_naming_the_file_goes_through(tmp_path, monkeypatch, request_text):
+def test_a_file_with_the_same_name_in_another_folder_is_not_covered_by_naming_it(tmp_path, monkeypatch):
     root = _project(tmp_path, {"big.txt": BIG})
-    out = _play(monkeypatch, root, request_text, _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})))
-    assert out["text"]["big.txt"] == REWRITE
+    (root / "sub").mkdir()
+    (root / "sub" / "big.txt").write_text(BIG)
+    out = _play(monkeypatch, root, "Overwrite sub/big.txt with a fresh file.",
+                [_read(root, "big.txt", limit=2000), ("file_write", {"path": "big.txt", "content": REWRITE})])
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
 
 
 def test_an_overwrite_of_another_file_does_not_cover_this_one(tmp_path, monkeypatch):

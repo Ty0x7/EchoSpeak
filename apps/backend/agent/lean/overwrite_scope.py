@@ -736,28 +736,6 @@ def coverage_gaps(name: str, args: dict[str, Any], root: Path, seen: dict[Path, 
 _SHOWABLE = 13000  # a line longer than this can't fit one file_read result whole
 
 
-def explicit_overwrite(path: Path, typed: str, root: Path) -> bool:
-    """The user's own typed message says to overwrite, replace or rewrite THIS file, naming it in full (its name with
-    its extension, or its path) as the thing replaced. "Replace a with b in big.txt", "fix the reset logic", a stem
-    or a negation ("don't overwrite big.txt") don't count. Only for runs with nobody to ask; never for a brief another
-    model wrote (the caller passes "" then)."""
-    text = typed or ""
-    names = [re.escape(path.name)]
-    try:
-        names.append(re.escape(str(path.relative_to(root.resolve()))))
-    except ValueError:
-        names.append(re.escape(str(path)))
-    pattern = re.compile(
-        rf"(?i)\b(?P<verb>overwrit(?:e|ing)|replac(?:e|ing)|rewrit(?:e|ing))\s+(?:the\s+|my\s+|whole\s+|entire\s+)*"
-        rf"(?:file\s+)?[\"'`]?(?:{{}})(?![\w-])[\"'`]?".replace("{}", "|".join(f"(?<![\\w./-]){n}" for n in names)))
-    for match in pattern.finditer(text):
-        before = text[max(0, match.start() - 24):match.start()].lower()
-        if re.search(r"(?:\bnot|n't|\bnever|\bavoid|\bwithout|\bno)\s+(?:\w+\s+){0,2}$", before):
-            continue
-        return True
-    return False
-
-
 def card_note(gaps: list[Gap]) -> str:
     """One line for the approval card: every file the call replaces that the agent hasn't seen all of."""
     parts = [f"{g.count} line{'s' if g.count != 1 else ''} of {g.shown}" for g in gaps]

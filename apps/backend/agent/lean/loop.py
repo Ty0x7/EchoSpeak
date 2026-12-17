@@ -300,8 +300,6 @@ FAIL_STREAK_NOTE = 3
 # after a "no" is a known failure mode; Claude Code (3 in a row / 20) and Codex auto-review
 # (3 in a row / 10 of 50) both stop and return control.
 REFUSAL_STREAK_NOTE = 3
-# Turn meta that marks text another model wrote (a delegation, team, discussion or continuation brief), not the user.
-_MODEL_WRITTEN_META = frozenset({"delegated_by", "continuation", "discussion", "role", "task"})
 # At the step limit, the agent the user talks to hands over in its own words (LeanTurn._handoff_answer).
 HANDOFF_PROMPT = (
     "[EchoSpeak]: This request has used its time for now, and the work isn't finished. Reply now, without tools, "
@@ -2083,11 +2081,6 @@ class LeanTurn:
                 name, args, self._project_root(), self._seen_lines, self._made_files,
                 getattr(self, "_provenance", None) or removal_scope.Provenance()) if not problem else [])
             can_ask = self.interactive and settings.approval_mode() in {"smart", "always"}
-            if gaps and not can_ask:
-                # Nobody to ask: only the user's own typed message, naming the file in full as the one to overwrite,
-                # lets a whole-file replacement of a partly seen file go. A brief another model wrote never does.
-                typed = "" if set(self.meta) & _MODEL_WRITTEN_META else str(getattr(self, "_goal", "") or "")
-                gaps = [g for g in gaps if not overwrite_scope.explicit_overwrite(g.path, typed, self._project_root())]
             if gaps and can_ask and len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) <= 65536:
                 # Part of a file was never shown to the agent: the owner decides, on a card that says so (_approve).
                 self._unseen_cards[(step, call.id)] = overwrite_scope.card_note(gaps)
