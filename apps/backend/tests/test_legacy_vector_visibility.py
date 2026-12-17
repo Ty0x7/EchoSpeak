@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+import pytest
+
 from agent.memory import AgentMemory
 from agent.vector_store import Document
 from tests.test_memory_visibility_slips import OWNER, _row
@@ -53,8 +55,11 @@ def test_fallback_never_shows_bootstrap_or_credential_vectors() -> None:
     assert _shown(_Store({}), {}, text="key sk-testcredential012345") is False
 
 
-def test_fallback_applies_only_to_vectors_without_an_id() -> None:
-    assert _shown(_Store({}), {"id": "mem-1"}) is False  # an id must find its record
+@pytest.mark.parametrize("key", ["id", "memory_id", "doc_id"])
+def test_fallback_applies_only_to_vectors_without_an_id(key: str) -> None:
+    # An id must find its record. The writers use memory_id (and rebuild writes both), so all three keys count.
+    assert _shown(_Store({}), {key: "mem-1"}) is False
+    assert _shown(_Store({}), {key: "mem-1", "owner_id": OWNER}) is False
 
 
 # --- the limit: once records exist ---------------------------------------------------------------------------------
@@ -75,3 +80,4 @@ def test_once_records_exist_a_retired_or_foreign_record_does_not_unlock_the_vect
     assert _shown(_Store({"mem-1": _row(TEXT, active=False, status="forgotten")}), {}) is False
     assert _shown(_Store({"mem-1": _row(TEXT, owner_id="other-owner")}), {}) is False
     assert _shown(_Store({"mem-1": _row(TEXT, owner_id=None)}), {}) is False  # a record with no owner is nobody's
+
