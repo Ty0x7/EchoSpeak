@@ -1237,8 +1237,11 @@ class ChatForwards:
         import sys
 
         user_fd, net_fd = self.fds
+        # The packaged backend is a PyInstaller program that can't run `-c`; it runs the helper behind its own
+        # flag (apps/desktop/backend/echospeak_backend.py), as it does --workbench-shell (review r2 of #428).
+        helper = ["--sandbox-port-helper"] if getattr(sys, "frozen", False) else ["-I", "-c", _HELPER]
         return ([shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
-                 f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", sys.executable, "-I", "-c", _HELPER,
+                 f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", sys.executable, *helper,
                  str(child_fd)], (user_fd, net_fd, child_fd))
 
     def _ask(self, message: bytes, timeout: float = 5.0) -> tuple[bytes, list[int]]:

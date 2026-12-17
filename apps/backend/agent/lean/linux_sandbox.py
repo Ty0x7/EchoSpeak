@@ -29,6 +29,7 @@ silently run unconfined.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -111,6 +112,20 @@ def network_holder(info_fd: int) -> list[str]:
             "--proc", "/proc", "--info-fd", str(info_fd), "--", "sh", "-c", "read -r _; exit 0"]
 
 
+_CLOSER = "import os, sys\nfor fd in sys.argv[1:3]: os.close(int(fd))\nos.execvp(sys.argv[3], sys.argv[3:])"
+
+
+def _fd_closer() -> list[str]:
+    """The command that closes two descriptors (its first two arguments) and then runs the rest.
+
+    From source, the backend's Python does it. The packaged backend is a PyInstaller program that can't run
+    ``python -c``, so it does it behind its own ``--sandbox-close-fds`` flag (apps/desktop/backend/echospeak_backend.py),
+    the way it already runs ``--workbench-shell``."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--sandbox-close-fds"]
+    return [sys.executable, "-I", "-S", "-c", _CLOSER]
+
+
 def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool = False,
          hidden: Iterable[Path] = (), home: Optional[Path] = None,
          netns: Optional[tuple[int, int]] = None) -> list[str]:
@@ -155,11 +170,13 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     args += ["--new-session", "--die-with-parent", "--cap-drop", "ALL", "--chdir", str(cwd), "--", *argv]
     if netns and not network:
         user_fd, net_fd = (int(fd) for fd in netns)
-        # nsenter needs the two descriptors; the sandboxed command must not inherit them, so a tiny shell closes
-        # them before it runs bwrap (security review of #414).
+        # nsenter needs the two descriptors; the sandboxed command must not inherit them, so they are closed before
+        # bwrap runs (security review of #414). Not with `exec 41>&-` in sh: POSIX sh only redirects descriptors
+        # 0-9, and dash (Ubuntu's sh) runs "41" as a command instead (#426). The backend's own program closes them.
+        closer = " ".join(shlex.quote(part) for part in _fd_closer())
+        script = f'exec {closer} {user_fd} {net_fd} "$@"'
         args = [shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
-                f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials",
-                "/bin/sh", "-c", f'exec {user_fd}>&- {net_fd}>&-; exec "$@"', "sh", *args]
+                f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", "/bin/sh", "-c", script, "sh", *args]
     return args
 
 
@@ -185,7 +202,9 @@ def python_fixture(root: Path, python_args: list[str], *, timeout: float) -> sub
     command = [bwrap_path() or "bwrap", "--unshare-all", "--new-session", "--die-with-parent",
                "--cap-drop", "ALL", "--clearenv", "--dev", "/dev", "--proc", "/proc",
                "--tmpfs", "/tmp", "--ro-bind", "/usr", "/usr"]
-    for path in ("/bin", "/lib", "/lib64", "/etc/ld.so.cache"):
+    # /etc/alternatives: on Debian and Ubuntu, /usr/bin/awk and other commands are links through it; without it
+    # they are dead links in here (issue #426). It holds only links, read-only.
+    for path in ("/bin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/alternatives"):
         command.extend(("--ro-bind-try", path, path))
     for directory in sorted(interpreters):
         if not directory.is_relative_to("/usr"):

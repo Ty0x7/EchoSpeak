@@ -713,3 +713,117 @@ def test_start_time_survives_a_non_utf8_process_name():
     finally:
         child.kill()
         child.wait(timeout=10)
+
+
+@live
+def test_live_fixture_sandbox_keeps_system_command_links_working(tmp_path):
+    """Issue #426: a /usr/bin command that works on this machine works in the judge's fixture sandbox too.
+
+    On Ubuntu /usr/bin/awk is a link through /etc/alternatives. The fixture sandbox mounted /usr but not
+    /etc/alternatives, so awk was a dead link there and EchoBench v2 T1BLD43 scored 00000 on GitHub's runner
+    while passing on Arch. Only links whose real target lies under /usr are checked: those are the ones the
+    sandbox means to offer (a link into /opt is outside it on purpose)."""
+    import shutil
+    expected = sorted(name for name in ("awk", "sh", "find", "sort", "sed", "grep", "tr", "wc", "env")
+                      if (path := shutil.which(name, path="/usr/bin")) and os.path.realpath(path).startswith("/usr/"))
+    assert "awk" in expected and "sh" in expected
+    probe = ("import os, sys; names = sys.argv[1:]; "
+             "print(' '.join(n for n in names if not os.path.exists('/usr/bin/' + n)))")
+    proc = sb.python_fixture(tmp_path, ["-c", probe, *expected], timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "", f"dead inside the fixture sandbox: {proc.stdout.strip()}"
+    awk = sb.python_fixture(tmp_path, ["-c", "import subprocess; print(subprocess.run(['sh', '-c', "
+                                       "\"printf 'a.TXT\\\\n' | awk '{print tolower($0)}'\"], capture_output=True, "
+                                       "text=True).stdout.strip())"], timeout=30)
+    assert awk.stdout.strip() == "a.txt", (awk.stdout, awk.stderr)
+
+
+def test_closing_the_chat_network_descriptors_needs_no_bash(tmp_path):
+    """Issue #426 follow-up: POSIX sh only redirects descriptors 0-9. Ubuntu's sh (dash) read `exec 41>&-` as a
+    command named 41 ("exec: 41: not found"), so every chat command failed there with exit 127, while bash on Arch
+    accepted it. The wrapper must close the network descriptors without multi-digit shell redirections."""
+    import re
+    joined = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=_home(tmp_path), netns=(41, 42))
+    script = joined[joined.index("-c") + 1]
+    assert not re.search(r"\d{2,}\s*[<>]&-", script), script
+
+
+@live
+def test_live_a_chat_command_does_not_inherit_the_network_descriptors(monkeypatch, tmp_path):
+    """The sandboxed command sees only its own standard descriptors, not the chat network's (security review of
+    #414), now that the closing no longer relies on bash."""
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    try:
+        out = t.run({"command": "ls /proc/self/fd | sort -n | tr '\\n' ' '"})
+        fds = [int(x) for x in out.splitlines()[-1].split()]
+        assert "chat-live" in term._NETWORKS
+        assert max(fds) <= 3, out  # 0-2 plus the one ls opens to read the folder
+    finally:
+        term.stop_all_processes()
+
+
+def test_the_packaged_backend_closes_the_descriptors_with_its_own_flag(monkeypatch, tmp_path):
+    """Review r2 of #428: the installed backend is a PyInstaller program; `program -I -S -c ...` would reach its
+    argument parser ("the following arguments are required: --host") and every chat command would fail."""
+    monkeypatch.setattr(sb.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sb.sys, "executable", "/opt/EchoSpeak/backend/echospeak-backend")
+    joined = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=_home(tmp_path), netns=(41, 42))
+    script = joined[joined.index("-c") + 1]
+    assert script.startswith("exec /opt/EchoSpeak/backend/echospeak-backend --sandbox-close-fds 41 42 "), script
+    assert " -c " not in script and "-I" not in script
+
+
+def test_the_packaged_backends_flag_closes_both_descriptors_then_runs_the_command(tmp_path):
+    """The frozen entry's --sandbox-close-fds branch, run from source the same way: both descriptors are closed and
+    the command runs with its own arguments intact."""
+    import subprocess
+    import sys
+    entry = Path(__file__).resolve().parents[2] / "desktop" / "backend" / "echospeak_backend.py"
+    a, b = os.open(os.devnull, os.O_RDONLY), os.open(os.devnull, os.O_RDONLY)
+    try:
+        probe = "import os, sys; print(sorted(int(f) for f in os.listdir('/proc/self/fd'))); print(sys.argv[1:])"
+        out = subprocess.run([sys.executable, str(entry), "--sandbox-close-fds", str(a), str(b),
+                              sys.executable, "-c", probe, "A B;id", "$(id)"],
+                             pass_fds=(a, b), capture_output=True, text=True, timeout=30)
+    finally:
+        os.close(a), os.close(b)
+    assert out.returncode == 0, out.stderr
+    fds, args = out.stdout.splitlines()
+    assert str(a) not in fds.strip("[]").split(", ") and str(b) not in fds.strip("[]").split(", "), fds
+    assert args == "['A B;id', '$(id)']"
+
+
+def test_the_packaged_backend_runs_the_port_helper_with_its_own_flag(monkeypatch):
+    """Review r2 of #428 (MEDIUM): the forwarder's helper was `program -I -c ...`, which a PyInstaller backend can't
+    run, so a packaged install could never forward a sandbox dev server to the browser."""
+    import sys
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/opt/EchoSpeak/backend/echospeak-backend")
+    forwards = object.__new__(term.ChatForwards)
+    forwards.fds = (41, 42)
+    argv, keep = term.ChatForwards._helper_command(forwards, 7)
+    assert argv[4:] == ["/opt/EchoSpeak/backend/echospeak-backend", "--sandbox-port-helper", "7"], argv
+    assert keep == (41, 42, 7)
+
+
+class _EntryFlagForwards(term.ChatForwards):
+    """The forwarder with its helper started through the packaged entry's --sandbox-port-helper flag (from source)."""
+
+    def _helper_command(self, child_fd: int) -> tuple[list[str], tuple[int, ...]]:
+        import sys
+
+        entry = Path(__file__).resolve().parents[2] / "desktop" / "backend" / "echospeak_backend.py"
+        return [sys.executable, str(entry), "--sandbox-port-helper", str(child_fd)], (child_fd,)
+
+
+def test_the_packaged_backends_port_helper_flag_forwards_a_server():
+    """The frozen entry's branch runs the same helper: a server in the network is found and forwarded."""
+    inner = _listener()
+    forwards = _EntryFlagForwards("entry-flag-test", (-1, -1), watch=False)
+    try:
+        host = forwards.sync()[inner.getsockname()[1]]
+        assert not _refused(host)
+    finally:
+        forwards.close()
+        inner.close()

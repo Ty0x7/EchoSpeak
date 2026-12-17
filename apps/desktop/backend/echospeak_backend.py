@@ -219,7 +219,21 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--workbench-worker"]:
+    if sys.argv[1:2] == ["--sandbox-close-fds"]:
+        # A chat's sandbox network: close the two namespace descriptors nsenter used, then run bwrap
+        # (agent/lean/linux_sandbox.py _fd_closer; issue #426). Nothing else is imported first.
+        for fd in sys.argv[2:4]:
+            os.close(int(fd))
+        os.execvp(sys.argv[4], sys.argv[4:])
+    elif sys.argv[1:2] == ["--sandbox-port-helper"]:
+        # The chat network's port helper (agent/lean/terminal.py _HELPER), run inside that network by nsenter.
+        backend_root = Path(__file__).resolve().parents[2] / "backend"  # source runs; PyInstaller bundles it
+        if backend_root.exists() and str(backend_root) not in sys.path:
+            sys.path.insert(0, str(backend_root))
+        from agent.lean.terminal import _HELPER
+        sys.argv = [sys.argv[0], *sys.argv[2:]]
+        exec(compile(_HELPER, "<sandbox-port-helper>", "exec"), {"__name__": "__main__"})
+    elif sys.argv[1:] == ["--workbench-worker"]:
         from agent.workbench_worker import main as workbench_worker
         workbench_worker()
     elif sys.argv[1:2] == ["--workbench-shell"]:
