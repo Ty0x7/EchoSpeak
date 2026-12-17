@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useTheme } from "../theme/theme";
-import { GITHUB_URL, RELEASES_URL, useLatestRelease } from "./release";
+import { GITHUB_URL, RELEASES_URL } from "./release";
 
 export type IconName = "chat" | "team" | "research" | "code" | "memory" | "voice" | "model" | "shield" | "windows" | "github" | "arrow" | "spark" | "house" | "book" | "check" | "chart" | "sun" | "moon" | "image" | "file" | "terminal" | "down" | "learn" | "clock" | "branch";
 
@@ -46,35 +46,23 @@ export function Face({ tone = "light", size, className = "" }: { tone?: "light" 
   );
 }
 
+/**
+ * How to get EchoSpeak. Linux only until 12.0.0 (docs/release-gates-12.0.0.md): the one action is the Linux setup, and
+ * Windows is shown as coming later, with nothing to download.
+ */
 export function PlatformActions({ linuxUrl = "/docs/getting-started" }: { linuxUrl?: string }) {
-  const linuxLabel = <><Icon name="terminal" size={18} /><span>Set up on Linux</span></>;
+  const linuxLabel = <><Icon name="terminal" size={18} /><span className="btn-text"><strong>Set up on Linux</strong></span></>;
   return (
     <div className="platform-actions">
-      <DownloadButton compact />
-      {linuxUrl.startsWith("/") ? <Link className="btn btn-ghost" to={linuxUrl}>{linuxLabel}</Link>
-        : <a className="btn btn-ghost" href={linuxUrl}>{linuxLabel}</a>}
+      {linuxUrl.startsWith("/") ? <Link className="btn btn-primary" to={linuxUrl}>{linuxLabel}</Link>
+        : <a className="btn btn-primary" href={linuxUrl}>{linuxLabel}</a>}
+      <WindowsLater />
     </div>
   );
 }
 
-export function DownloadButton({ variant = "primary", compact = false }: { variant?: "primary" | "light" | "header"; compact?: boolean }) {
-  const release = useLatestRelease();
-  if (variant === "header") {
-    return (
-      <a className="header-download" href={release.exeUrl} aria-label="Download for Windows">
-        <Icon name="windows" size={15} /> <span>Download</span>
-      </a>
-    );
-  }
-  return (
-    <a className={`btn btn-${variant}`} href={release.exeUrl}>
-      <Icon name="windows" size={18} />
-      <span className="btn-text">
-        <strong>Download for Windows</strong>
-        {!compact ? <small>{[release.version ? `v${release.version}` : "", release.sizeMb ? `${release.sizeMb} MB` : "", "Free"].filter(Boolean).join(" · ")}</small> : null}
-      </span>
-    </a>
-  );
+export function WindowsLater() {
+  return <span className="platform-soon"><Icon name="windows" size={16} /> Windows: coming later</span>;
 }
 
 /** The display face for headings, loaded once for the website only. */
@@ -139,7 +127,9 @@ export function SiteHeader() {
         <a className="header-icon header-github" href={GITHUB_URL} target="_blank" rel="noreferrer" aria-label="EchoSpeak on GitHub" title="GitHub">
           <Icon name="github" size={17} />
         </a>
-        <DownloadButton variant="header" />
+        <Link className="header-download" to="/docs/getting-started" aria-label="Set up EchoSpeak on Linux">
+          <Icon name="terminal" size={15} /> <span>Set up on Linux</span>
+        </Link>
       </div>
       {menu ? (
         <nav id="site-menu" className="site-menu" aria-label="Menu">

@@ -1,20 +1,18 @@
-# EchoSpeak for Windows
+# EchoSpeak desktop app
 
-EchoSpeak's Windows app uses the same chat, voice, research, projects and Creations
+EchoSpeak's desktop app uses the same chat, voice, research, projects and Creations
 experience as the web interface, inside a native desktop window.
 
-Download the app from the [official releases](https://github.com/Ty0x7/EchoSpeak/releases/latest).
-The [user guide](../../docs/GUIDE.md) covers installation, first-time setup, models,
-voice and everyday use. Available updates appear above Settings.
+**Platforms:** Linux; Windows is coming later.
 
-The desktop app starts its backend in the background, keeps user data separate from
-the installation, and checks updates before installing them. Standard shortcuts are
-maintained during installation. Independently saved copies may need to be removed
-from the taskbar and replaced with the current app's pin.
+On Linux, build the packages (.deb, .rpm, AppImage) from source. [LINUX.md](LINUX.md)
+covers the build, the install and the limitations. The [user guide](../../docs/GUIDE.md)
+covers first-time setup, models, voice and everyday use.
 
-If Windows reports a threat, stop and check Windows Security's Protection history.
-Report the app version and threat name through [GitHub issues](https://github.com/Ty0x7/EchoSpeak/issues).
+The desktop app starts its backend in the background and keeps user data separate from
+the installation. Linux builds do not update themselves: install a newer build to update.
+
+Report problems through [GitHub issues](https://github.com/Ty0x7/EchoSpeak/issues).
 Do not include credentials or private conversations.
 
 For the system design, see [Architecture](../../docs/ARCHITECTURE.md).
-Linux packages (.deb, .rpm, AppImage), their build and limitations: [LINUX.md](LINUX.md).
