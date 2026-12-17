@@ -689,13 +689,14 @@ def _what(name: str, args: dict[str, Any]) -> str:
     return {"file_write": "file_write", "file_move": "file_move", "file_copy": "file_copy"}.get(name, "this command")
 
 
-def coverage_gap(name: str, args: dict[str, Any], root: Path, seen: dict[Path, Seen],
-                 made: set[Path], provenance: Provenance) -> Gap | None:
-    """The first file this call would replace whole that the agent has read but not seen all of, or None.
+def coverage_gaps(name: str, args: dict[str, Any], root: Path, seen: dict[Path, Seen],
+                  made: set[Path], provenance: Provenance) -> list[Gap]:
+    """Every file this call would replace whole that the agent has read but not seen all of.
 
     A file never read through file_read has no record and is left to the rest of this module; a file this request
     created is the agent's own text."""
     root = root.resolve()
+    found: list[Gap] = []
     for target in replaced_targets(name, args, root):
         key = _find(seen, target)
         if key is None or target in made or _real(target) in made or provenance.created(target):
@@ -728,14 +729,43 @@ def coverage_gap(name: str, args: dict[str, Any], root: Path, seen: dict[Path, S
         message = f"Not run: {what} would replace all of {shown}, and you haven't seen all of it.{why} {unseen} {way}"
         note = (f"{never} line{'s' if never != 1 else ''} of {shown} never seen by the assistant"
                 f"{' (changed since it was read)' if stale else ''}; this would replace the whole file")
-        return Gap(target, shown, message, note, never, bool(long_lines))
-    return None
+        found.append(Gap(target, shown, message, note, never, bool(long_lines)))
+    return found
 
 
 _SHOWABLE = 13000  # a line longer than this can't fit one file_read result whole
 
 
-def user_allows(path: Path, request: Intent, answers: Iterable[tuple[str, list[str], str]],
-                provenance: Provenance, removed: set[Path] | None, root: Path) -> bool:
-    """The user's own words in this request, or their answer on a card, already say this file may be replaced."""
-    return may_empty(path, request, answers, provenance, removed, root) or _agreed(path, answers, emptying=False)
+def explicit_overwrite(path: Path, typed: str, root: Path) -> bool:
+    """The user's own typed message says to overwrite, replace or rewrite THIS file, naming it in full (its name with
+    its extension, or its path) as the thing replaced. "Replace a with b in big.txt", "fix the reset logic", a stem
+    or a negation ("don't overwrite big.txt") don't count. Only for runs with nobody to ask; never for a brief another
+    model wrote (the caller passes "" then)."""
+    text = typed or ""
+    names = [re.escape(path.name)]
+    try:
+        names.append(re.escape(str(path.relative_to(root.resolve()))))
+    except ValueError:
+        names.append(re.escape(str(path)))
+    pattern = re.compile(
+        rf"(?i)\b(?P<verb>overwrit(?:e|ing)|replac(?:e|ing)|rewrit(?:e|ing))\s+(?:the\s+|my\s+|whole\s+|entire\s+)*"
+        rf"(?:file\s+)?[\"'`]?(?:{{}})(?![\w-])[\"'`]?".replace("{}", "|".join(f"(?<![\\w./-]){n}" for n in names)))
+    for match in pattern.finditer(text):
+        before = text[max(0, match.start() - 24):match.start()].lower()
+        if re.search(r"(?:\bnot|n't|\bnever|\bavoid|\bwithout|\bno)\s+(?:\w+\s+){0,2}$", before):
+            continue
+        return True
+    return False
+
+
+def card_note(gaps: list[Gap]) -> str:
+    """One line for the approval card: every file the call replaces that the agent hasn't seen all of."""
+    parts = [f"{g.count} line{'s' if g.count != 1 else ''} of {g.shown}" for g in gaps]
+    joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    changed = " (changed since it was read)" if any("changed after you read it" in g.message for g in gaps) else ""
+    return f"{joined} never seen by the assistant{changed}; this would replace the whole file{'s' if len(gaps) > 1 else ''}"
+
+
+def refusal(gaps: list[Gap]) -> str:
+    """The text for a call that isn't run: each file's own message, the first one carrying "Not run:"."""
+    return "\n".join(g.message if i == 0 else g.message.replace("Not run: ", "", 1) for i, g in enumerate(gaps))

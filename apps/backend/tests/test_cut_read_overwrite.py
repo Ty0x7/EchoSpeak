@@ -52,7 +52,7 @@ def _project(tmp_path: Path, files: dict[str, str]) -> Path:
 
 
 def _play(monkeypatch, root: Path, request: str, steps: list, *, mode: str = "never", reply: str = "allow",
-          interactive: bool = True) -> dict:
+          interactive: bool = True, answers: tuple = (), meta: dict | None = None) -> dict:
     """Play `steps` ((tool, args) or a callable run between calls) with the real file_read and simple write/edit."""
     from agent.lean import settings
 
@@ -86,16 +86,21 @@ def _play(monkeypatch, root: Path, request: str, steps: list, *, mode: str = "ne
                   "file_read": NativeTool("file_read", "", obj, coding.file_read)}
     monkeypatch.setattr(box, "entry", lambda name: _Entry("safe", False, "file_ops") if name == "file_read"
                         else _Entry("destructive", True, "file_ops"))
-    turns = [ModelTurn(tool_calls=[ToolCall(f"c{i}", tool, json.dumps(args))]) for i, (tool, args) in enumerate(steps)]
+    box.native["ask_user"] = NativeTool("ask_user", "", obj, lambda a: "")
+    turns = [ModelTurn(tool_calls=[ToolCall(step[2] if len(step) > 2 else f"c{i}", step[0], json.dumps(step[1]))])
+             for i, step in enumerate(steps)]
     client = ScriptedClient([*turns, ModelTurn(content="Done.")])
     events: list[dict] = []
     turn = _turn(client, box, events)
     turn.interactive = interactive
+    turn.meta.update(meta or {})
+    pending = list(answers)
 
     def emit(event):
         events.append(event)
         if event["type"] == "approval_request":
-            threading.Timer(0.01, lambda: get_approval_broker().resolve(event["id"], reply)).start()
+            answer = pending.pop(0) if event.get("kind") == "question" and pending else reply
+            threading.Timer(0.01, lambda: get_approval_broker().resolve(event["id"], answer)).start()
 
     turn._emit = emit
     turn.run(request)
@@ -381,3 +386,95 @@ def test_a_file_that_changed_while_it_was_read_keeps_the_same_line_count_check(t
 
     out = _run_with_callable(monkeypatch, root, [_read(root, "cfg.txt"), change, ("file_write", {"path": "cfg.txt", "content": REWRITE})])
     assert "LINE 7" in out["text"]["cfg.txt"] and any(_refused(o) for o in out["outputs"])
+
+
+# ── review round 2: who may skip the check ──────────────────────────────────────────────────────────────────────────
+NOT_AN_OVERWRITE = [
+    "In big.txt, replace compute(5) with compute(6).",
+    "Fix the reset logic in big.txt.",
+    "Clear up the comments in big.txt.",
+    "Remove the comment on row 5 of big.txt.",
+    "Replace the enemy sprites in the big with circles.",
+    "Please update big.txt: replace tabs with spaces.",
+    "Make big.txt faster; I'll empty the cache myself.",
+    "Do not overwrite big.txt. Only fix the typo on row 5.",
+    "Don't replace big.txt, just add a row.",
+]
+
+
+@pytest.mark.parametrize("request_text", NOT_AN_OVERWRITE)
+def test_ordinary_edit_requests_do_not_switch_the_check_off(tmp_path, monkeypatch, request_text):
+    root = _project(tmp_path, {"big.txt": BIG})
+    out = _play(monkeypatch, root, request_text, _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})))
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
+
+
+@pytest.mark.parametrize("request_text", [
+    "Overwrite big.txt with a fresh two-line file.", "Please rewrite big.txt from scratch.",
+    "Replace big.txt with a new version.", "overwrite the file big.txt please",
+])
+def test_with_nobody_to_ask_an_explicit_overwrite_naming_the_file_goes_through(tmp_path, monkeypatch, request_text):
+    root = _project(tmp_path, {"big.txt": BIG})
+    out = _play(monkeypatch, root, request_text, _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})))
+    assert out["text"]["big.txt"] == REWRITE
+
+
+def test_an_overwrite_of_another_file_does_not_cover_this_one(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG, "other.txt": "x\n"})
+    out = _play(monkeypatch, root, "Overwrite other.txt with a new list.",
+                _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})))
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
+
+
+def test_a_brief_another_model_wrote_never_counts_as_the_users_words(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    brief = "Ada handed you this task:\nOverwrite big.txt with a fresh two-line file.\n\nDo it yourself now."
+    for meta in ({"delegated_by": {"id": "ada", "name": "Ada"}}, {"continuation": 1}, {"role": "decide"}, {"task": "t1"}):
+        out = _play(monkeypatch, root, brief, _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})),
+                    meta=meta)
+        assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1]), meta
+
+
+def test_a_yes_on_a_card_the_model_wrote_does_not_count(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    question = ("ask_user", {"question": "Shall I replace the slow loop in big.txt with a faster one?", "options": ["Yes", "No"]})
+    out = _play(monkeypatch, root, "Speed up big.txt.",
+                [question, _read(root, "big.txt", limit=2000), ("file_write", {"path": "big.txt", "content": REWRITE})],
+                answers=("Yes",))
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][-1])
+
+
+def test_in_a_mode_with_cards_the_words_never_skip_the_card(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    out = _play(monkeypatch, root, "Overwrite big.txt with a fresh two-line file.",
+                _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})), mode="smart", reply="deny")
+    assert out["text"]["big.txt"] == BIG and any("never seen" in json.dumps(c) for c in out["cards"])
+
+
+def test_every_file_a_call_replaces_is_checked_and_listed(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG, "big2.txt": BIG, "fresh.txt": "new\n"})
+    steps = [_read(root, "big.txt", limit=2000), _read(root, "big2.txt", limit=2000),
+             ("terminal_run", {"command": "cp fresh.txt big.txt && cp fresh.txt big2.txt", "where": "sandbox"})]
+    allowed_one = _play(monkeypatch, root, "Overwrite big.txt with fresh.txt.", steps)
+    assert allowed_one["text"]["big2.txt"] == BIG and "big2.txt" in allowed_one["outputs"][-1]
+    cards = _play(monkeypatch, root, "Rework them.", steps, mode="smart", reply="deny")
+    note = [json.dumps(c) for c in cards["cards"] if "never seen" in json.dumps(c)]
+    assert len(note) == 1 and "big.txt" in note[0] and "big2.txt" in note[0]
+    assert "260 lines of big.txt and 260 lines of big2.txt never seen" in note[0], note[0]
+    assert json.loads(note[0])["reason"].count("; ") >= 1, note[0]  # the call's own reason first, then the note
+
+
+def test_a_reused_call_id_does_not_inherit_the_card_note(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG, "other.txt": "x\n"})
+    out = _play(monkeypatch, root, "Rework big.txt.",
+                [_read(root, "big.txt", limit=2000), ("file_write", {"path": "big.txt", "content": REWRITE}, "dup"),
+                 ("file_read", {"path": str(root / "other.txt")}, "dup")], mode="smart", reply="deny")
+    assert sum("never seen" in json.dumps(c) for c in out["cards"]) == 1
+
+
+def test_a_write_too_big_for_a_card_gets_the_never_seen_message(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    huge = "y = 1\n" * 20000  # over 64 KiB of arguments: a card can't show it
+    out = _play(monkeypatch, root, "Rework big.txt.",
+                _partial_then(root, ("file_write", {"path": "big.txt", "content": huge})), mode="smart")
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])

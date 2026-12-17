@@ -300,6 +300,8 @@ FAIL_STREAK_NOTE = 3
 # after a "no" is a known failure mode; Claude Code (3 in a row / 20) and Codex auto-review
 # (3 in a row / 10 of 50) both stop and return control.
 REFUSAL_STREAK_NOTE = 3
+# Turn meta that marks text another model wrote (a delegation, team, discussion or continuation brief), not the user.
+_MODEL_WRITTEN_META = frozenset({"delegated_by", "continuation", "discussion", "role", "task"})
 # At the step limit, the agent the user talks to hands over in its own words (LeanTurn._handoff_answer).
 HANDOFF_PROMPT = (
     "[EchoSpeak]: This request has used its time for now, and the work isn't finished. Reply now, without tools, "
@@ -548,7 +550,7 @@ class LeanTurn:
         # Which lines of each file file_read showed, and its sha256 just before each write call (overwrite_scope.Seen).
         self._seen_lines: dict[Path, overwrite_scope.Seen] = {}
         self._seen_before: dict[str, str] = {}
-        self._unseen_cards: dict[str, str] = {}  # call id -> what the approval card says (_approve)
+        self._unseen_cards: dict[tuple[int, str], str] = {}  # (step, call id) -> what the approval card adds (_approve)
         # LEAN_QUARANTINE_FILES. Documents a whole-file file_write of this request wrote, with the sha256 of what the
         # agent's own write and edits left there (read back exact while they still hold only that; _own_document);
         # the authored files' sha256 just before each write or edit call (_before_change); per read call, whether it
@@ -2077,24 +2079,25 @@ class LeanTurn:
                     self._tool_finished(call, name, args, step, False, kept, 0, outcome="skipped")
                     continue
                 self._made_files |= overwriting.fresh
-            gap = (overwrite_scope.coverage_gap(
+            gaps = (overwrite_scope.coverage_gaps(
                 name, args, self._project_root(), self._seen_lines, self._made_files,
-                getattr(self, "_provenance", None) or removal_scope.Provenance()) if not problem else None)
-            if gap is not None and overwrite_scope.user_allows(
-                    gap.path, self._removal_intent(), self._card_answers(),
-                    getattr(self, "_provenance", None) or removal_scope.Provenance(),
-                    getattr(self, "_unnamed_removed", set()), self._project_root()):
-                gap = None  # the user's own words, or their answer on a card, already say this file may be replaced
-            if gap is not None and self.interactive and settings.approval_mode() in {"smart", "always"}:
-                # Part of the file was never shown to the agent: the owner decides, on a card that says so (_approve).
-                self._unseen_cards[call.id] = gap.note
-            elif gap is not None:
-                # Autonomous, background and "never" runs have nobody to ask: a whole-file replacement of a file the
-                # agent hasn't seen all of (agent/lean/overwrite_scope.py) isn't run.
-                policy.audit(policy.Decision("deny", gap.message, "overwrite_scope"), name=name, args=args,
+                getattr(self, "_provenance", None) or removal_scope.Provenance()) if not problem else [])
+            can_ask = self.interactive and settings.approval_mode() in {"smart", "always"}
+            if gaps and not can_ask:
+                # Nobody to ask: only the user's own typed message, naming the file in full as the one to overwrite,
+                # lets a whole-file replacement of a partly seen file go. A brief another model wrote never does.
+                typed = "" if set(self.meta) & _MODEL_WRITTEN_META else str(getattr(self, "_goal", "") or "")
+                gaps = [g for g in gaps if not overwrite_scope.explicit_overwrite(g.path, typed, self._project_root())]
+            if gaps and can_ask and len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) <= 65536:
+                # Part of a file was never shown to the agent: the owner decides, on a card that says so (_approve).
+                self._unseen_cards[(step, call.id)] = overwrite_scope.card_note(gaps)
+            elif gaps:
+                # Nobody to ask (autonomous, background, "never"), or the call is too large for a card to show.
+                message = overwrite_scope.refusal(gaps)
+                policy.audit(policy.Decision("deny", message, "overwrite_scope"), name=name, args=args,
                              session_id=self.session_id, agent=self.persona.id, outcome="blocked")
-                results[call.id] = (False, gap.message)
-                self._tool_finished(call, name, args, step, False, gap.message, 0, outcome="skipped")
+                results[call.id] = (False, message)
+                self._tool_finished(call, name, args, step, False, message, 0, outcome="skipped")
                 continue
             if not problem and (self.unavailable_delegates or self.failed_delegates):
                 from agent.lean.agent_reach import artifact_attribution_problem
@@ -3437,7 +3440,11 @@ class LeanTurn:
         entry = self.toolbox.entry(name)
         needs, reason = tool_needs_approval(entry, name, args)
         consent = str(getattr((getattr(self.toolbox, "native", None) or {}).get(name), "consent", "") or "")
-        consent = consent or self._unseen_cards.get(call.id, "")
+        unseen = self._unseen_cards.pop((step, call.id), "")
+        if unseen:
+            # Shown next to the call's own reason when it has one (a command's network or delete ask).
+            base = consent or (reason if needs else "")
+            consent = f"{base}; {unseen}" if base else unseen
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
             needs, reason = True, consent

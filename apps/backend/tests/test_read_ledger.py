@@ -87,7 +87,7 @@ def test_content_is_sent_again_after_the_file_changed(tmp_path):
     box = _box(tmp_path)
     client = Client([
         ModelTurn(tool_calls=[ToolCall("a", "file_read", '{"path": "mod.py", "offset": 1, "limit": 40}')]),
-        # A whole-file write needs every line of the file to have been shown (overwrite_scope.coverage_gap).
+        # A whole-file write needs every line of the file to have been shown (overwrite_scope.coverage_gaps).
         ModelTurn(tool_calls=[ToolCall("r", "file_read", '{"path": "mod.py", "offset": 41, "limit": 600}')]),
         ModelTurn(tool_calls=[ToolCall("b", "file_write", '{"path": "mod.py", "content": "x = 1\\n' + "y = 2\\n" * 50 + '"}')]),
         ModelTurn(tool_calls=[ToolCall("c", "file_read", '{"path": "mod.py", "offset": 1, "limit": 40}')]),
