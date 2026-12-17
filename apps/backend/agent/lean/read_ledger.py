@@ -282,27 +282,23 @@ def _entry_stamp(path: str, budget: list) -> str:
 
 
 def _git_paths(base: str) -> Optional[tuple[bytes, list[str]]]:
-    """(porcelain output, changed and untracked paths) from git, or None when this is not a readable git work tree.
-    No repository hooks or fsmonitor commands are run."""
+    """(porcelain output, changed and untracked paths) from git, or None when git has nothing safe to say.
+    Git runs through `safe_git.run_git`, so nothing in the project's own git settings can run a program."""
     if not os.path.exists(os.path.join(base, ".git")):
         return None
-    flags = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", base]
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
-    try:
-        status = subprocess.run(["git", *flags, "status", "--porcelain", "-z", "--untracked-files=all"],
-                                capture_output=True, timeout=10, env=env, stdin=subprocess.DEVNULL)
-        head = subprocess.run(["git", *flags, "rev-parse", "HEAD"], capture_output=True, timeout=10, env=env,
-                              stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
+    from agent.lean import safe_git
+    status = safe_git.run_git(base, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=all"],
+                              timeout=10)
+    if status is None or status.returncode != 0:
         return None
-    if status.returncode != 0:
+    head = safe_git.run_git(base, ["rev-parse", "HEAD"], timeout=10)
+    if head is None:
         return None
     paths = []
-    for token in status.stdout.split(b"\0"):
-        text = token.decode("utf-8", "replace")
+    for text in status.stdout.split("\0"):
         if text:
             paths.append(text[3:] if len(text) > 3 and text[2] == " " else text)
-    return status.stdout + head.stdout, paths
+    return (status.stdout + head.stdout).encode("utf-8", "replace"), paths
 
 
 def tree_state(root: str) -> tuple[Optional[str], bool]:
