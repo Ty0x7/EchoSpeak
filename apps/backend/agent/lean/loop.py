@@ -299,8 +299,9 @@ def add_note(messages: list[dict[str, Any]], text: str) -> None:
         messages.append({"role": "user", "content": note})
 # Failures in a row of one tool (any arguments) before the agent is told to change approach.
 FAIL_STREAK_NOTE = 3
-# Tools that read a web address: after outside content, with nobody to answer a card, they are held for the owner.
-_HELD_UNATTENDED = frozenset({"safe_web_fetch", "youtube_transcript"})
+# Tools that send a web address or a search query: after outside content, with nobody to answer a card, they are held
+# for the owner.
+_HELD_UNATTENDED = frozenset({"safe_web_fetch", "youtube_transcript", "web_search"})
 
 # Refused or blocked actions (denied, policy, privacy, switched off, held): a firm note after
 # this many in a row, and the turn hands back to the user after this many in total. Persisting
