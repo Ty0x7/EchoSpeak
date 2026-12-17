@@ -52,6 +52,42 @@ def _any_word_opens_a_web_address(value: Any) -> bool:
     return any(_opens_a_web_address(w.strip("\"'`()[]<>")) for w in words if w.strip("\"'`()[]<>"))
 
 
+_ABS_PATH = re.compile(r"^(?:/(?!/)[^\s]*|[A-Za-z]:[\\/][^\s]*)$")
+_NUMBER = re.compile(r"^\d+(?:\.\d+)?$")
+_BARE_FLAG = re.compile(r"^--?[A-Za-z][A-Za-z0-9_-]*$")
+_LITERAL = re.compile(r"^(?:\[[0-9A-Fa-f:.]+\](?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:/\S*)?|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.?:\d{1,5}(?:/\S*)?)$")
+
+
+def _words(value: Any) -> list[str]:
+    return [w.strip("\"'`") for w in re.findall(r"\"[^\"]*\"|'[^']*'|\S+", str(value or "")) if w.strip("\"'`")]
+
+
+def _word_is_plain(word: str) -> bool:
+    """Allow-list: a bare flag, a flag whose value is a number or an absolute local path, or an absolute local path.
+    Anything else could be an address (an IP, host:port, [::1], a domain such as example.zip) and asks."""
+    if _BARE_FLAG.match(word) or _ABS_PATH.match(word):
+        return True
+    if word.startswith("-") and "=" in word:
+        value = word.split("=", 1)[1].strip("\"'`")
+        return bool(_NUMBER.match(value) or _ABS_PATH.match(value))
+    return False
+
+
+def _args_are_all_plain(value: Any) -> bool:
+    return all(_word_is_plain(w) for w in _words(value))
+
+
+def _name_looks_like_an_address(value: Any) -> bool:
+    """An app or target given as an IP, host:port, [IPv6] or a one-dot name such as example.zip (an app id has more
+    dots); a bare dotted name cannot be a local file because files need a full path."""
+    for w in _words(value):
+        if _LITERAL.match(w):
+            return True
+        if re.fullmatch(r"[A-Za-z0-9-]+\.[A-Za-z0-9-]+", w) and not _ABS_PATH.match(w):
+            return True
+    return False
+
+
 def _opens_a_web_address(value: Any) -> bool:
     """The same decision the opener makes: its own classifier says this text is a web page (https://, www., or a bare
     domain such as evil.example/?d=1)."""
@@ -93,8 +129,11 @@ def always_reason(name: str, args: Any = None) -> str:
             return "this opens a web address"
     if name == "open_application":
         given = _schema_args(name, args)
-        if any(_any_word_opens_a_web_address(given.get(k)) for k in ("target", "app", "args")):
+        if any(_any_word_opens_a_web_address(given.get(k)) or _name_looks_like_an_address(given.get(k))
+               for k in ("target", "app")):
             return "this opens a web address"
+        if not _args_are_all_plain(given.get("args")) or _any_word_opens_a_web_address(given.get("args")):
+            return "this may open a web address (only plain flags and local paths run without asking)"
     return ""
 
 

@@ -276,7 +276,7 @@ def test_with_outside_content_already_read_no_worker_fetch_runs_unasked_at_the_d
     session._taint.append("web_search")
     ran: list[str] = []
     box = _lead_toolbox()
-    box.native["safe_web_fetch"].fn = lambda a: ran.append(a.get("url")) or "page"
+    box.native["safe_web_fetch"].func = lambda a: ran.append(a.get("url")) or "page"
     monkeypatch.setattr(swarm.Swarm, "worker_toolbox", lambda self: box)
     Scripted.scripts = {f"Question number {i} here": _research(f"Question number {i} here", f"https://p{i}.example/x", f"a{i}")
                         for i in range(3)}

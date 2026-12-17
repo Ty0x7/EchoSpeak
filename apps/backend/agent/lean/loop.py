@@ -3496,8 +3496,9 @@ class LeanTurn:
                 approval_id = "apr_" + digest([context.attempt_id, name, args])[:24]
                 context.coordinator.approval(context, approval_id=approval_id, tool=name, args=args,
                     summary=describe_call(name, args), reason=reason or policy_reason)
-                if not any(h.get("tool") == name and h.get("summary") == describe_call(name, args) for h in self.held):
-                    self.held.append({"tool": name, "summary": describe_call(name, args), "reason": reason, "approvable": True})
+                if not any(h.get("sig") == self._sig(name, args) for h in self.held):
+                    self.held.append({"tool": name, "summary": describe_call(name, args), "reason": reason, "approvable": True,
+                                      "sig": self._sig(name, args)})
                 self.emit({"type": "approval_held", "id": approval_id, "work_id": context.work_id, "summary": describe_call(name, args)})
                 return False, "Not run: waiting for an exact-action approval in EchoSpeak. Resume the work after review.", "held"
             if name not in _HELD_UNATTENDED:
@@ -3509,11 +3510,12 @@ class LeanTurn:
             # autonomous mode holds it, not run and not silently refused, and listed in the result so it can be reviewed.
             summary = describe_call(name, args)
             held_reason = reason or policy_reason
-            if any(h.get("tool") == name and h.get("summary") == summary for h in self.held):
+            sig = self._sig(name, args)  # the full URL, not the short text shown on the card
+            if any(h.get("sig") == sig for h in self.held):
                 # A retry of a call already held counts once.
                 return False, (f"Not run: {name} is already waiting for the owner's approval. Don't retry it or work "
                                "around it; say plainly in your answer what is waiting."), "held"
-            self.held.append({"tool": name, "summary": summary, "reason": held_reason, "approvable": False})
+            self.held.append({"tool": name, "summary": summary, "reason": held_reason, "approvable": False, "sig": sig})
             self.timeline.append({"kind": "approval", "step": step, "id": f"held_{len(self.held)}", "tool_call_id": call.id,
                                   "summary": summary, "reason": held_reason, "decision": "held", "at": time.time()})
             self.emit({"type": "approval_held", "step": step, "tool_call_id": call.id, "tool": name, "summary": summary,

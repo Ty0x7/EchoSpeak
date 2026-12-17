@@ -284,11 +284,34 @@ def test_open_application_asks_when_any_word_of_the_args_is_a_web_address(args):
     assert approvals.always_asks("open_application", {"target": "chrome", "args": args})
 
 
-def test_open_application_args_that_are_not_addresses_do_not_always_ask():
+@pytest.mark.parametrize("args", [
+    "203.0.113.5", "203.0.113.5:8080", "http://203.0.113.5", "[::1]:8080", "[2001:db8::1]", "example.zip",
+    "example.py", "example.sh", "example.md", "--app=203.0.113.5", "--app=example.zip", "--new-window 203.0.113.5:80",
+    "--profile-directory=Default", "--user-data-dir=relative/dir", "\\\\host\\share\\x", "//host/share",
+])
+def test_open_application_args_outside_the_allow_list_always_ask(args):
+    # An address can look like almost anything (an IP, host:port, [::1], a domain ending .zip): only plain flags and
+    # local paths run unasked, everything else asks. `--profile-directory=Default` asks too; that is accepted.
     from agent.lean import approvals
 
-    for args in ("--new-window", "--profile-directory=Default", "notes.txt", ""):
-        assert not approvals.always_asks("open_application", {"name": "chrome", "args": args})
+    assert approvals.always_asks("open_application", {"name": "chrome", "args": args})
+
+
+@pytest.mark.parametrize("args", ["", "--incognito", "-x", "--new-window", "C:\\path\\file.txt", "C:/path/file.txt",
+                                  "/home/x/file", "--remote-debugging-port=9222", "--user-data-dir=/home/x/profile",
+                                  "--incognito /home/x/file"])
+def test_open_application_plain_flags_and_local_paths_do_not_always_ask(args):
+    from agent.lean import approvals
+
+    assert not approvals.always_asks("open_application", {"name": "chrome", "args": args})
+
+
+@pytest.mark.parametrize("target", ["203.0.113.5", "203.0.113.5:8080", "[::1]:8080", "example.zip", "example.md"])
+def test_open_application_target_that_is_an_address_always_asks(target):
+    from agent.lean import approvals
+
+    assert approvals.always_asks("open_application", {"target": target})
+    assert not approvals.always_asks("open_application", {"target": "firefox"})
 
 
 def test_a_video_transcript_after_outside_content_is_held_like_a_page_fetch():

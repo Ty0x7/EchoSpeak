@@ -354,7 +354,7 @@ class Swarm:
         seen: set = set()
         worker.held = []
         for h in (getattr(turn, "held", None) or []):
-            key = (h.get("tool"), h.get("summary"))
+            key = h.get("sig") or (h.get("tool"), h.get("summary"))
             if key not in seen:  # a retried page counts once
                 seen.add(key)
                 worker.held.append(dict(h))
