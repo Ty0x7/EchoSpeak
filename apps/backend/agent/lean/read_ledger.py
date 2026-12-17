@@ -31,6 +31,32 @@ def stamp_of(path: str) -> Optional[tuple]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+_CONTENT: dict[str, tuple[tuple, str]] = {}
+
+
+def content_stamp(path: str) -> Optional[tuple]:
+    """Who a file's contents are, for the repeat guards: a hash of the bytes, so a touch, a copy over it or a rewrite
+    with the same text is not a change, and any edit (also one made through the terminal) is. The owner's rule
+    (16 December 2026): "changed" means the file's contents changed. Cached by the file's stat, which only saves
+    the hashing; a changed stat with the same bytes gives the same stamp."""
+    key = os.path.realpath(path)
+    stat = stamp_of(key)
+    if stat is None:
+        _CONTENT.pop(key, None)
+        return None
+    cached = _CONTENT.get(key)
+    if cached is not None and cached[0] == stat:
+        return ("sha", cached[1])
+    try:
+        digest = hashlib.sha256(Path(key).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    if len(_CONTENT) > 512:
+        _CONTENT.clear()
+    _CONTENT[key] = (stat, digest)
+    return ("sha", digest)
+
+
 def _digest(text: str) -> str:
     return hashlib.blake2b(text.encode("utf-8", "replace"), digest_size=8).hexdigest()
 

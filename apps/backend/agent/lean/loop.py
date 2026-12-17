@@ -34,7 +34,7 @@ from agent.coordination import WorkBudgetExhausted
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger
+from agent.lean import file_access, read_ledger, repeat_guard
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -326,6 +326,8 @@ REFUSAL_STOP = 10
 REREAD_VIEWS = 2
 # Terminal tools whose read-only commands count as reads for the re-read guard (agent/lean/read_commands.py).
 TERMINAL_READERS = frozenset({"terminal", "terminal_run"})
+# Tools whose identical repeat is judged by its (normalised) output, not only by what was changed in between.
+OUTPUT_REPEAT_TOOLS = frozenset({"terminal", "terminal_run", "process_start", "process_output", "read_output"})
 REREAD_STOP = 4
 # Zombie-game session, 15 December 2026 (11.18.8, Bonsai 27B, 32K): the 805-line page and the ~14.6K-token base prompt
 # didn't fit together, so the context fit trimmed the first of four read windows while the fourth arrived. The
@@ -473,6 +475,12 @@ class LeanTurn:
         self._test_sigs: set[str] = set()
         # Terminal commands run in this request: after a file changes, running one again can give a new result.
         self._command_sigs: set[str] = set()
+        # What the last identical call saw, so only a changed file or a changed output restarts its count
+        # (agent/lean/repeat_guard.py).
+        self._repeat_seen: dict[str, tuple] = {}
+        # The last failed test run (what failed, and how many file changes had been made) for _red_test_moved_on.
+        self._red_test: Optional[tuple] = None
+        self._changes_made = 0
         # Files read in this request, by path: how often in full while unchanged (file size and time), and their
         # outline for compaction. The third whole read says why re-reading can't fit (owner's GTA session,
         # 19 November 2026: 37 of 49 steps were re-reads).
@@ -931,6 +939,8 @@ class LeanTurn:
         self._budget_seen = 0
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs, self._command_sigs = call_counts, set(), set(), set()
+        self._repeat_seen = {}
+        self._red_test, self._changes_made = None, 0
         self._forget_read_coverage()
         self._ledger = read_ledger.ReadLedger()
         for carried in self.carried_reads:
@@ -1908,6 +1918,8 @@ class LeanTurn:
                 self._command_sigs.add(signature)
                 if check_kind(str(args.get("command") or args.get("cmd") or "")) == "test":
                     self._test_sigs.add(signature)
+            if name == "file_read" and self._file_changed_since_last(signature):
+                call_counts[signature] = 0   # its contents changed, however it was changed: not a repeat
             call_counts[signature] = call_counts.get(signature, 0) + 1
             problem = arg_error or ("" if call_counts[signature] < 3 or name in {"creation_status", "take_screenshot", "vision_qa", "computer_action"} | computer_names else "repeat")
             if not problem and signature in self._refused:
@@ -2239,6 +2251,8 @@ class LeanTurn:
             elif ok:
                 self._refusal_streak = 0
             streak = 0 if ok else self._fail_streak.get(name, 0) + 1
+            if not ok and self._red_test_moved_on(name, _args, output):
+                streak = 1   # red, then a change, then red again (or another failure) is the work, not a streak
             self._fail_streak[name] = streak
             if streak and streak % FAIL_STREAK_NOTE == 0:
                 # Loop detection beyond identical calls: variations of a failing call rarely recover.
@@ -2521,7 +2535,7 @@ class LeanTurn:
         numbered_shown = displayed[2] if displayed else []
         if not numbered_shown:
             return ""
-        stamp = read_ledger.stamp_of(path)
+        stamp = read_ledger.content_stamp(path)
         if stamp is None:
             return ""
         from agent.lean.coding import _read_text
@@ -2573,7 +2587,7 @@ class LeanTurn:
     def _seen_enough(self, path: str, numbers: list[int]) -> Optional[bool]:
         """Whether _read_since_write would answer a read of these lines instead of showing them; None when the guard
         doesn't track the file (no file_read of it since it last changed)."""
-        record, stamp = self._since_write.get(path), read_ledger.stamp_of(path)
+        record, stamp = self._since_write.get(path), read_ledger.content_stamp(path)
         if record is None or stamp is None:
             return None
         if record["stamp"] != stamp:
@@ -2583,7 +2597,7 @@ class LeanTurn:
 
     def _count_views(self, path: str, numbers: list[int]) -> None:
         """Lines a terminal read showed, counted as _read_since_write counts a file_read's."""
-        record, stamp = self._since_write.get(path), read_ledger.stamp_of(path)
+        record, stamp = self._since_write.get(path), read_ledger.content_stamp(path)
         if record is None or stamp is None:
             return
         if record["stamp"] != stamp:
@@ -2691,8 +2705,9 @@ class LeanTurn:
             return ""
         path, total, numbered = parsed
         try:
-            stat = Path(path).stat()
-            stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            stamp = read_ledger.content_stamp(path)
+            if stamp is None:
+                raise OSError(path)
         except OSError:
             self._forget_read_coverage(path)
             self._remember_shape(path, output, fresh=True)
@@ -3017,12 +3032,51 @@ class LeanTurn:
             return True
         return False
 
-    def _forget_reads(self) -> None:
+    def _red_test_moved_on(self, name: str, args: dict[str, Any], output: str) -> bool:
+        """Whether this failed test run is not a repeat of the one before it. "Three red runs" is no reason to stop
+        (owner, 16 December 2026): red, fix, red is normal. Only the same failure (the same failing tests and first
+        error) again with no file changed in between is a streak. Anything but a test run keeps counting as before."""
+        from agent.lean.verification import check_kind, failing_names, first_assertion
+
+        if name not in TERMINAL_READERS or check_kind(str(args.get("command") or args.get("cmd") or "")) != "test":
+            return False
+        names, first = failing_names(output), repeat_guard.normalise(first_assertion(output))
+        shown = (tuple(names), first) if names or first else (repeat_guard.output_digest(output),)
+        before, self._red_test = self._red_test, (shown, self._changes_made)
+        return before is not None and (before[0] != shown or before[1] != self._changes_made)
+
+    def _file_changed_since_last(self, signature: str) -> bool:
+        """Whether the file an identical earlier file_read showed has other contents now."""
+        seen = self._repeat_seen.get(signature)
+        if not seen or seen[0] != "file":
+            return False
+        return read_ledger.content_stamp(seen[1]) != seen[2]
+
+    def _note_repeat_evidence(self, name: str, args: dict[str, Any], output: str) -> None:
+        """After a call ran: remember what it saw. A terminal command or process poll whose output (times, durations,
+        ids, ports and temp paths masked) differs from the last identical call's starts its count again."""
+        signature = self._sig(name, args)
+        if name == "file_read":
+            target = self._read_target(args)
+            stamp = read_ledger.content_stamp(str(target)) if target is not None else None
+            if stamp is not None:
+                self._repeat_seen[signature] = ("file", str(target), stamp)
+        elif name in OUTPUT_REPEAT_TOOLS:
+            digest = repeat_guard.output_digest(output)
+            before = self._repeat_seen.get(signature)
+            if before and before[0] == "out" and before[1] != digest:
+                self._call_counts[signature] = 0
+            self._repeat_seen[signature] = ("out", digest)
+
+    def _forget_reads(self, unchanged_files_stay: bool = False) -> None:
         """Let reads repeat again: after a change, or after compaction summarised their results away, "the result is
         above" was no longer true (live LT1, 19 November: 21 refused reads and a 9-call failure streak). The
         signatures stay, so a stretch's count of new actions (_continue_past) is unchanged."""
         self._forget_read_coverage()
         for signature in self._read_sigs:
+            if unchanged_files_stay and not self._file_changed_since_last(signature) \
+                    and (self._repeat_seen.get(signature) or ("",))[0] == "file":
+                continue   # a file read whose file has the same contents: another tool ran, nothing was changed
             if signature in self._call_counts:
                 self._call_counts[signature] = 0
 
@@ -3672,7 +3726,7 @@ class LeanTurn:
 
         with self._span("tool.run", step=step, tool=name) as span, \
                 progress.reporting(emit, cancel=self.cancel, emit_state=emit_state, spans=self._span):
-            from agent.coordination import work_scope
+            from agent.coordination import launch_scope, work_scope
             if self.work_context is None and self.ensure_work and not self.toolbox.is_parallel_safe(name):
                 self.work_context = self.ensure_work()
             context = self.work_context
@@ -3698,15 +3752,17 @@ class LeanTurn:
                 # Folders the owner allowed for reading reach the tool boundary (agent.tools._safe_file_path).
                 once = self._read_once.get(call.id)
                 self.toolbox.read_roots = [*self._granted_read_folders(), *([once] if once else [])]
+            launched: list[dict[str, Any]] = []
             try:
-                with work_scope(context):
+                with work_scope(context), launch_scope(launched):
                     result = self.toolbox.run(name, args)
             except BaseException:
                 if action_id:
-                    context.coordinator.action_result(action_id, ok=False, outcome="interrupted")
+                    context.coordinator.action_result(action_id, ok=False, outcome="interrupted", launched=launched)
                 raise
             if action_id:
-                context.coordinator.action_result(action_id, ok=result.ok, outcome=result.outcome, effects=result.effects, uncertain=result.uncertain)
+                context.coordinator.action_result(action_id, ok=result.ok, outcome=result.outcome, effects=result.effects,
+                                                  uncertain=result.uncertain, launched=launched)
             if context and result.ok and name in {"process_output", "process_stop"}:
                 process_id = str(args.get("process_id") or args.get("id") or "")
                 line = (result.output or "").split("\n", 1)[0]
@@ -3758,6 +3814,8 @@ class LeanTurn:
 
         # Execution evidence (agent/lean/evidence.py): the outcome is set where it's known, not read back from text.
         outcome = outcome or ("ok" if ok else "failed")
+        if evidence.ran(outcome) and name in OUTPUT_REPEAT_TOOLS | {"file_read"}:
+            self._note_repeat_evidence(name, args, output or "")
         if output and evidence.ran(outcome):
             found = evidence.test_results(output)
             if found:
@@ -3780,8 +3838,14 @@ class LeanTurn:
             # The structured diff for clients (agent/lean/file_changes.py) travels on the event only;
             # the saved timeline keeps the numeric facts.
             facts["file_change"] = {**facts["file_change"], "tool_call_id": call.id}
+        from agent.lean import work_record as _records
+
+        if ok and name in _records._FILE_VERBS:
+            self._changes_made += 1   # a file changed: a failing check after it is not "the same run again"
         if (ok or name in CHECK_TOOLS) and name not in READ_ONLY_TOOLS:
-            self._forget_reads()  # what was read may have changed: reading it again isn't a repeat
+            # What was read may have changed: reading it again isn't a repeat. A file whose contents are the same is
+            # no change, whatever else ran (owner's rule, 16 December 2026): its count stays.
+            self._forget_reads(unchanged_files_stay=True)
             from agent.lean.verification import check_kind
             from agent.lean import work_record
             if (ok and name in work_record._FILE_VERBS) or (
