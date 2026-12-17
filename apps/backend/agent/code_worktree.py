@@ -53,13 +53,24 @@ def _filter_overrides(root):
     return args
 
 
-def git(root: Path, *args: str, limit=2 * 1024 * 1024, input_data: bytes | None = None) -> bytes:
-    # Explicit configuration also disables repository-provided external diff,
-    # fsmonitor and hooks, including post-checkout during worktree creation.
-    with tempfile.TemporaryFile() as errors, subprocess.Popen(["git", "--no-optional-locks", "-c", "core.hooksPath=", "-c", "core.fsmonitor=false",
-                           "-c", "transfer.bundleURI=false", *_filter_overrides(root), "-C", str(root), *args],
+def git(root: Path, *args: str, limit=2 * 1024 * 1024, input_data: bytes | None = None, writable=()) -> bytes:
+    # Every call goes through agent.lean.safe_git: on Linux inside bubblewrap (no network, the folder
+    # read-only, only `writable` folders writable), elsewhere with the settings, hooks, filters, lazy
+    # fetch and subcommands that can run a program refused. Writes are only `worktree add` / `read-tree`.
+    from agent.lean.safe_git import Unavailable, plan
+    try:
+        command, run_env, run_cwd = plan(root, args, 30, writable)
+    except Unavailable as exc:
+        if exc.kind == "missing":
+            raise ValueError("Git was not found. Install Git and reopen EchoSpeak before starting an isolated runtime.") from None
+        if exc.kind == "timeout":
+            raise ValueError("Git configuration inspection timed out. Check repository access and retry.") from None
+        raise ValueError("Git information is unavailable for this folder: its Git settings were not trusted "
+                         "(includes, hooks, partial clone or an outside work tree), the subcommand is not a "
+                         "permitted one, or the Git sandbox could not start. Echo did not run Git here.") from None
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(command,
                           stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=errors, env=workspace_env(child_env()),
+                          stdout=subprocess.PIPE, stderr=errors, env=run_env, cwd=run_cwd,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
         expired = threading.Event()
         def timeout():
@@ -180,14 +191,20 @@ def create(root: Path, directory: Path, *, acknowledge_dirty: bool):
     if offset != len(data):
         raise ValueError("Unexpected Git blob output")
     directory.mkdir(parents=True, exist_ok=False)
-    git(root, "worktree", "add", "--no-checkout", "--detach", str(tree), head)
+    common = Path(git(root, "rev-parse", "--git-common-dir").decode().strip())
+    common = (common if common.is_absolute() else root / common).resolve()
+    if not common.is_relative_to(Path(root).resolve()):
+        directory.rmdir()
+        raise ValueError("This project's Git folder is outside the project (a linked worktree, or a link file "
+                         "pointing elsewhere). Echo will not write into it. Attach the main repository folder instead.")
+    git(root, "worktree", "add", "--no-checkout", "--detach", str(tree), head, writable=[directory, common])
     for name, content, mode in files:
         target = path(tree, name)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
         if os.name != "nt":
             target.chmod(0o755 if mode == b"100755" else 0o644)
-    git(tree, "read-tree", head)
+    git(tree, "read-tree", head, writable=[common])
     return {"source_root": str(source), "worktree": str(tree.resolve()), "base_head": head,
             "source_dirty": dirty, "branch": "detached"}
 

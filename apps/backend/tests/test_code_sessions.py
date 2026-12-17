@@ -26,18 +26,24 @@ def wait_for(service, session_id, predicate, seconds=12):
     pytest.fail("Protocol fixture timed out: " + json.dumps(value))
 
 
+def _fixture_git(folder, *args):
+    """Test setup only: write to a fixture repository. The backend's own git calls (wt.git) are read-only
+    or sandboxed and refuse init/add/commit/config by design."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, env=env).stdout
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     # This fixture exercises the explicitly supported legacy external-runtime mode.
     monkeypatch.setattr(config, "assistant_mode", "environments")
     root = tmp_path / "source"
     root.mkdir()
-    wt.git(root, "init")
-    wt.git(root, "config", "user.name", "Fixture")
-    wt.git(root, "config", "user.email", "fixture@example.invalid")
+    _fixture_git(root, "init")
+    _fixture_git(root, "config", "user.name", "Fixture")
+    _fixture_git(root, "config", "user.email", "fixture@example.invalid")
     (root / "hello.txt").write_text("original", encoding="utf-8")
-    wt.git(root, "add", "hello.txt")
-    wt.git(root, "commit", "-m", "Fixture baseline")
+    _fixture_git(root, "add", "hello.txt")
+    _fixture_git(root, "commit", "-m", "Fixture baseline")
     manager = projects.ProjectManager(tmp_path / "projects")
     item = manager.create_project("Fixture", workspace_root=str(root), trust_state="trusted")
     monkeypatch.setattr(projects, "_project_manager", manager)
@@ -195,7 +201,7 @@ def test_rollback_preserves_newer_edits_and_index(setup):
     tree = Path(row["worktree"])
     before = wt.snapshot(tree)
     (tree / "hello.txt").write_text("agent")
-    wt.git(tree, "add", "hello.txt")
+    _fixture_git(tree, "add", "hello.txt")
     after = wt.snapshot(tree)
     checkpoint = tree.parent / "checkpoint.json"
     wt.atomic_json(checkpoint, {"before": before, "after": wt.fingerprint(after)})
@@ -327,10 +333,10 @@ def test_provisioning_never_runs_checkout_filter_or_hook(setup):
     # A required, failing smudge filter would make normal checkout fail. Raw blob
     # provisioning must preserve the committed data without invoking it.
     (root / ".gitattributes").write_text("hello.txt filter=fixture\n")
-    wt.git(root, "add", ".gitattributes")
-    wt.git(root, "commit", "-m", "Fixture filter")
-    wt.git(root, "config", "filter.fixture.smudge", "this-command-must-never-execute")
-    wt.git(root, "config", "filter.fixture.required", "true")
+    _fixture_git(root, "add", ".gitattributes")
+    _fixture_git(root, "commit", "-m", "Fixture filter")
+    _fixture_git(root, "config", "filter.fixture.smudge", "this-command-must-never-execute")
+    _fixture_git(root, "config", "filter.fixture.required", "true")
     row = create(service, item)
     assert (Path(row["worktree"]) / "hello.txt").read_text() == "original"
 
