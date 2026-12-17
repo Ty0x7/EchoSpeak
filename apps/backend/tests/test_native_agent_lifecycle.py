@@ -197,7 +197,6 @@ def test_delivery_receipt_and_failure_do_not_repeat_inference(env, monkeypatch):
     assert delivery.dispatch(stale["id"])["status"] == "failed"
 
 
-@pytest.mark.usefixtures("web_fetch_unasked")
 def test_specialist_workers_inherit_parent_work_and_bound_reads(env, monkeypatch):
     from agent.lean import swarm, provider
     from tests.test_swarm import Scripted, _research, _lead_toolbox, _session
@@ -208,12 +207,20 @@ def test_specialist_workers_inherit_parent_work_and_bound_reads(env, monkeypatch
     Scripted.scripts = {"first": _research("first", "https://example.test/a", "A"), "second": _research("second", "https://example.test/b", "B")}
     Scripted.fail, Scripted.calls = set(), []
     monkeypatch.setattr(provider, "ChatClient", Scripted)
+    # A page fetch after outside content asks (owner decision, #357); a worker's fetch after another worker's page is
+    # held as an exact-action approval on its own work. One worker at a time fixes which one.
+    from agent.lean import settings as lean_settings
+    monkeypatch.setattr(lean_settings, "swarm_parallel", lambda local: 1)
     with work_scope(ctx):
         group = swarm.Swarm(session=_session(), persona=personas.AgentPersona(id="scout", name="Jarvis"), lead_toolbox=_lead_toolbox(), cancel=threading.Event())
         group.run([{"goal": "first"}, {"goal": "second"}])
     children = [w for w in coord.view("works") if w["parent_id"] == root["id"]]
-    assert len(children) == 2 and all(w["status"] == "completed" and w["budget"]["children"] == 0 for w in children)
+    assert len(children) == 2 and all(w["budget"]["children"] == 0 for w in children)
     assert all(set(w["tools"]) <= set(root["tools"]) for w in children)
+    statuses = sorted(w["status"] for w in children)
+    assert "completed" in statuses and statuses.count("completed") == 1  # the first worker read its page
+    pending = [a for a in coord.view("approvals") if a["status"] == "pending"]
+    assert pending and all(a["tool"] == "safe_web_fetch" for a in pending)  # the other is waiting for the owner
 
 
 def test_custom_specialist_answers_through_the_shared_harness(env, monkeypatch):

@@ -248,7 +248,8 @@ def _credential_argument(args: list[str], cwd: str = "", env_names: Optional[set
 from agent.lean.home_assistant import is_home_assistant_server  # noqa: E402  (recognition lives with the approval rules)
 
 
-# (server, tool) pairs known to only read, each verified from the server's real tool list in source we have.
+# (server identity, tool) pairs known to only read, each verified from the server's real tool list in source we have.
+# The identity is home_assistant.server_identity(state): the package, image or address, not the local label.
 # Empty: none is checked in yet, so every MCP tool counts as changing things and as outward.
 KNOWN_READ_MCP_TOOLS: frozenset = frozenset()
 
@@ -861,7 +862,9 @@ class MCPManager:
         # Owner decision (#357): a server's own read-only label is not trusted, whatever accept_server_read_only_hints
         # says. A tool is a read only when the owner set a read policy above, or its server and name are on the
         # reviewed list.
-        if (state.name, name) in KNOWN_READ_MCP_TOOLS:
+        from agent.lean.home_assistant import server_identity
+
+        if (server_identity(state), name) in KNOWN_READ_MCP_TOOLS:
             return "safe", False
         # Unknown remote code is action-capable until the user reviews this
         # exact capability. No server-wide "trusted" bypass exists.

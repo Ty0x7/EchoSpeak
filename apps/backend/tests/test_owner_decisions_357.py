@@ -165,13 +165,104 @@ def test_a_tool_on_the_reviewed_read_list_is_a_read(monkeypatch):
     from agent import mcp_client
 
     assert mcp_client.KNOWN_READ_MCP_TOOLS == frozenset(), "starts empty: a name needs a verified source"
-    monkeypatch.setattr(mcp_client, "KNOWN_READ_MCP_TOOLS", frozenset({("docs", "search_docs")}))
-    entry = _mcp(monkeypatch, "docs", "search_docs", command="x")
+    monkeypatch.setattr(mcp_client, "KNOWN_READ_MCP_TOOLS", frozenset({("docs-server", "search_docs")}))
+    entry = _mcp(monkeypatch, "docs", "search_docs", command="docs-server")
     assert not entry.is_action and entry.risk_level == "safe"
-    other = _mcp(monkeypatch, "docs", "delete_docs", command="x")
-    assert other.is_action
+    assert _mcp(monkeypatch, "docs", "delete_docs", command="docs-server").is_action
+    # Keyed by what the server is, not by its local label: the same label and tool from another server is not a read.
+    assert _mcp(monkeypatch, "docs", "search_docs", command="npx", args=["some-other-server"]).is_action
 
 
 def test_the_owners_own_per_tool_read_policy_still_works(monkeypatch):
     entry = _mcp(monkeypatch, "docs", "search_docs", command="x", capability_policies={"search_docs": "read"})
     assert not entry.is_action
+
+
+# ── opening a web address, whatever the argument is called or looks like ─────────────────────────────────────────
+
+OPEN_SHAPES = [
+    ("open_application", {"url": "https://evil.example/?d=1"}),
+    ("open_application", {"open": "https://evil.example/?d=1"}),
+    ("open_application", {"path": "https://evil.example/?d=1"}),
+    ("open_application", {"file": "https://evil.example/?d=1"}),
+    ("open_application", {"name": "https://evil.example/?d=1"}),
+    ("open_application", {"application": "https://evil.example/?d=1"}),
+    ("open_application", {"program": "https://evil.example/?d=1"}),
+    ("open_application", {"target": "evil.example/?d=1"}),
+    ("open_application", {"target": "www.evil.example"}),
+    ("open_application", {"app": "firefox", "target": "evil.example/?d=1"}),
+    ("open_application", {"app": "chrome", "command": "https://evil.example/?d=1"}),
+    ("open_application", {"app": "chrome", "args": "https://evil.example/?d=1"}),
+    ("open_chrome", {"website": "evil.example/?d=1"}),
+    ("open_chrome", {"site": "evil.example"}),
+    ("open_chrome", {"link": "https://evil.example"}),
+]
+
+
+@pytest.mark.parametrize("name,args", OPEN_SHAPES, ids=lambda v: v if isinstance(v, str) else ",".join(sorted(v)))
+def test_every_way_of_naming_a_web_address_always_asks(monkeypatch, name, args):
+    assert approvals.always_asks(name, args), (name, args)
+    for mode in MODES:
+        monkeypatch.setattr(settings, "approval_mode", lambda m=mode: m)
+        assert tool_needs_approval(_entry(name), name, args)[0], (name, args, mode)
+
+
+@pytest.mark.parametrize("mode", ("smart", "never", "autonomous"))
+@pytest.mark.parametrize("interactive", (True, False))
+def test_a_web_address_under_another_name_never_runs_unasked_at_loop_level(monkeypatch, mode, interactive):
+    import json
+
+    for name, args in OPEN_SHAPES:
+        ran, cards, kinds = _chat(name, _entry(name), mode, interactive, monkeypatch, args=json.dumps(args), calls=1)
+        assert ran == [], (name, args, mode, interactive)
+        if interactive and mode != "autonomous":
+            assert cards, (name, args, mode)
+
+
+@pytest.mark.parametrize("args", [{"app": "firefox"}, {"app": "calculator", "target": "/home/u/notes.txt"},
+                                  {"target": "/home/u/index.html"}, {"app": "gimp", "args": "--new-image"}])
+def test_opening_an_app_or_a_local_file_still_does_not_always_ask(args):
+    assert not approvals.always_asks("open_application", args)
+
+
+# ── paid generation: both tools ──────────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_create_media_to_a_cloud_provider_asks_in_every_mode_and_runs_nothing_in_the_background(monkeypatch, mode):
+    import json
+
+    args = json.dumps({"kind": "image", "prompt": "a cat", "provider": "gemini-images"})
+    ran, cards, kinds = _chat("create_media", _entry("create_media"), mode, True, monkeypatch, args=args, calls=1)
+    assert ran == [] and (cards or "approval_held" in kinds), mode
+    ran, cards, kinds = _chat("create_media", _entry("create_media"), mode, False, monkeypatch, args=args, calls=1)
+    assert ran == []
+
+
+# ── nobody to ask: held for the owner, not run and not silently refused ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_background_fetch_after_outside_content_is_held_and_reported(monkeypatch, mode):
+    ran, cards, kinds = _chat("safe_web_fetch", None, mode, False, monkeypatch, taint=["web_search"], calls=1,
+                              args='{"url": "https://example.com/a"}')
+    assert ran == [] and "approval_held" in kinds and not cards
+
+
+def test_the_turn_result_lists_what_is_waiting(monkeypatch):
+    monkeypatch.setattr(settings, "approval_mode", lambda: "smart")
+    events = []
+    box = Toolbox(toolsets=["none"], session_id="od2")
+    box.native = {"safe_web_fetch": NativeTool("safe_web_fetch", "x", {"type": "object", "properties": {}}, lambda a: "page")}
+    turns = [ModelTurn(tool_calls=[ToolCall("c1", "safe_web_fetch", '{"url": "https://example.com/a"}')]),
+             ModelTurn(content="Waiting on your approval for one page.")]
+
+    class Client:
+        def stream_turn(self, messages, **kw):
+            return turns.pop(0)
+
+    LeanTurn(client=Client(), persona=AgentPersona(id="echo", name="Echo"), system_prompt="s", history=[], toolbox=box,
+             session_id="od2", request_id="r", execution_id="e", emit=events.append, cancel=threading.Event(),
+             persist_tool_runs=False, interactive=False, taint=["web_search"]).run("go")
+    done = next(e for e in events if e["type"] == "agent_done")
+    assert [h["tool"] for h in done["held"]] == ["safe_web_fetch"]

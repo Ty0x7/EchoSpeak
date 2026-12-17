@@ -42,16 +42,49 @@ ALWAYS_ASK_REASONS = {
 _WEB_ADDRESS = re.compile(r"^\s*(?:https?://|www\.)", re.IGNORECASE)
 
 
+def _opens_a_web_address(value: Any) -> bool:
+    """The same decision the opener makes: its own classifier says this text is a web page (https://, www., or a bare
+    domain such as evil.example/?d=1)."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if _WEB_ADDRESS.match(text):
+        return True
+    try:
+        from agent import desktop_open
+
+        target, _ = desktop_open.classify(text)
+        return bool(target) and getattr(target, "kind", "") == "url"
+    except Exception:
+        return False
+
+
+def _schema_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The call's arguments under the tool's own schema, so every name the tool accepts counts (url, open, path, file,
+    name, target, app, args ...), before the approval decision."""
+    try:
+        from agent import tools as tool_module
+
+        model = {"open_application": tool_module.OpenApplicationArgs, "open_chrome": tool_module.OpenChromeArgs}[name]
+        return model.model_validate(args).model_dump()
+    except Exception:
+        return dict(args)
+
+
 def always_reason(name: str, args: Any = None) -> str:
     """Why this call always asks, or "" when it does not. Opening a web address always asks; opening an app by name
     or a local file does not."""
     if name in ALWAYS_ASK_REASONS:
         return ALWAYS_ASK_REASONS[name]
     args = args if isinstance(args, dict) else {}
-    if name == "open_chrome" and str(args.get("url") or args.get("website") or args.get("site") or args.get("link") or "").strip():
-        return "this opens a web address"
-    if name == "open_application" and any(_WEB_ADDRESS.match(str(args.get(k) or "")) for k in ("target", "app", "args")):
-        return "this opens a web address"
+    if name == "open_chrome":
+        given = _schema_args(name, args)
+        if str(given.get("url") or "").strip():
+            return "this opens a web address"
+    if name == "open_application":
+        given = _schema_args(name, args)
+        if any(_opens_a_web_address(given.get(k)) for k in ("target", "app", "args")):
+            return "this opens a web address"
     return ""
 
 

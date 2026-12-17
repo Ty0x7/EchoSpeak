@@ -1926,7 +1926,14 @@ class LeanTurn:
                                            project_root=str(getattr(self.toolbox, "project_root", "") or ""))
                 if decision.action != "allow" and getattr(self, "trace", None) is not None:
                     self.trace.event("policy.decision", step=step, tool=name, action=decision.action, rule=decision.rule)
-                if decision.action == "deny":
+                if (decision.action == "deny" and decision.rule == "rule_of_two" and not self.interactive
+                        and name == "safe_web_fetch"):
+                    # A page read after outside content, and nobody can answer a card (a worker, a routine): the call
+                    # is held for the owner like autonomous mode holds it (see _approve), not run and not silently
+                    # refused. Other outward actions stay refused where nobody can approve.
+                    self._policy_reasons[call.id] = decision.reason
+                    self._policy_rules[call.id] = decision.rule
+                elif decision.action == "deny":
                     policy.audit(decision, name=name, args=args, session_id=self.session_id, agent=self.persona.id, outcome="blocked")
                     self._policy_reasons[call.id] = decision.reason
                     problem = "policy"
@@ -3489,10 +3496,27 @@ class LeanTurn:
                 self.held.append({"tool": name, "summary": describe_call(name, args), "reason": reason})
                 self.emit({"type": "approval_held", "id": approval_id, "work_id": context.work_id, "summary": describe_call(name, args)})
                 return False, "Not run: waiting for an exact-action approval in EchoSpeak. Resume the work after review.", "held"
+            if name != "safe_web_fetch":
+                return False, (
+                    f"{name} needs the user's approval, which can only be given in the EchoSpeak app. "
+                    "It was not run. Tell the user to ask for it from the app."
+                ), "refused"
+            # A page read where nobody is here to answer (a worker, a routine, a channel): held for the owner like
+            # autonomous mode holds it, not run and not silently refused, and listed in the result so it can be reviewed.
+            summary = describe_call(name, args)
+            held_reason = reason or policy_reason
+            self.held.append({"tool": name, "summary": summary, "reason": held_reason})
+            self.timeline.append({"kind": "approval", "step": step, "id": f"held_{len(self.held)}", "tool_call_id": call.id,
+                                  "summary": summary, "reason": held_reason, "decision": "held", "at": time.time()})
+            self.emit({"type": "approval_held", "step": step, "tool_call_id": call.id, "tool": name, "summary": summary,
+                       "reason": held_reason})
+            policy.audit(policy.Decision("ask", held_reason, "held_unattended"), name=name, args=args,
+                         session_id=self.session_id, agent=self.persona.id, outcome="held for the owner")
             return False, (
-                f"{name} needs the user's approval, which can only be given in the EchoSpeak app. "
-                "It was not run. Tell the user to ask for it from the app."
-            ), "refused"
+                f"Not run: {name} needs the owner's approval ({held_reason}), and nobody can give it from here. It is "
+                "waiting for the owner. Don't retry it or work around it. Continue with the rest of the task, and say "
+                "plainly in your answer what is waiting for approval."
+            ), "held"
         # The approval card promises exact arguments. Refuse calls too large to
         # present intact instead of approving a truncated command or hidden key.
         if len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) > 65536:

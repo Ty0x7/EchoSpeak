@@ -14,6 +14,7 @@ from agent import learning
 from agent.lean import provider, settings, swarm
 from agent.lean.personas import AgentPersona
 from agent.lean.provider import ModelTurn, ToolCall
+from agent.lean.swarm import Worker
 from agent.lean.toolbox import NativeTool, Toolbox
 from agent.learning.store import ExperienceStore
 
@@ -205,21 +206,29 @@ def test_a_goal_is_compared_as_it_is_kept():
 
 # ── a run ───────────────────────────────────────────────────────────────
 
-@pytest.mark.usefixtures("web_fetch_unasked")
-def test_workers_research_in_parallel_and_report_structured_findings():
+def test_workers_research_in_parallel_and_report_structured_findings(monkeypatch):
+    # A page fetch after outside content asks (owner decision, #357). Workers share what the request has read, and
+    # nobody can answer a card from a worker, so after the first worker's page the others' fetches are held for the
+    # owner, not run. One worker at a time makes which one is held deterministic.
+    monkeypatch.setattr(settings, "swarm_parallel", lambda local: 1)
     Scripted.scripts = {
         "Pixel 10 battery": _research("Pixel 10 battery", "https://a.example/pixel", "Pixel 10: 30h video."),
         "iPhone 18 battery": _research("iPhone 18 battery", "https://b.example/iphone", "iPhone 18: 27h video."),
     }
     states: list[dict] = []
     result = _swarm(_session(local=False), states).run([{"goal": "Pixel 10 battery"}, {"goal": "iPhone 18 battery"}])
-    assert result.ok and result.meta == {"workers": 2, "done": 2}
+    assert result.ok and result.meta == {"workers": 2, "done": 1}
     assert "## Worker 1: Pixel 10 battery\nStatus: done · confidence high" in result.output
     assert "Pixel 10: 30h video." in result.output and "iPhone 18: 27h video." in result.output
     assert "Sources it opened:\n- https://a.example/pixel" in result.output
+    # The second worker's page was held, not read, and the result says so plainly.
+    assert "## Worker 2: iPhone 18 battery\nStatus: partial · confidence high · 1 page waits for your approval" in result.output
+    assert "1 page waits for your approval (held, not read)" in result.output
+    assert "Cited but not opened by this worker (treat as unverified): https://b.example/iphone" in result.output
     final = states[-1]
-    assert final["kind"] == "workers" and [w["status"] for w in final["workers"]] == ["done", "done"]
-    assert all(w["sources"][0]["opened"] for w in final["workers"]) and final["used"] > 0
+    assert final["kind"] == "workers" and [w["status"] for w in final["workers"]] == ["done", "partial"]
+    assert final["workers"][0]["sources"][0]["opened"] and not final["workers"][1]["sources"][0]["opened"]
+    assert final["used"] > 0
     assert any(w["status"] == "running" for s in states for w in s["workers"])  # live updates were sent
 
 
@@ -233,13 +242,30 @@ def test_a_source_the_worker_never_opened_is_marked_unverified():
     assert "Worker 1: Claim A question\nStatus: partial" in result.output and "answered without looking anything up" in result.output
 
 
-def test_shared_sources_are_flagged_once():
+def test_shared_sources_are_flagged_once(monkeypatch):
+    # Two workers that both opened the same page: reported once, with both worker numbers. (A real run now reads a
+    # second page only when the owner approves it, see the next test, so the workers are set up directly here.)
+    swarm = _swarm()
+    swarm.workers = [Worker(index=1, goal="Question one here", status="done", answer="one",
+                            sources=[{"url": "https://same.example/review", "title": "", "opened": True}]),
+                     Worker(index=2, goal="Question two here", status="done", answer="two",
+                            sources=[{"url": "https://same.example/review", "title": "", "opened": True}])]
+    output = swarm.report(1.0)
+    assert "Sources more than one worker used (count them once): https://same.example/review (workers 1, 2)" in output
+
+
+def test_a_second_worker_asking_for_the_same_page_waits_for_the_owner(monkeypatch):
+    monkeypatch.setattr(settings, "swarm_parallel", lambda local: 1)
     Scripted.scripts = {
         "Question one here": _research("Question one here", "https://same.example/review", "one"),
         "Question two here": _research("Question two here", "https://same.example/review", "two"),
     }
-    result = _swarm().run([{"goal": "Question one here"}, {"goal": "Question two here"}])
-    assert "Sources more than one worker used (count them once): https://same.example/review (workers 1, 2)" in result.output
+    swarm = _swarm()
+    result = swarm.run([{"goal": "Question one here"}, {"goal": "Question two here"}])
+    assert "Sources more than one worker used" not in result.output  # only the first worker read the page
+    assert [w.status for w in swarm.workers] == ["done", "partial"]
+    assert swarm.workers[1].held and swarm.workers[1].held[0]["tool"] == "safe_web_fetch"
+    assert "1 page waits for your approval" in result.output
 
 
 def test_a_failing_model_is_retried_once_then_reported_without_stopping_the_others():

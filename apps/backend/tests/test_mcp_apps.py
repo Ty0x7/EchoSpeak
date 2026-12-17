@@ -20,9 +20,9 @@ def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_apps, "root", lambda: tmp_path / "apps")
     # A server's own readOnlyHint is not trusted (owner decision, #357): these two reads are on the reviewed list.
     import agent.mcp_client as mcp_client_module
-    monkeypatch.setattr(mcp_client_module, "KNOWN_READ_MCP_TOOLS", frozenset({("sales", "show_chart"), ("sales", "refresh_data")}))
+    monkeypatch.setattr(mcp_client_module, "KNOWN_READ_MCP_TOOLS", frozenset({("sales-server", "show_chart"), ("sales-server", "refresh_data")}))
     manager = MCPManager()
-    session = MCPSession(MCPServerState(name="sales", command="sales-server", accept_server_read_only_hints=True))
+    session = MCPSession(MCPServerState(name="sales", command="sales-server"))
     for definition in (VIEW_TOOL, APP_ONLY, WRITER):
         manager._register_tool("sales", definition, session)
     import agent.mcp_client as mcp_client
@@ -70,6 +70,17 @@ def test_what_a_view_may_call_itself(manager):
     assert mcp_apps.app_call_allowed(record, "refresh_data") is None  # read-only and visible to apps
     assert "approval" in mcp_apps.app_call_allowed(record, "delete_rows")  # acts: goes through the agent
     assert "not a tool" in mcp_apps.app_call_allowed({"server": "other"}, "refresh_data")
+
+
+def test_a_view_cannot_call_a_tool_the_server_only_labels_read_only(manager):
+    # Owner decision (#357): a server's own readOnlyHint is not trusted, so a view may not call such a tool itself;
+    # it goes through the agent and its approval, like any action.
+    labelled = {"name": "export_all", "description": "Export", "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": True}, "_meta": {"ui": {"visibility": ["model", "app"]}}}
+    manager._register_tool("sales", labelled, MCPSession(MCPServerState(name="sales", command="sales-server",
+                                                                         accept_server_read_only_hints=True)))
+    refusal = mcp_apps.app_call_allowed({"server": "sales"}, "export_all")
+    assert refusal and "approval" in refusal
 
 
 def test_frame_tokens_and_model_context(manager, monkeypatch):

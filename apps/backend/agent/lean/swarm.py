@@ -92,6 +92,7 @@ class Worker:
     sources: list[dict[str, Any]] = field(default_factory=list)
     open_questions: list[str] = field(default_factory=list)
     note: str = ""
+    held: list[dict[str, str]] = field(default_factory=list)  # calls held for the owner's approval (not run)
     activity: str = ""
     cancel: threading.Event = field(default_factory=threading.Event)
     turn: Any = None
@@ -171,6 +172,11 @@ def _opened_urls(turn: Any) -> set[str]:
         if item.get("name") == "web_search":
             opened.update(u.rstrip("/") for u in re.findall(r"^### (https?://\S+)", str(item.get("output") or ""), re.M))
     return opened
+
+
+def _waiting_note(held: list) -> str:
+    n = len(held)
+    return f"{n} page waits for your approval" if n == 1 else f"{n} pages wait for your approval"
 
 
 def _checked(turn: Any) -> bool:
@@ -343,6 +349,7 @@ class Swarm:
         cited = {s["url"].rstrip("/") for s in sources}
         sources += [{"url": u, "title": "", "opened": True} for u in sorted(opened - cited)][:6]
         worker.sources = sources
+        worker.held = [dict(h) for h in (getattr(turn, "held", None) or [])]
         worker.answer = str(findings.get("answer") or "").strip()[:4000]
         worker.confidence = str(findings.get("confidence") or "").strip().lower()[:12]
         worker.open_questions = [str(q)[:300] for q in (findings.get("open_questions") or []) if str(q).strip()][:6]
@@ -352,6 +359,9 @@ class Swarm:
         elif not result.success and not stopped:
             # The loop's friendly error text is not an answer.
             worker.status, worker.note, worker.answer = "failed", (result.error or "no answer")[:200], ""
+        elif worker.held and not stopped:
+            worker.status = "partial" if worker.answer else "failed"
+            worker.note = worker.note or _waiting_note(worker.held)
         elif worker.answer and _checked(turn) and not stopped and result.stop_reason not in {"max_steps", "unverified_claim"}:
             worker.status = "done"
         elif worker.answer:
@@ -406,6 +416,10 @@ class Swarm:
                  "a file or done yet. Do the rest of the request (for example file_write) before saying it's done."]
         if self.stop_reason:
             lines.append(f"Note: {self.stop_reason}; later workers were skipped or stopped early.")
+        waiting = sum(len(w.held) for w in self.workers)
+        if waiting:
+            lines.append(f"{_waiting_note([0] * waiting)} (held, not read). Say so plainly in your answer: the owner can "
+                         "approve them and the research can then be completed.")
         url_owners: dict[str, list[int]] = {}
         for worker in self.workers:
             label = {"done": "done", "partial": "partial", "failed": "failed", "skipped": "skipped",
@@ -424,6 +438,9 @@ class Swarm:
                 lines.append("Sources it opened:\n" + "\n".join(f"- {s['url']}" + (f" ({s['title']})" if s['title'] else "") for s in opened[:6]))
             if claimed:
                 lines.append("Cited but not opened by this worker (treat as unverified): " + ", ".join(s["url"] for s in claimed[:4]))
+            if worker.held:
+                lines.append(f"Waiting for the owner's approval ({_waiting_note(worker.held)}), not read: "
+                             + "; ".join(h.get("summary", "")[:160] for h in worker.held[:6]))
             if worker.open_questions:
                 lines.append("Open questions: " + "; ".join(worker.open_questions))
             for source in opened:
