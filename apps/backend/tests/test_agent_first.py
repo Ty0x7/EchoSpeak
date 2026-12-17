@@ -308,7 +308,7 @@ def test_a_trusted_project_adds_engineering_and_keeps_the_conversation_tools(env
     for turn in (talking, working):
         assert turn.tool_observer is not None and turn.answer_review is not None and turn.result_note is not None
     assert session._chat_run is not None and session._chat_run.engineering
-    # Card H1 (context-space-1215): on a small local model the live tools wait behind find_tools in a coding turn,
+    # Card H1: on a small local model the live tools wait behind find_tools in a coding turn,
     # and a request that needs one lists it up front (toolbox.REQUEST_TOOLS): this sports question still sees
     # sports_live (end to end, with the registry tools, in tests/test_fixed_overhead.py).
     from agent.lean.toolbox import REQUEST_TOOLS

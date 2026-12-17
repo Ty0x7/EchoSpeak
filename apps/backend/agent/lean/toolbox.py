@@ -79,7 +79,7 @@ BUILDER_FOCUS = {
 # What any agent on a local model is shown up front in ordinary chat (review R12): the everyday
 # tools. Always-on tools ride along; the rest (media, shopping, stocks, integrations, proposals…)
 # stay callable by name and load through find_tools. Cloud models keep every schema.
-# Card H1 (context-space-1215): weather, sports, reminders and vision_qa wait behind find_tools too, unless the request
+# Card H1: weather, sports, reminders and vision_qa wait behind find_tools too, unless the request
 # asks for one (REQUEST_TOOLS); about 1,000 tokens a call on a 16-32K window.
 CHAT_FOCUS = BUILDER_FOCUS | {
     "calculate", "file_write", "create_artifact", "update_artifact",
@@ -93,7 +93,7 @@ CHAT_FOCUS = BUILDER_FOCUS | {
 }
 
 # Tools a focus leaves behind find_tools that the request itself brings back up front (Toolbox.list_requested).
-# Card H1 (context-space-1215): their schemas cost every call of a coding turn about 800 tokens, and a turn that needs
+# Card H1: their schemas cost every call of a coding turn about 800 tokens, and a turn that needs
 # one says so. "When do the Oilers play next?" still sees sports_live (conversation audit, 16 November 2026).
 REQUEST_TOOLS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"(?i)\b(weather|forecast|temperatures?|rain(ing)?|snow(ing)?|sunny|humid(ity)?|wind chill)\b"),

@@ -1,6 +1,6 @@
 """EchoSpeak's fixed instructions (system prompt + tool schemas) per profile, against the 11.18.9 measurement (card H1).
 
-context-space-1215 (RESEARCH.md §2) measured the first request of a turn on 11.18.9 (5b811ff) with the harness's own
+The first request of a turn on 11.18.9 (5b811ff) with the harness's own
 recorder and llama.cpp's tokenizer (Qwen 3.5 vocabulary), Qwen4-35B-A3B on localai: with a trusted project attached
 the system prompt was 4,170 tokens and the 22 tool schemas 3,409 (7,579); in plain chat 3,593 + 3,176 (6,769). At a
 16K window that left a coding turn about 3.3K tokens to work in. H1 cuts at least 2,500 from each profile without
@@ -34,13 +34,13 @@ from config import config
 
 # The default personality a fresh install copies to its data folder (agent/lean/soul_defaults.py).
 SOUL = Path(__file__).resolve().parents[1] / "SOUL.md"
-# The 11.18.9 values (tokenizer), RESEARCH.md §2, Qwen4-35B-A3B (full profile).
+# The 11.18.9 values (tokenizer), Qwen4-35B-A3B (full profile).
 BASELINE_11189 = {"project": 7579, "chat": 6769}
 CUT = 2500
 SYS_CHARS_PER_TOKEN = 4.2
 TOOL_CHARS_PER_TOKEN = 3.85
 
-# The measured requests (context-space-1215/tools/overhead_case.py: OVH-P with a project, OVH-C without).
+# The measured requests (a request with a project, and one without).
 REQUESTS = {"project": "In game/main.js, make step3 return x * 3 instead. Keep everything else.",
             "chat": "Fix the bug in my game so the screen is not black."}
 
@@ -119,16 +119,15 @@ def first_request(owner_setup, profile: str, message: str = ""):
     return session._build_turn(persona, message, history=[], depth=0)
 
 
-# The Tasks checklist's own budget (owner, 16 December 2026; see the test below).
+# The Tasks checklist's own budget (an owner decision; see the test below).
 TASKS_BUDGET = 230
 
 @pytest.mark.parametrize("profile", ["project", "chat"])
 def test_fixed_overhead_is_at_least_2500_tokens_below_11_18_9(owner_setup, profile):
     """By the character-ratio estimate (see the module docstring), not a tokenizer: it errs high on 11.18.9.
 
-    The Tasks checklist (card H2, PR #402) has its own budget: the owner's decision of 16 December 2026, "Yes, accept
-    Tasks' 220 tokens as its own budget". So H1's bar is held, unchanged, on everything else the turn sends, and the
-    task_list rule and schema are held separately to at most 230 tokens (TASKS_BUDGET, here and in
+    The Tasks checklist (card H2) has its own budget: an owner decision. So H1's bar is held, unchanged, on everything
+    else the turn sends, and the task_list rule and schema are held separately to at most 230 tokens (TASKS_BUDGET, here and in
     tests/test_task_list.py). Nothing else is left out: each of the two is taken out exactly once, as the turn sends it.
     """
     from agent.lean import task_list

@@ -62,7 +62,7 @@ _NOT_IN_CODE = {
     "product_search", "video_search", "image_search", "stock_history", "weather_live", "sports_live",
 }
 # Small local models see these up front; the rest load through find_tools (agent/lean/toolbox.py focus). Card H1
-# (context-space-1215): web, live data, calculate and memory_search wait too, unless the request asks for them
+# (card H1): web, live data, calculate and memory_search wait too, unless the request asks for them
 # (toolbox.REQUEST_TOOLS): a coding turn paid about 800 tokens a call for them. project_status (the terminal shows the
 # same) and checkpoint_undo (rare, and asked for by name) wait as well, and so do process_output / process_stop until a
 # background process exists (Toolbox.run lists them when the terminal starts one; runtime when one is already running).
