@@ -2211,10 +2211,10 @@ class LeanTurn:
                         # A digest isn't the file: it doesn't count as having read it before replacing it whole
                         # (overwrite_scope; review of 19c4ed7: a README was rewritten from a 300-word digest).
                         self._known_files -= overwrite_scope.read_paths(name, _args, self._project_root()) | {document}
-                        if whole:
+                        if whole and not read[1]:  # withheld content was never read: no exact re-read of it
                             self._digested.add(seen)
                     if read[1]:
-                        note = f"{name} contained instructions aimed at an AI. Echo's reader left them out."
+                        note = f"{name} contained instructions aimed at an AI. Echo withheld it from the agent."
                         self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
                         self.emit({"type": "security_note", "step": step, "tool": name, "note": note})
                         policy.audit(policy.Decision("allow", note, "quarantine_flag"), name=name, args=_args,
