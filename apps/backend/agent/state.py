@@ -430,6 +430,8 @@ class ThreadSessionState(BaseModel):
     suspended_task_ids: list[str] = Field(default_factory=list)
     pending_approval_ids: list[str] = Field(default_factory=list)
     source_metadata: dict[str, Any] = Field(default_factory=dict)
+    # The agent's checklist for its current or last request (agent/lean/task_list.py), so "continue" picks it up.
+    task_list: dict[str, Any] = Field(default_factory=dict)
     semantic_schema_version: int = 0
     semantic_state_migrated_at: float = 0.0
     legacy_semantic_state: dict[str, Any] = Field(default_factory=dict)
@@ -1696,6 +1698,13 @@ class StateStore:
                     self._thread_state[key] = state
                     self._persist_records("thread_state", self._thread_state, [key])
             return ThreadSessionState(**state.model_dump())
+
+    def peek_thread_state(self, thread_id: Optional[str]) -> Optional[ThreadSessionState]:
+        """The thread's state if there is one; unlike get_thread_state, never creates or saves a record."""
+        key = str(thread_id or "default").strip() or "default"
+        with self._lock:
+            state = self._thread_state.get(key)
+            return ThreadSessionState(**state.model_dump()) if state is not None else None
 
     def update_thread_state(self, thread_id: Optional[str], **updates: Any) -> ThreadSessionState:
         key = str(thread_id or "default").strip() or "default"
