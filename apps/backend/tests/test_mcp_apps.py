@@ -18,6 +18,9 @@ WRITER = {"name": "delete_rows", "description": "Delete rows", "inputSchema": {"
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_apps, "root", lambda: tmp_path / "apps")
+    # A server's own readOnlyHint is not trusted (owner decision, #357): these two reads are on the reviewed list.
+    import agent.mcp_client as mcp_client_module
+    monkeypatch.setattr(mcp_client_module, "KNOWN_READ_MCP_TOOLS", frozenset({("sales", "show_chart"), ("sales", "refresh_data")}))
     manager = MCPManager()
     session = MCPSession(MCPServerState(name="sales", command="sales-server", accept_server_read_only_hints=True))
     for definition in (VIEW_TOOL, APP_ONLY, WRITER):

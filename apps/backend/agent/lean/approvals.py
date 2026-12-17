@@ -34,6 +34,32 @@ EXTERNAL_TOOLS = {
 # Published under the owner's GitHub identity: asked in every approval mode, like A2A.
 ALWAYS_ASK_TOOLS = {"github_create_pull_request"}
 
+# Owner decisions (#357): asked in every approval mode, never granted for a chat or "always", never run unattended.
+ALWAYS_ASK_REASONS = {
+    "github_create_pull_request": "this opens a pull request under your GitHub account",
+    "self_edit": "this edits EchoSpeak's own code",
+    "self_rollback": "this changes EchoSpeak's own code",
+    "generation_submit": "this sends a paid image or video generation job",
+}
+_WEB_ADDRESS = re.compile(r"^\s*(?:https?://|www\.)", re.IGNORECASE)
+
+
+def always_reason(name: str, args: Any = None) -> str:
+    """Why this call always asks, or "" when it does not. Opening a web address always asks; opening an app by name
+    or a local file does not."""
+    if name in ALWAYS_ASK_REASONS:
+        return ALWAYS_ASK_REASONS[name]
+    args = args if isinstance(args, dict) else {}
+    if name == "open_chrome" and str(args.get("url") or args.get("website") or args.get("site") or args.get("link") or "").strip():
+        return "this opens a web address"
+    if name == "open_application" and any(_WEB_ADDRESS.match(str(args.get(k) or "")) for k in ("target", "app", "args")):
+        return "this opens a web address"
+    return ""
+
+
+def always_asks(name: str, args: Any = None) -> bool:
+    return bool(always_reason(name, args))
+
 def changes_a_device(entry: Any, args: Any = None) -> bool:
     """A tool that changes the state of a device in the home asks in every approval mode and can't be granted ahead
     (owner decision, #357). That covers Home Assistant skill tools registered as actions (category smart_home), MCP
@@ -162,7 +188,7 @@ DESKTOP_SCOPE = Scope("desktop_control", "Control the mouse and keyboard", auton
 
 def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "", device_change: bool = False) -> Optional[Scope]:
     """The grantable class this approval belongs to, or None when it must be asked every time."""
-    if device_change:
+    if device_change or always_asks(name, args):
         return None  # a device change is asked every time, and autonomous mode holds it
     if rule and rule != "screen_control":
         return None  # Rule of Two after web, email or app content: always the owner's call
@@ -262,8 +288,8 @@ def tool_needs_approval(entry: Any, name: str, args: dict[str, Any]) -> tuple[bo
     # explicit approval promised by this integration applies in every mode.
     if name in {"ask_remote_agent", "a2a_delegate"}:
         return True, "this sends a task to an independent agent"
-    if name in ALWAYS_ASK_TOOLS:
-        return True, "this opens a pull request under your GitHub account"
+    if always_asks(name, args):
+        return True, always_reason(name, args)
     if changes_a_device(entry, args):
         return True, "this changes a device in your home"
     if name == "use_project_folder":

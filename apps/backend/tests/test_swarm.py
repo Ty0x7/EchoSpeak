@@ -205,6 +205,7 @@ def test_a_goal_is_compared_as_it_is_kept():
 
 # ── a run ───────────────────────────────────────────────────────────────
 
+@pytest.mark.usefixtures("web_fetch_unasked")
 def test_workers_research_in_parallel_and_report_structured_findings():
     Scripted.scripts = {
         "Pixel 10 battery": _research("Pixel 10 battery", "https://a.example/pixel", "Pixel 10: 30h video."),

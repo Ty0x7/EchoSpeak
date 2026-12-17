@@ -197,6 +197,7 @@ def test_delivery_receipt_and_failure_do_not_repeat_inference(env, monkeypatch):
     assert delivery.dispatch(stale["id"])["status"] == "failed"
 
 
+@pytest.mark.usefixtures("web_fetch_unasked")
 def test_specialist_workers_inherit_parent_work_and_bound_reads(env, monkeypatch):
     from agent.lean import swarm, provider
     from tests.test_swarm import Scripted, _research, _lead_toolbox, _session

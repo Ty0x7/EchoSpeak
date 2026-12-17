@@ -59,6 +59,8 @@ EXTERNAL_ACTIONS = {
     "calendar_create", "calendar_delete", "github_create_issue", "github_comment",
     "notion_create_page", "spotify_control", "ask_remote_agent", "a2a_delegate",
     "desktop_click", "desktop_type_text", "desktop_send_hotkey", "notepad_write", "computer_action",
+    # A web fetch after outside content can carry data out in the URL (owner decision, #357).
+    "safe_web_fetch",
     # Saved memories and the soul are re-read in every future chat: writing one
     # from untrusted content would plant a persistent injection. A drafted skill too,
     # once approved; asking here keeps a web page from writing the draft the owner approves.

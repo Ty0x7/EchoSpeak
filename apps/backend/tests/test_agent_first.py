@@ -646,6 +646,7 @@ def test_a_turn_stopped_by_its_research_limit_still_answers():
     assert "research budget is used up" in json.dumps(client.calls[-1])
 
 
+@pytest.mark.usefixtures("web_fetch_unasked")
 def test_the_third_read_of_one_page_is_refused_whatever_it_is_read_for():
     reads = [ModelTurn(content="", tool_calls=[_call("safe_web_fetch", {"url": "https://www.nhl.com/oilers/schedule",
                                                                      "objective": f"wording {i}"}, f"c{i}")]) for i in range(3)]
