@@ -34,15 +34,23 @@ EXTERNAL_TOOLS = {
 # Published under the owner's GitHub identity: asked in every approval mode, like A2A.
 ALWAYS_ASK_TOOLS = {"github_create_pull_request"}
 
-def changes_a_device(entry: Any) -> bool:
+def changes_a_device(entry: Any, args: Any = None) -> bool:
     """A tool that changes the state of a device in the home asks in every approval mode and can't be granted ahead
-    (owner decision, #357). Home Assistant skill tools registered as actions (category smart_home) count, and so do
-    MCP tools from a server configured as Home Assistant unless their annotations say read-only
-    (agent/mcp_client.py sets device_control). Taken from the registry, so a new tool is classified by how it is
-    registered."""
-    if str(getattr(entry, "category", "")) == "smart_home" and bool(getattr(entry, "is_action", False)):
+    (owner decision, #357). That covers Home Assistant skill tools registered as actions (category smart_home), MCP
+    tools from a server configured as Home Assistant unless the tool is on the reviewed read list, and a call by any
+    other MCP tool whose arguments aim at a Home Assistant host. A server's own read-only label is never trusted."""
+    if not bool(getattr(entry, "is_action", False)):
+        return False
+    if str(getattr(entry, "category", "")) == "smart_home":
         return True
-    return bool(getattr(entry, "device_control", False)) and bool(getattr(entry, "is_action", False))
+    if str(getattr(entry, "origin", "")) == "mcp":
+        from agent.lean import home_assistant
+
+        raw = str(getattr(entry, "name", "")).split("__", 2)[-1]
+        if bool(getattr(entry, "device_control", False)) and raw not in home_assistant.KNOWN_READ_TOOLS:
+            return True
+        return bool(args) and home_assistant.targets_home_assistant(args)
+    return bool(getattr(entry, "device_control", False))
 
 
 # Tools that rewrite an agent's standing instructions (its soul). Everything in
@@ -152,9 +160,9 @@ class Scope:
 DESKTOP_SCOPE = Scope("desktop_control", "Control the mouse and keyboard", autonomous=True)
 
 
-def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "") -> Optional[Scope]:
+def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "", device_change: bool = False) -> Optional[Scope]:
     """The grantable class this approval belongs to, or None when it must be asked every time."""
-    if "changes a device" in reason:
+    if device_change:
         return None  # a device change is asked every time, and autonomous mode holds it
     if rule and rule != "screen_control":
         return None  # Rule of Two after web, email or app content: always the owner's call
@@ -256,7 +264,7 @@ def tool_needs_approval(entry: Any, name: str, args: dict[str, Any]) -> tuple[bo
         return True, "this sends a task to an independent agent"
     if name in ALWAYS_ASK_TOOLS:
         return True, "this opens a pull request under your GitHub account"
-    if changes_a_device(entry):
+    if changes_a_device(entry, args):
         return True, "this changes a device in your home"
     if name == "use_project_folder":
         # Trusting a folder with file and terminal access is the owner's decision in every mode (#187).

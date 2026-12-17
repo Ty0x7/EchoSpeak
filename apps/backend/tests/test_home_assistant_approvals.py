@@ -52,7 +52,7 @@ def test_a_change_asks_and_a_read_does_not_in_every_mode(ha_tools, monkeypatch, 
         needs, reason = tool_needs_approval(entry, name, {"entity_id": "light.x"})
         assert needs == entry.is_action, (mode, name)
         if needs:
-            assert approvals.scope_for(name, {}, reason) is None, f"{name} must not have an Always allow grant"
+            assert approvals.scope_for(name, {}, reason, device_change=approvals.changes_a_device(entry)) is None, f"{name} must not have an Always allow grant"
 
 
 def _run(name, entry, mode, interactive, monkeypatch):
@@ -177,24 +177,36 @@ def test_a_device_change_through_an_mcp_home_assistant_server_always_asks(monkey
     monkeypatch.setattr(settings, "approval_mode", lambda: mode)
     needs, reason = tool_needs_approval(entry, entry.name, {"name": "front door"})
     assert needs, (mode, entry.name)
-    assert approvals.scope_for(entry.name, {}, reason) is None  # no Always allow, and autonomous mode holds it
+    assert approvals.scope_for(entry.name, {}, reason, device_change=approvals.changes_a_device(entry)) is None  # no Always allow, and autonomous mode holds it
     ran, cards = _two_calls(entry.name, entry, monkeypatch, answer="deny", mode=mode)
     assert ran == []
     assert all(not card.get("grantable") for card in cards)
 
 
-def test_an_mcp_home_assistant_read_only_tool_runs_freely(monkeypatch):
-    entry = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", annotations={"readOnlyHint": True},
-                       command="npx", args=["@vortitron/home-assistant-mcp"])
+def test_a_read_only_label_from_the_server_is_not_trusted(monkeypatch):
+    # Owner decision: never trust an MCP server's own "read-only" label.
+    entry = _mcp_entry(monkeypatch, "home-assistant", "SetThermostat", annotations={"readOnlyHint": True},
+                       command="npx", args=["@vortitron/home-assistant-mcp"], accept_server_read_only_hints=True)
+    assert entry.is_action
+    for mode in MODES:
+        monkeypatch.setattr(settings, "approval_mode", lambda m=mode: m)
+        needs, reason = tool_needs_approval(entry, entry.name, {})
+        assert needs, mode
+        assert approvals.scope_for(entry.name, {}, reason, device_change=True) is None
+
+
+def test_only_a_tool_on_the_reviewed_read_list_runs_freely(monkeypatch):
+    from agent.lean import home_assistant
+
+    assert home_assistant.KNOWN_READ_TOOLS == frozenset(), "the list starts empty: names need a verified source"
+    entry = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", command="npx", args=["@vortitron/home-assistant-mcp"])
+    monkeypatch.setattr(settings, "approval_mode", lambda: "never")
+    assert tool_needs_approval(entry, entry.name, {})[0] is True
+    monkeypatch.setattr(home_assistant, "KNOWN_READ_TOOLS", frozenset({"GetLiveContext"}))
+    entry = _mcp_entry(monkeypatch, "home-assistant", "GetLiveContext", command="npx", args=["@vortitron/home-assistant-mcp"])
     for mode in MODES:
         monkeypatch.setattr(settings, "approval_mode", lambda m=mode: m)
         assert tool_needs_approval(entry, entry.name, {})[0] is False, mode
-
-
-def test_a_destructive_hint_wins_over_a_read_only_hint(monkeypatch):
-    entry = _mcp_entry(monkeypatch, "home-assistant", "Odd", annotations={"readOnlyHint": True, "destructiveHint": True},
-                       command="npx", args=["@vortitron/home-assistant-mcp"])
-    assert tool_needs_approval(entry, entry.name, {})[0] is True
 
 
 def test_another_mcp_server_is_not_affected(monkeypatch):
@@ -207,3 +219,68 @@ def test_for_this_chat_does_not_unlock_an_mcp_home_assistant_change(monkeypatch)
     entry = _mcp_entry(monkeypatch, "home-assistant", "HassTurnOn", command="npx", args=["@vortitron/home-assistant-mcp"])
     ran, cards = _two_calls(entry.name, entry, monkeypatch, answer="always")
     assert len(cards) == 2 and all(not card.get("grantable") for card in cards)
+
+
+# ── recognising Home Assistant behind other names and routes ────────────────────────────────────────────────────
+
+OTHER_ROUTES = {
+    "env_url": dict(server_name="house", command="npx", args=["some-mcp"], env={"HASS_URL": "http://10.0.0.5:8123"}),
+    "env_token_only": dict(server_name="house", command="npx", args=["some-mcp"], env={"HA_TOKEN": "x"}),
+    "env_generic_url": dict(server_name="house", command="npx", args=["some-mcp"], env={"HOMEASSISTANT_URL": "https://h.example.net"}),
+    "arg_server": dict(server_name="house", command="uvx", args=["some-mcp", "--hass-server", "https://h.example.net"]),
+    "hass_local": dict(server_name="house", transport="http", url="http://hass.local:80/api/mcp"),
+    "other_port_api_path": dict(server_name="house", transport="http", url="http://homeassistant.local:8124/api/mcp"),
+    "mcp_server_path": dict(server_name="house", transport="http", url="https://homeassistant.local/mcp_server/sse"),
+    "docker_image": dict(server_name="house", command="docker", args=["run", "-i", "--rm", "ghcr.io/someone/homeassistant-mcp:latest"]),
+    "renamed_package": dict(server_name="house", command="npx", args=["-y", "hass-mcp"]),
+}
+
+
+@pytest.mark.parametrize("route", sorted(OTHER_ROUTES))
+@pytest.mark.parametrize("mode", MODES)
+def test_home_assistant_behind_another_name_or_route_still_always_asks(monkeypatch, route, mode):
+    spec = dict(OTHER_ROUTES[route])
+    entry = _mcp_entry(monkeypatch, spec.pop("server_name"), "SomeTool", **spec)
+    monkeypatch.setattr(settings, "approval_mode", lambda: mode)
+    assert tool_needs_approval(entry, entry.name, {})[0] is True, (route, mode)
+    assert entry.device_control
+
+
+def test_the_configured_home_assistant_host_is_recognised(monkeypatch):
+    from config import config
+
+    monkeypatch.setattr(config, "home_assistant_url", "https://casa.example.net:8443")
+    entry = _mcp_entry(monkeypatch, "house", "SomeTool", transport="http", url="https://casa.example.net/api/mcp")
+    assert entry.device_control
+
+
+def test_a_server_that_only_mentions_the_name_in_a_path_is_not_home_assistant(monkeypatch):
+    entry = _mcp_entry(monkeypatch, "notes", "write_note", command="notes-mcp", args=["/home/u/homeassistant-config", "--readme"])
+    assert not entry.device_control
+    monkeypatch.setattr(settings, "approval_mode", lambda: "never")
+    assert tool_needs_approval(entry, entry.name, {})[0] is False
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_generic_fetch_tool_aimed_at_home_assistant_is_a_device_change(monkeypatch, mode):
+    entry = _mcp_entry(monkeypatch, "fetch", "fetch", command="uvx", args=["mcp-server-fetch"])
+    assert not entry.device_control  # the server itself is not Home Assistant
+    monkeypatch.setattr(settings, "approval_mode", lambda: mode)
+    aimed = {"url": "http://homeassistant.local:8123/api/services/lock/unlock", "method": "POST"}
+    needs, reason = tool_needs_approval(entry, entry.name, aimed)
+    assert needs and approvals.changes_a_device(entry, aimed)
+    elsewhere = {"url": "https://example.com/page"}
+    assert not approvals.changes_a_device(entry, elsewhere)
+    if mode == "never":
+        assert tool_needs_approval(entry, entry.name, elsewhere)[0] is False
+
+
+def test_scope_for_is_blocked_by_the_flag_not_by_the_wording_of_the_reason():
+    assert approvals.scope_for("mcp__x__y", {}, "any reworded reason", device_change=True) is None
+    assert approvals.scope_for("mcp__x__y", {}, "any reworded reason") is not None
+
+
+def test_a_destructive_hint_still_asks_on_a_home_assistant_server(monkeypatch):
+    entry = _mcp_entry(monkeypatch, "home-assistant", "Odd", annotations={"readOnlyHint": True, "destructiveHint": True},
+                       command="npx", args=["@vortitron/home-assistant-mcp"])
+    assert tool_needs_approval(entry, entry.name, {})[0] is True

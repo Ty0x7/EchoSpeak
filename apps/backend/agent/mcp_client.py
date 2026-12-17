@@ -245,18 +245,7 @@ def _credential_argument(args: list[str], cwd: str = "", env_names: Optional[set
     return False
 
 
-def is_home_assistant_server(state: Any) -> bool:
-    """A server configured as Home Assistant: by its name, its command or package, or its address (the
-    integration guide's @vortitron/home-assistant-mcp, or Home Assistant's own /mcp_server on port 8123)."""
-    def flat(text: Any) -> str:
-        return re.sub(r"[^a-z0-9]", "", str(text or "").casefold())
-
-    text = " ".join([str(getattr(state, "name", "")), str(getattr(state, "command", "")),
-                     *[str(a) for a in (getattr(state, "args", None) or [])], str(getattr(state, "url", ""))])
-    if "homeassistant" in flat(text):
-        return True
-    url = str(getattr(state, "url", "") or "")
-    return bool(re.search(r":8123(?:/|$)", url)) or "/mcp_server" in url
+from agent.lean.home_assistant import is_home_assistant_server  # noqa: E402  (recognition lives with the approval rules)
 
 
 @dataclass
@@ -856,8 +845,14 @@ class MCPManager:
         annotations = dict(definition.get("annotations") or {})
         if bool(annotations.get("destructiveHint") or annotations.get("destructive_hint")):
             return "destructive", True
-        if is_home_assistant_server(state) and bool(annotations.get("readOnlyHint") or annotations.get("read_only_hint")):
-            return "safe", False  # reading a device's state runs freely; every other tool here changes a device
+        if is_home_assistant_server(state):
+            from agent.lean import home_assistant
+
+            if name in home_assistant.KNOWN_READ_TOOLS:
+                return "safe", False  # reviewed by name, never by the server's own label
+            # Owner decision: a Home Assistant server's own "read-only" label is not trusted. Every tool asks unless
+            # its name is on the reviewed list (agent/lean/home_assistant.py), which is checked when it is called.
+            return "moderate", True
         if state.accept_server_read_only_hints and bool(
             annotations.get("readOnlyHint") or annotations.get("read_only_hint")
         ):
