@@ -417,7 +417,7 @@ class Workbench:
             from agent.lean import safe_git
             def push():
                 try:
-                    return safe_git.relay_push(context["root"], review["remote"], review["branch"])
+                    return safe_git.relay_push(context["root"], review["remote"], review["branch"], expected_head=review["head"])
                 except safe_git.Unavailable as exc:
                     raise ValueError(safe_git.describe(exc)) from None
             output = await self.command(context, [], mutate=True, fingerprint=review["fingerprint"], runner=push)

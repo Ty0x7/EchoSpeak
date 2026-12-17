@@ -27,8 +27,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional, Sequence
@@ -265,7 +268,7 @@ def _overrides(binary: str, mount: Path, repo: Path, env: dict, timeout: float) 
             continue
         key = raw.decode("utf-8", "replace").partition("\n")[0]
         if not key or _REFUSED.search(key):
-            raise Unavailable("untrusted", f"setting {key.split('.')[0]!r} is not trusted")
+            raise Unavailable("untrusted", key)
         pieces = key.split(".")
         if len(pieces) >= 3 and pieces[-1].lower() in _PROGRAM_VARIABLES.get(pieces[0].lower(), ()):
             if not _SAFE_KEY.match(key):
@@ -361,9 +364,12 @@ def run_git(repo: str | os.PathLike, args: Sequence[str], timeout: float = 3.0,
 #
 # Linux: add, commit, switch and reset run inside the write sandbox (``write_argv``): no network, the project
 # read-write and nothing else writable, empty home, secret folders masked. The owner's name and email come from
-# his global config, read on the host. A push (``relay_push``) never lets the project's config near a host
-# process: the sandbox pushes the reviewed branch into a fresh bare repository we create outside the project,
-# and the host pushes THAT repository to the reviewed URL (https or ssh only).
+# his global config, read on the host, and the project's config must pass the same refusal as a read. A push
+# (``relay_push``) never lets anything the sandbox could write be read by host git as a repository: the sandbox
+# only produces ONE file, a git bundle, in a folder that is its only writable place; after the sandbox is gone
+# the host checks that it is one regular file, creates a NEW bare repository the sandbox never saw, fetches the
+# bundle into it, checks the commit is the one the owner reviewed, and pushes THAT repository to the reviewed
+# URL (https or ssh only).
 #
 # Elsewhere (and for anything the sandbox cannot do) there is a deny-list floor: the repository's own config
 # is read first (never includes) and refused if it names anything that can run a program or steer a network
@@ -484,6 +490,9 @@ def sandbox_write_argv(repo: str | os.PathLike, args: Sequence[str]) -> list[str
     if words[0] == "switch":
         words = ["switch", "--no-recurse-submodules", *words[1:]]
     mount = _mount_root(folder)
+    # A hook, include, fsmonitor ... in the project's own config is refused before the owner's commit runs, not run
+    # inside it. (File hooks are off anyway: core.hooksPath=/dev/null is on the command line.)
+    _overrides(binary, mount, folder, _env(), 10)
     inner = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []), *_owner_identity(),
              "-C", str(folder), *words]
     return _bwrap(binary, mount, folder, inner, _env(), [mount])
@@ -511,11 +520,44 @@ def _push_env() -> dict:
     return env
 
 
-def relay_push(repo: str | os.PathLike, url: str, branch: str, timeout: float = 40.0) -> str:
+_BUNDLE_CAP = 2 * 1024 ** 3
+_BUNDLE_NAME = "push.bundle"
+
+
+def _scratch_folder(prefix: str) -> Path:
+    """A fresh folder on disk (not tmpfs) under the owner's cache."""
+    base = Path(os.path.expanduser("~")) / ".cache" / "echospeak"
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=str(base))).resolve()
+
+
+def _limit_file_size():
+    import resource
+    resource.setrlimit(resource.RLIMIT_FSIZE, (_BUNDLE_CAP, _BUNDLE_CAP))
+
+
+def _checked_bundle(out: Path) -> Path:
+    """The one file the sandbox may leave: a regular, unlinked, not-too-big bundle. Anything else is refused."""
+    names = sorted(entry.name for entry in out.iterdir())
+    if names != [_BUNDLE_NAME]:
+        raise Unavailable("untrusted", "the sandbox left more than the bundle")
+    bundle = out / _BUNDLE_NAME
+    info = os.lstat(bundle)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise Unavailable("untrusted", "the bundle is not a plain file")
+    if info.st_size > _BUNDLE_CAP or info.st_size == 0:
+        raise Unavailable("untrusted", "the bundle is empty or over 2 GB")
+    return bundle
+
+
+def relay_push(repo: str | os.PathLike, url: str, branch: str, timeout: float = 40.0, expected_head: str = "") -> str:
     """Push ``HEAD`` of ``repo`` to the reviewed ``url`` as ``branch``; return git's output.
 
-    Linux: sandbox -> fresh bare relay repository (ours, empty config) -> host push of the relay only. The
-    project's config never reaches a host process. Elsewhere: the floor, with an explicit url and refspec.
+    Linux: (1) the project's config passes the read refusal; (2) in the sandbox, ``git bundle create`` writes one
+    file into a fresh folder that is the only writable place; (3) once the sandbox is gone, a NEW bare repository
+    is created, the bundle is fetched into it and its commit must equal ``expected_head``; (4) the host pushes that
+    repository to the reviewed address. Nothing the sandbox could write is ever read as a repository.
+    Elsewhere: the deny-list floor with an explicit address and refspec.
     Raises ``Unavailable`` (setting named) or ``ValueError`` (git said no).
     """
     binary = _git_binary()
@@ -531,36 +573,55 @@ def relay_push(repo: str | os.PathLike, url: str, branch: str, timeout: float = 
         done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=host_write_env(),
                               cwd=str(folder), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
         return _push_result(done)
-    import shutil as _shutil
-    import tempfile
-    relay = Path(tempfile.mkdtemp(prefix="echo-relay-")).resolve()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected_head or ""):
+        raise Unavailable("refused", "the reviewed commit is not known")
+    mount = _mount_root(folder)
+    env = _env()
+    _overrides(binary, mount, folder, env, 10)      # step 1: the project's own config must be clean
+    out = _scratch_folder("relay-out-")
+    fresh = None
     try:
-        init = subprocess.run([binary, "init", "--bare", "-q", "--template=", str(relay)], capture_output=True,
-                              text=True, timeout=10, env=_env(), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
-        if init.returncode:
-            raise Unavailable("sandbox", "could not create the relay repository")
-        clean_config = (relay / "config").read_bytes()
-        mount = _mount_root(folder)
-        inner = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []),
-                 "-c", "protocol.file.allow=always", "-C", str(folder), "push", "--no-recurse-submodules", "--", str(relay), f"HEAD:refs/heads/{branch}"]
-        command = _bwrap(binary, mount, folder, inner, _env(), [relay])
-        # the project is read-only here; only the relay is writable
-        step = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=_host_env(_env()),
-                              stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        # step 2: the sandbox writes ONE file; the project is read-only, there is no network
+        inner = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []), "-C", str(folder),
+                 "bundle", "create", f"{out}/{_BUNDLE_NAME}", "HEAD"]
+        command = _bwrap(binary, mount, folder, inner, env, [out])
+        step = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=_host_env(env),
+                              stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW, preexec_fn=_limit_file_size)
         if step.returncode:
             raise ValueError((step.stderr or step.stdout or "Preparing the push failed").strip()[:500])
-        # The relay was writable from the sandbox: trust it only if it is still exactly what we made.
-        hooks = relay / "hooks"
-        if (relay / "config").read_bytes() != clean_config or (hooks.exists() and any(hooks.iterdir())) \
-                or (relay / "objects" / "info" / "alternates").exists() or (relay / "info" / "attributes").exists():
-            raise Unavailable("untrusted", "the relay repository changed while it was being prepared")
-        argv = [binary, "--git-dir", str(relay), *sum((["-c", item] for item in _NETWORK_FLAGS), []),
+        bundle = _checked_bundle(out)
+        # step 3: a new repository the sandbox never saw
+        fresh = _scratch_folder("relay-host-")
+        init = subprocess.run([binary, "init", "--bare", "-q", "--template=", str(fresh)], capture_output=True,
+                              text=True, timeout=10, env=env, stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        if init.returncode:
+            raise Unavailable("sandbox", "could not create the relay repository")
+        base = [binary, "--git-dir", str(fresh), "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never",
+                "-c", "core.fsmonitor=false", "-c", "transfer.fsckObjects=true"]
+        bundle_env = {**env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        verify = subprocess.run([*base, "bundle", "verify", str(bundle)], capture_output=True, text=True,
+                                timeout=timeout, env=bundle_env, cwd=str(fresh), stdin=subprocess.DEVNULL,
+                                creationflags=_CREATE_NO_WINDOW)
+        fetch = subprocess.run([*base, "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", "--", str(bundle),
+                                f"HEAD:refs/heads/{branch}"], capture_output=True, text=True, timeout=timeout,
+                               env=bundle_env, cwd=str(fresh), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        if verify.returncode or fetch.returncode:
+            raise ValueError(((fetch.stderr or verify.stderr) or "The prepared push did not verify").strip()[:500])
+        tip = subprocess.run([*base, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"], capture_output=True,
+                             text=True, timeout=10, env=bundle_env, cwd=str(fresh), stdin=subprocess.DEVNULL,
+                             creationflags=_CREATE_NO_WINDOW).stdout.strip()
+        if tip != expected_head:
+            raise Unavailable("untrusted", "the commit to push is not the one you reviewed")
+        # step 4: push the fresh repository, exactly the reviewed address and refspec
+        argv = [binary, "--git-dir", str(fresh), *sum((["-c", item] for item in _NETWORK_FLAGS), []),
                 "push", "--no-recurse-submodules", "--", url, f"refs/heads/{branch}:refs/heads/{branch}"]
         done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=_push_env(),
-                              cwd=str(relay), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+                              cwd=str(fresh), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
         return _push_result(done)
     finally:
-        _shutil.rmtree(relay, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
+        if fresh is not None:
+            shutil.rmtree(fresh, ignore_errors=True)
 
 
 def _push_result(done: "subprocess.CompletedProcess[str]") -> str:

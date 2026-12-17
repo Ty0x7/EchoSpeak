@@ -73,9 +73,13 @@ def append(repo, text):
         handle.write(text)
 
 
+def head(repo):
+    return g(repo, "rev-parse", "HEAD")
+
+
 def attempt_push(repo, branch="main"):
     try:
-        return safe_git.relay_push(repo, URL, branch, timeout=20)
+        return safe_git.relay_push(repo, URL, branch, timeout=20, expected_head=head(repo))
     except (safe_git.Unavailable, ValueError) as exc:
         return exc
 
@@ -208,7 +212,7 @@ def test_push_reaches_the_reviewed_remote_through_the_relay(repo, tmp_path, home
     g(repo, "switch", "-qc", "feature")
     (repo / "a.txt").write_text("two\n", encoding="utf-8")
     g(repo, "commit", "-qam", "second")
-    safe_git.relay_push(repo, URL, "feature")
+    safe_git.relay_push(repo, URL, "feature", expected_head=head(repo))
     assert g(remote, "rev-parse", "refs/heads/feature") == g(repo, "rev-parse", "HEAD")
 
 
@@ -230,8 +234,10 @@ def test_host_push_argv_uses_only_the_relay(repo, tmp_path, monkeypatch, route):
     assert argv[0].endswith("git") and "http.proxy=" in argv and "http.sslVerify=true" in argv
     assert "protocol.file.allow=never" in argv and "--no-recurse-submodules" in argv
     assert argv[-2:] == [URL, "refs/heads/main:refs/heads/main"] and "origin" not in argv[argv.index("push"):]
-    assert env.get("GIT_CONFIG_NOSYSTEM") == "1" and Path(cwd).name.startswith("echo-relay-")
-    assert not Path(cwd).exists()   # the scratch relay is removed afterwards
+    assert env.get("GIT_CONFIG_NOSYSTEM") == "1" and Path(cwd).name.startswith("relay-host-")
+    assert not Path(cwd).exists()   # the scratch repository is removed afterwards
+    bundles = [c[0] for c in calls if "bundle" in c[0] and "create" in c[0]]
+    assert len(bundles) == 1 and "--unshare-all" in bundles[0]
 
 
 # ---- writes in the sandbox ----
@@ -252,22 +258,32 @@ def test_commit_and_switch_use_the_owners_global_identity(repo):
     assert g(repo, "rev-parse", "--abbrev-ref", "HEAD") == "feature"
 
 
-def test_a_planted_hook_or_filter_cannot_touch_anything_but_the_project(repo, tmp_path):
+def test_a_planted_file_hook_or_filter_cannot_touch_anything_but_the_project(repo, tmp_path):
     if not safe_git._sandboxed():
         pytest.skip("sandbox route only")
     script, marker = program(tmp_path, code="cat")
     outside = tmp_path / "outside.txt"
     hook = repo / ".git" / "hooks" / "pre-commit"
     hook.parent.mkdir(exist_ok=True)
-    hook.write_text(f"#!/bin/sh\ntouch '{outside}'\n", encoding="utf-8")
+    hook.write_text(f"#!/bin/sh\ntouch '{outside}'\ntouch '{repo}/hook-ran.txt'\n", encoding="utf-8")
     hook.chmod(0o755)
-    append(repo, f"[core]\n\thooksPath = {hook.parent}\n[hook \"n\"]\n\tcommand = {script}\n\tevent = pre-commit\n"
-                 f"[filter \"x\"]\n\tclean = {script}\n")
+    append(repo, f"[filter \"x\"]\n\tclean = {script}\n")
     (repo / ".gitattributes").write_text("*.txt filter=x\n", encoding="utf-8")
     (repo / "a.txt").write_text("two\n", encoding="utf-8")
     run(wb.Workbench.git_args(str(repo), "add", "--", "a.txt"))
     run(wb.Workbench.git_args(str(repo), "commit", "--only", "-m", "x", "--", "a.txt"))
     assert not marker.exists() and not outside.exists()
+    assert not (repo / "hook-ran.txt").exists()      # core.hooksPath=/dev/null: file hooks are off
+
+
+@pytest.mark.parametrize("event,args", [("pre-commit", ["commit", "-m", "x"]), ("post-checkout", ["switch", "-c", "f"]),
+                                        ("reference-transaction", ["add", "--", "a.txt"])])
+def test_a_config_hook_is_refused_before_a_sandboxed_write(repo, tmp_path, event, args):
+    script, marker = program(tmp_path, code="exit 0")
+    append(repo, f"[hook \"n\"]\n\tcommand = {script}\n\tevent = {event}\n")
+    with pytest.raises(ValueError, match=r"(?i)hook\.n"):
+        wb.Workbench.git_args(str(repo), *args)
+    assert not marker.exists()
 
 
 def test_the_sandbox_has_no_network_and_no_other_writable_place(repo, tmp_path):
@@ -312,3 +328,122 @@ def test_race_config_swapped_while_writes_run(repo, tmp_path, route):
     if route == "floor" and marker.exists():
         pytest.xfail("known limit of the deny-list route: the config check and the run are two steps")
     assert not marker.exists()
+
+
+# ---- round 5: nothing the sandbox could write is read by host git as a repository ----
+
+def tamper_after_bundle(monkeypatch, action):
+    """Run `action(out_folder)` right after the sandbox step, standing in for whatever a planted program left."""
+    real = subprocess.run
+    seen = {"push": 0}
+
+    def shim(argv, *a, **k):
+        done = real(argv, *a, **k)
+        if "bundle" in argv and "create" in argv:
+            target = next(x for x in argv if str(x).endswith("push.bundle"))
+            action(Path(target).parent)
+        if "--git-dir" in argv and "push" in argv:
+            seen["push"] += 1
+        return done
+
+    monkeypatch.setattr(subprocess, "run", shim)
+    return seen
+
+
+@pytest.fixture
+def sandbox_only(route):
+    if route != "sandbox":
+        pytest.skip("sandbox route only")
+
+
+def test_a_pre_push_config_hook_is_refused_before_anything_runs(sandbox_only, repo, tmp_path):
+    script, marker = program(tmp_path, code="exit 0")
+    append(repo, f"[hook \"p\"]\n\tcommand = {script}\n\tevent = pre-push\n")
+    result = attempt_push(repo)
+    assert isinstance(result, safe_git.Unavailable) and "hook" in str(result)
+    assert not marker.exists()
+
+
+def test_a_pre_push_file_hook_does_not_run(sandbox_only, repo, tmp_path):
+    script, marker = program(tmp_path)
+    hook = repo / ".git" / "hooks" / "pre-push"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\ntouch '{repo}/pre-push-ran'\n", encoding="utf-8")
+    hook.chmod(0o755)
+    attempt_push(repo)
+    assert not marker.exists() and not (repo / "pre-push-ran").exists()
+
+
+def _second_git_dir(out):
+    inner = out / "x"
+    inner.mkdir()
+    (out / "commondir").write_text("x\n", encoding="utf-8")
+    (out / "config").symlink_to("/etc/hostname")
+
+
+def _symlink_bundle(out):
+    (out / "push.bundle").unlink()
+    (out / "push.bundle").symlink_to("/etc/hostname")
+
+
+def _fifo_bundle(out):
+    (out / "push.bundle").unlink()
+    os.mkfifo(out / "push.bundle")
+
+
+def _hardlinked_bundle(out):
+    os.link(out / "push.bundle", out.parent / f"{out.name}-link")
+
+
+def _extra_file(out):
+    (out / "config").write_text("[core]\n\tsshCommand = /bin/false\n", encoding="utf-8")
+
+
+def _huge_bundle(out):
+    os.truncate(out / "push.bundle", safe_git._BUNDLE_CAP + 1)
+
+
+def _empty_bundle(out):
+    (out / "push.bundle").write_bytes(b"")
+
+
+@pytest.mark.parametrize("action", [_second_git_dir, _symlink_bundle, _fifo_bundle, _hardlinked_bundle, _extra_file,
+                                    _huge_bundle, _empty_bundle], ids=lambda f: f.__name__.strip("_"))
+def test_a_tampered_sandbox_output_never_reaches_the_host_push(sandbox_only, repo, monkeypatch, action):
+    seen = tamper_after_bundle(monkeypatch, action)
+    result = attempt_push(repo)
+    assert isinstance(result, (safe_git.Unavailable, ValueError))
+    assert seen["push"] == 0
+
+
+def test_a_bundle_with_another_commit_is_refused(sandbox_only, repo, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    g(other, "init", "-q", "-b", "main")
+    (other / "z.txt").write_text("z\n", encoding="utf-8")
+    g(other, "add", ".")
+    g(other, "commit", "-qm", "other")
+    swap = tmp_path / "other.bundle"
+    g(other, "bundle", "create", str(swap), "HEAD")
+
+    def replace(out):
+        shutil.copyfile(swap, out / "push.bundle")
+
+    seen = tamper_after_bundle(monkeypatch, replace)
+    result = attempt_push(repo)
+    assert isinstance(result, safe_git.Unavailable) and "reviewed" in str(result)
+    assert seen["push"] == 0
+
+
+def test_the_reviewed_commit_must_still_be_head(sandbox_only, repo):
+    old = head(repo)
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    g(repo, "commit", "-qam", "moved")
+    with pytest.raises(safe_git.Unavailable, match="reviewed"):
+        safe_git.relay_push(repo, URL, "main", timeout=20, expected_head=old)
+
+
+def test_both_scratch_folders_are_removed(sandbox_only, repo, home):
+    attempt_push(repo)
+    cache = home / ".cache" / "echospeak"
+    assert not cache.exists() or list(cache.iterdir()) == []
