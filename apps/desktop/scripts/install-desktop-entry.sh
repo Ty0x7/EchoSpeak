@@ -22,18 +22,38 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+if [ "${ECHOSPEAK_TESTING:-}" = 1 ] && { [ "$CUSTOM_APPS" = 0 ] || [ "$ICONS" = "$DATA/icons/hicolor" ]; }; then
+  echo "refusing to write the real menu entry or icons while ECHOSPEAK_TESTING is set; pass --applications-dir and --icons-dir" >&2
+  exit 3
+fi
 [ -n "$APPIMAGE" ] || { echo "--appimage is required" >&2; exit 2; }
 if [ -z "$VERSION" ]; then
   VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$DESKTOP/src-tauri/tauri.conf.json" | head -n1)"
 fi
 [ -n "$VERSION" ] || { echo "could not work out the version; pass --version" >&2; exit 2; }
-APPIMAGE="$(readlink -f "$APPIMAGE")"
-EXEC="$APPIMAGE"
-case "$EXEC" in *[[:space:]]*) EXEC="\"$EXEC\"" ;; esac
+# Keep the path as given (made absolute, not resolved): if EchoSpeak.AppImage later becomes a symlink to a
+# versioned file, the entry keeps pointing at the name that install updates.
+case "$APPIMAGE" in /*) ;; *) APPIMAGE="$PWD/$APPIMAGE" ;; esac
+shopt -u patsub_replacement 2>/dev/null || true   # bash 5.2: "&" in a replacement must stay literal
+
+# Exec value per the Desktop Entry spec: quote an argument that has reserved characters; inside quotes escape
+# " ` $ and \ with a backslash; then, because the file is a string, double every backslash; then % becomes %%.
+exec_value() {
+  local p="$1"
+  if [[ "$p" =~ [[:space:]\"\'\\\<\>\~\|\&\;\$\*\?\#\(\)\`] ]]; then
+    p="${p//\\/\\\\}"; p="${p//\"/\\\"}"; p="${p//\`/\\\`}"; p="${p//\$/\\\$}"
+    p="\"$p\""
+    p="${p//\\/\\\\}"
+  fi
+  printf '%s' "${p//%/%%}"
+}
+EXEC="$(exec_value "$APPIMAGE")"
 
 mkdir -p "$APPS"
 tmp="$(mktemp "$APPS/.echospeak.desktop.XXXXXX")"
-sed -e "s|@EXEC@|$EXEC|" -e "s|@VERSION@|$VERSION|" "$DESKTOP/linux/echospeak.desktop.in" > "$tmp"
+template="$(cat "$DESKTOP/linux/echospeak.desktop.in")"
+template="${template//@EXEC@/$EXEC}"
+printf '%s\n' "${template//@VERSION@/$VERSION}" > "$tmp"
 chmod 644 "$tmp"
 mv -f "$tmp" "$APPS/echospeak.desktop"
 

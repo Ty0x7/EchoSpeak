@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import threading
 import time
 from typing import Any, Callable
@@ -23,8 +22,9 @@ MAX_ITEMS = 100
 # The desktop shell polls claim() every 5 s. If it did within this many seconds, it is open and shows the
 # notification itself; if not, the backend shows it through the desktop's notification service.
 APP_POLL_WINDOW = 20.0
-# A web page in a browser polls since() every 20 s and shows items with the Web Notifications API itself.
-WEB_POLL_WINDOW = 45.0
+# Failed OS notifications (no session bus, no daemon) are retried after RETRY_FIRST seconds, then doubling up to RETRY_MAX.
+RETRY_FIRST = 15.0
+RETRY_MAX = 240.0
 # An item older than this isn't shown late (neither by the OS path nor replayed when the app opens).
 MAX_AGE = 600.0
 
@@ -32,7 +32,6 @@ _lock = threading.Lock()
 _items: list[dict[str, Any]] = []
 _seq = 0
 _last_claim = 0.0
-_last_read = 0.0
 
 def push(title: str, body: str, *, session_id: str = "", kind: str = "reminder", ref: str = "") -> dict[str, Any]:
     """Queue one notification. Returns it, with its sequence number."""
@@ -41,7 +40,7 @@ def push(title: str, body: str, *, session_id: str = "", kind: str = "reminder",
         _seq += 1
         item = {"seq": _seq, "title": str(title or "EchoSpeak")[:120], "body": str(body or "")[:500],
                 "session_id": str(session_id or ""), "kind": kind, "ref": str(ref or ""), "at": time.time(),
-                "shown": False}
+                "shown": False, "shown_by": ""}
         _items.append(item)
         del _items[:-MAX_ITEMS]
         return dict(item)
@@ -55,6 +54,7 @@ def claim() -> list[dict[str, Any]]:
         fresh = [item for item in _items if not item["shown"]]
         for item in fresh:
             item["shown"] = True
+            item["shown_by"] = "app"
         return [dict(item) for item in fresh]
 
 
@@ -64,10 +64,11 @@ def notify_send(title: str, body: str) -> bool:
     if not exe:
         return False
     try:
+        from agent import host_exec
         from agent.desktop_open import session_env
 
         env, _ = session_env()
-        done = subprocess.run([exe, "-a", "EchoSpeak", "-i", "echospeak", "--", title, body], env=env,
+        done = host_exec.run([exe, "-a", "EchoSpeak", "-i", "echospeak", "--", title, body], env=env,
                               capture_output=True, timeout=10)
         return done.returncode == 0
     except Exception:
@@ -83,22 +84,48 @@ def deliver_to_os(send: Callable[[str, str], bool] = notify_send, grace: float =
     """
     now = time.time()
     with _lock:
-        if now - _last_claim < APP_POLL_WINDOW or now - _last_read < WEB_POLL_WINDOW:
+        if now - _last_claim < APP_POLL_WINDOW:
             return 0
-        due = [item for item in _items if not item["shown"] and now - item["at"] >= grace]
-        for item in due:
+        due = []
+        for item in _items:
+            if item["shown"] or now - item["at"] < grace:
+                continue
             if now - item["at"] > MAX_AGE:
                 item["shown"] = True
-        due = [item for item in due if not item["shown"]]
+                item["shown_by"] = "expired"
+            elif now >= item.get("next_try", 0):
+                due.append(item)
     shown = 0
     for item in due:
-        if send(item["title"], item["body"]):
-            with _lock:
-                if item["shown"]:      # the app claimed it meanwhile; it was shown twice at worst, once here
-                    continue
+        ok = send(item["title"], item["body"])
+        with _lock:
+            if item["shown"]:      # the app or a web page took it while we sent; at worst it appeared twice
+                continue
+            if ok:
                 item["shown"] = True
-            shown += 1
+                item["shown_by"] = "os"
+                shown += 1
+            else:
+                item["tries"] = item.get("tries", 0) + 1
+                item["next_try"] = time.time() + min(RETRY_MAX, RETRY_FIRST * 2 ** (item["tries"] - 1))
     return shown
+
+
+def web_claim(seqs: list[int]) -> list[int]:
+    """A browser page that is allowed to show notifications takes ownership of the given items.
+
+    Returns the sequence numbers it won, i.e. those nobody has shown yet; it shows exactly those. A page without
+    permission never calls this, so the OS shows the item instead.
+    """
+    wanted = {int(s) for s in seqs or []}
+    won = []
+    with _lock:
+        for item in _items:
+            if item["seq"] in wanted and not item["shown"]:
+                item["shown"] = True
+                item["shown_by"] = "web"
+                won.append(item["seq"])
+    return won
 
 
 def run_os_delivery(stop: threading.Event, interval: float = 5.0) -> None:
@@ -112,17 +139,14 @@ def run_os_delivery(stop: threading.Event, interval: float = 5.0) -> None:
 
 def since(seq: int) -> dict[str, Any]:
     """Items after ``seq`` (read-only, for the web UI), and the latest sequence number."""
-    global _last_read
     with _lock:
-        _last_read = time.time()
         return {"items": [dict(item) for item in _items if item["seq"] > int(seq or 0)], "latest": _seq}
 
 
 def reset() -> None:
     """Tests."""
-    global _seq, _last_claim, _last_read
+    global _seq, _last_claim
     with _lock:
         _items.clear()
         _seq = 0
         _last_claim = 0.0
-        _last_read = 0.0

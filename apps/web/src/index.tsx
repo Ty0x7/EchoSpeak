@@ -384,7 +384,7 @@ export const Dashboard: React.FC<{
         for (const sid of step.refresh) {
           if (!streamControllersRef.current.has(sid)) void loadHistory(sid);
         }
-        for (const item of step.notify) void browserNotify(item.title, item.body);
+        if (step.notify.length) void browserNotify(apiBase, step.notify);
       } catch {
         // offline for a moment; the next poll catches up
       }

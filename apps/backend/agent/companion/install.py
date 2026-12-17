@@ -275,14 +275,13 @@ RESTART_DROPIN = "echospeak-restart.conf"
 
 def _systemctl(*args: str) -> bool:
     """`systemctl --user ...`, best effort: False when there is no systemd or it fails. Tests replace this."""
-    import shutil
-    import subprocess
+    from agent import host_exec
 
     exe = shutil.which("systemctl")
     if not exe:
         return False
     try:
-        return subprocess.run([exe, "--user", *args], capture_output=True, timeout=15).returncode == 0
+        return host_exec.run([exe, "--user", *args], capture_output=True, timeout=15).returncode == 0
     except Exception:
         return False
 

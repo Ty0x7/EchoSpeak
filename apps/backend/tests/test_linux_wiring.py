@@ -143,27 +143,20 @@ def test_old_items_are_dropped_not_replayed(feed, monkeypatch):
     assert feed.claim() == []
 
 
-def test_failed_send_is_retried(feed):
-    feed.push("A", "b")
-    assert feed.deliver_to_os(lambda t, b: False, grace=0) == 0
-    assert feed.deliver_to_os(lambda t, b: True, grace=0) == 1
+def test_notify_send_runs_with_a_clean_environment(tmp_path, monkeypatch, host_calls):
+    from agent import host_exec, notifications
 
-
-def test_notify_send_runs_with_a_clean_environment(tmp_path, monkeypatch):
-    from agent import notifications
-
-    log = tmp_path / "log"
-    bindir = _fake_bin(tmp_path, "notify-send", f'echo "$@" > "{log}"\necho "LD=$LD_LIBRARY_PATH" >> "{log}"\n')
+    bindir = _fake_bin(tmp_path, "notify-send", "exit 0\n")  # found on PATH, never executed: the runner is faked
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
     monkeypatch.setenv("WAYLAND_DISPLAY", "w")
-    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "")
     monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/.mount_x/lib")
     monkeypatch.setenv("APPDIR", "/tmp/.mount_x")
+    seen = {}
+    host_exec.set_runner(lambda argv, **kw: seen.update(argv=argv, env=kw["env"]) or subprocess.CompletedProcess(argv, 0, b"", b""))
     assert notifications.notify_send("Hi", "there") is True
-    text = log.read_text()
-    assert "EchoSpeak" in text and "Hi" in text and "there" in text and "/tmp/.mount_x" not in text
+    assert seen["argv"][-3:] == ["--", "Hi", "there"] and seen["argv"][0].endswith("notify-send")
+    assert "APPDIR" not in seen["env"] and "/tmp/.mount_x" not in seen["env"].get("LD_LIBRARY_PATH", "")
 
 
 def test_notify_send_missing_is_false_not_an_error(tmp_path, monkeypatch):
@@ -175,15 +168,24 @@ def test_notify_send_missing_is_false_not_an_error(tmp_path, monkeypatch):
 
 # ── 4. companion autostart ───────────────────────────────────────────────────────────────────────────────────
 @pytest.fixture
-def autostart_env(tmp_path, monkeypatch):
+def autostart_env(tmp_path, monkeypatch, host_calls):
     from agent.companion import install
 
     cfg = tmp_path / "config"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
     monkeypatch.setenv("ECHOSPEAK_COMPANION_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(install.shutil, "which", lambda name, **kw: "/usr/bin/" + name)
     calls = []
-    monkeypatch.setattr(install, "_systemctl", lambda *a: calls.append(a) or True)
-    return install, cfg, calls
+
+    class Calls(list):
+        pass
+
+    def view():
+        return [tuple(c[2:]) for c in host_calls if c[:2] == ["/usr/bin/systemctl", "--user"]]
+
+    return install, cfg, type("V", (), {"clear": staticmethod(lambda: host_calls.clear()),
+                                         "index": staticmethod(lambda x: view().index(x)),
+                                         "__contains__": lambda self, x: x in view()})()
 
 
 def test_turning_autostart_off_stops_it_now_and_at_login(autostart_env):
@@ -267,8 +269,145 @@ def test_template_matches_the_tauri_window_class():
     assert "StartupWMClass=echospeak-desktop" in tpl
 
 
-def test_an_open_web_page_shows_its_own_notifications(feed):
-    sent = []
-    feed.since(0)  # a browser tab's poll
+# ── H1: no test can reach a real host command ───────────────────────────────────────────────────────────────
+def test_tests_never_reach_the_real_systemctl_or_notify_send(host_calls):
+    from agent import host_exec
+
+    assert host_exec.current_runner() is not host_exec.real_run  # the autouse recorder is in place
+    with pytest.raises(host_exec.HostCommandBlocked):
+        host_exec.real_run(["systemctl", "--user", "stop", "anything"])
+    with pytest.raises(host_exec.HostCommandBlocked):
+        host_exec.real_run(["notify-send", "x"])
+
+
+def test_the_existing_autostart_test_path_is_faked(tmp_path, monkeypatch, host_calls):
+    """What tests/test_companion_observe.py::test_autostart_entry_points_at_the_launcher does, without its own fake."""
+    from agent.companion import install
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("ECHOSPEAK_COMPANION_HOME", str(tmp_path / "h"))
+    install.set_autostart(True)
+    install.set_autostart(False)
+    assert any(c[-2:] == ["stop", install.AUTOSTART_UNIT] for c in host_calls)  # recorded, not run
+
+
+# ── M1: one side owns each reminder ──────────────────────────────────────────────────────────────────────────
+def test_hidden_tab_at_60s_cannot_double_a_reminder_the_os_showed(feed):
+    shown = []
+    item = feed.push("Stand up", "x")
+    assert feed.deliver_to_os(lambda t, b: shown.append(t) or True, grace=0) == 1   # OS at once
+    assert feed.web_claim([item["seq"]]) == []                                       # the tab polls 60 s later: nothing to show
+    assert shown == ["Stand up"]
+
+
+def test_tab_that_claims_first_owns_it_and_the_os_skips(feed):
+    shown = []
+    item = feed.push("Stand up", "x")
+    assert feed.web_claim([item["seq"]]) == [item["seq"]]
+    assert feed.deliver_to_os(lambda t, b: shown.append(t) or True, grace=0) == 0 and shown == []
+    assert feed.since(0)["items"][0]["shown_by"] == "web"
+    assert feed.web_claim([item["seq"]]) == []                                       # a second claim wins nothing
+
+
+def test_no_permission_tab_never_claims_so_the_os_shows_it(feed):
+    shown = []
     feed.push("Stand up", "x")
-    assert feed.deliver_to_os(lambda t, b: sent.append(t) or True, grace=0) == 0 and not sent
+    feed.since(0)  # the tab polls, but without permission it never calls web_claim
+    assert feed.deliver_to_os(lambda t, b: shown.append(t) or True, grace=0) == 1
+
+
+def test_the_app_owns_what_it_claims(feed):
+    item = feed.push("a", "b")
+    feed.claim()
+    assert feed.web_claim([item["seq"]]) == [] and feed.since(0)["items"][0]["shown_by"] == "app"
+
+
+def test_os_shown_items_say_so(feed):
+    feed.push("a", "b")
+    feed.deliver_to_os(lambda t, b: True, grace=0)
+    assert feed.since(0)["items"][0]["shown_by"] == "os"
+
+
+def test_web_claim_route(feed):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.routes import lean
+
+    app = FastAPI()
+    app.include_router(lean.router)
+    item = feed.push("a", "b")
+    r = TestClient(app).post("/lean/notifications/web-claim", json={"seqs": [item["seq"], 999]})
+    assert r.status_code == 200 and r.json() == {"seqs": [item["seq"]]}
+
+
+# ── LOW ──────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_failed_notify_send_backs_off(feed, monkeypatch):
+    calls = []
+    feed.push("A", "b")
+    t = [time.time()]
+    monkeypatch.setattr(feed.time, "time", lambda: t[0])
+    send = lambda a, b: calls.append(1) or False
+    feed.deliver_to_os(send, grace=0)
+    feed.deliver_to_os(send, grace=0)            # same instant: not retried
+    t[0] += 2
+    feed.deliver_to_os(send, grace=0)
+    assert len(calls) == 1
+    t[0] += feed.RETRY_FIRST + 1
+    feed.deliver_to_os(send, grace=0)
+    assert len(calls) == 2
+    t[0] += feed.RETRY_FIRST + 1                 # the second wait is longer than the first
+    feed.deliver_to_os(send, grace=0)
+    assert len(calls) == 2
+
+
+def test_delivery_thread_does_not_start_under_testing():
+    from api import server
+
+    assert server.os_delivery_wanted() is False  # ECHOSPEAK_TESTING is set by conftest
+
+
+def test_desktop_entry_exec_is_escaped_and_the_path_kept(tmp_path):
+    odd = tmp_path / 'My Apps' / 'a&b|c$d"e%f.AppImage'
+    odd.parent.mkdir()
+    odd.write_text("x")
+    link = tmp_path / "EchoSpeak.AppImage"
+    link.symlink_to(odd)
+    apps = tmp_path / "apps"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")}
+    for target in (odd, link):
+        r = subprocess.run(["bash", str(SCRIPT), "--appimage", str(target), "--version", "1.2.3",
+                            "--applications-dir", str(apps), "--icons-dir", str(tmp_path / "i")],
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        line = [l for l in (apps / "echospeak.desktop").read_text().splitlines() if l.startswith("Exec=")][0][5:]
+        assert _exec_argv(line) == [str(target)]  # the path as given: the symlink is not resolved
+
+
+def _exec_argv(value):
+    """The Desktop Entry spec read backwards: string escapes (\\\\ -> \\), then quoted arguments, then %% -> %."""
+    value = value.replace("\\\\", "\\")
+    out, arg, quoted, i = [], "", False, 0
+    while i < len(value):
+        c = value[i]
+        if quoted and c == "\\":
+            i += 1
+            arg += value[i]
+        elif c == '"':
+            quoted = not quoted
+        elif c == " " and not quoted:
+            out.append(arg)
+            arg = ""
+        else:
+            arg += c
+        i += 1
+    out.append(arg)
+    return [a.replace("%%", "%") for a in out]
+
+
+def test_desktop_entry_script_refuses_the_real_folders_under_testing(tmp_path):
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "ECHOSPEAK_TESTING": "1"}
+    appimage = tmp_path / "x.AppImage"
+    appimage.write_text("x")
+    r = subprocess.run(["bash", str(SCRIPT), "--appimage", str(appimage), "--version", "1"], env=env,
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and not (tmp_path / "home").exists()
