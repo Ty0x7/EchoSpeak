@@ -23,33 +23,24 @@ LOCAL_ONLY = {
     "code_preview_start": "starts a local preview server inside the project",
     "code_preview_stop": "stops that local preview server",
     "file_copy": "project file edit, checkpointed",
-    "file_delete": "project file delete, checkpointed and always asks (destructive)",
+    "file_delete": "project file delete, checkpointed; asks unless approvals are off",
     "file_mkdir": "project folder, local",
     "file_move": "project file edit, checkpointed",
     "file_write": "project file edit, checkpointed",
-    "discord_contacts_discover": "only reads who is in a channel (it is an untrusted source instead)",
+    "desktop_activate_window": "moves window focus only",
     "terminal_run": "has its own Rule of Two branch (network and host mode) in policy.is_external_action",
 }
-# Registered actions the owner has not decided on yet. Each is listed in issue #357; do not move one into
-# EXTERNAL_ACTIONS here without that decision.
-OWNER_DECISION_357 = {
-    "browse_task": "owner decision, #357: a browser agent that can fill and submit forms",
-    "desktop_activate_window": "owner decision, #357: moves focus only, low harm",
-    "open_application": "owner decision, #357: opens an http(s) URL in the browser",
-    "open_chrome": "owner decision, #357: opens a URL in Chrome",
-    "self_edit": "owner decision, #357: edits Echo's own code (destructive, asks in smart mode)",
-    "self_rollback": "owner decision, #357: restores Echo's own code",
-    "spotify_next": "owner decision, #357: Spotify playback",
-    "spotify_pause": "owner decision, #357: Spotify playback",
-    "spotify_play": "owner decision, #357: Spotify playback",
-    "spotify_prev": "owner decision, #357: Spotify playback",
-    "spotify_queue": "owner decision, #357: Spotify playback",
-    "voice_synthesize_speech": "owner decision, #357: cloud voice can spend credit",
-    "ha_call_service": "owner decided: always asks (Home Assistant PR), kept out of this list",
-    "ha_turn_off": "owner decided: always asks (Home Assistant PR), kept out of this list",
-    "ha_turn_on": "owner decided: always asks (Home Assistant PR), kept out of this list",
+# Owner decisions: these always ask, in every approval mode, and cannot be granted for a chat. That rule is built in
+# its own PR (the "#357 owner decisions" PR), not by the Rule of Two list; they are named here so none goes unclassified.
+ALWAYS_ASK = {
+    "self_edit": "owner decision: Echo editing its own code always asks",
+    "self_rollback": "owner decision: Echo editing its own code always asks",
+    "open_application": "owner decision: opening a web address always asks",
+    "open_chrome": "owner decision: opening a web address always asks",
+    "ha_call_service": "owner decision: Home Assistant device changes always ask (Home Assistant PR)",
+    "ha_turn_off": "owner decision: Home Assistant device changes always ask (Home Assistant PR)",
+    "ha_turn_on": "owner decision: Home Assistant device changes always ask (Home Assistant PR)",
 }
-
 
 @pytest.fixture(scope="module")
 def registry():
@@ -57,6 +48,7 @@ def registry():
     from agent.tool_registry import ToolRegistry
     from agent.tools import TOOL_METADATA, get_available_tools
 
+    saved = dict(ToolRegistry._entries)  # put the process-wide registry back afterwards
     import agent.generation_runtime  # noqa: F401  (registers generation_submit)
     import agent.voice_runtime  # noqa: F401
 
@@ -66,13 +58,14 @@ def registry():
             load_skill_tools(folder)
     entries = dict(ToolRegistry.get_all())
     assert len(entries) > 50, "the registry did not load"
-    return entries
+    yield entries
+    ToolRegistry._entries = saved
 
 
 def unclassified_actions(registry, external):
     """Registered actions that are neither on the Rule of Two list nor written down with a reason."""
     return sorted(n for n, e in registry.items() if getattr(e, "is_action", False)
-                  and n not in external and n not in LOCAL_ONLY and n not in OWNER_DECISION_357)
+                  and n not in external and n not in LOCAL_ONLY and n not in ALWAYS_ASK)
 
 
 def test_every_name_in_external_actions_is_a_registered_tool(registry):
@@ -95,7 +88,23 @@ def test_the_check_notices_a_deleted_name(registry):
     assert unclassified_actions(registry, policy.EXTERNAL_ACTIONS - {"whatsapp_send"}) == ["whatsapp_send"]
 
 
+def test_the_owner_decided_outward_tools_are_on_the_list(registry):
+    decided = {"browse_task", "voice_synthesize_speech", "spotify_play", "spotify_pause", "spotify_next", "spotify_prev",
+               "spotify_queue", "discord_contacts_discover"}
+    assert sorted(decided - policy.EXTERNAL_ACTIONS) == []
+
+
+def test_the_approvals_list_has_no_name_that_no_tool_has(registry):
+    from agent.lean import approvals
+
+    from agent.lean.toolbox import TOOLSETS
+
+    known = set(registry) | {t for tools in TOOLSETS.values() for t in tools if not t.startswith("@")}
+    dead = sorted(n for n in approvals.EXTERNAL_TOOLS if n not in known)
+    assert dead == [], f"names no tool has in approvals.EXTERNAL_TOOLS: {dead}"
+
+
 def test_the_allow_lists_name_real_actions_not_on_the_list(registry):
-    stale = sorted(n for n in (*LOCAL_ONLY, *OWNER_DECISION_357)
+    stale = sorted(n for n in (*LOCAL_ONLY, *ALWAYS_ASK)
                    if n not in registry or not registry[n].is_action or n in policy.EXTERNAL_ACTIONS)
     assert stale == [], f"allow-list entries that are unregistered, not actions, or already on the list: {stale}"
