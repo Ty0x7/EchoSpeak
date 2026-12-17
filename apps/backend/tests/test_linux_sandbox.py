@@ -736,3 +736,27 @@ def test_live_fixture_sandbox_keeps_system_command_links_working(tmp_path):
                                        "\"printf 'a.TXT\\\\n' | awk '{print tolower($0)}'\"], capture_output=True, "
                                        "text=True).stdout.strip())"], timeout=30)
     assert awk.stdout.strip() == "a.txt", (awk.stdout, awk.stderr)
+
+
+def test_closing_the_chat_network_descriptors_needs_no_bash(tmp_path):
+    """Issue #426 follow-up: POSIX sh only redirects descriptors 0-9. Ubuntu's sh (dash) read `exec 41>&-` as a
+    command named 41 ("exec: 41: not found"), so every chat command failed there with exit 127, while bash on Arch
+    accepted it. The wrapper must close the network descriptors without multi-digit shell redirections."""
+    import re
+    joined = sb.wrap(["true"], cwd=tmp_path, writable=[tmp_path], home=_home(tmp_path), netns=(41, 42))
+    script = joined[joined.index("-c") + 1]
+    assert not re.search(r"\d{2,}\s*[<>]&-", script), script
+
+
+@live
+def test_live_a_chat_command_does_not_inherit_the_network_descriptors(monkeypatch, tmp_path):
+    """The sandboxed command sees only its own standard descriptors, not the chat network's (security review of
+    #414), now that the closing no longer relies on bash."""
+    t = _sandbox_terminal(monkeypatch, tmp_path)
+    try:
+        out = t.run({"command": "ls /proc/self/fd | sort -n | tr '\\n' ' '"})
+        fds = [int(x) for x in out.splitlines()[-1].split()]
+        assert "chat-live" in term._NETWORKS
+        assert max(fds) <= 3, out  # 0-2 plus the one ls opens to read the folder
+    finally:
+        term.stop_all_processes()
