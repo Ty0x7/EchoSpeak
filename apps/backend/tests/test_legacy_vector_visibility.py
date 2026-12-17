@@ -83,7 +83,21 @@ def test_once_records_exist_a_retired_or_foreign_record_does_not_unlock_the_vect
 
 
 
-def test_fallback_hides_a_vector_that_carries_a_project_or_a_session() -> None:
-    # The fallback is for old account memories. A vector that names a project or a session is not one.
+# The metadata the last pre-owner version wrote for every vector: thread_id is always set ("default" without a chat).
+PRE_OWNER = {"timestamp": "2026-02-01T10:00:00", "type": "note", "pinned": False, "mode": "default",
+             "thread_id": "default", "namespace": "default:default", "source": "auto", "project_path": ""}
+
+
+def test_real_pre_owner_vectors_are_shown_when_no_records_exist() -> None:
+    assert _shown(_Store({}), PRE_OWNER) is True
+    assert _shown(_Store({}), {**PRE_OWNER, "thread_id": "chat-1", "namespace": "default:chat-1"}) is True
+
+
+def test_real_pre_owner_vectors_are_hidden_from_another_owner_once_records_exist() -> None:
+    assert _shown(_Store({"mem-1": _row("Something else entirely.")}), PRE_OWNER) is False
+    assert _shown(_Store({"mem-1": _row(TEXT)}), PRE_OWNER, owner="another-profile") is False
+
+
+def test_fallback_hides_a_vector_that_carries_a_project_id() -> None:
+    # project_id arrived after owners existed, so no pre-owner vector has one.
     assert _shown(_Store({}), {"project_id": "project-a"}) is False
-    assert _shown(_Store({}), {"thread_id": "session-a"}) is False

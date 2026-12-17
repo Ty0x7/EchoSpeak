@@ -2196,7 +2196,7 @@ class AgentMemory:
         else:
             # Unmigrated vectors without IDs can only match exact visible canonical text.
             if not self._records:
-                return (not meta.get("project_path") and not meta.get("project_id") and not meta.get("thread_id")
+                return (not meta.get("project_path") and not meta.get("project_id")
                         and str(meta.get("scope") or "account") == "account"
                         and str(meta.get("owner_id") or owner) == owner)
             records = (record for record in self._records.values()
