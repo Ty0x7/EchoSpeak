@@ -261,6 +261,7 @@ CHAT_RULES_COMPACT = """## How to answer
 COMPACT_FOCUS = {
     "web_search", "safe_web_fetch", "calculate", "file_read", "file_list", "file_search", "research_notebook",
     "memory_search", "memory_save", "chat_search", "read_image", "set_reminder", "create_artifact", "system_info",
+    "read_output",   # listed as before; only the coding profile waits for the first saved result (card H1b)
 }
 
 

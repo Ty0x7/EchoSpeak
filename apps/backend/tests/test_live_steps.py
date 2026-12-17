@@ -103,3 +103,10 @@ def test_search_schema_offers_read_and_the_prompt_asks_for_sources_and_a_heads_u
     prompt = build_system_prompt(persona=AgentPersona(id="echo", name="Echo"), soul_text="")
     assert "Never compare from snippets alone." in prompt
     assert "open with one short sentence on what you're about to do" in prompt
+
+
+def test_where_tag_comes_from_the_result_header():
+    assert steps.where_tag("terminal", "[ok · 1.2s · sandbox · /w]\nhi") == "in sandbox"
+    assert steps.where_tag("terminal", "[exit code 1 · 0.3s · this PC · /w]\nboom") == "on this PC"
+    assert steps.where_tag("terminal", "Error: not run. Sandbox can't start.") == ""
+    assert steps.where_tag("file_read", "[ok · 1s · sandbox · /w]") == ""

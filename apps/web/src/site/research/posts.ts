@@ -31,7 +31,8 @@ function parseList(value: string): string[] {
   return inner ? inner.split(",").map((s) => s.trim()).filter(Boolean) : [];
 }
 
-function parse(raw: string): Post {
+/** The small `key: value` header between `---` lines at the top of a content file, and the text after it. */
+export function parseFrontMatter(raw: string): { head: Record<string, string>; body: string } {
   const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(raw);
   const head: Record<string, string> = {};
   if (match) {
@@ -40,6 +41,11 @@ function parse(raw: string): Post {
       if (at > 0) head[line.slice(0, at).trim()] = line.slice(at + 1).trim().replace(/^"(.*)"$/, "$1").replace(/\\"/g, '"');
     }
   }
+  return { head, body: match ? match[2] : raw };
+}
+
+function parse(raw: string): Post {
+  const { head, body } = parseFrontMatter(raw);
   return {
     slug: head.slug || "",
     title: head.title || "",
@@ -49,7 +55,7 @@ function parse(raw: string): Post {
     tags: parseList(head.tags || ""),
     evidence: parseList(head.evidence || ""),
     listed: head.listed !== "false",
-    body: match ? match[2] : raw,
+    body,
   };
 }
 

@@ -1,3 +1,4 @@
+import { sharedOptions } from "./sharedSettings";
 import "./systemcheck.css";
 import React, { useCallback, useEffect, useState } from "react";
 import { ChoiceCards, Group, ListEditor, Row, Segmented } from "./controls";
@@ -24,13 +25,7 @@ type CheckItem = { id: string; label: string; status: "ok" | "warn" | "blocked" 
 type Check = { mode: string; verdict: string; items: CheckItem[] };
 type LogEntry = { at: number; component: string; host: string; allowed: boolean; via: string };
 
-const MODES = [
-  { value: "standard", title: "Standard", body: "Everything works as you set it up. Echo shows what talks to the internet." },
-  { value: "private", title: "Private", badge: "Your content stays home",
-    body: "Your messages, files, memories and searches never go to a service outside your machines. Local models and your own SearXNG keep working." },
-  { value: "offline", title: "Offline",
-    body: "Only this PC and your own network. Nothing reaches the internet: no web pages, downloads or update checks." },
-];
+const MODES = sharedOptions("privacy_mode").map((o) => ({ value: o.value, title: o.label, body: o.description || "", badge: o.hint }));
 
 const CHECK_LABEL: Record<CheckItem["status"], string> = {
   ok: "Working", warn: "Needs attention", blocked: "Off in this mode", info: "Reaches outside",

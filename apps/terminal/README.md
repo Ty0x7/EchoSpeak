@@ -45,6 +45,10 @@ echospeak backend status        # url, pid, version, who started it, data folder
 echospeak backend start         # start the detached backend without opening the UI
 echospeak backend stop          # stop the backend the terminal started (never the app's; --any to force)
 echospeak serve [--port N]      # a backend in the foreground (Ctrl-C stops it), same data folder
+echospeak backup [--to DIR]       # copy the data folder to a NEW timestamped folder (default ~/echospeak-backups); --verify FOLDER re-checks one
+echospeak restore FOLDER --to DIR # into an empty or new folder only, never the live data (not a mount point)
+# backup limits: --to must be a Linux filesystem (FAT/exFAT cannot hold 600/700 modes) and not a bind mount of a
+# subfolder of the app folder; a hard-linked copy of a backup fails --verify
 ```
 
 ## First run: choosing the model

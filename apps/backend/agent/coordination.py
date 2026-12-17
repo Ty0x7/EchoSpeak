@@ -191,6 +191,100 @@ def _identity_state(identity: dict) -> str:
     return "same" if start is not None and start == identity.get("start") else "gone"
 
 
+# Sandboxed commands a tool call started, noted at launch so a call that ends unknown (timeout, tool error) can
+# later be checked by the harness itself: the owner's rule is that inside the sandbox Echo sorts it out itself.
+_LAUNCHES = contextvars.ContextVar("echo_action_launches", default=None)
+
+
+@contextmanager
+def launch_scope(collected: list):
+    token = _LAUNCHES.set(collected)
+    try:
+        yield collected
+    finally:
+        _LAUNCHES.reset(token)
+
+
+def note_launch(pid, *, where: str, command: str = "", log="", err="", network=None) -> None:
+    """Called by the terminal right after it starts a process: who it is (pid, start time, boot id, pid namespace),
+    where it runs and whether it had network access (None: not known). Only the current tool call's list is touched;
+    outside a call nothing happens. More launches than fit are marked, never dropped silently."""
+    collected = _LAUNCHES.get()
+    if collected is None:
+        return
+    if len(collected) >= 8:
+        if not any(item.get("overflow") for item in collected):
+            collected.append({"overflow": True})
+        return
+    collected.append({"pid": int(pid), "where": where, "command": str(command)[:200], "log": str(log), "err": str(err),
+                      "network": network, "identity": process_identity(pid)})
+
+
+def _group_alive(pgid: int) -> bool:
+    """Whether any live process is still in this process group (a sandboxed command's children outlive its leader)."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return True
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            fields = Path(f"/proc/{name}/stat").read_text().rsplit(")", 1)[-1].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[0] != "Z" and fields[2] == str(pgid):
+            return True
+    return False
+
+
+_SELF_CLEAR_TOOLS = {"terminal", "terminal_run", "process_start"}
+
+
+def _tail_text(path: str, limit: int = 600) -> str:
+    """The end of a command's own log file, only when it lies in the terminal's process folder."""
+    if not path:
+        return ""
+    try:
+        from agent.lean.terminal import _PROC_DIR
+        target = Path(path).resolve()
+        if not target.is_relative_to(Path(_PROC_DIR).resolve()) or not target.is_file():
+            return ""
+        with open(target, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - limit))
+            return handle.read().decode("utf-8", "replace").strip()
+    except Exception:
+        return ""
+
+
+def self_check_unknown(action: dict) -> str:
+    """What the harness found when it checked a sandboxed command whose outcome was left unknown; '' when it
+    cannot confirm (then the action stays held for the owner, as before). Never the model's say-so: the process
+    identity recorded at launch must be gone (same boot and pid namespace, nothing left in its group), the command
+    must have run in the sandbox, and nothing outside the sandbox may be involved."""
+    if action.get("status") != "unknown" or action.get("read_only") or action.get("tool") not in _SELF_CLEAR_TOOLS:
+        return ""
+    launched = action.get("launched") or []
+    if not launched or any(item.get("overflow") or item.get("where") != "bwrap" or not item.get("identity")
+                           or item.get("network") is not False for item in launched):
+        return ""   # unknown or online (it could have sent data out): stays held for the owner
+    for item in launched:
+        if _identity_state(item["identity"]) != "gone" or _group_alive(int(item["pid"])):
+            return ""
+    from agent.lean.policy import redact_secrets
+    last = ""
+    for item in launched:
+        last = _tail_text(item.get("err")) or _tail_text(item.get("log")) or last
+    command = launched[0].get("command") or action["tool"]
+    from agent.lean.terminal import redirect_targets
+    files = ", ".join(redirect_targets(command)[:6]) if command != action["tool"] else ""
+    found = (f"Echo checked the sandbox command {json.dumps(command)}: its process has exited and nothing it started is "
+             "still running. " + ("Its last output: " + redact_secrets(last)[-400:] if last else "It left no output to read.")
+             + " Files it was writing may be half-written" + (f" ({files})" if files else "") + ": check them.")
+    return " ".join(found.split())[:900]
+
+
 def _legacy_pid(action: dict):
     for effect in action.get("effects", []):
         if effect.get("kind") == "process" and effect.get("pid"):
@@ -576,6 +670,9 @@ class Coordinator:
                 for other in data["actions"].values():
                     if other.get("resource") != resource or other["status"] not in {"intent", "unknown", "background"}:
                         continue
+                    if other["status"] == "unknown" and (found := self_check_unknown(other)):
+                        self._reconcile_self(data, other, found)
+                        continue
                     if other["status"] == "background":
                         if not _process_running(other):
                             # Its process has exited: the reservation ends (it was only a running process).
@@ -587,12 +684,16 @@ class Coordinator:
                             continue
                         if other["work_id"] == context.work_id:
                             continue  # review R3: a task's own dev server doesn't block its next edit
+                        # The chat that started the process (its attempt's), not the one that created the work.
+                        mine = data["attempts"].get(context.attempt_id, {}).get("session_id")
+                        if mine and data["attempts"].get(other.get("attempt_id"), {}).get("session_id") == mine:
+                            continue  # same chat, an earlier message: Echo's own dev server doesn't block its chat
                     blockers.append(other)
                 if blockers:
                     held = blockers[0]
                     why = {"intent": "another action is writing to it right now",
                            "unknown": "an earlier action's outcome is unknown and needs checking",
-                           "background": "a process another task started is still running"}[held["status"]]
+                           "background": "a process another chat started is still running"}[held["status"]]
                     raise PermissionError(f"Resource {resource} is held: {why} (work {held['work_id']}, {held['tool']}). "
                                           "Wait for it, or inspect and reconcile it in Activity › Agent work.")
             data["actions"][action_id] = {"id": action_id, "work_id": context.work_id, "attempt_id": context.attempt_id,
@@ -609,12 +710,23 @@ class Coordinator:
                      and not r["read_only"] and r["status"] == "completed" and r["tool"] == tool
                      and r["snapshot"]["arguments_hash"] == digest(args)), None)
 
-    def action_result(self, action_id, *, ok: bool, outcome: str, effects=(), uncertain=True):
+    @staticmethod
+    def _reconcile_self(data, action, found: str) -> None:
+        """The harness checked a sandboxed command and records what it found; the lock is free (visible in Activity)."""
+        action.update(status="reconciled", reconciliation=found, reconciled_by="harness", checked_at=time.time())
+        work = data["works"].get(action["work_id"])
+        if work and work.get("status") == "unknown" and not any(
+                a["work_id"] == work["id"] and a["status"] == "unknown" for a in data["actions"].values()):
+            work.update(status="interrupted", revision=work["revision"] + 1, updated_at=time.time())
+
+    def action_result(self, action_id, *, ok: bool, outcome: str, effects=(), uncertain=True, launched=()):
         def change(data):
             row = data["actions"][action_id]
             background = ok and any(e.get("kind") == "process" and e.get("running") for e in effects)
             row.update(status="background" if background else "completed" if ok else "unknown" if uncertain and not row["read_only"] else "failed",
                        outcome=outcome, effects=list(effects)[:30], ended_at=time.time())
+            if row["status"] == "unknown" and launched:
+                row["launched"] = list(launched)[:9]
             if background:
                 pid = next((e.get("pid") for e in effects if e.get("running") and e.get("pid")), None) or _tracked_pid(effects)
                 identity = process_identity(pid) if pid else None
@@ -733,10 +845,13 @@ class Coordinator:
     def checked_results(self, *, principal="owner", limit=10) -> list[dict]:
         with self.store._lock:
             rows = [a for a in self._read()["actions"].values()
-                    if a["status"] == "ended_unseen" and a.get("checked_reason") and a.get("principal") == principal]
+                    if (a["status"] == "ended_unseen" and a.get("checked_reason")
+                        or a["status"] == "reconciled" and a.get("reconciled_by") == "harness")
+                    and a.get("principal") == principal]
         rows.sort(key=lambda a: a.get("checked_at", 0), reverse=True)
-        return [{"id": a["id"], "command": next((e.get("command") for e in a.get("effects", []) if e.get("command")), a["tool"]),
-                 "reason": a["checked_reason"]} for a in rows[:limit]]
+        return [{"id": a["id"], "command": next((e.get("command") for e in a.get("effects", []) if e.get("command")),
+                                                (a.get("launched") or [{}])[0].get("command") or a["tool"]),
+                 "reason": a.get("checked_reason") or a.get("reconciliation", "")} for a in rows[:limit]]
 
     def unseen_results(self, *, principal="owner") -> list[dict]:
         with self.store._lock:

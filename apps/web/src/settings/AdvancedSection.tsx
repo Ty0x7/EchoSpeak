@@ -1,3 +1,4 @@
+import { controlOptions, sharedHelp, sharedLabel } from "./sharedSettings";
 import { BrandMark } from "../components/BrandMark";
 import { ConnectorGallery } from "./ConnectorGallery";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
@@ -80,14 +81,11 @@ function AdvancedSettings({ s, save }: { s: SettingsMap; save: Save }) {
   return (
     <>
       <Group title="Assistant" description="How conversations are organised.">
-        <Row label="Assistant mode" help="Unified: one Echo for chat and code; attaching a trusted project to a conversation gives Echo file and terminal tools there. Environments: the classic separate Chat, Code and Agents areas (legacy).">
+        <Row label={sharedLabel("assistant_mode")} help={sharedHelp("assistant_mode")}>
           <Segmented
             value={String(s.assistant_mode || "unified")}
             onChange={(v) => save({ assistant_mode: v })}
-            options={[
-              { value: "unified", label: "Unified", hint: "Recommended" },
-              { value: "environments", label: "Environments (legacy)" },
-            ]}
+            options={controlOptions("assistant_mode")}
           />
         </Row>
       </Group>

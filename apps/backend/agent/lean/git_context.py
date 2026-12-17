@@ -12,8 +12,9 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
+
+from agent.lean.safe_git import run_git
 
 RULES = """## Git and GitHub
 - Look before you change anything: `git status -sb`, then `git log --oneline -5` or `git diff` as needed.
@@ -33,13 +34,8 @@ _GIT_WORDS = re.compile(
 
 
 def _git(root: str, *args: str) -> str:
-    try:
-        done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=3,
-                              encoding="utf-8", errors="replace",
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout.strip() if done.returncode == 0 else ""
+    done = run_git(root, args, timeout=3)
+    return done.stdout.strip() if done is not None and done.returncode == 0 else ""
 
 
 def summary(root: str) -> str:
