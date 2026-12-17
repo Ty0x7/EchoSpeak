@@ -23,10 +23,8 @@ from agent.lean.policy import NATIVE_COMPUTER_ACT
 EXTERNAL_TOOLS = {
     "email_send", "email_reply",
     "discord_send_channel", "discord_web_send", "discord_contacts_add",
-    "telegram_send", "whatsapp_send", "slack_send", "twitter_post", "tweet_post",
-    "calendar_create", "calendar_delete", "github_create_issue", "github_comment", "ask_remote_agent",
-    "notion_create_page", "spotify_control",
-    # The registered names (the short ones above never matched a tool, so these ran unasked).
+    "whatsapp_send", "github_create_issue", "ask_remote_agent", "notion_create_page",
+    # The registered skill-tool names (shorter guessed names stood here once and matched no tool).
     "calendar_create_event", "calendar_delete_event", "github_comment_issue", "notion_append_block",
     "github_create_pull_request",
 }
