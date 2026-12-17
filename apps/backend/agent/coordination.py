@@ -12,6 +12,7 @@ import contextvars
 import copy
 import hashlib
 import json
+import os
 import time
 import uuid
 from contextlib import contextmanager
@@ -102,8 +103,107 @@ def _resource(tool: str, work: dict) -> str:
     return "session:" + (work.get("session_id") or "unscoped")
 
 
+def _tracked_pid(effects):
+    """The host pid of a background process this backend started (None for a sandbox process)."""
+    try:
+        from agent.lean.terminal import _PROCESSES
+    except Exception:
+        return None
+    for effect in effects:
+        proc = _PROCESSES.get(str(effect.get("running") or ""))
+        popen = getattr(proc, "popen", None)
+        if popen is not None and getattr(proc, "mode", "") == "host":
+            return popen.pid
+    return None
+
+
+def _observed_this_run(action: dict) -> bool:
+    """Whether this backend run started the process itself and so can see how it ends."""
+    try:
+        from agent.lean.terminal import _PROCESSES
+    except Exception:
+        return False
+    return any(str(e.get("running") or "") in _PROCESSES for e in action.get("effects", []))
+
+
+def _boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _proc_start_time(pid: int):
+    """Process start time (clock ticks since boot, /proc/<pid>/stat field 22); None when it is gone
+    or is a zombie that has already exited."""
+    try:
+        text = Path(f"/proc/{int(pid)}/stat").read_text()
+    except (OSError, ValueError):
+        return None
+    # The command name is in parentheses and may hold spaces: split after the last ")".
+    fields = text.rsplit(")", 1)[-1].split()
+    if len(fields) < 20 or fields[0] == "Z":
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
+
+
+RECHECK_NOTES_SHOWN = 5
+
+
+def _pid_namespace():
+    """The pid namespace this backend sees /proc through (inode of /proc/self/ns/pid), or None."""
+    try:
+        return os.stat("/proc/self/ns/pid").st_ino
+    except OSError:
+        return None
+
+
+def process_identity(pid) -> Optional[dict]:
+    """Who a process is: pid plus start time plus boot id, so a reused pid is not mistaken for it."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    start = _proc_start_time(pid)
+    boot = _boot_id()
+    ns = _pid_namespace()
+    if start is None or not boot or ns is None:
+        return None
+    return {"pid": pid, "start": start, "boot": boot, "ns": ns}
+
+
+def _proc_readable() -> bool:
+    return _proc_start_time(os.getpid()) is not None and bool(_boot_id()) and _pid_namespace() is not None
+
+
+def _identity_state(identity: dict) -> str:
+    """same | gone | unsure. Gone only on a confirmed absence in the same boot and pid namespace; if /proc cannot
+    be read, or this is another boot or namespace, nothing can be said about the process."""
+    if not _proc_readable() or identity.get("ns") is None or identity.get("ns") != _pid_namespace():
+        return "unsure"
+    if _boot_id() != identity.get("boot"):
+        return "gone"  # a reboot ends every process
+    pid = identity.get("pid")
+    start = _proc_start_time(pid) if pid else None
+    return "same" if start is not None and start == identity.get("start") else "gone"
+
+
+def _legacy_pid(action: dict):
+    for effect in action.get("effects", []):
+        if effect.get("kind") == "process" and effect.get("pid"):
+            return effect["pid"]
+    return action.get("pid")
+
+
 def _process_running(action: dict) -> bool:
-    """Whether a background action's process is still running in this backend. Unknown: assume so."""
+    """Whether a background action's process is still running. A stored identity (pid, start time, boot id)
+    decides it exactly; without one, ask this backend's own process table. Unknown: assume so."""
+    identity = action.get("process_identity")
+    if identity:
+        return _identity_state(identity) != "gone"
     ids = [e.get("running") for e in action.get("effects", []) if e.get("kind") == "process" and e.get("running")]
     if not ids:
         return False
@@ -479,7 +579,11 @@ class Coordinator:
                     if other["status"] == "background":
                         if not _process_running(other):
                             # Its process has exited: the reservation ends (it was only a running process).
-                            other.update(status="completed", ended_at=time.time(), process_receipt=True)
+                            if other.get("process_identity") and not _observed_this_run(other):
+                                # Alive at a restart and gone since: nobody saw how it ended.
+                                self._end_unseen(data, other)
+                            else:
+                                other.update(status="completed", ended_at=time.time(), process_receipt=True)
                             continue
                         if other["work_id"] == context.work_id:
                             continue  # review R3: a task's own dev server doesn't block its next edit
@@ -511,19 +615,152 @@ class Coordinator:
             background = ok and any(e.get("kind") == "process" and e.get("running") for e in effects)
             row.update(status="background" if background else "completed" if ok else "unknown" if uncertain and not row["read_only"] else "failed",
                        outcome=outcome, effects=list(effects)[:30], ended_at=time.time())
+            if background:
+                pid = next((e.get("pid") for e in effects if e.get("running") and e.get("pid")), None) or _tracked_pid(effects)
+                identity = process_identity(pid) if pid else None
+                if identity:
+                    row["process_identity"] = identity
             work = data["works"][row["work_id"]]
+            if ok and not background:  # a background re-run has only started; it clears when it exits OK
+                self._clear_rechecks(data, row, work)
             if row["status"] == "unknown" and work["status"] in {"paused", "cancelled"}:
                 # The tool lost its receipt after the stop was recorded.
                 work.update(status="unknown", updated_at=time.time(), revision=work["revision"] + 1)
         self._tx(change)
 
-    def process_observed(self, context, process_id, *, success):
+    @staticmethod
+    def _clear_rechecks(data, row, work):
+        """The same command (same tool and arguments) completing successfully again on the same resource, after
+        the process ended, is the re-check. Any other command does not clear it: the owner dismisses it, or the
+        model records what it checked (acknowledge_recheck)."""
+        for other in data["actions"].values():
+            if other["status"] != "ended_unseen" or not other.get("recheck_pending") or other is row:
+                continue
+            if not row.get("resource") or row["resource"] != other.get("resource") or row["tool"] != other["tool"]:
+                continue
+            if row["snapshot"]["arguments_hash"] != other["snapshot"]["arguments_hash"]:
+                continue
+            if row["created_at"] >= other.get("ended_at", 0):
+                other["recheck_pending"] = False
+
+    @staticmethod
+    def _recheck_line(action) -> str:
+        command = next((e.get("command") for e in action.get("effects", []) if e.get("command")), action["tool"])
+        # json.dumps: one line, quotes and control characters escaped, so the command stays data.
+        quoted = json.dumps(str(command)[:200])
+        return (f"- note {action['id']}: the background process for {quoted} ended while Echo was restarting and its result was not seen. "
+                "Do not assume it succeeded: check it, for example read its logs or run the check again. "
+                "Files it was writing (an install or a build, for example) may be incomplete, so check those too.")
+
+    @staticmethod
+    def _join_notes(lines) -> str:
+        shown = list(lines)[:RECHECK_NOTES_SHOWN]
+        if len(lines) > len(shown):
+            shown.append(f"- and {len(lines) - len(shown)} more in Activity")
+        return "\n".join(shown)
+
+    def _pending_rechecks(self, data, principal, match):
+        return [a for a in data["actions"].values()
+                if a["status"] == "ended_unseen" and a.get("recheck_pending") and a.get("principal") == principal and match(a)]
+
+    def recheck_notes(self, work_id, *, principal="owner", acknowledge=False) -> str:
+        """Plain words for Echo about background work whose process ended while the backend was restarting
+        (this work, or any work of its project). With acknowledge, the reading work is recorded."""
+        def collect(data):
+            work = data["works"].get(work_id)
+            if work is None or work.get("principal") != principal:
+                return ""
+            def match(action):
+                other = data["works"].get(action["work_id"], {})
+                return action["work_id"] == work_id or bool(work.get("project_id") and work.get("project_id") == other.get("project_id"))
+            lines = []
+            for action in self._pending_rechecks(data, principal, match):
+                if acknowledge and work_id not in action.setdefault("acked_by", []):
+                    action["acked_by"].append(work_id)
+                lines.append(self._recheck_line(action))
+            return self._join_notes(lines)
+        if not acknowledge:
+            with self.store._lock:
+                return collect(self._read())
+        notes = []
+        self._tx(lambda data: notes.append(collect(data)))
+        return notes[0]
+
+    def recheck_notes_for_project(self, project_id, *, session_id="", principal="owner") -> str:
+        """The same note for any new chat or turn in the project (it has no work yet). Written only when this
+        chat is newly recorded as having received it."""
+        def match_for(data):
+            def match(action):
+                other = data["works"].get(action["work_id"], {})
+                return bool(project_id and project_id == other.get("project_id")) or (
+                    bool(session_id) and session_id in other.get("sessions", []))
+            return match
+        with self.store._lock:
+            data = self._read()
+            pending = self._pending_rechecks(data, principal, match_for(data))
+            if not pending:
+                return ""
+            if not session_id or all(session_id in a.get("acked_sessions", []) for a in pending):
+                return self._join_notes([self._recheck_line(a) for a in pending])
+        notes = []
+        def record(data):
+            lines = []
+            for action in self._pending_rechecks(data, principal, match_for(data)):
+                if session_id and session_id not in action.setdefault("acked_sessions", []):
+                    action["acked_sessions"].append(session_id)
+                lines.append(self._recheck_line(action))
+            notes.append(self._join_notes(lines))
+        self._tx(record)
+        return notes[0]
+
+    def acknowledge_recheck(self, action_id, reason, *, work_id, principal="owner"):
+        """The model says what it checked. Recorded and shown in Activity so the owner can see it."""
+        reason = " ".join(str(reason or "").split())[:300]
+        if len(reason) < 8:
+            raise ValueError("Say what you checked, in a short sentence")
+        def change(data):
+            action = data["actions"].get(action_id)
+            work = data["works"].get(work_id)
+            if not action or action.get("principal") != principal or action["status"] != "ended_unseen" or not action.get("recheck_pending"):
+                raise KeyError("No such pending note")
+            other = data["works"].get(action["work_id"], {})
+            if not work or not (work_id == action["work_id"] or (work.get("project_id") and work.get("project_id") == other.get("project_id"))
+                                or set(work.get("sessions", [])) & set(action.get("acked_sessions", []))):
+                raise PermissionError("That note belongs to another project")
+            action.update(recheck_pending=False, checked_reason=reason, checked_by=work_id, checked_at=time.time())
+        self._tx(change)
+
+    def checked_results(self, *, principal="owner", limit=10) -> list[dict]:
+        with self.store._lock:
+            rows = [a for a in self._read()["actions"].values()
+                    if a["status"] == "ended_unseen" and a.get("checked_reason") and a.get("principal") == principal]
+        rows.sort(key=lambda a: a.get("checked_at", 0), reverse=True)
+        return [{"id": a["id"], "command": next((e.get("command") for e in a.get("effects", []) if e.get("command")), a["tool"]),
+                 "reason": a["checked_reason"]} for a in rows[:limit]]
+
+    def unseen_results(self, *, principal="owner") -> list[dict]:
+        with self.store._lock:
+            return [{"id": a["id"], "work_id": a["work_id"], "command": next((e.get("command") for e in a.get("effects", []) if e.get("command")), a["tool"])}
+                    for a in self._pending_rechecks(self._read(), principal, lambda a: True)]
+
+    def dismiss_recheck(self, action_id, *, principal="owner"):
+        """The owner says he checked it (Activity)."""
+        def change(data):
+            action = data["actions"].get(action_id)
+            if not action or action.get("principal") != principal or action["status"] != "ended_unseen":
+                raise KeyError("No such unseen result")
+            action["recheck_pending"] = False
+        self._tx(change)
+
+    def process_observed(self, context, process_id, *, success, exited_ok=False):
         # Process IDs are unique per backend run, so a stop seen from any chat of the same owner
         # ends the reservation of the task that started it.
         def update(data):
             for action in data["actions"].values():
                 if action["principal"] == context.principal and action["status"] == "background" and any(e.get("running") == process_id for e in action.get("effects", [])):
                     action.update(status="completed" if success else "failed", ended_at=time.time(), process_receipt=True)
+                    if exited_ok:  # only a seen exit code 0; a stop is not a good exit
+                        self._clear_rechecks(data, action, data["works"].get(action["work_id"], {}))
         self._tx(update)
 
     def approval(self, context, *, approval_id, tool, args, summary, reason):
@@ -686,7 +923,7 @@ class Coordinator:
             kept = set(works) - old
             old -= {r.get("parent_id") for i, r in works.items() if i in kept}
             old -= {d for i in kept for d in works[i].get("dependencies", [])}
-            old -= {a["work_id"] for a in data["actions"].values() if a["status"] in {"intent", "unknown", "background"}}
+            old -= {a["work_id"] for a in data["actions"].values() if (a["status"] in {"intent", "unknown", "background"} or (a["status"] == "ended_unseen" and a.get("recheck_pending")))}
             old -= {d["work_id"] for d in data["deliveries"].values() if d["status"] in {"queued", "sending", "unknown"}}
             old -= {a["work_id"] for a in data["approvals"].values() if a["status"] == "pending"}
             return old
@@ -713,11 +950,42 @@ class Coordinator:
             return len(gone)
         return self._tx(change)
 
+    @staticmethod
+    def _end_unseen(data, action):
+        action.update(status="ended_unseen", ended_at=time.time(), recheck_pending=True)
+        work = data["works"].get(action["work_id"])
+        if work and work.get("verification") not in (None, "", "unverified"):
+            work.update(verification="unverified", revision=work["revision"] + 1)
+
+    @staticmethod
+    def _background_after_restart(action) -> str:
+        """same | gone | unsure for a background action found at start-up."""
+        identity = action.get("process_identity")
+        if identity:
+            return _identity_state(identity)
+        pid = _legacy_pid(action)
+        if not pid:
+            return "unsure"
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return "unsure"
+        if not _proc_readable():
+            return "unsure"
+        return "unsure" if _proc_start_time(pid) is not None else "gone"  # alive but unconfirmable: stay unknown
+
     def reconcile(self):
         if not self.path.exists():
             return
         def change(data):
             for action in data["actions"].values():
+                if action["status"] == "background" and not action["read_only"]:
+                    state = self._background_after_restart(action)
+                    if state == "same":
+                        continue  # the very same process is still running: today's rules for background apply
+                    if state == "gone":
+                        self._end_unseen(data, action)
+                        continue
                 if action["status"] in {"intent", "background"}:
                     action["status"] = "interrupted" if action["read_only"] else "unknown"
                     work = data["works"][action["work_id"]]

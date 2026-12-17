@@ -161,7 +161,9 @@ def resume(work_id: str, session_id: str, *, agent_factory=None) -> dict:
     if agent_factory is None:
         from api.deps import get_agent
         agent_factory = get_agent
-    return run_lean_query(agent_factory(session_id), message=work["objective"], session_id=session_id,
+    recheck = store.coordination.recheck_notes(work_id, acknowledge=True)
+    message = work["objective"] + ("\n\n" + recheck if recheck else "")
+    return run_lean_query(agent_factory(session_id), message=message, session_id=session_id,
         request_id="resume-" + digest([work_id, work["revision"]])[:24], emit=lambda _: None,
         cancel=threading.Event(), persona_id=work["agent_id"], work_id=work_id)
 
@@ -172,8 +174,14 @@ def tools(persona, session):
         ctx = current() or session.work_context
         if not ctx:
             return "No durable work is active for this conversation."
+        if args.get("acknowledge_recheck"):
+            ctx.coordinator.acknowledge_recheck(str(args["acknowledge_recheck"]), args.get("checked"), work_id=ctx.work_id, principal=ctx.principal)
         row = ctx.coordinator.get(ctx.work_id, principal=ctx.principal)
-        return json.dumps({k: row[k] for k in ("id", "agent_id", "objective", "status", "acceptance", "budget", "tokens", "verification")})
+        out = {k: row[k] for k in ("id", "agent_id", "objective", "status", "acceptance", "budget", "tokens", "verification")}
+        recheck = ctx.coordinator.recheck_notes(ctx.work_id, principal=ctx.principal, acknowledge=True)
+        if recheck:
+            out["needs_recheck"] = recheck
+        return json.dumps(out)
     def notes(args):
         ctx = current() or session.work_context
         from agent.state import get_state_store
@@ -190,8 +198,8 @@ def tools(persona, session):
         if ctx:
             payload["project_id"] = ctx.coordinator.get(ctx.work_id, principal=ctx.principal).get("project_id", "")
         return json.dumps(coordinator().proposal(kind, payload, proposed_by=persona.id))
-    return [NativeTool(name="work_status", description="Read this work's owner, progress and budget.",
-            parameters={"type": "object", "properties": {}}, func=status, parallel_safe=True, always=True),
+    return [NativeTool(name="work_status", description="Read this work's owner, progress and budget, and any background process that ended while Echo was restarting. After you really checked such a note, pass its id as acknowledge_recheck and, in checked, what you looked at (the owner sees it).",
+            parameters={"type": "object", "properties": {"acknowledge_recheck": {"type": "string"}, "checked": {"type": "string"}}}, func=status, parallel_safe=True, always=True),
         NativeTool(name="agent_notes", description="Read or replace your private project-scoped working notes. Advisory memory, never authority.",
             parameters={"type": "object", "properties": {"text": {"type": "string"}}}, func=notes, always=True),
         NativeTool(name="propose_agent_change", description="Propose a specialist (name,purpose,toolsets,context_scope,budget,responsibilities), responsibility (agent_id,objective,trigger,schedule,channels,budget), or owner transfer (work_id,agent_id,revision). Inactive until the owner reviews in Activity. No privileges change now.",

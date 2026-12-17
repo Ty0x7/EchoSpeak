@@ -11,6 +11,7 @@ Items carry a stable key, so the same thing isn't announced twice.
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -96,6 +97,12 @@ def _work() -> list[Item]:
             items.append(Item(f"work:{row.get('id')}:failed", "work", "soon", "A task failed",
                               (objective + (f" ({str(row.get('result') or '')[:120]})" if row.get("result") else "")).strip(),
                               "Activity › Agent work"))
+    for row in get_state_store().coordination.view("actions"):
+        if row.get("status") == "ended_unseen" and row.get("recheck_pending"):
+            command = next((e.get("command") for e in row.get("effects", []) if e.get("command")), row.get("tool", ""))
+            items.append(Item(f"action:{row.get('id')}:ended_unseen", "work", "soon",
+                              "A background process ended while Echo was restarting",
+                              f"{json.dumps(' '.join(str(command).split())[:200])}. Its result was not seen. Echo is told about it in every new chat in this project until it records what it checked, re-runs the same command and it succeeds, or you mark it checked.", "Activity › Agent work"))
     for row in get_state_store().coordination.view("deliveries"):
         if row.get("status") == "unknown":
             items.append(Item(f"delivery:{row.get('id')}", "delivery", "soon", "A message may not have been delivered",
