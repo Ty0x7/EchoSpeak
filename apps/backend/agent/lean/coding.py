@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent.lean.toolbox import NativeTool
+from agent.lean.tool_outputs import RESULT_LIMIT
 
 SKIP_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target",
@@ -128,6 +129,44 @@ def file_read(args: dict[str, Any]) -> str:
     if offset - 1 + limit < len(lines):
         tail = f"\n… {len(lines) - (offset - 1 + limit)} more lines. Continue with offset={offset + limit}."
     return f"{target} ({len(lines)} lines)\n{body}{tail}"
+
+
+_NUMBERED_ROW = re.compile(r"^\s*(\d+)\| ?")
+_FOOTER_ROOM = 120
+
+
+def whole_lines(output: str) -> str:
+    """A file_read result that fits one tool result (tool_outputs.RESULT_LIMIT), or its largest run of WHOLE lines from
+    the start with a footer that says where to continue.
+
+    A longer result would reach the model as its head and tail around a hidden middle (tool_outputs.preview). The
+    model can't tell that lines are missing from the file: it rewrote files from a read like that, dropping what it
+    never saw. A single line too long to show whole is left as it is (loop._shorten handles it as any long result),
+    and overwrite_scope counts none of its lines as shown.
+    """
+    if len(output) <= RESULT_LIMIT:
+        return output
+    parts = output.split("\n")
+    first = next((i for i, part in enumerate(parts) if i and _NUMBERED_ROW.match(part)), 0)
+    if not first:
+        return output
+    end = first
+    while end < len(parts) and _NUMBERED_ROW.match(parts[end]):
+        end += 1
+    rows, kept = parts[first:end], len("\n".join(parts[:first])) + 1
+    count = 0
+    for row in rows:
+        kept += len(row) + 1
+        if kept > RESULT_LIMIT - _FOOTER_ROOM:
+            break
+        count += 1
+    if count == 0:
+        return output
+    shown = int(_NUMBERED_ROW.match(rows[count - 1]).group(1))
+    total = re.search(r"\((\d+) lines\)\s*$", parts[0])
+    of = f" of {total.group(1)}" if total else ""
+    return ("\n".join(parts[:first + count]) +
+            f"\n… lines {_NUMBERED_ROW.match(rows[0]).group(1)}–{shown}{of} shown; continue with offset={shown + 1}.")
 
 
 # A long file read without a range: its map and opening lines instead of a 400-line page (#248, lean_read_outline_first).

@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import difflib
 import glob
+import hashlib
 import os
 import re
 import shlex
@@ -521,3 +522,136 @@ def problem(call: Overwrite, request: Intent, provenance: Provenance, known: set
                 "doesn't point at it, and you haven't read it. Read it first and change only what the request needs, "
                 "or write to a new name, or ask the user whether to overwrite it.")
     return ""
+
+
+# --- Which lines of a file the agent has actually been shown --------------------------------------------------------
+# A whole-file file_write replaces every line. Counting any file_read as "read" let a model rewrite a file from a read
+# that showed only part of it (the rest cut out of a long result), dropping what it never saw. The record per file is
+# the sha256 of the file when it was read, its line count and the union of the line ranges shown. A different sha256
+# (the file changed since) means nothing in the old record counts.
+
+
+@dataclass
+class Seen:
+    digest: str
+    total: int
+    ranges: list[tuple[int, int]] = field(default_factory=list)  # inclusive, merged, ascending
+
+
+def _digest(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _line_count(path: Path) -> int:
+    from agent.lean.coding import _read_text
+
+    text, error = _read_text(path)
+    return 0 if text is None or error else len(text.splitlines())
+
+
+def _merge(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def note_read(seen: dict[Path, Seen], name: str, args: dict[str, Any], output: str, root: Path) -> None:
+    """After a file_read that ran: add the lines its result shows to the file's record."""
+    if name not in READ_TOOLS:
+        return
+    from agent.lean import read_outline, tool_outputs
+
+    target = _path(str(args.get("path") or args.get("file_path") or args.get("file") or ""), root.resolve())
+    parsed = read_outline.parse(output)
+    if target is None or parsed is None or not target.is_file():
+        return
+    digest, total = _digest(target), parsed[1]
+    if not digest or _line_count(target) != total:
+        seen.pop(target, None)  # not the file this result described any more: nothing known about it
+        return
+    record = seen.get(target)
+    if record is None or record.digest != digest:
+        record = seen[target] = Seen(digest, total)
+    if len(output) > tool_outputs.RESULT_LIMIT:
+        return  # the result will reach the model with a hole in it: none of its lines count as shown
+    numbers = [n for n, _text in parsed[2]]
+    record.ranges = _merge(record.ranges + [(n, n) for n in numbers])
+
+
+def note_changed(seen: dict[Path, Seen], name: str, args: dict[str, Any], root: Path, before: str) -> None:
+    """After this agent's own successful write or edit of a file with a record. `before` is the file's sha256 just
+    before the call. A whole-file write leaves the agent knowing every line; an edit of a file it had fully seen keeps
+    that; any other change leaves it knowing nothing of the new content."""
+    target = _path(str(args.get("path") or args.get("file_path") or ""), root.resolve())
+    record = seen.get(target) if target is not None else None
+    if target is None or record is None:
+        return
+    digest, total = _digest(target), _line_count(target)
+    whole_write = name in WRITE_TOOLS and not write_appends(args)
+    complete = record.digest == before and not missing(record)
+    if digest and (whole_write or (name in EDIT_TOOLS and complete)):
+        seen[target] = Seen(digest, total, [(1, total)] if total else [])
+    else:
+        seen[target] = Seen(digest, total)
+
+
+def forget(seen: dict[Path, Seen], name: str, args: dict[str, Any], root: Path) -> None:
+    """A result the agent got only as a reader's digest doesn't count as having seen the lines."""
+    target = _path(str(args.get("path") or args.get("file_path") or args.get("file") or ""), root.resolve())
+    if target is not None and target in seen:
+        seen[target] = Seen(seen[target].digest, seen[target].total)
+
+
+def missing(record: Seen) -> list[tuple[int, int]]:
+    gaps, next_line = [], 1
+    for start, end in record.ranges:
+        if start > next_line:
+            gaps.append((next_line, start - 1))
+        next_line = max(next_line, end + 1)
+    if next_line <= record.total:
+        gaps.append((next_line, record.total))
+    return gaps
+
+
+def _spans(ranges: list[tuple[int, int]]) -> str:
+    return ", ".join(f"{a}–{b}" if a != b else str(a) for a, b in ranges)
+
+
+def coverage_problem(name: str, args: dict[str, Any], root: Path, seen: dict[Path, Seen],
+                     made: set[Path], provenance: Provenance) -> str:
+    """Why a whole-file file_write isn't run: the file was read, but not every line of what it holds now. "" otherwise.
+
+    A file never read through file_read has no record and is left to the rest of this module; a file this request
+    created is the agent's own text."""
+    if name not in WRITE_TOOLS or write_appends(args):
+        return ""
+    root = root.resolve()
+    target = _path(str(args.get("path") or args.get("file_path") or ""), root)
+    record = seen.get(target) if target is not None else None
+    if target is None or record is None or not target.is_file() or target in made or provenance.created(target):
+        return ""
+    try:
+        shown = str(target.relative_to(root))
+    except ValueError:
+        shown = str(target)
+    now, count = _digest(target), _line_count(target)
+    if now != record.digest:
+        record = Seen(now, count)
+        reason = "It changed after you read it, so what you saw may be out of date."
+    else:
+        reason = ""
+    gaps = missing(record)
+    if not gaps:
+        return ""
+    unseen = f"Lines {_spans(gaps)} of {count} were not shown to you." if record.ranges else \
+        f"None of its {count} lines are current in what you were shown."
+    return (f"Not run: file_write would replace all of {shown}, and you haven't seen all of it. {reason} {unseen} "
+            "Writing it whole would drop what you never saw. Read the missing lines with file_read (offset and limit), "
+            "then write; or change only the part you mean to with file_edit.").replace("  ", " ")

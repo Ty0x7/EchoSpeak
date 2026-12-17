@@ -20,6 +20,8 @@ RETENTION = 7 * 86400
 MAX_OUTPUT_CHARS = 4_000_000
 MAX_STORE_BYTES = 256_000_000
 READ_DEFAULT, READ_MAX = 6000, 12000
+# One tool result in the context window; a longer one is saved behind a handle (loop._shorten).
+RESULT_LIMIT = 14000
 _lock = threading.RLock()
 _ID = re.compile(r"out-[a-f0-9]{24}\Z")
 _GITHUB_CONTENTS = re.compile(
