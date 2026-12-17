@@ -6,25 +6,23 @@ inside, see [ARCHITECTURE.md](ARCHITECTURE.md). For what's next, see
 
 ## 1. Install
 
-### Windows app (recommended)
+EchoSpeak runs on Linux today. Windows is coming later; the parts of this guide that
+name Windows describe the Windows app.
 
-1. Download `EchoSpeak_<version>_x64-setup.exe` from the
-   [latest release](https://github.com/Ty0x7/EchoSpeak/releases/latest) and run it.
+### Linux desktop app
+
+1. Build the package for your system (AppImage, DEB or RPM) and install it, following
+   the [Linux guide](../apps/desktop/LINUX.md).
 2. Open EchoSpeak. The first screen walks you through picking a model.
    Echo greets you before setup. Optional tools can wait. Choose an installed local
    runtime or cloud provider; setup can download and load a supported starter model
    through Ollama or LM Studio after you choose **Download and load**. On the last
    step, **Check my model** sends a small response request. **Start chatting** opens
    your first chat only after setup finishes; it does not send a greeting for you.
-3. A new-release notice appears above **Settings** in the desktop sidebar. Click it
-   to open **Settings › About › Update** and install the update.
-   Updates are checked before installation.
-4. If Windows flags a download or installed file as a threat, stop and check
-   **Windows Security › Protection history**. Report the threat name and app version
-   through [GitHub issues](https://github.com/Ty0x7/EchoSpeak/issues), without keys or
-   personal logs. Keep Windows protection enabled.
+3. Linux builds do not update themselves. To update, install a newer build.
+   **Settings › About** shows the version you have.
 
-### From source (Windows, macOS, Linux)
+### From source
 
 You need Python 3.11 or 3.12 and Node.js 18+.
 
@@ -303,7 +301,7 @@ The speaker button, automatic read-aloud and standard voice conversations use th
 
 Everything lives in one data folder:
 
-- Windows app: `%LOCALAPPDATA%\ai.echospeak.desktop\runtime`
+- Linux app: `~/.local/share/ai.echospeak.desktop/runtime`
 - From source: `apps/backend/data` (override with `ECHOSPEAK_DATA_DIR`)
 
 It holds your settings, chats, memories, agents, projects, routines and downloaded
