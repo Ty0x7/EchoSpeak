@@ -4600,8 +4600,8 @@ class SelfRollbackArgs(BaseModel):
     steps: int = Field(default=1, ge=1, le=10, description="Number of commits to roll back")
 
 
-# self_edit/self_rollback write (add, commit, reset) on the host in EchoSpeak's own source tree, behind the
-# safe_git.host_write_argv floor. TODO(#455): the config can change between that check and the run.
+# self_edit/self_rollback write (add, commit, reset) on the host in EchoSpeak's own source tree, in the
+# Linux write sandbox (safe_git.write_argv), or behind the deny-list floor elsewhere. TODO(#455): the config can change between that check and the run.
 def _git_repo_precondition(cwd: Path) -> Optional[dict]:
     """Return None when git identity is usable; else structured fail-closed payload.
 
@@ -4715,12 +4715,12 @@ def self_edit(file_path: str, old_content: str, new_content: str, commit_message
             return _self_mod_json_err("missing_precondition", "Git information is unavailable for this folder.")
         if result.returncode != 0:
             # File not tracked, add it
-            subprocess.run(safe_git.host_write_argv(PROJECT_ROOT, ["add", str(target)]), cwd=PROJECT_ROOT,
+            subprocess.run(safe_git.write_argv(PROJECT_ROOT, ["add", str(target)]), cwd=PROJECT_ROOT,
                            check=True, env=safe_git.host_write_env())
 
         # Commit current state
         subprocess.run(
-            safe_git.host_write_argv(PROJECT_ROOT, ["commit", "--allow-empty", "-m", f"[self_edit backup] {commit_message}"]),
+            safe_git.write_argv(PROJECT_ROOT, ["commit", "--allow-empty", "-m", f"[self_edit backup] {commit_message}"]),
             cwd=PROJECT_ROOT,
             capture_output=True,
             check=True,
@@ -4797,7 +4797,7 @@ def self_rollback(steps: int = 1) -> str:
         
         # Perform rollback
         result = subprocess.run(
-            safe_git.host_write_argv(PROJECT_ROOT, ["reset", "--hard", f"HEAD~{steps}"]),
+            safe_git.write_argv(PROJECT_ROOT, ["reset", "--hard", f"HEAD~{steps}"]),
             cwd=PROJECT_ROOT,
             capture_output=True,
             text=True,

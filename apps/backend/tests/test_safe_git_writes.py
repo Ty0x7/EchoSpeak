@@ -43,6 +43,12 @@ def repo(tmp_path):
     return folder
 
 
+@pytest.fixture
+def floor(monkeypatch):
+    """The deny-list route used where there is no Linux sandbox."""
+    monkeypatch.setattr(safe_git, "_sandboxed", lambda: False)
+
+
 def program(tmp_path, name="planted.sh", code="exit 0"):
     marker = tmp_path / f"marker-{name}"
     script = tmp_path / "scripts" / name
@@ -61,7 +67,7 @@ def build(repo, *args):
     return wb.Workbench.git_args(str(repo), *args)
 
 
-def test_normal_repo_still_commits_and_switches(repo):
+def test_normal_repo_still_commits_and_switches(floor, repo):
     (repo / "a.txt").write_text("two\n", encoding="utf-8")
     assert subprocess.run(build(repo, "commit", "-am", "second"), capture_output=True, env=safe_git.host_write_env()).returncode == 0
     assert subprocess.run(build(repo, "switch", "-c", "feature"), capture_output=True, env=safe_git.host_write_env()).returncode == 0
@@ -71,7 +77,7 @@ def test_normal_repo_still_commits_and_switches(repo):
 @pytest.mark.parametrize("event,args", [("pre-commit", ["commit", "-am", "x"]),
                                         ("post-checkout", ["switch", "-c", "feature"]),
                                         ("reference-transaction", ["commit", "-am", "x"])])
-def test_config_hook_refuses_the_write(repo, tmp_path, event, args):
+def test_config_hook_refuses_the_write(floor, repo, tmp_path, event, args):
     script, marker = program(tmp_path)
     append(repo, f"[hook \"n\"]\n\tcommand = {script}\n\tevent = {event}\n")
     (repo / "a.txt").write_text("two\n", encoding="utf-8")
@@ -80,7 +86,7 @@ def test_config_hook_refuses_the_write(repo, tmp_path, event, args):
     assert not marker.exists()
 
 
-def test_push_with_a_repo_ssh_command_is_refused(repo, tmp_path):
+def test_push_with_a_repo_ssh_command_is_refused(floor, repo, tmp_path):
     script, marker = program(tmp_path, code="exit 1")
     append(repo, f"[core]\n\tsshCommand = {script}\n[remote \"origin\"]\n\turl = ssh://example.invalid/x.git\n")
     with pytest.raises(ValueError, match="(?i)core.sshCommand"):
@@ -100,13 +106,13 @@ def test_push_with_a_repo_ssh_command_is_refused(repo, tmp_path):
     ("[remote \"origin\"]\n\tvcs = ext\n", "vcs"),
     ("[gpg]\n\tprogram = /bin/false\n", "gpg.program"),
 ])
-def test_other_program_or_network_settings_refuse_and_name_the_setting(repo, text, name):
+def test_other_program_or_network_settings_refuse_and_name_the_setting(floor, repo, text, name):
     append(repo, text)
     with pytest.raises(ValueError, match="(?i)" + name):
         build(repo, "push", "--", "origin", "HEAD:refs/heads/main")
 
 
-def test_filters_and_file_hooks_are_switched_off_for_a_commit(repo, tmp_path):
+def test_filters_and_file_hooks_are_switched_off_for_a_commit(floor, repo, tmp_path):
     script, marker = program(tmp_path, code="cat")
     (repo / ".gitattributes").write_text("*.txt filter=x\n", encoding="utf-8")
     append(repo, f"[filter \"x\"]\n\tclean = {script}\n\trequired = true\n")
@@ -121,7 +127,7 @@ def test_filters_and_file_hooks_are_switched_off_for_a_commit(repo, tmp_path):
     assert not marker.exists()
 
 
-def test_only_known_write_commands_are_built(repo):
+def test_only_known_write_commands_are_built(floor, repo):
     for words in (["config", "x", "y"], ["fetch"], ["checkout", "."], ["-c", "a=b", "status"], []):
         with pytest.raises(ValueError):
             build(repo, *words)

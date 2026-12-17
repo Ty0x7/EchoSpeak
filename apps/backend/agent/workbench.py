@@ -201,7 +201,7 @@ class Workbench:
             if session and session.lease and not session.adapter and not session.task:
                 session.lease.close(); session.lease = None
 
-    async def command(self, context, argv, mutate=False, fingerprint="", pre_commands=None):
+    async def command(self, context, argv, mutate=False, fingerprint="", pre_commands=None, runner=None):
         job = OwnedJob(self, context)
         try:
             if mutate:
@@ -213,6 +213,12 @@ class Workbench:
                 staged = await job.rpc.request("exec", {"argv": command}, timeout=48)
                 if staged["code"]:
                     raise ValueError(redact_secrets(staged.get("stderr", ""))[:500] or "Staging selected paths failed")
+            if runner is not None:
+                # A push runs on the host through safe_git.relay_push (it needs the network and his credentials).
+                try:
+                    return redact_secrets(await asyncio.to_thread(runner))
+                except ValueError as exc:
+                    raise ValueError(redact_secrets(str(exc))[:500] or "Workspace command failed") from None
             result = await job.rpc.request("exec", {"argv": argv}, timeout=48)
             if result["code"]:
                 message = redact_secrets(result.get("stderr", "") or result.get("stdout", ""))[:500]
@@ -223,13 +229,12 @@ class Workbench:
 
     @staticmethod
     def git_args(root, *args):
-        # Owner-confirmed writes (add, commit, push, switch) still run Git on the host, because they need the
-        # owner's credentials and network. They get a floor (agent.lean.safe_git.host_write_argv): the repository's
-        # own config is refused if it names a hook, an ssh/proxy command, an include, ... and hooks, fsmonitor,
-        # filters and ext:: are off. TODO(#455): the config can still change between that check and the run.
+        # add, commit and switch run in the write sandbox on Linux (no network, only the project writable); a push goes
+        # through safe_git.relay_push. Other systems get the deny-list floor (agent.lean.safe_git.host_write_argv).
+        # TODO(#455): on those systems the config can still change between that check and the run.
         from agent.lean import safe_git
         try:
-            return safe_git.host_write_argv(root, args)
+            return safe_git.write_argv(root, args)
         except safe_git.Unavailable as exc:
             raise ValueError(safe_git.describe(exc)) from None
 
@@ -404,12 +409,21 @@ class Workbench:
             remote = (await self.read_git(context, "remote", "get-url", "origin")).strip()
             if remote != review["remote"]:
                 raise ValueError("Origin changed since review")
-            args = ["push", "--", "origin", f"HEAD:refs/heads/{review['branch']}"]
+            args = None
         else:
             args = ["switch", "-c", review["branch"]] if action == "create_branch" else ["switch", "--", review["branch"]]
         pre_commands = [self.git_args(context["root"], "add", "--", *review["paths"])] if action == "commit" else []
-        output = await self.command(context, self.git_args(context["root"], *args), mutate=True,
-                                    fingerprint=review["fingerprint"], pre_commands=pre_commands)
+        if args is None:
+            from agent.lean import safe_git
+            def push():
+                try:
+                    return safe_git.relay_push(context["root"], review["remote"], review["branch"], expected_head=review["head"])
+                except safe_git.Unavailable as exc:
+                    raise ValueError(safe_git.describe(exc)) from None
+            output = await self.command(context, [], mutate=True, fingerprint=review["fingerprint"], runner=push)
+        else:
+            output = await self.command(context, self.git_args(context["root"], *args), mutate=True,
+                                        fingerprint=review["fingerprint"], pre_commands=pre_commands)
         return {"output": output, "summary": await self.summary(context)}
 
     async def terminal_start(self, context, rows, cols, shell=""):
