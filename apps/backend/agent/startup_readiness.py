@@ -235,8 +235,8 @@ def _search_model_installed() -> bool:
         from agent.embeddings import local_status
         from config import config
 
-        # The same rule as Settings › Search by meaning (api/routes/memory.py _search_choice): "openai" is the
-        # default value even without a key, so it counts only with one.
+        # The same rule as Settings › Search by meaning (api/routes/memory.py _search_choice): "openai" is a choice
+        # the owner made (the default is local), and it counts only with a key.
         provider = str(getattr(getattr(config.embedding, "provider", None), "value", config.embedding.provider) or "")
         if provider == "openai" and str(getattr(config.openai, "api_key", "") or "").strip():
             return True

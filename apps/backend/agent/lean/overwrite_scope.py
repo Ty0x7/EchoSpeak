@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import difflib
 import glob
+import hashlib
 import os
 import re
 import shlex
@@ -521,3 +522,228 @@ def problem(call: Overwrite, request: Intent, provenance: Provenance, known: set
                 "doesn't point at it, and you haven't read it. Read it first and change only what the request needs, "
                 "or write to a new name, or ask the user whether to overwrite it.")
     return ""
+
+
+# --- Which lines of a file the agent has actually been shown --------------------------------------------------------
+# A whole-file write replaces every line. Counting any file_read as "read" let a model rewrite a file from a read that
+# showed only part of it (the rest cut out of a long result), dropping what it never saw. The record per file is the
+# sha256 of the file when it was read, its line count and the union of the line ranges shown. A different sha256 (the
+# file changed since) means nothing in the old record counts. Records are keyed by the real path, and found again by
+# device and inode, so another spelling of the same file (a symlink, a symlinked folder, a hard link) shares one.
+
+
+@dataclass
+class Seen:
+    digest: str
+    total: int
+    ranges: list[tuple[int, int]] = field(default_factory=list)  # inclusive, merged, ascending
+    inode: tuple[int, int] = (0, 0)
+
+
+@dataclass
+class Gap:
+    """A whole-file replacement of a file the agent has only partly seen."""
+    path: Path
+    shown: str  # the path as the user knows it
+    message: str  # the refusal, when nobody can say yes
+    note: str  # one line for the approval card
+    count: int  # lines never shown
+    unshowable: bool = False  # a missing line is too long to be shown whole by any file_read
+
+
+def _real(path: Path) -> Path:
+    return Path(os.path.realpath(path))
+
+
+def _inode(path: Path) -> tuple[int, int]:
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return (0, 0)
+
+
+def _find(seen: dict[Path, Seen], path: Path) -> Path | None:
+    """The key of this file's record, whatever its spelling."""
+    key = _real(path)
+    if key in seen:
+        return key
+    node = _inode(path)
+    if node != (0, 0):
+        return next((k for k, v in seen.items() if v.inode == node), None)
+    return None
+
+
+def _digest(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _file_lines(path: Path) -> list[str] | None:
+    from agent.lean.coding import _read_text
+
+    text, error = _read_text(path)
+    return None if text is None or error else text.splitlines()
+
+
+def _merge(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def note_read(seen: dict[Path, Seen], name: str, args: dict[str, Any], output: str, root: Path) -> None:
+    """After a file_read that ran: add the lines its result shows to the file's record."""
+    if name not in READ_TOOLS:
+        return
+    from agent.lean import read_outline, tool_outputs
+
+    target = _path(str(args.get("path") or args.get("file_path") or args.get("file") or ""), root.resolve())
+    parsed = read_outline.parse(output)
+    if target is None or parsed is None or not target.is_file():
+        return
+    key = _find(seen, target) or _real(target)
+    lines = _file_lines(target)
+    digest, total = _digest(target), parsed[1]
+    # The rows must be the file's own lines now: a file that changed while it was read (even keeping its line count)
+    # leaves no record, and a later write needs a new read.
+    if not digest or lines is None:
+        seen.pop(key, None)
+        return
+    if len(lines) != total or any(n < 1 or n > total or lines[n - 1] != text for n, text in parsed[2]):
+        seen[key] = Seen(digest, len(lines), inode=_inode(target))  # not what the result showed: nothing is known
+        return
+    record = seen.get(key)
+    if record is None or record.digest != digest:
+        record = seen[key] = Seen(digest, total, inode=_inode(target))
+    if len(output) > tool_outputs.RESULT_LIMIT:
+        return  # the result will reach the model with a hole in it: none of its lines count as shown
+    record.ranges = _merge(record.ranges + [(n, n) for n, _text in parsed[2]])
+
+
+def note_changed(seen: dict[Path, Seen], name: str, args: dict[str, Any], root: Path, before: str) -> None:
+    """After this agent's own successful write or edit of a file with a record. `before` is the file's sha256 just
+    before the call. A whole-file write leaves the agent knowing every line; an edit of a file it had fully seen keeps
+    that; any other change leaves it knowing nothing of the new content."""
+    target = _path(str(args.get("path") or args.get("file_path") or ""), root.resolve())
+    key = _find(seen, target) if target is not None else None
+    if target is None or key is None:
+        return
+    record = seen[key]
+    lines = _file_lines(target)
+    digest, total = _digest(target), len(lines or [])
+    whole_write = name in WRITE_TOOLS and not write_appends(args)
+    complete = record.digest == before and not missing(record)
+    if digest and (whole_write or (name in EDIT_TOOLS and complete)):
+        seen[key] = Seen(digest, total, [(1, total)] if total else [], _inode(target))
+    else:
+        seen[key] = Seen(digest, total, inode=_inode(target))
+
+
+def forget(seen: dict[Path, Seen], name: str, args: dict[str, Any], root: Path) -> None:
+    """A result the agent got only as a reader's digest doesn't count as having seen the lines."""
+    target = _path(str(args.get("path") or args.get("file_path") or args.get("file") or ""), root.resolve())
+    key = _find(seen, target) if target is not None else None
+    if key is not None:
+        seen[key] = Seen(seen[key].digest, seen[key].total, inode=seen[key].inode)
+
+
+def missing(record: Seen) -> list[tuple[int, int]]:
+    gaps, next_line = [], 1
+    for start, end in record.ranges:
+        if start > next_line:
+            gaps.append((next_line, start - 1))
+        next_line = max(next_line, end + 1)
+    if next_line <= record.total:
+        gaps.append((next_line, record.total))
+    return gaps
+
+
+def _spans(ranges: list[tuple[int, int]]) -> str:
+    return ", ".join(f"{a}–{b}" if a != b else str(a) for a, b in ranges)
+
+
+def replaced_targets(name: str, args: dict[str, Any], root: Path) -> list[Path]:
+    """Existing files this call would replace whole, by the same reading of it as the #178 guard: file_write without
+    append, file_move / file_copy onto a name, and the targets of a command's redirect, tee, cp, mv or install. A
+    target the command parser can't name (a script that opens the file itself) is not found."""
+    root = root.resolve()
+    if name in WRITE_TOOLS:
+        if write_appends(args):
+            return []
+        target = _path(str(args.get("path") or args.get("file_path") or ""), root)
+        return [target] if target is not None and target.is_file() else []
+    if name in PLACE_TOOLS or name in COMMAND_TOOLS:
+        found = overwrite(name, args, root)
+        return [p for p in (found.replaced + found.emptied) if p.is_file()] if found else []
+    return []
+
+
+def _what(name: str, args: dict[str, Any]) -> str:
+    return {"file_write": "file_write", "file_move": "file_move", "file_copy": "file_copy"}.get(name, "this command")
+
+
+def coverage_gaps(name: str, args: dict[str, Any], root: Path, seen: dict[Path, Seen],
+                  made: set[Path], provenance: Provenance) -> list[Gap]:
+    """Every file this call would replace whole that the agent has read but not seen all of.
+
+    A file never read through file_read has no record and is left to the rest of this module; a file this request
+    created is the agent's own text."""
+    root = root.resolve()
+    found: list[Gap] = []
+    for target in replaced_targets(name, args, root):
+        key = _find(seen, target)
+        if key is None or target in made or _real(target) in made or provenance.created(target):
+            continue
+        record = seen[key]
+        try:
+            shown = str(target.relative_to(root))
+        except ValueError:
+            shown = str(target)
+        lines = _file_lines(target) or []
+        count = len(lines)
+        stale = _digest(target) != record.digest
+        if stale:
+            record = Seen("", count)
+        gaps = missing(record)
+        if not gaps:
+            continue
+        never = sum(b - a + 1 for a, b in gaps)
+        long_lines = [n for a, b in gaps for n in range(a, b + 1) if n <= len(lines) and len(lines[n - 1]) > _SHOWABLE]
+        what = _what(name, args)
+        why = " It changed after you read it, so what you saw may be out of date." if stale else ""
+        unseen = (f"Line {gaps[0][0]} of {count} was not shown to you." if never == 1
+                  else f"Lines {_spans(gaps)} of {count} were not shown to you.")
+        if long_lines:
+            way = (f"Line {long_lines[0]} is too long for any read to show whole, so this file can't be checked for a "
+                   "whole-file replacement. Change only the part you mean to with file_edit.")
+        else:
+            way = ("Writing it whole would drop what you never saw. Read the missing lines with file_read (offset and "
+                   "limit), then write; or change only the part you mean to with file_edit.")
+        message = f"Not run: {what} would replace all of {shown}, and you haven't seen all of it.{why} {unseen} {way}"
+        note = (f"{never} line{'s' if never != 1 else ''} of {shown} never seen by the assistant"
+                f"{' (changed since it was read)' if stale else ''}; this would replace the whole file")
+        found.append(Gap(target, shown, message, note, never, bool(long_lines)))
+    return found
+
+
+_SHOWABLE = 13000  # a line longer than this can't fit one file_read result whole
+
+
+def card_note(gaps: list[Gap]) -> str:
+    """One line for the approval card: every file the call replaces that the agent hasn't seen all of."""
+    parts = [f"{g.count} line{'s' if g.count != 1 else ''} of {g.shown}" for g in gaps]
+    joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    changed = " (changed since it was read)" if any("changed after you read it" in g.message for g in gaps) else ""
+    return f"{joined} never seen by the assistant{changed}; this would replace the whole file{'s' if len(gaps) > 1 else ''}"
+
+
+def refusal(gaps: list[Gap]) -> str:
+    """The text for a call that isn't run: each file's own message, the first one carrying "Not run:"."""
+    return "\n".join(g.message if i == 0 else g.message.replace("Not run: ", "", 1) for i, g in enumerate(gaps))

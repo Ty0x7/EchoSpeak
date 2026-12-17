@@ -128,7 +128,9 @@ class AgentMemory:
                         if not base_url.endswith("/v1"):
                             base_url = base_url + "/v1"
                         # Strings, never token arrays: LM Studio and llama.cpp reject token ids.
-                        self.embeddings = OpenAICompatibleEmbeddings(embedding_model, base_url, api_key or "lm-studio")
+                        # The OpenAI key belongs to OpenAI: a local or custom URL (it may be another machine) only
+                        # ever gets the placeholder.
+                        self.embeddings = OpenAICompatibleEmbeddings(embedding_model, base_url, "lm-studio")
                         logger.info(f"Using LM Studio embeddings at {base_url}")
                         self.embedding_health = {"available": True, "provider": "lm_studio", "model": embedding_model, "detail": "Ready"}
                 except Exception as e:
@@ -2196,7 +2198,8 @@ class AgentMemory:
         else:
             # Unmigrated vectors without IDs can only match exact visible canonical text.
             if not self._records:
-                return (not meta.get("project_path") and str(meta.get("scope") or "account") == "account"
+                return (not meta.get("project_path") and not meta.get("project_id")
+                        and str(meta.get("scope") or "account") == "account"
                         and str(meta.get("owner_id") or owner) == owner)
             records = (record for record in self._records.values()
                        if self._normalize_memory_content(record.get("text") or "") == content)

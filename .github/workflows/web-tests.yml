@@ -1,0 +1,60 @@
+# Runs the website's own tests (apps/web/src/site) on pull requests that can change their result, on GitHub's
+# machines. Until now these tests ran only on the author's machine: tests.yml covers the backend and the terminal.
+#
+# What the tests hold: the front page's sections and their order, that every number on a page links to a committed
+# file that says it, that a launch draft stays out of the published build, and that only website files republish
+# the site. They read files outside apps/web (the documents a number is quoted from, CHANGES.md and website.yml),
+# so a change there runs them too: rewording a quoted line fails here, not on the next website change.
+#
+# Same hardening as tests.yml and website.yml (docs/research/security-audit-2026-10-25.md): actions pinned to commit
+# SHAs, a read-only token that checkout doesn't keep, no secrets, npm install scripts don't run, and nothing is
+# built, deployed or published. website.yml alone publishes the site, and only from main.
+name: Website tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - "docs/**"
+      - "CHANGES.md"
+      - ".github/workflows/website.yml"
+      - ".github/workflows/web-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a PR replaces the run still going for its previous head.
+  group: web-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  website:
+    name: Website tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # The version website.yml builds the site with.
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install
+        working-directory: apps/web
+        # As in website.yml: the locked packages, without their install scripts.
+        run: npm ci --ignore-scripts
+      - name: Run the website's tests
+        working-directory: apps/web
+        run: npx vitest run src/site

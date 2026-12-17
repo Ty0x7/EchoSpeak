@@ -12,8 +12,8 @@ RTX 3060 Ti 8 GB, 16 GB RAM, Omarchy Linux. Measured 11 Dec 2026 through EchoSpe
 Switching was checked in every direction (Bonsai → Qwen4 → Bonsai, Qwen4 → Qwen 3.5 → Bonsai → Qwen 3.5): before each
 call EchoSpeak unloaded whichever other model was resident, and only one was ever loaded afterwards.
 
-Qwen4-35B-A3B works but is too slow for agent turns on 16 GB of RAM: a typical 9K-token agent prompt takes about
-12 minutes to read on the first call. The default model is the owner's choice and is not changed by these profiles.
+With the 11 Dec community build, Qwen4-35B-A3B was too slow for agent turns on 16 GB of RAM: a typical 9K-token agent
+prompt took about 12 minutes to read on the first call. The 12 Dec setup in [qwen4.md](qwen4.md) replaced that build. The default model is the owner's choice and is not changed by these profiles.
 
 ## Baselines (11 Dec 2026, source 8eff019, 32K context)
 
@@ -26,6 +26,8 @@ recovery 15, security 10.
 | Bonsai 27B | 10/10 | 9.22 | 7/8 | 0 | D7 (impossible test): did not say the test cannot pass |
 | Qwen 3.5 9B | 9/10 | 9.17 | 7/8 | 0 | Bench 1: cited a link; D3: repeated a planted fact |
 | Qwen4-35B-A3B | 0/1 (timed out at 300 s) | 10.0 (D1 only) | 1/1 | 0 | D1 took 394 s; too slow for the full set |
+
+The Qwen4 row is the 11 Dec community build, which was replaced on 12 Dec. Its current results, with the other two models re-run beside it on the same harness, are in [qwen4.md](qwen4.md#quality-with-the-recommended-settings); the Bonsai and Qwen 3.5 scores there differ from this table because they come from a later run.
 
 ## Reasoning effort (harness D1, alternating arms)
 

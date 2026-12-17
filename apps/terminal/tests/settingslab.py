@@ -2,7 +2,7 @@
 
 Every action switch is off, as it was for the owner. Echo is asked to build a Pong game in the project;
 the backend doesn't offer file_write, and the scripted model answers with the owner's session's own
-words. Then, only with the keyboard: the hint, /settings → Permissions → Write files (with the master
+words. Then, only with the keyboard: the hint, /settings → Permissions → Create and edit files (with the master
 switch it needs), the same request now writing pong.html after an approval, /tools for Glados, and
 /permissions files off. Each step is checked through the backend's API, not only on screen.
 
@@ -72,9 +72,9 @@ def main() -> int:
             L.shot("1-blocked-with-hint", "the owner's request, with the hint")
             screen = L.screen()
             checks["the blocked answer is shown"] = "turned off in EchoSpeak settings" in screen
-            checks["one hint names Write files and /permissions"] = "Write files" in screen and "/permissions" in screen
+            checks["one hint names Create and edit files and /permissions"] = "Create and edit files" in screen and "/permissions" in screen
 
-            # 2. /settings → Permissions → Write files → yes.
+            # 2. /settings → Permissions → Create and edit files → yes.
             L.send("/settings")
             checks["/settings opens the hub"] = L.wait("Agents and their tools", 10)
             time.sleep(0.6)
@@ -84,9 +84,9 @@ def main() -> int:
             time.sleep(0.6)
             L.shot("3-permissions-all-off", "every switch off")
             lab.keys("3")                                   # 1 approval mode, 2 actions, 3 write files
-            checks["turning on Write files says it needs the master switch"] = L.wait("both will be turned on", 10)
+            checks["turning on Create and edit files says it needs the master switch"] = L.wait("both will be turned on", 10)
             time.sleep(0.6)
-            L.shot("4-confirm-both", "Write files needs Actions on this computer")
+            L.shot("4-confirm-both", "Create and edit files needs Allow actions on this computer")
             lab.keys("y")
             time.sleep(1.2)
             L.shot("5-permissions-after", "both on; the list stays open")
@@ -136,7 +136,7 @@ def main() -> int:
             # 5. Off again, from the command line.
             L.send("/permissions files off")
             time.sleep(1.5)
-            checks["backend: Write files off again"] = not control.settings_of(client).get("allow_file_write")
+            checks["backend: Create and edit files off again"] = not control.settings_of(client).get("allow_file_write")
             L.shot("11-files-off", "/permissions files off")
             L.shot("99-scrollback", "the whole session", history=True)
             L.stop()

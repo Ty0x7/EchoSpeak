@@ -1,3 +1,4 @@
+import { acceptTasks, endLine } from "./tasks";
 import type { LeanEvent, LeanLiveState, LeanMessageData, LeanSegment, WorkersState } from "./types";
 
 /** Event types produced by the lean runtime. Anything else is legacy. */
@@ -25,6 +26,7 @@ export const LEAN_EVENT_TYPES = new Set([
   "run_outcome",
   "job_continue",
   "task_board",
+  "task_list",
   "claim_unverified",
   "security_note",
   "approval_held",
@@ -55,7 +57,7 @@ function numericMeta(raw: unknown): Record<string, number> | undefined {
 
 export function isLeanEvent(evt: LeanEvent): boolean {
   if (evt.type === "final") return evt.runtime === "lean";
-  if (["run_start", "routing", "delegation", "run_outcome", "job_continue", "task_board"].includes(evt.type)) return true;
+  if (["run_start", "routing", "delegation", "run_outcome", "job_continue", "task_board", "task_list"].includes(evt.type)) return true;
   return Boolean(evt.message_id) && LEAN_EVENT_TYPES.has(evt.type);
 }
 
@@ -119,6 +121,22 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
       if (!last) return state;
       const note = `Not done yet: ${String(evt.reason || "work remains")}. ${String(evt.agent || "An agent")} continues.`;
       return patchMessage(state, last, (m) => ({ ...m, segments: [...m.segments, { kind: "note", step: 0, text: note, at }] }));
+    }
+    case "task_list": {
+      // The agent's checklist: whole snapshots, the newest revision wins (tasks.ts). Its end is one line under the
+      // run's last message, once per list and ending.
+      const kept = acceptTasks(state.tasks, evt);
+      if (!kept || kept === state.tasks) return state;
+      const fresh = !state.tasks || state.tasks.list_id !== kept.list_id;
+      let next: LeanLiveState = { ...state, tasks: kept, tasksSince: fresh ? at : state.tasksSince };
+      const line = endLine(kept);
+      const last = state.order[state.order.length - 1];
+      const endKey = `${kept.list_id}:${kept.state}`;
+      if (line && last && !(state.tasksEnded ?? []).includes(endKey)) {
+        next = { ...next, tasksEnded: [...(state.tasksEnded ?? []), endKey] };
+        next = patchMessage(next, last, (m) => ({ ...m, segments: [...m.segments, { kind: "note", step: 0, text: line, at }] }));
+      }
+      return next;
     }
     case "task_board": {
       // The lead's plan, as owned tasks, under the message that made it.
@@ -217,6 +235,7 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
                 detail: undefined,
                 doneLabel: evt.done_label ? String(evt.done_label) : undefined,
                 summary: evt.summary ? String(evt.summary) : undefined,
+                where: evt.where ? String(evt.where) : undefined,
                 meta: numericMeta(evt.meta),
               }
             : s
@@ -371,6 +390,7 @@ export function messageFromTimeline(args: {
         widgets: Array.isArray(row.widgets) && row.widgets.length ? row.widgets : undefined,
         doneLabel: row.done_label ? String(row.done_label) : undefined,
         summary: row.summary ? String(row.summary) : undefined,
+        where: row.where ? String(row.where) : undefined,
         meta: numericMeta(row.meta),
         ...(row.state && typeof row.state === "object" && row.state.kind === "workers" ? { state: row.state as WorkersState } : {}),
       });

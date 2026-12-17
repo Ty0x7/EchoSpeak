@@ -26,6 +26,10 @@ import { CompanionSettings } from "./CompanionSettings";
 import { ShowMore, useShowMore } from "../lean/ShowMore";
 import { ThemePicker } from "../theme/ThemePicker";
 import { requestSetup } from "../setup/openSetup";
+import { controlOptions, optionDescription, PERMISSION_ROWS, sharedHelp, sharedLabel, shared } from "./sharedSettings";
+import { unlistedModelNotice, windowSave, windowView, type WindowInfo } from "./contextWindow";
+import { EFFORT_VALUES } from "./useSavedSetting";
+import { autoBody, cardFor, hostBody, sandboxBody, sandboxUnavailable, sandboxValue, showsMemoryLimit, statusLine, usesDocker } from "./terminalView";
 
 type SectionId =
   | "general"
@@ -302,7 +306,8 @@ function SectionBody({
     case "models":
       return (
         <>
-          <ModelsSection s={s} save={save} apiBase={props.apiBase} />
+          <ModelsSection s={s} save={save} apiBase={props.apiBase} reload={() => void reload()} />
+          <ChatControls s={s} save={save} />
           <CodingAgents s={s} save={save} apiBase={props.apiBase} />
           <SmartModelChoice s={s} save={save} apiBase={props.apiBase} agents={props.agents} />
         </>
@@ -442,6 +447,11 @@ export function VoiceSection({ s, save, apiBase, openAdvanced }: { s: SettingsMa
   return (
     <>
       <VoiceProviders s={s} save={save} apiBase={apiBase} />
+      <Group title="Replies">
+        <Row label={sharedLabel("voice_read_aloud")} help={sharedHelp("voice_read_aloud")}>
+          <Toggle checked={asBool(s.voice_read_aloud)} onChange={(v) => save({ voice_read_aloud: v })} label={sharedLabel("voice_read_aloud")} />
+        </Row>
+      </Group>
       <Group title="Speech to text" description="Pick a Whisper model to download. It runs on this PC, so what you say never leaves it.">
         <Row label={<Status tone={setupError ? "err" : tone}>{setupError || statusText}</Status>} help={info?.download.error || undefined} />
         {info?.models.map((m) => (
@@ -506,28 +516,16 @@ function GeneralSection({ s, save }: { s: SettingsMap; save: Save }) {
   );
 }
 
-/** What each approval mode means (owner decision #187; stored values unchanged). */
-const APPROVAL_HELP: Record<string, string> = {
-  always: "Ask first: every action waits for your OK.",
-  smart: "Ask for risky actions: deleting files, sending messages, controlling the desktop and dangerous commands wait for you.",
-  autonomous: "Work independently: desktop control and ordinary commands outside the sandbox run without asking, so long tasks keep going while you're away. Deleting, dangerous commands, sending messages, cloud costs and tasks for other agents are never approved for you: they're held and listed for you at the end.",
-  never: "Don't ask: actions run without approval. Commands that could wipe the system, pull requests and tasks for remote agents still ask.",
-};
-
-/** Settings › Permissions: when agents stop and ask you. */
+/** Settings › Permissions: when agents stop and ask you. The words are the shared list's (also the terminal's). */
 function ApprovalSettings({ s, save }: { s: SettingsMap; save: Save }) {
+  const mode = String(s.lean_approval_mode || "smart");
   return (
-    <Group title="Approvals" description="When agents stop and ask you. These apply to Echo and every agent you create. Approval modes only decide what waits for you: they never override privacy settings, folder access, the sandbox, or capabilities switched off in Permissions.">
-      <Row label="Approval mode" help={APPROVAL_HELP[String(s.lean_approval_mode || "smart")] || APPROVAL_HELP.smart}>
+    <Group title="Approvals" description={sharedHelp("lean_approval_mode")}>
+      <Row label={sharedLabel("lean_approval_mode")} help={optionDescription("lean_approval_mode", mode) || optionDescription("lean_approval_mode", "smart")}>
         <Segmented
-          value={String(s.lean_approval_mode || "smart")}
+          value={mode}
           onChange={(v) => save({ lean_approval_mode: v })}
-          options={[
-            { value: "always", label: "Ask first" },
-            { value: "smart", label: "Ask for risky actions", hint: "Recommended" },
-            { value: "autonomous", label: "Work independently", hint: "Walk away" },
-            { value: "never", label: "Don't ask" },
-          ]}
+          options={controlOptions("lean_approval_mode")}
         />
       </Row>
       <Row label="Separate reader for outside content" help="A web page, email or app result goes first to a reader with no tools, and the agent sees only the facts it found. Lowers the chance hidden instructions work, and tells you when content tried. Costs one extra model call per result.">
@@ -606,7 +604,8 @@ const CLOUD_PROVIDERS = [
 
 type DetectRow = { provider: string; base_url: string; running: boolean; models: string[] };
 
-export function ModelsSection({ s, save, apiBase }: { s: SettingsMap; save: Save; apiBase: string }) {
+export function ModelsSection(props: { s: SettingsMap; save: Save; apiBase: string; reload?: () => void }) {
+  const { s, save, apiBase } = props;
   const local = s.local || {};
   const useLocal = asBool(s.use_local_models);
   const provider = useLocal ? String(local.provider || "lmstudio") : String(s.default_cloud_provider || "openai");
@@ -619,20 +618,35 @@ export function ModelsSection({ s, save, apiBase }: { s: SettingsMap; save: Save
   const [test, setTest] = useState<{ busy: boolean; ok?: boolean; message?: string }>({ busy: false });
   const [reloadKey, setReloadKey] = useState(0);
   const [customId, setCustomId] = useState(false);
-  // Once the user picks an app themselves, never switch it for them.
-  const userPicked = useRef(false);
-  // Ollama: the windows this model can have, and the one the server is really serving (GET /settings/context-windows).
-  const [windows, setWindows] = useState<{ served: number; state: string; choices: { tokens: number; label: string; note: string }[] } | null>(null);
+  // The windows this model can have and the one the server really serves (GET /settings/context-windows), for every
+  // local app: a preset-served model (Qwen4, Bonsai) has its window in the preset (see contextWindow.ts).
+  const [windows, setWindows] = useState<WindowInfo | null>(null);
+  const [windowBusy, setWindowBusy] = useState("");
 
   useEffect(() => {
-    if (!useLocal || provider !== "ollama") { setWindows(null); return; }
+    if (!useLocal) { setWindows(null); return; }
     let cancelled = false;
     fetch(`${apiBase}/settings/context-windows`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (!cancelled && d) setWindows({ served: Number(d.served) || 0, state: String(d.state || ""), choices: Array.isArray(d.choices) ? d.choices : [] }); })
+      .then((d) => { if (!cancelled) setWindows(d && typeof d === "object" ? d as WindowInfo : null); })
       .catch(() => { if (!cancelled) setWindows(null); });
     return () => { cancelled = true; };
   }, [apiBase, useLocal, provider, local.model_name, local.context_length, reloadKey]);
+  const windowChoice = windowView(windows, provider, Number(local.context_length) || 0);
+  const chooseWindow = async (tokens: number) => {
+    const plan = windowSave(windowChoice, tokens);
+    if (plan.kind === "setting") { await save(plan.patch); return; }
+    setWindowBusy("Rewriting the preset and restarting the model's service…");
+    try {
+      const resp = await fetch(`${apiBase}${plan.path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) });
+      if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+      setWindowBusy("");
+      props.reload?.();
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setWindowBusy(`Couldn't change it: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -660,11 +674,9 @@ export function ModelsSection({ s, save, apiBase }: { s: SettingsMap; save: Save
     return () => window.removeEventListener("echospeak:settings-saved", onSaved);
   }, [provider]);
 
-  // A model that this app doesn't have can't work: pick the first one it does have.
-  useEffect(() => {
-    if (!useLocal || !models || !models.length) return;
-    if (!models.includes(String(local.model_name || ""))) void save({ local: { model_name: models[0] } });
-  }, [models, useLocal]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Opening this page never saves anything: a saved model this app doesn't list is shown as a notice (the terminal
+  // or another look may have chosen it), and the owner picks another or leaves it.
+  const unlisted = useLocal ? unlistedModelNotice(models, String(local.model_name || ""), providerLabel) : "";
 
   const detect = async () => {
     setDetecting(true);
@@ -686,17 +698,11 @@ export function ModelsSection({ s, save, apiBase }: { s: SettingsMap; save: Save
 
   const running = (detected || []).filter((row) => row.running);
 
-  // The chosen app isn't answering but another one is running: use that one.
-  useEffect(() => {
-    if (userPicked.current || !useLocal || !detected || models === null || models.length) return;
-    const other = detected.find((row) => row.running && row.provider !== provider);
-    if (other) void useDetected(other);
-  }, [detected, models, useLocal, provider]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The chosen app isn't answering but another one is running: the "Use …" button below offers it. Never switched for you.
   const useDetected = (row: DetectRow) =>
     save({ use_local_models: true, local: { provider: row.provider, base_url: row.base_url, model_name: row.models[0] || "" } });
 
   const pickApp = (value: string) => {
-    userPicked.current = true;
     // Switching apps moves to that app's address, unless a custom address was typed.
     const current = String(local.base_url || "").trim();
     const isStock = !current || Object.values(LOCAL_DEFAULT_URLS).some((u) => current.replace(/\/v1\/?$/, "").replace("127.0.0.1", "localhost") === u);
@@ -778,7 +784,7 @@ export function ModelsSection({ s, save, apiBase }: { s: SettingsMap; save: Save
               models === null
                 ? "Loading models…"
                 : models.length
-                  ? undefined
+                  ? (unlisted || undefined)
                   : <span className="st-err">{providerLabel} isn't answering at {local.base_url || LOCAL_DEFAULT_URLS[provider]}. Start its server and load a model.</span>
             }
           >
@@ -789,20 +795,11 @@ export function ModelsSection({ s, save, apiBase }: { s: SettingsMap; save: Save
               onChange={(v) => save({ local: { model_name: v } })}
             />
           </Row>
-          <Row
-            label="Context length"
-            help={provider === "ollama"
-              ? `How much of the conversation and the work Echo keeps in view. 32K is the standard; 64K suits coding and long tasks and uses more memory.${windows?.state === "served" ? ` The model is serving ${Math.round(windows.served / 1024)}K.`
-                : windows?.state === "different" ? ` The model is serving ${Math.round(windows.served / 1024)}K, not the size chosen.`
-                : " The chosen size loads with the next message."}`
-              : "Match what you set in LM Studio. Agents trim old messages to stay inside it."}
-          >
+          <Row label={sharedLabel("local.context_length")} help={windowBusy || windowChoice.help}>
             <Select
-              value={String(local.context_length || 32768)}
-              onChange={(v) => save({ local: { context_length: Number(v) } })}
-              options={(provider === "ollama" && windows?.choices.length
-                ? windows.choices.map((c) => c.tokens)
-                : [8192, 16384, 32768, 65536, 131072]).map((n) => ({ value: String(n), label: `${Math.round(n / 1024)}k tokens` }))}
+              value={String(windowChoice.value)}
+              onChange={(v) => void chooseWindow(Number(v))}
+              options={windowChoice.tokens.map((n) => ({ value: String(n), label: `${Math.round(n / 1024)}k tokens` }))}
             />
           </Row>
           <Row label="Creativity" help="Temperature. Lower is more focused, higher is more varied.">
@@ -946,25 +943,31 @@ function PersonalitySection({ apiBase }: { apiBase: string }) {
   );
 }
 
+/** Settings › Models › Chat: how hard the model thinks, for every chat in the app and the terminal. */
+function ChatControls({ s, save }: { s: SettingsMap; save: Save }) {
+  const effort = EFFORT_VALUES.includes(s.chat_reasoning_effort) ? String(s.chat_reasoning_effort) : String(shared("chat_reasoning_effort").default);
+  return (
+    <Group title="Chat" description="Used for every message that doesn't pick its own, in the app and in the terminal.">
+      <Row label={sharedLabel("chat_reasoning_effort")} help={sharedHelp("chat_reasoning_effort")}>
+        <Select value={effort} options={controlOptions("chat_reasoning_effort")} onChange={(v) => save({ chat_reasoning_effort: v })} />
+      </Row>
+      <Row label={sharedLabel("chat_thinking_enabled")} help={sharedHelp("chat_thinking_enabled")}>
+        <Toggle checked={s.chat_thinking_enabled === undefined ? true : asBool(s.chat_thinking_enabled)} onChange={(v) => save({ chat_thinking_enabled: v })} label={sharedLabel("chat_thinking_enabled")} />
+      </Row>
+    </Group>
+  );
+}
+
 // ── Permissions ─────────────────────────────────────────────────────────
-const PERMS: { key: string; label: string; help: string }[] = [
-  { key: "allow_file_write", label: "Create and edit files", help: "Inside the folders below. Every overwrite is checkpointed so it can be undone." },
-  { key: "allow_terminal_commands", label: "Run terminal commands", help: "Uses the Terminal settings. Dangerous commands still ask first." },
-  { key: "allow_playwright", label: "Browse the web in a real browser", help: "For pages that need clicking or logging in." },
-  { key: "allow_open_application", label: "Open apps", help: "Launch installed apps and shortcuts, except the ones in Blocked apps below." },
-  { key: "allow_open_chrome", label: "Open Chrome", help: "Open links in your browser." },
-  { key: "allow_desktop_automation", label: "Control the desktop", help: "Click, type, and switch windows. Always asks first." },
-  { key: "allow_email", label: "Email", help: "Read and send email with the account in Channels." },
-  { key: "allow_self_modification", label: "Edit EchoSpeak itself", help: "Let agents change EchoSpeak's own code. For development only." },
-];
+const PERMS: { key: string; label: string; help: string }[] = PERMISSION_ROWS.map((r) => ({ key: r.key, label: r.label, help: r.help || "" }));
 
 function PermissionsSection({ s, save, apiBase }: { s: SettingsMap; save: Save; apiBase: string }) {
   const master = asBool(s.enable_system_actions);
   return (
     <>
       <Group>
-        <Row label="Allow actions on this computer" help="Master switch. When off, agents can still chat, search the web, and read files.">
-          <Toggle checked={master} onChange={(v) => save({ enable_system_actions: v })} label="Allow actions" />
+        <Row label={sharedLabel("enable_system_actions")} help={sharedHelp("enable_system_actions")}>
+          <Toggle checked={master} onChange={(v) => save({ enable_system_actions: v })} label={sharedLabel("enable_system_actions")} />
         </Row>
       </Group>
       <Group title="What agents can do">
@@ -1004,6 +1007,10 @@ function PermissionsSection({ s, save, apiBase }: { s: SettingsMap; save: Save; 
 // ── Terminal ────────────────────────────────────────────────────────────
 type TerminalInfo = {
   mode: string;
+  label?: string;
+  resolved?: string;
+  platform?: string;
+  bwrap?: { available?: boolean; detail?: string };
   network: string;
   host_shell: string;
   mounts: { host: string; container: string }[];
@@ -1029,10 +1036,10 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
   }, [refresh, info?.setup?.running]);
 
   const rawMode = String(s.terminal_execution_mode || "auto");
-  const mode = rawMode === "host" ? "host" : rawMode === "docker" ? "docker" : "auto";
+  const card = cardFor(rawMode);
+  const mode = card === "sandbox" ? "docker" : card; // "docker" here means a sandbox of either kind
   const docker = info?.docker || {};
-  // In Auto, the sandbox is used whenever Docker is running.
-  const usesSandbox = mode === "docker" || (mode === "auto" && Boolean(docker.docker_running));
+  const usesSandbox = usesDocker(info, card, rawMode);
   const network = ["none", "off"].includes(String(s.terminal_docker_network)) ? "off" : ["bridge", "on"].includes(String(s.terminal_docker_network)) ? "on" : "ask";
   const setup = async () => {
     await fetch(`${apiBase}/lean/terminal/setup`, { method: "POST" });
@@ -1044,62 +1051,38 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
     void refresh();
   };
 
-  let tone: "ok" | "warn" | "err" | "idle" = "idle";
-  let statusText = "Checking…";
-  if (info) {
-    if (mode === "host") {
-      tone = "ok";
-      statusText = `Ready · ${info.host_shell}`;
-    } else if (mode === "auto" && !docker.docker_running) {
-      tone = "ok";
-      statusText = `Running on this PC · start Docker Desktop to use the sandbox`;
-    } else if (info.setup?.running) {
-      tone = "warn";
-      statusText = info.setup.message || "Setting up…";
-    } else if (!docker.docker_installed) {
-      tone = "err";
-      statusText = "Docker isn't installed";
-    } else if (!docker.docker_running) {
-      tone = "warn";
-      statusText = "Docker Desktop isn't running";
-    } else if (docker.container_running) {
-      tone = "ok";
-      statusText = "Sandbox running";
-    } else {
-      tone = "warn";
-      statusText = docker.image_ready ? "Sandbox stopped (starts on first command)" : "Sandbox not set up yet";
-    }
-  }
+  const { tone, text: statusText, help: statusHelp } = statusLine(info, card);
 
   return (
     <>
       <Group title="Where commands run">
         <ChoiceCards
-          value={mode}
-          onChange={(v) => save({ terminal_execution_mode: v })}
+          value={card}
+          onChange={(v) => save({ terminal_execution_mode: v === "sandbox" ? sandboxValue(info) : v })}
           options={[
             {
               value: "auto",
               title: "Auto",
               badge: "Recommended",
-              body: "Uses the sandbox whenever Docker Desktop is running, and this PC otherwise. Agents ask before leaving the sandbox.",
+              body: autoBody(info),
             },
             {
-              value: "docker",
+              value: "sandbox",
               title: "Sandbox",
               badge: "Safer",
-              body: "A Linux container with Node, Python, and git. It only sees the folders agents are allowed to use, so commands can't touch the rest of your PC.",
+              body: sandboxBody(info),
+              disabled: sandboxUnavailable(info),
             },
             {
               value: "host",
               title: "This PC",
-              body: "Runs PowerShell directly, with every tool you have installed. Fastest and most capable. Risky commands still ask first.",
+              body: hostBody(info),
             },
           ]}
         />
       </Group>
       <Group title="Status">
-        <Row label={<Status tone={tone}>{statusText}</Status>} help={usesSandbox ? info?.setup?.ok === false ? info.setup.message : docker.detail : undefined}>
+        <Row label={<Status tone={tone}>{statusText}</Status>} help={usesSandbox ? (info?.setup?.ok === false ? info.setup.message : statusHelp || docker.detail) : statusHelp}>
           {usesSandbox ? (
             <div className="st-inline-actions">
               <button type="button" className="es-btn es-btn-sm" onClick={() => void reset()} disabled={!docker.docker_running}>Reset</button>
@@ -1137,9 +1120,11 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
               ]}
             />
           </Row>
-          <Row label="Memory limit">
-            <Select value={String(s.terminal_docker_memory || "4g").replace("512m", "4g")} onChange={(v) => save({ terminal_docker_memory: v })} options={["2g", "4g", "6g", "8g"].map((m) => ({ value: m, label: m.toUpperCase().replace("G", " GB") }))} />
-          </Row>
+          {!showsMemoryLimit(info, usesSandbox) ? null : (
+            <Row label="Memory limit">
+              <Select value={String(s.terminal_docker_memory || "4g").replace("512m", "4g")} onChange={(v) => save({ terminal_docker_memory: v })} options={["2g", "4g", "6g", "8g"].map((m) => ({ value: m, label: m.toUpperCase().replace("G", " GB") }))} />
+            </Row>
+          )}
         </Group>
       ) : null}
     </>
@@ -1152,17 +1137,11 @@ export function SearchSection({ s, save }: { s: SettingsMap; save: Save }) {
   return (
     <>
       <Group>
-        <Row label="Search engine" help="Auto tries the best one that's configured, then falls back to DuckDuckGo.">
+        <Row label={sharedLabel("web_search_provider")} help={sharedHelp("web_search_provider")}>
           <Select
             value={provider}
             onChange={(v) => save({ web_search_provider: v })}
-            options={[
-              { value: "auto", label: "Automatic" },
-              { value: "duckduckgo", label: "DuckDuckGo" },
-              { value: "searxng", label: "SearXNG (self-hosted)" },
-              { value: "brave", label: "Brave Search" },
-              { value: "tavily", label: "Tavily" },
-            ]}
+            options={controlOptions("web_search_provider")}
           />
         </Row>
         {provider === "searxng" || s.searxng_base_url ? (
