@@ -1,13 +1,12 @@
 """The task note: what the agent is doing, re-attached whenever the loop trims or summarizes the conversation (card H2).
 
-context-space-1215 (RESEARCH.md §1.2, §5): in the owner's zombie session the Qwen4 turns asked to "continue" carried
-no earlier conversation (the fit dropped it to make room), so the request being continued was not in the prompt at
-all; T14 then worked on the wrong thing, and T9 asked the owner what the pending changes were. The note is built from
+A turn asked to "continue" at a small context window can carry none of the earlier conversation (the fit drops it to
+make room), so the request being continued is not in the prompt at all and the model works on the wrong thing or asks
+what is pending. The note is built from
 the loop's own state, with no model call, capped at TASK_NOTE_TOKENS, and attached after every _fit_and_note pass that
 changed the conversation (LeanTurn._attach_task_note).
 
-The note is a list of sections rendered in order (SECTIONS). The task checklist (task_list.py, tasks-design-1215 SPEC
-§3.5) is four of them: the finished count, the open steps, the kept notes and the "Next" line. When the note would pass
+The note is a list of sections rendered in order (SECTIONS). The task checklist (task_list.py) is four of them: the finished count, the open steps, the kept notes and the "Next" line. When the note would pass
 the cap, sections are shortened and then left out from the bottom of PRIORITY up.
 """
 from __future__ import annotations

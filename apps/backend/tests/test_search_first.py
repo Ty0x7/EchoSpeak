@@ -1,8 +1,7 @@
-"""Search first, then a small read (card H1b, zombie session of 15 December 2026).
+"""Search first, then a small read (card H1b).
 
-READ-PATTERNS.md (evidence zombie-1215, tool names and arguments only) counted, over the three models of the owner's
-zombie session, 85 reads of another range of a file already read in the same request against 9 searches followed by
-a read of 80 lines or fewer. Bonsai read one file in 15 ranges in one request. Two changes:
+Models paged through a long file range after range where a search followed by a read of about 40 lines would have
+found the code. Two changes:
 
 - a rule in the coding instructions (under 60 tokens): search for the function or a keyword, read about 40 lines
   around the hit, edit that snippet; never page through a whole file to find one thing;
@@ -10,8 +9,7 @@ a read of 80 lines or fewer. Bonsai read one file in 15 ranges in one request. T
   the file's functions (read_outline.file_map) and pointing to file_search. Not when the crowded advice of #397
   already says it.
 
-The file and the scripted model calls are synthetic; the shape (200-line windows of a long game file) is the
-session's.
+The file and the scripted model calls are synthetic (200-line windows of a long file).
 """
 from __future__ import annotations
 
@@ -69,7 +67,7 @@ def test_the_same_range_again_and_a_whole_read_are_not_new_ranges(short_root, mo
 
 
 def test_no_paging_line_when_the_crowded_advice_already_says_it(short_root, monkeypatch):
-    # The read_thrash session shape: the first pass marks game.js crowded (#397). After a search over it, three more
+    # The read_thrash shape: the first pass marks game.js crowded (#397). After a search over it, three more
     # ranges would earn the line, but the crowded advice already tells the model to search and read a few dozen lines.
     search = ("file_search", '{"pattern": "drawArrays", "path": "game.js"}')
     client, events = _run(short_root, monkeypatch, FIRST_PASS + [search, _read(40, 40), _read(100, 40), _read(160, 40)])
@@ -81,7 +79,7 @@ def test_no_paging_line_when_the_crowded_advice_already_says_it(short_root, monk
 
 
 def test_the_read_thrash_shape_still_holds_with_the_line(short_root, monkeypatch):
-    # The paging line adds ~60 tokens to one result: the session's trimming shape (#397) is unchanged.
+    # The paging line adds ~60 tokens to one result: the read-thrash trimming shape (#397) is unchanged.
     thrash.test_the_session_shape_trims_the_first_window_of_the_same_file(short_root, monkeypatch)
 
 

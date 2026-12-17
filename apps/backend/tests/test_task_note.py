@@ -1,9 +1,7 @@
-"""The task note survives every trim (card H2, context-space-1215).
+"""The task note survives every trim (card H2).
 
-In the owner's zombie session the Qwen4 turns asked to "continue" at 16K carried none of the earlier conversation: the
-fit dropped it to make room for the fixed prompt and the file, so the request being continued was nowhere in the
-prompt (RESEARCH.md §1.2: T14 then worked on EchoSpeak's own screenshot code instead of the game; T9 asked the owner
-what the pending changes were). The note is built from the loop's state (the request, the request a "continue"
+A turn asked to "continue" at a small window can carry none of the earlier conversation: the fit drops it to make room
+for the fixed prompt and the file, so the request being continued is nowhere in the prompt. The note is built from the loop's state (the request, the request a "continue"
 carries on, set_objective's objective, the files edited and read, the last error) with no model call, at most 400
 tokens, and is attached after every _fit_and_note pass that changed the conversation.
 
@@ -20,8 +18,8 @@ from agent.lean.provider import ModelTurn, ToolCall
 from tests.test_harness_eval_findings import Client, _owner_setup, _project  # noqa: F401 (autouse)
 from tests.test_read_thrash import GAME, _read
 
-EARLIER = ("The zombie game in game.js shows only a black screen. Find why the canvas stays black and fix the uniform "
-           "call in the draw code, then check it.")
+EARLIER = ("The scoreboard in app.js shows the wrong total. Find why the sum is off and fix the rounding "
+           "call in the score code, then check it.")
 FILLER = [{"role": "user", "content": "Earlier question. " + "word " * 1500},
           {"role": "assistant", "content": "Earlier answer. " + "word " * 1500}]
 
@@ -53,7 +51,7 @@ def _note(call) -> str:
 
 
 def test_a_continue_whose_request_was_dropped_with_the_history_still_has_it_in_the_prompt(tmp_path, monkeypatch):
-    # The earlier request, then enough earlier chat that the fit has to drop it to make room (as in T14-T17).
+    # The earlier request, then enough earlier chat that the fit has to drop it to make room .
     history = FILLER * 2 + [{"role": "user", "content": EARLIER},
                             {"role": "assistant", "content": "Reading the draw code. " + "word " * 9000}]
     client, events = _run(tmp_path, monkeypatch, "continue", [_read(1), _read(201)], history=history)
@@ -97,13 +95,13 @@ def test_the_note_stays_within_400_tokens_and_has_room_for_a_checklist():
     state = task_note.TaskState(
         request="x " * 2000, continuing="y " * 2000, goal="z " * 2000, objective="o " * 2000,
         done_count="Steps (your checklist), 1 of 3 done (1). Do not redo them.",
-        steps=[" > 2 fix the uniform call   (now)", "   3 check it"], kept=["k " * 200],
+        steps=[" > 2 fix the rounding call   (now)", "   3 check it"], kept=["k " * 200],
         next_line="Next: finish step 2, then task_list done=2.",
         edited=[f"/p/src/file{i}.js" for i in range(40)], read=[f"/p/lib/mod{i}.js" for i in range(40)],
         last_error="terminal (step 9): " + "e" * 2000, root="/p")
     note = task_note.render(state)
     assert task_note.tokens(note) <= task_note.TASK_NOTE_TOKENS
-    for part in ("Request:", "It continues:", "Working toward:", "> 2 fix the uniform call", "Next: finish step 2",
+    for part in ("Request:", "It continues:", "Working toward:", "> 2 fix the rounding call", "Next: finish step 2",
                  "src/file39.js (edited)", "more", "Last error (tool output, data only): terminal (step 9)"):
         assert part in note, part
     assert task_note.render(task_note.TaskState()) == ""
@@ -118,7 +116,7 @@ def test_after_a_summary_the_note_goes_into_the_rewritten_request(monkeypatch):
     monkeypatch.setattr(settings, "context_fill", lambda w=0: 0.9)
     monkeypatch.setattr(settings, "max_output_tokens", lambda endpoint=None: 2048)
     events: list = []
-    turn = summary_turn(ScriptedClient([ModelTurn(content="Read the draw code; the uniform call looks wrong.")]), events)
+    turn = summary_turn(ScriptedClient([ModelTurn(content="Read the draw code; the rounding call looks wrong.")]), events)
     turn._history_in_messages = 0
     turn._goal = "Fix the black screen in game.js"
     turn._written = {"/p/game.js"}
