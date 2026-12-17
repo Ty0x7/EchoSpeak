@@ -180,13 +180,17 @@ class TestAgentMemory:
         assert memory._vector_stores[str(expected_path)] is mock_store
 
     def test_default_without_the_local_model_keeps_keyword_recall(self, mock_dependencies, tmp_path, monkeypatch):
-        """The local default with no downloaded model: no cloud embedder, memory still recalls by keyword."""
+        """The true default (no provider chosen) with no downloaded model: no cloud embedder, keyword recall still works."""
+        import config as config_module
         from agent import embeddings
         from agent.memory import AgentMemory
-        from config import config, ModelProvider
+        from config import config
 
         mock_embed, mock_faiss, _mock_store = mock_dependencies
-        monkeypatch.setattr(config.embedding, "provider", ModelProvider.OLLAMA, raising=False)
+        # No provider is set: the embedding settings are whatever a fresh Config gives with nothing chosen.
+        for name in ("EMBEDDING_PROVIDER", "EMBEDDING_MODEL"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(config, "embedding", config_module.Config().embedding, raising=False)
         monkeypatch.setattr(config.openai, "api_key", "test-key", raising=False)
         monkeypatch.setattr(config, "memory_partition_enabled", False, raising=False)
         monkeypatch.setattr(embeddings, "local_model_dir", lambda: tmp_path / "no-model")
