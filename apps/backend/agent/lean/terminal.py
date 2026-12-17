@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -2121,6 +2122,7 @@ def terminal_status() -> dict[str, Any]:
 
         ok, detail = linux_sandbox.available()
         info["bwrap"] = {"available": ok, "detail": detail}
+    info["platform"] = "win32" if os.name == "nt" else "linux" if sys.platform.startswith("linux") else sys.platform
     info["resolved"] = resolved_mode()  # where commands run right now: "bwrap", "docker" or "host"
     if info["resolved"] == "bwrap":
         usable = bool(info.get("bwrap", {}).get("available", True))

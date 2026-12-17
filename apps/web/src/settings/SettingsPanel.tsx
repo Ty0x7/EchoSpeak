@@ -26,7 +26,7 @@ import { CompanionSettings } from "./CompanionSettings";
 import { ShowMore, useShowMore } from "../lean/ShowMore";
 import { ThemePicker } from "../theme/ThemePicker";
 import { requestSetup } from "../setup/openSetup";
-import { autoBody, cardFor, hostBody, sandboxBody, sandboxUnavailable, sandboxValue, isLinuxBackend, statusLine, usesDocker } from "./terminalView";
+import { autoBody, cardFor, hostBody, sandboxBody, sandboxUnavailable, sandboxValue, showsMemoryLimit, statusLine, usesDocker } from "./terminalView";
 
 type SectionId =
   | "general"
@@ -1007,6 +1007,7 @@ type TerminalInfo = {
   mode: string;
   label?: string;
   resolved?: string;
+  platform?: string;
   bwrap?: { available?: boolean; detail?: string };
   network: string;
   host_shell: string;
@@ -1048,7 +1049,7 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
     void refresh();
   };
 
-  const { tone, text: statusText } = statusLine(info, card);
+  const { tone, text: statusText, help: statusHelp } = statusLine(info, card);
 
   return (
     <>
@@ -1079,7 +1080,7 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
         />
       </Group>
       <Group title="Status">
-        <Row label={<Status tone={tone}>{statusText}</Status>} help={usesSandbox ? info?.setup?.ok === false ? info.setup.message : docker.detail : undefined}>
+        <Row label={<Status tone={tone}>{statusText}</Status>} help={usesSandbox ? (info?.setup?.ok === false ? info.setup.message : statusHelp || docker.detail) : statusHelp}>
           {usesSandbox ? (
             <div className="st-inline-actions">
               <button type="button" className="es-btn es-btn-sm" onClick={() => void reset()} disabled={!docker.docker_running}>Reset</button>
@@ -1117,7 +1118,7 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
               ]}
             />
           </Row>
-          {isLinuxBackend(info) ? null : (
+          {!showsMemoryLimit(info, usesSandbox) ? null : (
             <Row label="Memory limit">
               <Select value={String(s.terminal_docker_memory || "4g").replace("512m", "4g")} onChange={(v) => save({ terminal_docker_memory: v })} options={["2g", "4g", "6g", "8g"].map((m) => ({ value: m, label: m.toUpperCase().replace("G", " GB") }))} />
             </Row>

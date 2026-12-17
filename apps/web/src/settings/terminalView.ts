@@ -3,6 +3,8 @@
 import { terminalWhere } from "./terminalWhere";
 
 export type TerminalLike = {
+  platform?: string;
+  mode?: string;
   label?: string;
   resolved?: string;
   host_shell?: string;
@@ -14,8 +16,9 @@ export type TerminalLike = {
 export type TerminalCard = "auto" | "sandbox" | "host";
 type Tone = "ok" | "warn" | "err" | "idle";
 
-/** Only Linux reports a bwrap entry; that is how the app knows Docker is not the sandbox here. */
-export const isLinuxBackend = (info: TerminalLike | null | undefined) => Boolean(info?.bwrap);
+/** The backend says which system it runs on. An older backend that only reports a bwrap entry is taken as Linux. */
+export const isLinuxBackend = (info: TerminalLike | null | undefined) =>
+  info?.platform ? info.platform === "linux" : Boolean(info?.bwrap);
 
 /** The card for a saved mode: bwrap and docker are both "the sandbox". */
 export function cardFor(rawMode: string): TerminalCard {
@@ -58,26 +61,40 @@ export function hostBody(info: TerminalLike | null | undefined): string {
     : "Runs PowerShell directly, with every tool you have installed. Fastest and most capable. Risky commands still ask first.";
 }
 
-/** The status line: what is true now, using the backend's own words for where commands run. */
-export function statusLine(info: TerminalLike | null | undefined, card: TerminalCard): { tone: Tone; text: string } {
+/** The sandbox this answer says commands run in can't start (a saved choice: Auto never picks one that can't). */
+export function sandboxDown(info: TerminalLike | null | undefined): string | null {
+  if (info?.resolved === "bwrap" && info.bwrap?.available === false) return info.bwrap.detail || "bubblewrap can't start";
+  if (info?.resolved === "docker" && info.docker?.docker_running === false) return info.docker.detail || "Docker isn't running";
+  return null;
+}
+
+export type StatusView = { tone: Tone; text: string; help?: string };
+
+/** The status line: the backend's own words for where commands run (the same as the TUI's /status), the facts beside it. */
+export function statusLine(info: TerminalLike | null | undefined, card: TerminalCard): StatusView {
   if (!info) return { tone: "idle", text: "Checking…" };
   const where = terminalWhere(info);
   const docker = info.docker || {};
   const linux = isLinuxBackend(info);
   if (card === "host") return { tone: "ok", text: `${where?.label || "This PC"} · ${info.host_shell || ""}`.replace(/ · $/, "") };
+  const down = sandboxDown(info);
+  if (down) return { tone: "err", text: `${where?.label || "Sandbox (unavailable)"} · ${down}`, help: "Every command is refused until it works. Pick Auto or This PC to keep going." };
+  if (info.setup?.running && info.resolved === "docker") return { tone: "warn", text: info.setup.message || "Setting up…" };
   if (info.resolved === "bwrap") return { tone: "ok", text: where?.label || "Sandbox (bubblewrap)" };
+  if (info.resolved === "docker") {
+    const label = where?.label || "Sandbox (Docker)";
+    if (docker.container_running) return { tone: "ok", text: label, help: "Sandbox running" };
+    return { tone: "warn", text: label, help: docker.image_ready ? "Sandbox stopped (starts on first command)" : "Sandbox not set up yet" };
+  }
+  // Commands run on this PC although a sandbox was wanted: Auto fell back.
   if (linux) {
-    // Auto fell back, or a sandbox that can't start: say so, and never suggest Docker Desktop.
     const why = info.bwrap?.detail ? ` · ${info.bwrap.detail}` : "";
-    if (card === "auto") return { tone: "warn", text: `${where?.label || "Auto → This PC"}${why}` };
-    if (info.resolved !== "docker") return { tone: "err", text: `Sandbox can't start${why}` };
+    return { tone: "warn", text: `${where?.label || "Auto → This PC"}${why}` };
   }
-  if (card === "auto" && info.resolved !== "docker") {
-    return { tone: "ok", text: `${where?.label || "Running on this PC"} · start Docker Desktop to use the sandbox` };
-  }
-  if (info.setup?.running) return { tone: "warn", text: info.setup.message || "Setting up…" };
+  if (card === "auto") return { tone: "ok", text: `${where?.label || "Running on this PC"} · start Docker Desktop to use the sandbox` };
   if (!docker.docker_installed) return { tone: "err", text: "Docker isn't installed" };
-  if (!docker.docker_running) return { tone: "warn", text: "Docker Desktop isn't running" };
-  if (docker.container_running) return { tone: "ok", text: "Sandbox running" };
-  return { tone: "warn", text: docker.image_ready ? "Sandbox stopped (starts on first command)" : "Sandbox not set up yet" };
+  return { tone: "warn", text: "Docker Desktop isn't running" };
 }
+
+/** The memory limit applies to Docker only: hidden when bubblewrap or this PC runs commands on Linux. */
+export const showsMemoryLimit = (info: TerminalLike | null | undefined, dockerRuns: boolean) => !isLinuxBackend(info) || dockerRuns;
