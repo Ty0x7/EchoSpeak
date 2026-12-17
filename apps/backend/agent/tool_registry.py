@@ -60,6 +60,7 @@ class ToolEntry:
     unavailable_reason: str = ""
     project_ids: tuple = ()
     session_ids: tuple = ()
+    device_control: bool = False  # an MCP tool from a Home Assistant server that changes a device (agent/lean/approvals.py)
 
 
 _registration_context: ContextVar[tuple[str, bool]] = ContextVar(
