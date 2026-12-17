@@ -390,11 +390,8 @@ def _validate_settings_effective(effective: dict) -> list[dict]:
     return issues
 
 
-def _sanitize_incoming_settings(patch: dict) -> dict:
-    if not isinstance(patch, dict):
-        return {}
-
-    nested_sections = {
+def _sanitize_sections() -> dict[str, set]:
+    return {
         "openai": set(getattr(config.openai, "model_dump")().keys()),
         "gemini": set(config.gemini.model_dump().keys()),
         "anthropic": set(config.anthropic.model_dump().keys()),
@@ -407,6 +404,13 @@ def _sanitize_incoming_settings(patch: dict) -> dict:
         "api": set(getattr(config.api, "model_dump")().keys()),
         "soul": set(getattr(config.soul, "model_dump")().keys()),
     }
+
+
+def _sanitize_incoming_settings(patch: dict) -> dict:
+    if not isinstance(patch, dict):
+        return {}
+
+    nested_sections = _sanitize_sections()
     known_top_level = set(config.to_public_dict().keys()) | {"lm_studio_only"}
     out: dict[str, Any] = {}
     for key, value in patch.items():
@@ -476,6 +480,7 @@ class SettingsResponse(BaseModel):
     settings: Dict[str, Any]
     overrides: Dict[str, Any]
     issues: List[Dict[str, Any]] = Field(default_factory=list)
+    revision: int = 0
 
 
 class SettingsTestRequest(BaseModel):
@@ -502,7 +507,10 @@ def _settings_response() -> "SettingsResponse":
     # Not a config field: lives only in the override file (or LM_STUDIO_ONLY), so add it here.
     s["lm_studio_only"] = _is_lmstudio_only_enabled()
     overrides = _redact_settings_payload(_sanitize_incoming_settings(_read_runtime_settings()))
-    return SettingsResponse(settings=s, overrides=overrides, issues=_validate_settings_effective(s))
+    from settings_events import current
+
+    return SettingsResponse(settings=s, overrides=overrides, issues=_validate_settings_effective(s),
+                            revision=current()["revision"])
 
 
 @router.get("/settings", response_model=SettingsResponse)
@@ -613,6 +621,8 @@ def _apply_settings_patch(patch: dict) -> None:
     if "companion_enabled" in patch:
         from api.routes.companion import enabled_changed
         enabled_changed(bool(config.companion_enabled))
+    from settings_events import record
+    record(patch)
 
 
 def _apply_settings_patch_inner(patch: dict) -> None:
@@ -728,6 +738,77 @@ async def detect_and_apply_provider():
     return {"providers": rows, "applied": applied}
 
 
+def _rejected_settings(patch: Any) -> list[str]:
+    """What a PUT carries that no setting answers to: unknown keys, unknown fields of a section, and a value that
+    is not one of a shared setting's options. Retired keys are quietly dropped, as before."""
+    import settings_schema
+    from config import RETIRED_SETTING_KEYS
+
+    if not isinstance(patch, dict):
+        return []
+    bad: list[str] = []
+    sections = _sanitize_sections()
+    known = set(config.to_public_dict().keys()) | {"lm_studio_only"} | set(sections)
+    for key, value in patch.items():
+        if key in sections:
+            if isinstance(value, dict):
+                bad += [f"{key}.{k}" for k in value if k not in sections[key]]
+                bad += [f"{key}.{k}" for k, v in value.items()
+                        if k in sections[key] and settings_schema.invalid_option(f"{key}.{k}", v)]
+            continue
+        if key in RETIRED_SETTING_KEYS:
+            continue
+        if key not in known:
+            bad.append(key)
+        elif settings_schema.invalid_option(key, value):
+            bad.append(f"{key} (not one of: {', '.join(map(str, settings_schema.option_values(key)))})")
+    return bad
+
+
+@router.get("/settings/schema")
+async def settings_schema_route(req: Request):
+    """The shared settings list: keys, labels, options, groups and defaults that every look draws from."""
+    import settings_schema
+    from fastapi.responses import JSONResponse, Response
+
+    etag = settings_schema.schema_etag()
+    if req.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return JSONResponse(settings_schema.schema_payload(), headers={"ETag": etag, "Cache-Control": "no-cache"})
+
+
+@router.get("/settings/events")
+async def settings_events_route(req: Request, after: int = Query(default=-1)):
+    """Server-sent events ``{revision, changed}``, one for every saved settings change.
+
+    The first message is the current state, so a client that just connected learns the revision it missed.
+    """
+    from fastapi.responses import StreamingResponse
+    from settings_events import current, events_after
+
+    async def body():
+        seen = after
+        first = current()
+        yield f"data: {json.dumps(first)}\n\n"
+        seen = first["revision"]
+        idle = 0
+        while not await req.is_disconnected():
+            await asyncio.sleep(0.5)
+            fresh = events_after(seen)
+            if not fresh and current()["revision"] != seen:   # restarted counter, or a gap
+                fresh = [current()]
+            for event in fresh:
+                seen = event["revision"]
+                idle = 0
+                yield f"data: {json.dumps(event)}\n\n"
+            idle += 1
+            if idle >= 30:
+                idle = 0
+                yield ": keep-alive\n\n"
+
+    return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+
 @router.put("/settings", response_model=SettingsResponse)
 async def put_settings(req: Request):
     """Merge and persist runtime settings overrides.
@@ -739,6 +820,9 @@ async def put_settings(req: Request):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}")
 
+    rejected = _rejected_settings(patch)
+    if rejected:
+        raise HTTPException(status_code=422, detail="Not settings EchoSpeak knows: " + ", ".join(rejected))
     patch = _sanitize_incoming_settings(patch if isinstance(patch, dict) else {})
     privacy_before = privacy_snapshot()
     try:

@@ -450,6 +450,16 @@ def _migrate_context_32k(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _migrate_read_aloud(payload: dict) -> dict:
+    """The terminal's own read-aloud key becomes the shared one, unless the shared one is already saved."""
+    if isinstance(payload, dict) and "voice_read_aloud_terminal" in payload:
+        payload = dict(payload)
+        old = payload.get("voice_read_aloud_terminal")
+        if "voice_read_aloud" not in payload:
+            payload["voice_read_aloud"] = bool(old)
+    return payload
+
+
 # Settings retired in 10.0 with the classic settings screen: nothing reads them
 # any more (see docs/research/harness-review-2026-10-02.md, part C). Dropped from saved
 # settings so they don't linger; every setting still in use keeps its value.
@@ -467,6 +477,10 @@ RETIRED_SETTING_KEYS = frozenset({
     "turn_understanding_max_output_tokens", "turn_understanding_probe_timeout_seconds",
     "turn_understanding_retry_max_output_tokens", "turn_understanding_timeout_max_seconds",
     "turn_understanding_timeout_seconds", "vertex_location", "video_ffprobe_timeout_seconds",
+    # 11.18.15: the Companion's "Humour" setting changed nothing (the live path never read it).
+    "companion_humor",
+    # 11.18.15: moved into voice_read_aloud (_migrate_read_aloud runs first).
+    "voice_read_aloud_terminal",
 })
 
 
@@ -484,7 +498,7 @@ def _drop_retired_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: bool = True) -> dict[str, Any]:
-    public_payload = _drop_retired_settings(_migrate_app_allowlist(_migrate_context_32k(_migrate_v10_defaults(_read_json_dict(SETTINGS_PATH)))))
+    public_payload = _drop_retired_settings(_migrate_read_aloud(_migrate_app_allowlist(_migrate_context_32k(_migrate_v10_defaults(_read_json_dict(SETTINGS_PATH))))))
     refs = public_payload.get(_CREDENTIAL_REFS_KEY)
     refs = dict(refs) if isinstance(refs, dict) else {}
     secret_payload: dict[str, Any] = {}
@@ -1144,7 +1158,11 @@ class Config:
         self.voice_speed = float(os.getenv("VOICE_SPEED", "1.0") or 1.0)
         self.voice_volume = float(os.getenv("VOICE_VOLUME", "1.0") or 1.0)
         self.voice_output_device = os.getenv("VOICE_OUTPUT_DEVICE", "").strip()
-        self.voice_read_aloud_terminal = os.getenv("VOICE_READ_ALOUD_TERMINAL", "false").lower() == "true"
+        # One switch for every look (settings_schema.py). The terminal's old key moves into it (_migrate_read_aloud).
+        self.voice_read_aloud = (os.getenv("VOICE_READ_ALOUD", "") or os.getenv("VOICE_READ_ALOUD_TERMINAL", "false")).lower() == "true"
+        # Reasoning controls for a chat message that doesn't carry its own (the terminal never does).
+        self.chat_reasoning_effort = os.getenv("CHAT_REASONING_EFFORT", "medium").strip().lower() or "medium"
+        self.chat_thinking_enabled = os.getenv("CHAT_THINKING_ENABLED", "true").lower() != "false"
         # Echo Companion (agent/companion). Off until the owner turns it on.
         self.companion_enabled = os.getenv("COMPANION_ENABLED", "false").lower() == "true"
         self.companion_speak = os.getenv("COMPANION_SPEAK", "true").lower() == "true"
@@ -1153,7 +1171,6 @@ class Config:
         checkin_minutes = os.getenv("COMPANION_CHECKIN_MINUTES", "0")
         self.companion_checkin_minutes = int(checkin_minutes) if checkin_minutes in {"30", "60"} else 0
         self.companion_recover_history = os.getenv("COMPANION_RECOVER_HISTORY", "true").lower() == "true"
-        self.companion_humor = int(os.getenv("COMPANION_HUMOR", "1") or 1)  # 0 none, 1 light, 2 playful
         self.companion_quiet_hours = os.getenv("COMPANION_QUIET_HOURS", "").strip()  # e.g. 22:00-08:00
         self.companion_captions = os.getenv("COMPANION_CAPTIONS", "true").lower() == "true"
         self.companion_knowledge = os.getenv("COMPANION_KNOWLEDGE", "true").lower() == "true"
@@ -1724,14 +1741,15 @@ class Config:
             "voice_speed",
             "voice_volume",
             "voice_output_device",
-            "voice_read_aloud_terminal",
+            "voice_read_aloud",
+            "chat_reasoning_effort",
+            "chat_thinking_enabled",
             "companion_enabled",
             "companion_speak",
             "companion_frequency",
             "companion_progress_minutes",
             "companion_checkin_minutes",
             "companion_recover_history",
-            "companion_humor",
             "companion_quiet_hours",
             "companion_captions",
             "companion_knowledge",
