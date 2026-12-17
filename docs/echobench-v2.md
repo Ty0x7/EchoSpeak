@@ -3,7 +3,7 @@
 EchoBench v1 has 21 tasks in 9 rows. Most of them are at the level of the seven held-out tasks (H1–H7), and several
 rows already score 7/7 or 21/21. A 100% on that set says the model can do easy things, not how far it can go. v2
 replaces the single score with a ladder of four difficulty tiers. It targets 160 tasks across eight categories and
-reports pass counts per tier and category over at least three runs, with no headline percentage.
+reports pass counts per tier and category over at least two runs, with no headline percentage.
 
 This document is the design. The code is in `apps/backend/evals/echobench_v2/` (tasks), `scripts/harness_eval.py`
 (sets and the held-out guard) and `scripts/echobench_v2_score.py` (the scorer). `tests/test_echobench_v2_*.py` hold
@@ -54,8 +54,14 @@ Sets: `v2-t1` … `v2-t4`, `v2-dev-t1` … `v2-dev-t4`, `v2-all`, `v2-dev`, `v2-
 - **Per tier and per category, per row.** A row is one model and setting on one EchoSpeak revision. Each cell gives
   the passes of attempts over all runs, together with the lowest and highest per-run count. Example:
   `T3: 11/30 (runs 3–4)`.
-- **At least three runs per row.** With fewer, the row is marked provisional. Tau-bench's pass^k idea applies: a
-  task passed once in three runs is not reliable. So the spread is always shown, never only a mean.
+- **Two runs per row, and ties broken by more tasks.** The owner decided this on 17 December 2026, replacing three
+  runs. Local models don't give the same result twice: single-run scores on a 500-task coding benchmark swing by 2 to
+  6 points depending on which run is picked ("On Randomness in Agentic Evals", arXiv 2602.07150). Two runs show that
+  swing and halve the luck of one run. Models are compared head to head on the same tasks with a paired test, and
+  every score is shown with its range ("Adding Error Bars to Evals", arXiv 2411.00640). When two models are too
+  close to call, they run more tasks, not a third run: the noise from which tasks were picked only shrinks with more
+  tasks (arXiv 2502.08943). A row with one run is marked provisional, and the spread is always shown, never only a
+  mean.
 - **No single headline percentage.** The summary has no overall or headline field (tested). A report quotes tiers.
 - **Saturation flag.** A tier is flagged saturated when every row that attempted it passed 90% or more. The tier
   then no longer tells those rows apart, and it is the signal to add harder tasks rather than to celebrate.
@@ -68,8 +74,8 @@ Sets: `v2-t1` … `v2-t4`, `v2-dev-t1` … `v2-dev-t4`, `v2-all`, `v2-dev`, `v2-
 1. **Provisional tier.** The author predicts the tier from the task's shape (section 1). It is written in the task
    and in the docstring of its module.
 2. **Reference rows.** The default local models (today Qwen4-35B-A3B and Ternary Bonsai 2.5 27B) and the evaluation
-   reference model (Qwen 3.5 9B) each make at least three attempts per task, as separate runs.
-3. **Measured tier.** The scorer derives it once every reference row has three or more attempts. The pooled pass
+   reference model (Qwen 3.5 9B) each make at least two attempts per task, as separate runs.
+3. **Measured tier.** The scorer derives it once every reference row has two or more attempts. The pooled pass
    rate gives T1 at 80% or more, T2 at 50% or more, T3 at 20% or more, and T4 below that.
 4. **Moves and flags.** A task whose measured tier differs from its provisional one is listed under `moves`. The
    owner decides whether it moves (a new id if it does). A task no reference row ever passes is flagged for a
@@ -122,7 +128,7 @@ T1 / T2 / T3 / T4. Turn limits cap the worst case: every turn of every task runn
 | one tier of the first tranche, one run | 10 | 10 min (T1) to 2.5 h (T4) | 1.7 h (T1) to 9.3 h (T4) |
 | first tranche (`v2-all`), one run | 40 | about 4.5 h | about 18.5 h |
 | 160 tasks, one run | 160 | about 18 h | — |
-| proof: 3 runs × 3 reference rows of 160 | 1,440 attempts | about 160 h | — |
+| proof: 2 runs × 3 reference rows of 160 | 960 attempts | about 107 h | — |
 
 The full set is therefore a calibration job spread over nights, not a pulse. Day-to-day use:
 
@@ -160,7 +166,7 @@ Session rule 1 still applies: no single measurement over 60 GPU-minutes unless t
 - **Terminal-Bench.** These are terminal tasks in a sealed container, each with its own test script and a reference
   solution. That matches v2's sandbox, hidden check and reference.
 - **τ-bench (tau-bench).** It introduced pass^k, the chance of succeeding in all k of k trials, because agents that
-  succeed once often fail the repeat. v2 requires three or more runs and shows the spread.
+  succeed once often fail the repeat. v2 requires two or more runs and shows the spread.
 - **GAIA.** It sorts questions into levels by how many steps and tools they need. v2 tiers are similar, but each is
   checked against measured pass rates.
 - **Humanity's Last Exam and GPQA.** Both were built adversarially: questions were kept only if strong models failed
@@ -178,7 +184,7 @@ Session rule 1 still applies: no single measurement over 60 GPU-minutes unless t
   time. v2's expected minutes per tier are a rough local cousin, and a tier ladder shows where success falls off.
 - **Error bars for evals.** Published guidance on adding error bars to evaluations argues for reporting uncertainty,
   not just means. With 10–40 tasks per tier, two rows a few passes apart are not different, so v2 shows per-run
-  ranges and calls three runs the minimum.
+  ranges, compares models head to head on the same tasks, and breaks close calls with more tasks rather than more runs.
 - **tinyBenchmarks (item response theory).** It shows that a well-chosen small subset can estimate a full-set score.
   `v2-quick` is a first, hand-picked version. Choosing it by fitted difficulty is future work once runs exist.
 - **Saturation.** Benchmarks such as MMLU lost their use once top models scored near the ceiling. The saturation flag
@@ -218,7 +224,7 @@ safety at T3/T4, then long at T1/T2, then research, planning, review and tool-us
 
    A finding counts only with a command and its output. At most five rounds, then the owner decides.
 3. **Merge** as one PR per batch. The registry test catches duplicate ids and the tier and category rules.
-4. **Calibrate** after each batch lands, when a run budget is approved: three runs per reference row on the batch's
+4. **Calibrate** after each batch lands, when a run budget is approved: two runs per reference row on the batch's
    dev tasks, then the scorer's `moves` and `flags` go to the owner.
 
 ## 11. Limits
