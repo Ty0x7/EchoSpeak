@@ -8,7 +8,7 @@ import time
 import pytest
 
 from agent import workbench as wb
-from tests.test_code_sessions import setup
+from tests.test_code_sessions import _fixture_git, setup
 _REAL_WHICH = wb.shutil.which
 
 
@@ -47,7 +47,7 @@ def test_commit_only_reviewed_files_and_reject_changed_review(setup):
     owner, item, root, workbench, context = service(setup)
     (root / "hello.txt").write_text("selected change")
     (root / "other.txt").write_text("leave uncommitted")
-    owner.call(workbench.read_git(context, "add", "--", "other.txt"))
+    _fixture_git(root, "add", "--", "other.txt")  # test setup; read_git is read-only now
     review = owner.call(workbench.review(context, "commit", ["hello.txt"], "Fixture commit", ""))
     (root / "hello.txt").write_text("newer edit")
     with pytest.raises(ValueError, match="moved"):
