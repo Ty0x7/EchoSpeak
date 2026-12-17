@@ -2508,7 +2508,7 @@ class EchoTUI:
         try:
             terminal = await self.call(c.get, "/lean/terminal") or {}
             if terminal.get("resolved") in {"host", "docker", "bwrap"}:
-                rows.append(["command environment", terminal["resolved"] + " (when terminal access is allowed)"])
+                rows.append(["where commands run", control.where_commands_run(terminal)])
         except (ApiError, ConnectError):
             pass
         mode = str(self.settings.get("assistant_mode") or "")

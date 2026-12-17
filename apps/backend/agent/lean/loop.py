@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shlex
 import threading
@@ -905,9 +906,39 @@ class LeanTurn:
                               stop=str(getattr(result, "stop_reason", "") or ("error" if result is None else "")),
                               prompt_tokens=int(self.usage.get("prompt", 0)), completion_tokens=int(self.usage.get("completion", 0)))
 
+    def _say_sandbox_fallback(self) -> None:
+        """Auto could not start the sandbox: say so in the chat and the log, whatever the approval mode."""
+        if "terminal" not in self.toolbox.names or getattr(self, "_fallback_said", False):
+            return
+        from agent.lean import linux_sandbox, terminal
+
+        started = getattr(self, "_sandbox_checked", False)   # False: this is the check at the start of the run
+        self._sandbox_checked = True
+        if not terminal.fell_back_to_host():
+            return
+        detail = ""
+        if os.name == "posix":
+            detail = str(linux_sandbox.available()[1] or "").strip()
+        reason = f" ({detail[:160]})" if detail else ""
+        self._fallback_said = True  # once per run, however many steps follow
+        if not started:
+            note = f"Auto couldn't start the sandbox{reason}. Commands in this turn run on this PC."
+            logger.warning("Auto: sandbox unavailable{}; terminal commands run on this PC", reason)
+        else:
+            # The turn's terminal was bound to the sandbox when it began: its commands are refused, never run unconfined.
+            note = (f"The sandbox stopped working during this turn{reason}. Echo's commands are refused until it's back; "
+                    "nothing runs on this PC.")
+            logger.warning("The sandbox stopped working during this turn{}; commands are refused, nothing runs on this PC", reason)
+        # Saved with the message like every other note, so a reload or a resumed chat still shows it.
+        timeline = getattr(self, "timeline", None)
+        if timeline is not None:
+            timeline.append({"kind": "note", "step": 0, "text": note, "check": "sandbox_fallback", "at": time.time()})
+        self.emit({"type": "answer_note", "step": 0, "check": "sandbox_fallback", "note": note})
+
     def _run(self, user_message: str, *, announce: bool = True) -> TurnResult:
         if announce:
             self.announce()
+        self._say_sandbox_fallback()
         tools = self.toolbox.schemas()
         tools_version = getattr(self.toolbox, "schema_version", 0)
         messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
@@ -975,6 +1006,7 @@ class LeanTurn:
             # Deterministic retrieval as the turn's first step, recorded like the model's own calls.
             step = 1
             self.emit({"type": "step_start", "step": step})
+            self._say_sandbox_fallback()  # a sandbox lost mid-run is announced at the step where it is seen
             calls = [ToolCall(f"prefetch_{self.message_id}_{index}", name, json.dumps(args))
                      for index, (name, args) in enumerate(planned)]
             messages.append({"role": "assistant", "content": "", "tool_calls": [
@@ -1010,6 +1042,7 @@ class LeanTurn:
                 tools = self.toolbox.schemas()
             self._fit_context(messages, tools)
             self.emit({"type": "step_start", "step": step})
+            self._say_sandbox_fallback()  # a sandbox lost mid-run is announced at the step where it is seen
             try:
                 turn = self._call_model(messages, tools, step)
             except _RetryStep:
@@ -3810,6 +3843,7 @@ class LeanTurn:
         ran_command = name in {"terminal", "terminal_run"} and evidence.ran(outcome) and exit_code_known(output)
         done = steps.done_label(label) if ok or ran_command else label
         summary = steps.summarize(name, args, ok, output, facts)
+        where = steps.where_tag(name, output or "")
         if outcome == "no_effect":
             summary = "No visible change on screen"  # the row says what the screen showed, whatever the reply claims
         preview = (output or "").strip()
@@ -3845,6 +3879,8 @@ class LeanTurn:
                 item.update({"status": "done" if ok else "failed", "output": preview, "duration_ms": duration_ms,
                              "done_label": done, "summary": summary,
                              "meta": {k: v for k, v in facts.items() if k != "file_change"}, "outcome": outcome})
+                if where:
+                    item["where"] = where
                 if effects:
                     item["effects"] = effects[:8]
                 item.pop("detail", None)
@@ -3852,6 +3888,8 @@ class LeanTurn:
                     item["widgets"] = cards
         event = {"type": "tool_end", "step": step, "id": call.id, "name": name, "ok": ok, "outcome": outcome,
                  "output": preview, "duration_ms": duration_ms, "done_label": done, "summary": summary, "meta": facts}
+        if where:
+            event["where"] = where
         if effects:
             event["effects"] = effects[:8]
         if cards:
