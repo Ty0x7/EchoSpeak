@@ -118,8 +118,11 @@ class TestAgentMemory:
 
     @pytest.fixture
     def patch_memory_config(self, monkeypatch):
-        from config import config
+        from config import config, ModelProvider
 
+        # These tests drive the cloud (OpenAI-compatible) store, so they choose it, as a user would in
+        # Settings. The default is now the local model (#436), so a key alone no longer picks OpenAI.
+        monkeypatch.setattr(config.embedding, "provider", ModelProvider.OPENAI, raising=False)
         monkeypatch.setattr(config.openai, "api_key", "test-key", raising=False)
         monkeypatch.setattr(config, "memory_partition_enabled", False, raising=False)
         return config
@@ -175,6 +178,29 @@ class TestAgentMemory:
         expected_path = memory._namespace_dir("general", "default")
         assert str(expected_path) in memory._vector_stores
         assert memory._vector_stores[str(expected_path)] is mock_store
+
+    def test_default_without_the_local_model_keeps_keyword_recall(self, mock_dependencies, tmp_path, monkeypatch):
+        """The local default with no downloaded model: no cloud embedder, memory still recalls by keyword."""
+        from agent import embeddings
+        from agent.memory import AgentMemory
+        from config import config, ModelProvider
+
+        mock_embed, mock_faiss, _mock_store = mock_dependencies
+        monkeypatch.setattr(config.embedding, "provider", ModelProvider.OLLAMA, raising=False)
+        monkeypatch.setattr(config.openai, "api_key", "test-key", raising=False)
+        monkeypatch.setattr(config, "memory_partition_enabled", False, raising=False)
+        monkeypatch.setattr(embeddings, "local_model_dir", lambda: tmp_path / "no-model")
+
+        memory = AgentMemory(memory_path=str(tmp_path / "memory"))
+        memory.add_memory_item("My favourite colour is teal", memory_type="preference")
+        results = memory.retrieve_relevant("favourite colour", k=5)
+
+        mock_embed.assert_not_called()
+        mock_faiss.from_texts.assert_not_called()
+        assert memory.use_faiss is False
+        assert memory.vector_store is None
+        assert "not downloaded" in memory.embedding_health["detail"]
+        assert any("teal" in doc.page_content for doc in results)
 
 
 class TestTools:
