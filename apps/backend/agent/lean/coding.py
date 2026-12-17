@@ -476,11 +476,9 @@ def coding_tools() -> list[NativeTool]:
         NativeTool(
             name="file_edit",
             description=(
-                "Change part of an existing file by replacing exact text. file_read it first. old_text must match "
-                "the file exactly, including each line's indentation after the line-number prefix (leave the prefix "
-                "out), and be unique unless replace_all is true. Keep it small: the 2-5 lines you are changing, not "
-                "a whole function. If it misses, re-read just those lines with offset/limit and copy them again. "
-                "Prefer this over rewriting whole files."
+                "Replace exact text in an existing file you have read. old_text must match exactly, with each line's "
+                "indentation but without the line-number prefix, and be unique unless replace_all. Keep it to the "
+                "2-5 lines you change. If it misses, re-read just those lines (offset/limit) and copy them again."
             ),
             parameters={"type": "object", "properties": {
                 "path": {"type": "string"},
