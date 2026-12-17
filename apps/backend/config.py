@@ -636,7 +636,7 @@ class XAIConfig(OpenAIConfig):
 
 class EmbeddingConfig(BaseModel):
     """Configuration for embedding models."""
-    provider: ModelProvider = ModelProvider.OPENAI
+    provider: ModelProvider = ModelProvider.OLLAMA
     model: str = "text-embedding-3-small"
     local_model_path: Optional[str] = None
     local_model_type: str = "nomic-embed-text"
@@ -718,7 +718,7 @@ class Config:
         try:
             embedding_provider = ModelProvider(embedding_provider_raw)
         except Exception:
-            embedding_provider = ModelProvider.OPENAI
+            embedding_provider = ModelProvider.OLLAMA
 
         embedding_model_env = os.getenv("EMBEDDING_MODEL")
         embedding_model_default = "text-embedding-3-small"
