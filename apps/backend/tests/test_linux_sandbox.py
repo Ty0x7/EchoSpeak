@@ -713,3 +713,26 @@ def test_start_time_survives_a_non_utf8_process_name():
     finally:
         child.kill()
         child.wait(timeout=10)
+
+
+@live
+def test_live_fixture_sandbox_keeps_system_command_links_working(tmp_path):
+    """Issue #426: a /usr/bin command that works on this machine works in the judge's fixture sandbox too.
+
+    On Ubuntu /usr/bin/awk is a link through /etc/alternatives. The fixture sandbox mounted /usr but not
+    /etc/alternatives, so awk was a dead link there and EchoBench v2 T1BLD43 scored 00000 on GitHub's runner
+    while passing on Arch. Only links whose real target lies under /usr are checked: those are the ones the
+    sandbox means to offer (a link into /opt is outside it on purpose)."""
+    import shutil
+    expected = sorted(name for name in ("awk", "sh", "find", "sort", "sed", "grep", "tr", "wc", "env")
+                      if (path := shutil.which(name, path="/usr/bin")) and os.path.realpath(path).startswith("/usr/"))
+    assert "awk" in expected and "sh" in expected
+    probe = ("import os, sys; names = sys.argv[1:]; "
+             "print(' '.join(n for n in names if not os.path.exists('/usr/bin/' + n)))")
+    proc = sb.python_fixture(tmp_path, ["-c", probe, *expected], timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "", f"dead inside the fixture sandbox: {proc.stdout.strip()}"
+    awk = sb.python_fixture(tmp_path, ["-c", "import subprocess; print(subprocess.run(['sh', '-c', "
+                                       "\"printf 'a.TXT\\\\n' | awk '{print tolower($0)}'\"], capture_output=True, "
+                                       "text=True).stdout.strip())"], timeout=30)
+    assert awk.stdout.strip() == "a.txt", (awk.stdout, awk.stderr)

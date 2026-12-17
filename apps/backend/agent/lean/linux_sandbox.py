@@ -185,7 +185,9 @@ def python_fixture(root: Path, python_args: list[str], *, timeout: float) -> sub
     command = [bwrap_path() or "bwrap", "--unshare-all", "--new-session", "--die-with-parent",
                "--cap-drop", "ALL", "--clearenv", "--dev", "/dev", "--proc", "/proc",
                "--tmpfs", "/tmp", "--ro-bind", "/usr", "/usr"]
-    for path in ("/bin", "/lib", "/lib64", "/etc/ld.so.cache"):
+    # /etc/alternatives: on Debian and Ubuntu, /usr/bin/awk and other commands are links through it; without it
+    # they are dead links in here (issue #426). It holds only links, read-only.
+    for path in ("/bin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/alternatives"):
         command.extend(("--ro-bind-try", path, path))
     for directory in sorted(interpreters):
         if not directory.is_relative_to("/usr"):
