@@ -503,5 +503,24 @@ def test_relative_targets_are_normalised(data, tmp_path, monkeypatch, capsys):
     assert "current folder" in capsys.readouterr().err and os.listdir(work) == []
     assert cli.main(["restore", str(folder), "--to", "new"]) == 0
     assert (work / "new" / "a.txt").read_text() == "alpha"
-    assert cli.main(["backup", "--to", "bk2/../bk3"]) == 0
-    assert (work / "bk3").is_dir() and not (work / "bk2").exists()
+    # A target with '..' is refused (a symlink before it would send it somewhere else; see the test below).
+    capsys.readouterr()
+    assert cli.main(["backup", "--to", "bk2/../bk3"]) == 1
+    assert "'..'" in capsys.readouterr().err
+    assert not (work / "bk3").exists() and not (work / "bk2").exists()
+
+
+def test_a_target_with_dotdot_is_refused_not_silently_moved(data, tmp_path, monkeypatch):
+    # `ln/../new` where ln is a symlink: the shell means <ln's real parent>/new, a text-only resolve gives <cwd>/new.
+    # Either way the user named a place EchoSpeak can't be sure of, so it refuses and asks for a plain path.
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    elsewhere = tmp_path / "elsewhere" / "sub"
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ln").symlink_to(elsewhere)
+    for target in ("ln/../new", str(tmp_path / "ln" / ".." / "new"), "x/../new"):
+        with pytest.raises(backup.BackupError, match=r"\.\."):
+            backup.restore_backup(folder, Path(target), live_data_dir=data)
+        with pytest.raises(backup.BackupError, match=r"\.\."):
+            backup.create_backup(data, Path(target), "1")
+    assert not (tmp_path / "new").exists() and not (tmp_path / "elsewhere" / "new").exists()
