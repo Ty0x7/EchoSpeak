@@ -357,18 +357,31 @@ def run_git(repo: str | os.PathLike, args: Sequence[str], timeout: float = 3.0,
 
 
 # ---------------------------------------------------------------------------------------------------
-# Host writes (owner-confirmed commit, push, switch; EchoSpeak's own self-edit). These need the owner's
-# credentials and network, so they cannot run in the sandbox yet. They get a floor instead: the repository's
-# OWN config is read first (never includes) and refused if it names anything that can run a program or steer
-# a network call, and hooks, fsmonitor, filters and the ext:: transport are switched off on the command line.
-# Known limit (TODO #455): a background process could change the config between the check and the run.
+# Writes (owner-confirmed add, commit, switch, push; EchoSpeak's own self-edit).
+#
+# Linux: add, commit, switch and reset run inside the write sandbox (``write_argv``): no network, the project
+# read-write and nothing else writable, empty home, secret folders masked. The owner's name and email come from
+# his global config, read on the host. A push (``relay_push``) never lets the project's config near a host
+# process: the sandbox pushes the reviewed branch into a fresh bare repository we create outside the project,
+# and the host pushes THAT repository to the reviewed URL (https or ssh only).
+#
+# Elsewhere (and for anything the sandbox cannot do) there is a deny-list floor: the repository's own config
+# is read first (never includes) and refused if it names anything that can run a program or steer a network
+# call, and hooks, fsmonitor, filters and the ext:: transport are switched off on the command line.
+# Known limit of the floor (TODO #455): a background process could change the config between check and run.
 # ---------------------------------------------------------------------------------------------------
 _HOST_WRITE_REFUSED = re.compile(
     r"^core\.(sshcommand|gitproxy|hookspath|fsmonitor|worktree|askpass|editor|pager)$"
-    r"|^protocol\.(.*\.)?allow$|^credential\.(.*\.)?helper$|^gpg\.(.*\.)?program$|^gpg\.ssh\.defaultkeycommand$", re.I)
+    r"|^protocol\.(.*\.)?allow$|^credential\.(.*\.)?helper$|^gpg\.(.*\.)?program$|^gpg\.ssh\.defaultkeycommand$"
+    r"|\.pushurl$|^url\..*\.(insteadof|pushinsteadof)$|^push\.recursesubmodules$|^submodule\.recurse$"
+    r"|^http\.(.*\.)?(proxy|sslverify|sslcainfo|proxyauthmethod)$|^remote\..*\.proxy$|^core\.alternaterefscommand$"
+    r"|^core\.alternaterefsprefixes$", re.I)
 _HOST_WRITE_COMMANDS = {"add", "commit", "push", "switch", "reset"}
 _HOST_FLAGS = ("core.hooksPath=/dev/null", "protocol.ext.allow=never", "core.fsmonitor=false",
                "core.untrackedCache=false", "transfer.bundleURI=false")
+# For the host process that talks to the reviewed remote: no project-chosen proxy, TLS checked, no local transport.
+_NETWORK_FLAGS = ("http.proxy=", "http.sslVerify=true", "protocol.file.allow=never", "protocol.ext.allow=never",
+                  "core.hooksPath=/dev/null", "core.fsmonitor=false")
 
 
 def host_write_argv(repo: str | os.PathLike, args: Sequence[str]) -> list[str]:
@@ -406,6 +419,11 @@ def host_write_argv(repo: str | os.PathLike, args: Sequence[str]) -> list[str]:
                 raise Unavailable("untrusted", key)
             blanks += ["-c", key + ("=false" if pieces[-1].lower() == "required" else "=")]
     flags = sum((["-c", item] for item in _HOST_FLAGS), [])
+    if words[0] == "push":
+        flags += sum((["-c", item] for item in _NETWORK_FLAGS), [])
+        words = ["push", "--no-recurse-submodules", *words[1:]]
+    elif words[0] == "switch":
+        words = ["switch", "--no-recurse-submodules", *words[1:]]
     return [binary, "--no-optional-locks", *flags, *blanks, "-C", str(folder), *words]
 
 
@@ -430,3 +448,123 @@ def describe(exc: "Unavailable") -> str:
     if exc.kind == "refused":
         return "Git was not run: that command is not one Echo runs for you."
     return f"Git was not run: {exc}."
+
+
+_SANDBOX_WRITES = {"add", "commit", "switch", "reset"}
+
+
+def _owner_identity() -> list[str]:
+    """``-c user.name/email`` from the owner's GLOBAL git config (the sandbox cannot see it). Never the project's."""
+    binary = _git_binary()
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    out: list[str] = []
+    for key in ("user.name", "user.email"):
+        try:
+            done = subprocess.run([binary, "config", "--global", "--get", key], capture_output=True, text=True,
+                                  timeout=5, env=env, stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        value = done.stdout.strip() if done.returncode == 0 else ""
+        if value:
+            out += ["-c", f"{key}={value}"]
+    return out
+
+
+def sandbox_write_argv(repo: str | os.PathLike, args: Sequence[str]) -> list[str]:
+    """argv that runs add/commit/switch/reset inside bubblewrap with the project (only) writable."""
+    binary = _git_binary()
+    if not binary:
+        raise Unavailable("missing", "git was not found")
+    folder = Path(str(repo)).resolve()
+    if not folder.is_dir():
+        raise Unavailable("refused", "the folder does not exist")
+    words = list(args)
+    if not words or words[0] not in _SANDBOX_WRITES or any(w.startswith("--output") for w in words[1:]):
+        raise Unavailable("refused", "that Git command is not one Echo runs for you")
+    if words[0] == "switch":
+        words = ["switch", "--no-recurse-submodules", *words[1:]]
+    mount = _mount_root(folder)
+    inner = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []), *_owner_identity(),
+             "-C", str(folder), *words]
+    return _bwrap(binary, mount, folder, inner, _env(), [mount])
+
+
+def write_argv(repo: str | os.PathLike, args: Sequence[str]) -> list[str]:
+    """The argv for a git write: the write sandbox on Linux, the deny-list floor elsewhere."""
+    if _sandboxed():
+        return sandbox_write_argv(repo, args)
+    return host_write_argv(repo, args)
+
+
+_REVIEWED_URL = re.compile(r"^(https://[A-Za-z0-9.\-]+(:\d+)?/[A-Za-z0-9._~/\-]+|ssh://[A-Za-z0-9._\-]+@[A-Za-z0-9.\-]+(:\d+)?/[A-Za-z0-9._~/\-]+"
+                           r"|[A-Za-z0-9._\-]+@[A-Za-z0-9.\-]+:[A-Za-z0-9._~/\-]+)$")
+_BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
+
+
+def _push_env() -> dict:
+    drop = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH", "GIT_NAMESPACE",
+            "GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT"}
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in drop and not k.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"})
+    return env
+
+
+def relay_push(repo: str | os.PathLike, url: str, branch: str, timeout: float = 40.0) -> str:
+    """Push ``HEAD`` of ``repo`` to the reviewed ``url`` as ``branch``; return git's output.
+
+    Linux: sandbox -> fresh bare relay repository (ours, empty config) -> host push of the relay only. The
+    project's config never reaches a host process. Elsewhere: the floor, with an explicit url and refspec.
+    Raises ``Unavailable`` (setting named) or ``ValueError`` (git said no).
+    """
+    binary = _git_binary()
+    if not binary:
+        raise Unavailable("missing", "git was not found")
+    if not _REVIEWED_URL.match(url or "") or url.lower().startswith(("file", "ext")):
+        raise Unavailable("refused", f"the push address {url!r} is not an https or ssh address")
+    if not _BRANCH.match(branch or "") or ".." in branch or branch.endswith("/"):
+        raise Unavailable("refused", "the branch name is not valid")
+    folder = Path(str(repo)).resolve()
+    if not _sandboxed():
+        argv = host_write_argv(folder, ["push", "--", url, f"HEAD:refs/heads/{branch}"])
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=host_write_env(),
+                              cwd=str(folder), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        return _push_result(done)
+    import shutil as _shutil
+    import tempfile
+    relay = Path(tempfile.mkdtemp(prefix="echo-relay-")).resolve()
+    try:
+        init = subprocess.run([binary, "init", "--bare", "-q", "--template=", str(relay)], capture_output=True,
+                              text=True, timeout=10, env=_env(), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        if init.returncode:
+            raise Unavailable("sandbox", "could not create the relay repository")
+        clean_config = (relay / "config").read_bytes()
+        mount = _mount_root(folder)
+        inner = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []),
+                 "-c", "protocol.file.allow=always", "-C", str(folder), "push", "--no-recurse-submodules", "--", str(relay), f"HEAD:refs/heads/{branch}"]
+        command = _bwrap(binary, mount, folder, inner, _env(), [relay])
+        # the project is read-only here; only the relay is writable
+        step = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=_host_env(_env()),
+                              stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        if step.returncode:
+            raise ValueError((step.stderr or step.stdout or "Preparing the push failed").strip()[:500])
+        # The relay was writable from the sandbox: trust it only if it is still exactly what we made.
+        hooks = relay / "hooks"
+        if (relay / "config").read_bytes() != clean_config or (hooks.exists() and any(hooks.iterdir())) \
+                or (relay / "objects" / "info" / "alternates").exists() or (relay / "info" / "attributes").exists():
+            raise Unavailable("untrusted", "the relay repository changed while it was being prepared")
+        argv = [binary, "--git-dir", str(relay), *sum((["-c", item] for item in _NETWORK_FLAGS), []),
+                "push", "--no-recurse-submodules", "--", url, f"refs/heads/{branch}:refs/heads/{branch}"]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=_push_env(),
+                              cwd=str(relay), stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+        return _push_result(done)
+    finally:
+        _shutil.rmtree(relay, ignore_errors=True)
+
+
+def _push_result(done: "subprocess.CompletedProcess[str]") -> str:
+    text = ((done.stdout or "") + (done.stderr or "")).strip()
+    if done.returncode:
+        raise ValueError(text[:500] or "Push failed")
+    return text

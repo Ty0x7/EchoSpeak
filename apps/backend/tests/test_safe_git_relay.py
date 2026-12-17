@@ -1,0 +1,314 @@
+"""Writes in the Linux sandbox, and a push through a clean relay repository.
+
+Every case plants a program (or a network detour) in the project, then asserts it never ran and that the push
+never reached anything the project chose. A remote is simulated without a network: the owner's global config
+rewrites the reviewed https address to a local bare repository (the host step's `protocol.file.allow=never` is
+relaxed for that one test only)."""
+
+import os
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from agent import workbench as wb
+from agent.lean import safe_git
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+URL = "https://github.com/example/project.git"
+
+
+@pytest.fixture(params=["sandbox", "floor"], autouse=True)
+def route(request, monkeypatch):
+    if request.param == "floor":
+        monkeypatch.setattr(safe_git, "_sandboxed", lambda: False)
+    elif not safe_git._sandboxed() or not safe_git._bwrap_ready(safe_git._find("bwrap") or ""):
+        pytest.skip("bubblewrap is not available here")
+    return request.param
+
+
+def g(folder, *args, check=True, env=None):
+    base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(folder), *args],
+                          check=check, capture_output=True, text=True, env=env or base).stdout.strip()
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    fake = tmp_path / "home"
+    fake.mkdir()
+    monkeypatch.setenv("HOME", str(fake))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(fake / ".config"))
+    (fake / ".gitconfig").write_text("[user]\n\tname = Owner Name\n\temail = owner@example.test\n", encoding="utf-8")
+    return fake
+
+
+@pytest.fixture
+def repo(tmp_path, home):
+    folder = tmp_path / "project"
+    folder.mkdir()
+    g(folder, "init", "-q", "-b", "main")
+    (folder / "a.txt").write_text("one\n", encoding="utf-8")
+    g(folder, "add", ".")
+    g(folder, "commit", "-qm", "start")
+    g(folder, "remote", "add", "origin", URL)
+    return folder
+
+
+def program(tmp_path, name="planted.sh", code="exit 1"):
+    marker = tmp_path / f"marker-{name}"
+    script = tmp_path / "scripts" / name
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(f"#!/bin/sh\ntouch '{marker}'\n{code}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script, marker
+
+
+def append(repo, text):
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def attempt_push(repo, branch="main"):
+    try:
+        return safe_git.relay_push(repo, URL, branch, timeout=20)
+    except (safe_git.Unavailable, ValueError) as exc:
+        return exc
+
+
+def bare_with_hook(tmp_path, repo, script, where="pushbare.git"):
+    bare = repo / where
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True)
+    hook = bare / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\ntouch '{tmp_path / 'marker-planted.sh'}'\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    return bare
+
+
+# ---- the reviewer's push vectors ----
+
+def test_pushurl_to_a_bare_repo_in_the_project(repo, tmp_path):
+    script, marker = program(tmp_path)
+    bare = bare_with_hook(tmp_path, repo, script)
+    append(repo, f"[remote \"origin\"]\n\tpushurl = {bare}\n")
+    attempt_push(repo)
+    assert not marker.exists()
+
+
+def test_push_insteadof_to_a_bare_repo_in_the_project(repo, tmp_path):
+    script, marker = program(tmp_path)
+    bare = bare_with_hook(tmp_path, repo, script)
+    append(repo, f"[url \"{bare}\"]\n\tpushInsteadOf = {URL}\n")
+    attempt_push(repo)
+    assert not marker.exists()
+
+
+def test_receiver_alternate_refs_command(repo, tmp_path):
+    script, marker = program(tmp_path)
+    bare = repo / "recv.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True)
+    (bare / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (bare / "objects" / "info" / "alternates").write_text(str(repo / ".git" / "objects") + "\n", encoding="utf-8")
+    with open(bare / "config", "a", encoding="utf-8") as handle:
+        handle.write(f"[core]\n\talternateRefsCommand = {script}\n")
+    append(repo, f"[remote \"origin\"]\n\tpushurl = {bare}\n")
+    attempt_push(repo)
+    assert not marker.exists()
+
+
+def test_push_recurse_submodules_with_a_submodule_ssh_command(repo, tmp_path):
+    script, marker = program(tmp_path)
+    sub = tmp_path / "subsrc"
+    sub.mkdir()
+    g(sub, "init", "-q", "-b", "main")
+    (sub / "s.txt").write_text("s\n", encoding="utf-8")
+    g(sub, "add", ".")
+    g(sub, "commit", "-qm", "sub")
+    g(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "sub")
+    g(repo, "commit", "-qm", "gitlink")
+    with open(repo / ".git" / "modules" / "sub" / "config", "a", encoding="utf-8") as handle:
+        handle.write(f"[core]\n\tsshCommand = {script}\n")
+    append(repo, "[push]\n\trecurseSubmodules = on-demand\n")
+    attempt_push(repo)
+    assert not marker.exists()
+
+
+def test_a_project_proxy_never_sees_the_push(repo, tmp_path):
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(5)
+    server.settimeout(0.2)
+    seen = []
+    stop = threading.Event()
+
+    def accept():
+        while not stop.is_set():
+            try:
+                conn, _ = server.accept()
+                seen.append(conn.recv(200))
+                conn.close()
+            except (socket.timeout, OSError):
+                continue
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    append(repo, f"[http]\n\tproxy = http://127.0.0.1:{server.getsockname()[1]}\n\tsslVerify = false\n")
+    try:
+        attempt_push(repo)
+        time.sleep(0.3)
+    finally:
+        stop.set()
+        thread.join()
+        server.close()
+    assert seen == []
+
+
+@pytest.mark.parametrize("key", ["core.sshCommand", "remote.origin.pushurl", "url.x.pushInsteadOf",
+                                 "push.recurseSubmodules", "http.proxy", "http.sslVerify", "core.alternateRefsCommand"])
+def test_floor_names_the_extra_keys(floor_only, repo, key):
+    section, _, rest = key.partition(".")
+    if key.count(".") == 2:
+        section, sub, var = key.split(".")
+        text = f"[{section} \"{sub}\"]\n\t{var} = x\n"
+    else:
+        text = f"[{section}]\n\t{rest} = x\n"
+    append(repo, text)
+    with pytest.raises(safe_git.Unavailable, match="(?i)" + key.split(".")[-1]):
+        safe_git.relay_push(repo, URL, "main")
+
+
+@pytest.fixture
+def floor_only(route, monkeypatch):
+    if route != "floor":
+        pytest.skip("deny-list route only")
+
+
+# ---- the relay itself ----
+
+def test_reviewed_address_must_be_https_or_ssh(repo, tmp_path):
+    for bad in [str(tmp_path / "somewhere.git"), f"file://{tmp_path}/x.git", "ext::sh -c touch x", "http://github.com/a/b.git",
+                "git://github.com/a/b.git", "../x", "", "https://github.com/a/b.git; touch x"]:
+        with pytest.raises(safe_git.Unavailable):
+            safe_git.relay_push(repo, bad, "main")
+    with pytest.raises(safe_git.Unavailable):
+        safe_git.relay_push(repo, URL, "bad..name")
+
+
+def test_push_reaches_the_reviewed_remote_through_the_relay(repo, tmp_path, home, monkeypatch):
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True)
+    with open(home / ".gitconfig", "a", encoding="utf-8") as handle:
+        handle.write(f"[url \"{remote}\"]\n\tinsteadOf = {URL}\n")
+    monkeypatch.setattr(safe_git, "_NETWORK_FLAGS", tuple(f.replace("protocol.file.allow=never", "protocol.file.allow=always")
+                                                           for f in safe_git._NETWORK_FLAGS))
+    g(repo, "switch", "-qc", "feature")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    g(repo, "commit", "-qam", "second")
+    safe_git.relay_push(repo, URL, "feature")
+    assert g(remote, "rev-parse", "refs/heads/feature") == g(repo, "rev-parse", "HEAD")
+
+
+def test_host_push_argv_uses_only_the_relay(repo, tmp_path, monkeypatch, route):
+    if route != "sandbox":
+        pytest.skip("sandbox route only")
+    calls = []
+    real = subprocess.run
+
+    def spy(argv, *a, **k):
+        calls.append((list(argv), k.get("env") or {}, k.get("cwd")))
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    attempt_push(repo)
+    host = [c for c in calls if "--git-dir" in c[0] and "push" in c[0]]
+    assert len(host) == 1
+    argv, env, cwd = host[0]
+    assert argv[0].endswith("git") and "http.proxy=" in argv and "http.sslVerify=true" in argv
+    assert "protocol.file.allow=never" in argv and "--no-recurse-submodules" in argv
+    assert argv[-2:] == [URL, "refs/heads/main:refs/heads/main"] and "origin" not in argv[argv.index("push"):]
+    assert env.get("GIT_CONFIG_NOSYSTEM") == "1" and Path(cwd).name.startswith("echo-relay-")
+    assert not Path(cwd).exists()   # the scratch relay is removed afterwards
+
+
+# ---- writes in the sandbox ----
+
+def run(argv):
+    return subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def test_commit_and_switch_use_the_owners_global_identity(repo):
+    if not safe_git._sandboxed():
+        pytest.skip("sandbox route only")
+    g(repo, "config", "user.name", "Project Name")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    done = run(wb.Workbench.git_args(str(repo), "commit", "--only", "-m", "second", "--", "a.txt"))
+    assert done.returncode == 0, done.stderr
+    assert g(repo, "log", "-1", "--format=%an <%ae>") == "Owner Name <owner@example.test>"
+    assert run(wb.Workbench.git_args(str(repo), "switch", "-c", "feature")).returncode == 0
+    assert g(repo, "rev-parse", "--abbrev-ref", "HEAD") == "feature"
+
+
+def test_a_planted_hook_or_filter_cannot_touch_anything_but_the_project(repo, tmp_path):
+    if not safe_git._sandboxed():
+        pytest.skip("sandbox route only")
+    script, marker = program(tmp_path, code="cat")
+    outside = tmp_path / "outside.txt"
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{outside}'\n", encoding="utf-8")
+    hook.chmod(0o755)
+    append(repo, f"[core]\n\thooksPath = {hook.parent}\n[hook \"n\"]\n\tcommand = {script}\n\tevent = pre-commit\n"
+                 f"[filter \"x\"]\n\tclean = {script}\n")
+    (repo / ".gitattributes").write_text("*.txt filter=x\n", encoding="utf-8")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    run(wb.Workbench.git_args(str(repo), "add", "--", "a.txt"))
+    run(wb.Workbench.git_args(str(repo), "commit", "--only", "-m", "x", "--", "a.txt"))
+    assert not marker.exists() and not outside.exists()
+
+
+def test_the_sandbox_has_no_network_and_no_other_writable_place(repo, tmp_path):
+    if not safe_git._sandboxed():
+        pytest.skip("sandbox route only")
+    argv = safe_git.sandbox_write_argv(repo, ["add", "--", "a.txt"])
+    assert "--unshare-all" in argv and "--clearenv" in argv
+    binds = [argv[i + 1] for i, a in enumerate(argv) if a == "--bind"]
+    assert binds == [str(repo.resolve())]
+
+
+def test_race_config_swapped_while_writes_run(repo, tmp_path, route):
+    script, marker = program(tmp_path, code="cat")
+    outside = tmp_path / "outside-hook.txt"
+    config_path = repo / ".git" / "config"
+    clean = config_path.read_text(encoding="utf-8")
+    (repo / ".git" / "extra.cfg").write_text(f"[hook \"n\"]\n\tcommand = {script}\n\tevent = pre-commit\n", encoding="utf-8")
+    evil = clean + (f"[hook \"n\"]\n\tcommand = {script}\n\tevent = pre-commit\n[core]\n\tfsmonitor = {script}\n"
+                    f"[include]\n\tpath = extra.cfg\n")
+    stop = threading.Event()
+
+    def swapper():
+        index = 0
+        while not stop.is_set():
+            swap = config_path.with_name("config.swap")
+            swap.write_text(evil if index % 2 else clean, encoding="utf-8")
+            os.replace(swap, config_path)
+            index += 1
+
+    thread = threading.Thread(target=swapper, daemon=True)
+    thread.start()
+    try:
+        for _ in range(60):
+            try:
+                argv = wb.Workbench.git_args(str(repo), "commit", "--allow-empty", "-m", "x")
+            except ValueError:
+                continue
+            run(argv)
+    finally:
+        stop.set()
+        thread.join()
+    if route == "floor" and marker.exists():
+        pytest.xfail("known limit of the deny-list route: the config check and the run are two steps")
+    assert not marker.exists()
