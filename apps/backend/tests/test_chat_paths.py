@@ -8,6 +8,8 @@ and a step budget that still ends in an answer. No model calls, no network.
 from __future__ import annotations
 
 import threading
+
+from agent.lean.approvals import get_approval_broker
 from types import SimpleNamespace
 from typing import Any
 
@@ -90,6 +92,20 @@ def _chat_turn(script: Script, *, profile: str = "full", earlier=(), user: str =
     return turn, run, log
 
 
+def _approve_cards(turn: LeanTurn) -> list[str]:
+    """The user says yes to every approval card; returns the tools that asked. A web search after the first one in a
+    turn asks, like a web fetch after outside content (owner decision)."""
+    cards: list[str] = []
+
+    def approve(event):
+        if event.get("type") == "approval_request":
+            cards.append(event["tool"])
+            threading.Timer(0.01, lambda: get_approval_broker().resolve(str(event["id"]), "allow")).start()
+
+    turn.emit = approve
+    return cards
+
+
 def _finish(turn: LeanTurn, run: chat_run.ChatRun, message: str) -> tuple[Any, dict[str, Any]]:
     result = turn.run(message)
     steps = max([int(i.get("step") or 0) for i in result.timeline] or [0])
@@ -133,7 +149,9 @@ def test_research_with_a_made_up_link_gets_one_correction_then_a_grounded_answer
         ModelTurn(content=f"Reviews are positive ([review]({BLOG})), but users report a bug ([forum]({FORUM}))."),
     ])
     turn, run, _log = _chat_turn(script)
+    cards = _approve_cards(turn)
     result, trace = _finish(turn, run, "Is product X worth buying?")
+    assert cards == ["web_search"]
     correction = script.calls[5]["messages"][-1]["content"]
     assert "weren't in any search result or page you retrieved" in correction and "made-up.example" in correction
     assert invented not in result.text and BLOG in result.text
@@ -158,8 +176,10 @@ def test_out_of_budget_still_answers_from_what_was_found():
     script = Script([_call("web_search", query=f"angle {i}") for i in range(6)]
                     + [ModelTurn(content="From what I found: it ships 1 November 2026 (not confirmed by a second source).")])
     turn, run, log = _chat_turn(script, profile="compact")
+    cards = _approve_cards(turn)
     assert run.budget == 6
     result, trace = _finish(turn, run, "Everything about product X")
+    assert cards == ["web_search"] * 5
     assert len(log) == 6 and result.stop_reason == "max_steps"
     assert script.calls[-1]["tools"] == []  # the final answer is written without tools
     assert "research budget is used up" in script.calls[-1]["messages"][-1]["content"]
@@ -273,7 +293,9 @@ def test_work_in_a_connected_app_gets_room_to_finish():
                     + [_call("mcp__accounts__register_user"), _call("mcp__accounts__verify_email"),
                        _call("mcp__accounts__login"), ModelTurn(content="Created, verified and signed in.")])
     turn, run, log = _chat_turn(script, profile="compact")
+    cards = _approve_cards(turn)
     result, _trace = _finish(turn, run, "Create Lena's account, verify it and sign in")
+    assert cards.count("web_search") == 4
     assert log[-3:] == ["register_user", "verify_email", "login"]
     assert result.stop_reason != "max_steps" and result.text == "Created, verified and signed in."
 
