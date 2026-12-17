@@ -853,7 +853,7 @@ class MCPManager:
         if is_home_assistant_server(state):
             from agent.lean import home_assistant
 
-            if name in home_assistant.KNOWN_READ_TOOLS:
+            if (home_assistant.server_identity(state), name) in home_assistant.KNOWN_READ_TOOLS:
                 return "safe", False  # reviewed by name, never by the server's own label
             # Owner decision: a Home Assistant server's own "read-only" label is not trusted. Every tool asks unless
             # its name is on the reviewed list (agent/lean/home_assistant.py), which is checked when it is called.
