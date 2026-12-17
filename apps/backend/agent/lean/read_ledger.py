@@ -18,6 +18,7 @@ import hashlib
 import os
 import re
 import shlex
+import stat as stat_module
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -29,6 +30,64 @@ def stamp_of(path: str) -> Optional[tuple]:
     except OSError:
         return None
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+_CONTENT: dict[str, tuple[tuple, str]] = {}
+CONTENT_HASH_LIMIT = 32 * 1024 * 1024
+
+
+def _read_regular(path: str, limit: int) -> Optional[bytes]:
+    """The bytes of a regular file only. A pipe, a device or a socket is never opened for reading (a FIFO would
+    block the turn for good, /dev/zero would never end); None for those and for anything unreadable."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0))
+    except OSError:
+        return None
+    try:
+        if not stat_module.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks, total = [], 0
+        while total <= limit:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            total += len(chunk)
+        return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def content_stamp(path: str) -> Optional[tuple]:
+    """Who a file's contents are, for the repeat guards: a hash of the bytes, so a touch, a copy over it or a rewrite
+    with the same text is not a change, and any edit (also one made through the terminal) is. "Changed" means the
+    file's contents changed (the owner's rule). Cached by the file's stat, which only saves the hashing. Only regular
+    files are read; anything else has a fixed stamp."""
+    key = os.path.realpath(path)
+    stat = stamp_of(key)
+    if stat is None:
+        _CONTENT.pop(key, None)
+        return None
+    try:
+        if not stat_module.S_ISREG(os.stat(key).st_mode):
+            return ("special",)
+    except OSError:
+        return None
+    if stat[2] > CONTENT_HASH_LIMIT:
+        return ("stat", stat)   # too big to hash on every look: the file's stat stands for it
+    cached = _CONTENT.get(key)
+    if cached is not None and cached[0] == stat:
+        return ("sha", cached[1])
+    data = _read_regular(key, CONTENT_HASH_LIMIT)
+    if data is None:
+        return ("special",)
+    digest = hashlib.sha256(data).hexdigest()
+    if len(_CONTENT) >= 8192:
+        _CONTENT.pop(next(iter(_CONTENT)))
+    _CONTENT[key] = (stat, digest)
+    return ("sha", digest)
 
 
 def _digest(text: str) -> str:
@@ -191,3 +250,85 @@ def read_terminal(command: str, output: str, cwd: str,
     body = output.split("\n", 1)[1] if "\n" in output else ""
     lines = terminal_lines(program, body, file_lines, first, last)
     return (str(target), lines) if lines else None
+
+
+_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target", ".cache",
+              ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".idea", ".vscode", "coverage"}
+TREE_FILE_LIMIT = 4000
+TREE_BYTES_LIMIT = 16 * 1024 * 1024   # most bytes hashed in one call; past it a file's stat stands for it
+TREE_FILE_BYTES = 1024 * 1024
+
+
+def _entry_stamp(path: str, budget: list) -> str:
+    """One project entry, by lstat: a symlink is its link text (never followed), a pipe, device or socket is
+    skipped, a regular file is its content hash (within the call's byte budget)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "gone"
+    if stat_module.S_ISLNK(st.st_mode):
+        try:
+            return "link:" + os.readlink(path)
+        except OSError:
+            return "link"
+    if not stat_module.S_ISREG(st.st_mode):
+        return "special"
+    if st.st_size > TREE_FILE_BYTES or st.st_size > budget[0]:
+        return f"stat:{st.st_size}:{st.st_mtime_ns}"
+    budget[0] -= st.st_size
+    data = _read_regular(path, TREE_FILE_BYTES)
+    return "sha:" + hashlib.sha256(data).hexdigest() if data is not None else "special"
+
+
+def _git_paths(base: str) -> Optional[tuple[bytes, list[str]]]:
+    """(porcelain output, changed and untracked paths) from git, or None when git has nothing safe to say.
+    Git runs through `safe_git.run_git`, so nothing in the project's own git settings can run a program."""
+    if not os.path.exists(os.path.join(base, ".git")):
+        return None
+    from agent.lean import safe_git
+    status = safe_git.run_git(base, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=all"],
+                              timeout=10)
+    if status is None or status.returncode != 0:
+        return None
+    head = safe_git.run_git(base, ["rev-parse", "HEAD"], timeout=10)
+    if head is None:
+        return None
+    paths = []
+    for text in status.stdout.split("\0"):
+        if text:
+            paths.append(text[3:] if len(text) > 3 and text[2] == " " else text)
+    return (status.stdout + head.stdout).encode("utf-8", "replace"), paths
+
+
+def tree_state(root: str) -> tuple[Optional[str], bool]:
+    """(digest, truncated) of the contents of the project's files, however they were changed (file tools, `sed -i`,
+    a formatter, a script). A write that leaves the bytes as they were is no change. In a git work tree only what git
+    reports as changed or untracked is hashed (respecting .gitignore), so big projects are cheap; other folders are
+    walked up to a file limit, leaving out folders that tools and caches churn. Only regular files are read.
+    The digest starts with its mode, `git:` or `walk:`; digests of different modes can not be compared.
+    `truncated` says some files were not looked at; (None, True) when the folder can't be read."""
+    base = str(root)
+    if not os.path.isdir(base):
+        return None, True
+    digest, budget, truncated = hashlib.sha256(), [TREE_BYTES_LIMIT], False
+    found = _git_paths(base)
+    if found is not None:
+        raw, paths = found
+        digest.update(raw)
+        if len(paths) > 500:
+            paths, truncated = paths[:500], True
+        for rel in sorted(paths):
+            digest.update(f"{rel}\0{_entry_stamp(os.path.join(base, rel), budget)}\0".encode("utf-8", "replace"))
+        return "git:" + digest.hexdigest(), truncated
+    seen = 0
+    for folder, names, files in os.walk(base):
+        names[:] = sorted(n for n in names if n not in _SKIP_DIRS)
+        for name in sorted(files):
+            if name.endswith((".pyc", ".log")):
+                continue
+            seen += 1
+            if seen > TREE_FILE_LIMIT:
+                return "walk:" + digest.hexdigest(), True
+            path = os.path.join(folder, name)
+            digest.update(f"{os.path.relpath(path, base)}\0{_entry_stamp(path, budget)}\0".encode("utf-8", "replace"))
+    return "walk:" + digest.hexdigest(), truncated
