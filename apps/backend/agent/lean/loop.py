@@ -202,7 +202,7 @@ def app_note(text: str) -> str:
 # Stretches of the step limit a turn may use in all when it keeps making progress (LeanTurn.auto_continue).
 AUTO_CONTINUE_LIMIT = 5
 # With a checklist, stretches in which steps were finished don't count toward that, up to this many in all (the
-# setting's own maximum, settings.auto_continue_stretches; tasks-design-1215 SPEC §3.6).
+# setting's own maximum, settings.auto_continue_stretches; design spec §3.6).
 HARD_STRETCHES = 20
 # A claim about remembering: "I've saved that", "noted, I'll remember it", "I've updated my records".
 _MEMORY_CLAIM = re.compile(r"(?i)\b(sav(?:e|ed|ing)|remember(?:ed)?|noted|notes|records?|memor(?:y|ized|ised))\b")
@@ -410,7 +410,7 @@ def advances_work(name: str, args: dict[str, Any]) -> bool:
     Read-only tools and shell reads (`cat`, `head`, `git log`; agent/learning/episodes.command_kind) don't count
     toward renewing the work deadline: the owner's turns of 27-29 November gathered that way for the whole budget.
     """
-    if name in READ_ONLY_TOOLS or name == "task_list":   # the checklist is bookkeeping (tasks-design-1215 §3.6)
+    if name in READ_ONLY_TOOLS or name == "task_list":   # the checklist is bookkeeping (design spec §3.6)
         return False
     if name in CHECK_TOOLS:
         return not _shell_read(str(args.get("command") or args.get("cmd") or ""))
@@ -504,7 +504,7 @@ class LeanTurn:
         self._last_error = ""
         self._fit_compacted = False
         # From the first trim of a turn (or the start of a continued one) the note is kept in view: one copy, in the
-        # request or within the last REMIND_EVERY steps (tasks-design-1215 SPEC §3.5). The step it was last put back.
+        # request or within the last REMIND_EVERY steps (design spec §3.5). The step it was last put back.
         self._note_on = False
         self._note_step = 0
         self._step_now = 0
@@ -3374,7 +3374,7 @@ class LeanTurn:
         if not self.auto_continue or self.cancel.is_set() or step < limit or self._steps_allowed(limit) < limit:
             return False
         # With a checklist, a stretch in which a step was finished doesn't use up one of the auto_continue_limit
-        # stretches, up to HARD_STRETCHES in all (tasks-design-1215 SPEC §3.6); without one, nothing changes.
+        # stretches, up to HARD_STRETCHES in all (design spec §3.6); without one, nothing changes.
         ticked = self.task_list is not None and self.task_list.accepted > self._tick_mark
         if self.task_list is not None:
             self._tick_mark = self.task_list.accepted
@@ -4077,7 +4077,7 @@ class LeanTurn:
         """Fit the conversation to the window (_fit_messages) and keep the task note in view (card H2).
 
         Returns what the fit did: "" (nothing), "trimmed" or "compacted". From the first change on, the turn keeps
-        one copy of the note, in the request or within the last REMIND_EVERY steps (tasks-design-1215 SPEC §3.5): it
+        one copy of the note, in the request or within the last REMIND_EVERY steps (design spec §3.5): it
         is put back after every change, when it is missing, and when the copy at the tail is REMIND_EVERY steps old.
         """
         did = self._fit_messages(messages, tools, aggressive)
@@ -4143,7 +4143,7 @@ class LeanTurn:
                     message["content"] = content.replace(text, "", 1)       # only the harness's own copy
         self._note_at = (None, "")
         # After a summary (or at the start of a continued turn) it goes into the request with the summary
-        # (tasks-design-1215 SPEC §3.5); otherwise on the newest message, where the goal reminder goes (user and
+        # (design spec §3.5); otherwise on the newest message, where the goal reminder goes (user and
         # assistant turns keep alternating).
         user_index = self._request_index()
         to_request = (self._fit_compacted or at_request) and user_index < len(messages)

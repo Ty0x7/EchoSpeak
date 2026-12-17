@@ -105,7 +105,7 @@ def first_request(owner_setup, profile: str, message: str = ""):
 # main 973d0c8 by the same estimate (system, tools), measured in a fresh worktree.
 MAIN_973D0C8 = {"project": 4272 + 3526, "chat": 3624 + 3195}
 TASKS = "task_list"
-TASKS_BUDGET = 230   # the Tasks rule and schema, as sent (owner, 16 December 2026; tests/test_task_list.py)
+TASKS_BUDGET = 230   # the Tasks rule and schema, as sent (owner decision; tests/test_task_list.py)
 
 
 def test_tasks_stays_in_its_own_budget(owner_setup):
