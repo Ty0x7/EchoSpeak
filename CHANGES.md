@@ -1,5 +1,9 @@
 # Changes
 
+## v11.18.14 — Restarts no longer lock your project, and Echo's dev server is reachable from the sandbox
+
+After a restart, a background command whose process is gone is marked "ended, result not seen" instead of locking the project's terminal; Echo is told in every chat to check its result, which never counts as success, and you can mark it checked in Activity (#423). A dev server Echo starts in the sandbox can be opened from your browser through a per-chat forward on 127.0.0.1 (#424). The desktop build re-installs packages when the package list changes (#419). Not yet checked live. [Local milestone notes](docs/releases/v11.18.14.md)
+
 ## v11.18.13 — Echo stops re-reading files through the terminal, and re-runs a build after a fix
 
 Terminal commands that only print a file Echo has already seen (`sed -n`, `cat`, `head`, `tail` and pipes of those) are caught like a repeated file_read (#411). After a file change Echo may re-run the same build; a later passing check is named instead of "still fails"; a port number in a curl error is no longer reported as failed tests (#412). Agent reports are saved as their own kind of memory and left out of automatic recall (#413). None yet checked live. [Local milestone notes](docs/releases/v11.18.13.md)
