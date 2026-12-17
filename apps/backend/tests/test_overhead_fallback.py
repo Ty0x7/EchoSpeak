@@ -120,6 +120,15 @@ def first_request(owner_setup, profile: str, message: str = ""):
 # main 973d0c8 by the same estimate (system, tools), measured in a fresh worktree.
 MAIN_973D0C8 = {"project": 4272 + 3526, "chat": 3624 + 3195}
 TASKS = "task_list"
+TASKS_BUDGET = 230   # the Tasks rule and schema, as sent (owner decision; tests/test_task_list.py)
+
+
+def test_tasks_stays_in_its_own_budget(owner_setup):
+    from agent.lean import task_list
+    turn = first_request(owner_setup, "project")
+    sent = [s for s in turn.toolbox.schemas() if s["function"]["name"] == TASKS]
+    assert len(sent) == 1
+    assert sum(estimate(task_list.RULE + "\n", sent)) <= TASKS_BUDGET
 
 
 def without_tasks(turn) -> tuple[int, int]:
