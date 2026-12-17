@@ -195,16 +195,40 @@ def _bwrap(binary: str, mount: Path, repo: Path, git_argv: list[str], env: dict,
     if not (git_real.is_relative_to("/usr") or git_real.is_relative_to("/bin")):
         command += ["--ro-bind", str(git_real.parent), str(git_real.parent)]
     write = {str(Path(p).resolve()) for p in writable}
+    if write:
+        # A write may only reach git folders that belong to this project (or to a folder the caller named).
+        # A model-written link file must not steer it into another repository.
+        for folder in extra:
+            if not (folder.is_relative_to(mount) or any(folder.is_relative_to(w) for w in map(Path, write))):
+                raise Unavailable("untrusted", f"the worktree link points outside the project ({folder})")
     for folder in [mount, *extra]:
         if str(folder) not in write:
             command += ["--ro-bind", str(folder), str(folder)]
     for folder in sorted(write):
         command += ["--bind", folder, folder]
+    command += _mask_private(mount, write)
     sandbox_env = {key: value for key, value in env.items() if key.startswith("GIT_")}
     sandbox_env.update({"HOME": "/tmp", "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"})
     for key, value in sandbox_env.items():
         command += ["--setenv", key, value]
     return [*command, "--chdir", str(repo), "--", *git_argv]
+
+
+def _mask_private(mount: Path, write: set) -> list[str]:
+    """When the mounted folder holds the home folder's private places (the project IS the home folder, or
+    contains them), hide them the way the terminal sandbox does: empty folders and empty credential files."""
+    from agent.lean.linux_sandbox import HIDDEN_DIRS, HIDDEN_FILES
+    home = Path(os.path.expanduser("~")).resolve()
+    args: list[str] = []
+    for rel in HIDDEN_DIRS:
+        path = home / rel
+        if path.is_dir() and path.is_relative_to(mount) and str(path) not in write:
+            args += ["--tmpfs", str(path)]
+    for rel in HIDDEN_FILES:
+        path = home / rel
+        if path.is_file() and path.is_relative_to(mount):
+            args += ["--ro-bind", "/dev/null", str(path)]
+    return args
 
 
 def _wrap(binary: str, mount: Path, repo: Path, git_argv: list[str], env: dict, writable: Sequence[Path]) -> list[str]:
@@ -330,3 +354,79 @@ def run_git(repo: str | os.PathLike, args: Sequence[str], timeout: float = 3.0,
                               creationflags=_CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+# ---------------------------------------------------------------------------------------------------
+# Host writes (owner-confirmed commit, push, switch; EchoSpeak's own self-edit). These need the owner's
+# credentials and network, so they cannot run in the sandbox yet. They get a floor instead: the repository's
+# OWN config is read first (never includes) and refused if it names anything that can run a program or steer
+# a network call, and hooks, fsmonitor, filters and the ext:: transport are switched off on the command line.
+# Known limit (TODO #455): a background process could change the config between the check and the run.
+# ---------------------------------------------------------------------------------------------------
+_HOST_WRITE_REFUSED = re.compile(
+    r"^core\.(sshcommand|gitproxy|hookspath|fsmonitor|worktree|askpass|editor|pager)$"
+    r"|^protocol\.(.*\.)?allow$|^credential\.(.*\.)?helper$|^gpg\.(.*\.)?program$|^gpg\.ssh\.defaultkeycommand$", re.I)
+_HOST_WRITE_COMMANDS = {"add", "commit", "push", "switch", "reset"}
+_HOST_FLAGS = ("core.hooksPath=/dev/null", "protocol.ext.allow=never", "core.fsmonitor=false",
+               "core.untrackedCache=false", "transfer.bundleURI=false")
+
+
+def host_write_argv(repo: str | os.PathLike, args: Sequence[str]) -> list[str]:
+    """The argv for an owner-confirmed git write on the host, or ``Unavailable`` naming the setting to remove."""
+    binary = _git_binary()
+    if not binary:
+        raise Unavailable("missing", "git was not found")
+    folder = Path(str(repo)).resolve()
+    words = list(args)
+    if not words or words[0] not in _HOST_WRITE_COMMANDS or any(w.startswith("--output") for w in words[1:]):
+        raise Unavailable("refused", "that Git command is not one Echo runs for you")
+    env = _env()
+    inner = [binary, "--no-optional-locks", "-C", str(folder), "config", "--local", "--list", "-z", "--no-includes"]
+    try:
+        listed = subprocess.run(inner, capture_output=True, timeout=10, env=env, cwd=str(folder),
+                                stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+    except FileNotFoundError:
+        raise Unavailable("missing", "git was not found") from None
+    except subprocess.TimeoutExpired:
+        raise Unavailable("timeout", "reading the Git settings timed out") from None
+    except (OSError, subprocess.SubprocessError):
+        raise Unavailable("sandbox", "git could not start") from None
+    if listed.returncode != 0 or len(listed.stdout) > _MAX_CONFIG:
+        raise Unavailable("untrusted", "the repository's Git settings could not be read")
+    blanks: list[str] = []
+    for raw in listed.stdout.split(b"\0"):
+        if not raw:
+            continue
+        key = raw.decode("utf-8", "replace").partition("\n")[0]
+        if _REFUSED.search(key) or _HOST_WRITE_REFUSED.search(key):
+            raise Unavailable("untrusted", key)
+        pieces = key.split(".")
+        if len(pieces) >= 3 and pieces[-1].lower() in _PROGRAM_VARIABLES.get(pieces[0].lower(), ()):
+            if not _SAFE_KEY.match(key):
+                raise Unavailable("untrusted", key)
+            blanks += ["-c", key + ("=false" if pieces[-1].lower() == "required" else "=")]
+    flags = sum((["-c", item] for item in _HOST_FLAGS), [])
+    return [binary, "--no-optional-locks", *flags, *blanks, "-C", str(folder), *words]
+
+
+def host_write_env() -> dict:
+    """Environment for a host write: the owner's own (credentials, global config) plus no lazy fetch."""
+    env = dict(os.environ)
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    for key in ("GIT_EXTERNAL_DIFF", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_PROXY_COMMAND", "GIT_ASKPASS_OVERRIDE"):
+        env.pop(key, None)
+    return env
+
+
+def describe(exc: "Unavailable") -> str:
+    """A sentence the owner can act on."""
+    if exc.kind == "untrusted":
+        return (f"Git was not run: this project's own Git settings include \"{exc}\", which can run a program or "
+                "redirect a network call. Remove that setting from the project's .git/config (or the file it "
+                "includes) and try again.")
+    if exc.kind == "missing":
+        return "Git was not found. Install Git and reopen EchoSpeak."
+    if exc.kind == "refused":
+        return "Git was not run: that command is not one Echo runs for you."
+    return f"Git was not run: {exc}."

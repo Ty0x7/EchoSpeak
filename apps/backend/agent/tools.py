@@ -4600,8 +4600,8 @@ class SelfRollbackArgs(BaseModel):
     steps: int = Field(default=1, ge=1, le=10, description="Number of commits to roll back")
 
 
-# TODO(#455): self_edit/self_rollback still run Git writes (add, commit, reset) on the host in EchoSpeak's own
-# source tree. Reads (_git_repo_precondition, self_git_status) already use agent.lean.safe_git.
+# self_edit/self_rollback write (add, commit, reset) on the host in EchoSpeak's own source tree, behind the
+# safe_git.host_write_argv floor. TODO(#455): the config can change between that check and the run.
 def _git_repo_precondition(cwd: Path) -> Optional[dict]:
     """Return None when git identity is usable; else structured fail-closed payload.
 
@@ -4709,24 +4709,25 @@ def self_edit(file_path: str, old_content: str, new_content: str, commit_message
     # Create git commit for rollback
     try:
         # Check if file is tracked
-        result = subprocess.run(
-            ["git", "ls-files", "--error-unmatch", str(target)],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True
-        )
-        
+        from agent.lean import safe_git
+        result = safe_git.run_git(PROJECT_ROOT, ["ls-files", "--error-unmatch", str(target)], timeout=15)
+        if result is None:
+            return _self_mod_json_err("missing_precondition", "Git information is unavailable for this folder.")
         if result.returncode != 0:
             # File not tracked, add it
-            subprocess.run(["git", "add", str(target)], cwd=PROJECT_ROOT, check=True)
-        
+            subprocess.run(safe_git.host_write_argv(PROJECT_ROOT, ["add", str(target)]), cwd=PROJECT_ROOT,
+                           check=True, env=safe_git.host_write_env())
+
         # Commit current state
         subprocess.run(
-            ["git", "commit", "--allow-empty", "-m", f"[self_edit backup] {commit_message}"],
+            safe_git.host_write_argv(PROJECT_ROOT, ["commit", "--allow-empty", "-m", f"[self_edit backup] {commit_message}"]),
             cwd=PROJECT_ROOT,
             capture_output=True,
-            check=True
+            check=True,
+            env=safe_git.host_write_env(),
         )
+    except safe_git.Unavailable as exc:
+        return _self_mod_json_err("missing_precondition", safe_git.describe(exc))
     except subprocess.CalledProcessError as e:
         return _self_mod_json_err(
             "missing_precondition",
@@ -4771,13 +4772,10 @@ def self_rollback(steps: int = 1) -> str:
     
     try:
         # Get list of recent commits
-        result = subprocess.run(
-            ["git", "log", "--oneline", "-n", str(steps + 1)],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            check=True
-        )
+        from agent.lean import safe_git
+        result = safe_git.run_git(PROJECT_ROOT, ["log", "--oneline", "-n", str(steps + 1)], timeout=15)
+        if result is None or result.returncode:
+            return _self_mod_json_err("missing_precondition", "Git information is unavailable for this folder.")
         commits = result.stdout.strip().split("\n")
         
         if len(commits) <= steps:
@@ -4787,13 +4785,9 @@ def self_rollback(steps: int = 1) -> str:
             )
 
         # Only roll back commits that look like self_edit backups — never invent history.
-        head_msg = subprocess.run(
-            ["git", "log", "-1", "--pretty=%s"],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        head_msg = safe_git.run_git(PROJECT_ROOT, ["log", "-1", "--pretty=%s"], timeout=15)
+        if head_msg is None or head_msg.returncode:
+            return _self_mod_json_err("missing_precondition", "Git information is unavailable for this folder.")
         subject = str(head_msg.stdout or "").strip()
         if "[self_edit backup]" not in subject and "self_edit" not in subject.casefold():
             return _self_mod_json_err(
@@ -4803,11 +4797,12 @@ def self_rollback(steps: int = 1) -> str:
         
         # Perform rollback
         result = subprocess.run(
-            ["git", "reset", "--hard", f"HEAD~{steps}"],
+            safe_git.host_write_argv(PROJECT_ROOT, ["reset", "--hard", f"HEAD~{steps}"]),
             cwd=PROJECT_ROOT,
             capture_output=True,
             text=True,
-            check=True
+            check=True,
+            env=safe_git.host_write_env(),
         )
         
         return json.dumps(
@@ -4819,6 +4814,8 @@ def self_rollback(steps: int = 1) -> str:
             },
             ensure_ascii=False,
         )
+    except safe_git.Unavailable as exc:
+        return _self_mod_json_err("missing_precondition", safe_git.describe(exc))
     except subprocess.CalledProcessError as e:
         return _self_mod_json_err("tool_failed", f"Git rollback failed: {e.stderr or str(e)}")
     except Exception as e:

@@ -193,6 +193,10 @@ def create(root: Path, directory: Path, *, acknowledge_dirty: bool):
     directory.mkdir(parents=True, exist_ok=False)
     common = Path(git(root, "rev-parse", "--git-common-dir").decode().strip())
     common = (common if common.is_absolute() else root / common).resolve()
+    if not common.is_relative_to(Path(root).resolve()):
+        directory.rmdir()
+        raise ValueError("This project's Git folder is outside the project (a linked worktree, or a link file "
+                         "pointing elsewhere). Echo will not write into it. Attach the main repository folder instead.")
     git(root, "worktree", "add", "--no-checkout", "--detach", str(tree), head, writable=[directory, common])
     for name, content, mode in files:
         target = path(tree, name)
