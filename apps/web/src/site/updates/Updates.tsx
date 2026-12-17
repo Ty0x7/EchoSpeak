@@ -22,7 +22,7 @@ function Meta({ update, label }: { update: Update; label: string }) {
   return (
     <p className="u-meta">
       <span>{label}</span>
-      <a href={evidenceHref(update.page)} target="_blank" rel="noreferrer"><time dateTime={update.date}>{formatUpdateDate(update.date)}</time></a>
+      <a href={evidenceHref(update.page)} target="_blank" rel="noreferrer">{update.dated ? `${update.dated} ` : ""}<time dateTime={update.date}>{formatUpdateDate(update.date)}</time></a>
     </p>
   );
 }

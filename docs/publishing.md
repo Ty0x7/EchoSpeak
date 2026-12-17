@@ -109,10 +109,14 @@ release, the update file is changed in a website pull request, which the owner m
 - A number in a chart or in a summary line follows the same rule as a number in the text.
 - If the raw runs behind a number are no longer available, the page says so next to the number or in its limits.
 - A number with no evidence is removed, or the sentence says it was not measured.
-- For the front-page updates and a launch page this is checked by a test (`apps/web/src/site/evidence.test.ts`): a
-  number outside a link fails, and so does a link to a file that does not exist or does not contain the number. The
-  test looks for the number's characters in the file. It cannot tell whether the sentence around it says the same
-  thing, so a person still reads each claim against its source.
+- On the front page and on a launch page, a number's link names the file and quotes the words of it that hold the
+  number: `[61 new tests](docs/releases/v11.18.14.md "61 new tests (the coordinator's sealed run of the file: 61
+  passed)")`. The page shows the quote when the link is pointed at. A test (`apps/web/src/site/evidence.test.ts`)
+  fails when a number stands outside a link, when the file is missing or no longer says the quoted words, or when
+  the number is not in the quote as a whole number. So editing a quoted sentence in a report or a release note
+  fails the test until the page's claim is read again and its quote updated.
+- The test cannot tell whether the sentence on the page says the same thing as the quote. A person still reads
+  each claim against its quote.
 
 The December 2026 audit of the first five posts ([PR #294](https://github.com/Ty0x7/EchoSpeak/pull/294), which adds
 `docs/research/research-audit-2026-12.md`) is the worked example: it found two rates recorded only on an unmerged branch, four statements with no

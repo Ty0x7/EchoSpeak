@@ -55,13 +55,14 @@ function ModelTable() {
   return (
     <div className="l-table">
       <table>
-        <thead><tr><th scope="col">Model</th><th scope="col">Tokens a second</th><th scope="col">Where it runs</th></tr></thead>
+        <thead><tr><th scope="col">Model</th><th scope="col">Tokens a second</th><th scope="col">Where it runs</th><th scope="col">Measured</th></tr></thead>
         <tbody>
           {MODELS.map((m) => (
             <tr key={m.name}>
               <th scope="row"><EvidenceText>{m.name}</EvidenceText></th>
               <td className="l-num"><EvidenceText>{m.speed}</EvidenceText></td>
               <td>{m.fit}</td>
+              <td className="l-when"><EvidenceText>{m.measured}</EvidenceText></td>
             </tr>
           ))}
         </tbody>

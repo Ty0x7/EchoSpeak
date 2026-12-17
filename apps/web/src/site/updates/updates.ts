@@ -3,9 +3,11 @@
  * One file per update. The newest file of all is the "latest update" near the top; the newest of each kind
  * (harness, model) is shown further down.
  *
- * Publishing rule (docs/publishing.md): every number links to a committed file that contains it. A repository path
- * in a link (`[61 new tests](docs/releases/v11.18.14.md)`) becomes a link to that file on GitHub, and
- * updates.test.ts checks that the file exists and holds the number.
+ * Publishing rule (docs/publishing.md): every number links to a committed file that contains it. A link names the
+ * file by its repository path and quotes the words that hold the number:
+ * `[61 new tests](docs/releases/v11.18.14.md "61 new tests (the coordinator's sealed run of the file: 61 passed)")`.
+ * The page opens the file on GitHub and shows the quote when the link is pointed at; evidence.test.ts checks that the
+ * file still says those words and that they hold the number.
  */
 import { parseFrontMatter, REPO_BLOB } from "../research/posts";
 
@@ -18,6 +20,8 @@ export interface Update {
   title: string;
   /** ISO date, 2026-12-16. */
   date: string;
+  /** What the date is, when it is not the release date: "Measured". */
+  dated: string;
   /** Its full page: a repository path (a release note or a model page), or a site route starting with "#/". */
   page: string;
   /** One or two sentences, inline Markdown. */
@@ -43,6 +47,7 @@ function parse(raw: string): Update {
     name: head.name || "",
     title: head.title || "",
     date: head.date || "",
+    dated: head.dated || "",
     page: head.page || "",
     summary: head.summary || "",
     status: head.status || "",

@@ -163,10 +163,23 @@ html:has(.h-opening) { overflow: hidden; }
   gap: clamp(24px, 5vw, 70px);
   margin: clamp(30px, 4vw, 54px) 0;
 }
+/* A card opens its article from anywhere on it (the title's link is stretched over the card); the numbers inside
+   are links of their own, to the report that holds them, and sit above it. */
+.h-experiment, .h-research-studies li { position: relative; }
+.h-experiment h3 a::after, .h-research-studies li > span > a::after { content: ""; position: absolute; inset: 0; }
+.site :is(.h-experiment, .h-research-studies) :is(p, strong, small) a {
+  position: relative;
+  z-index: 1;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+.site :is(.h-experiment, .h-research-studies) :is(p, strong, small) a:hover { text-decoration-color: currentColor; }
 .h-experiment { min-width: 0; border-top: 1px solid var(--line-2); }
 .h-experiment h3 { margin: 0; font: 750 clamp(1.3rem, 2.2vw, 1.95rem)/1.14 var(--display); }
 .h-experiment p { margin: 9px 0 0; max-width: 42ch; color: var(--dim); line-height: 1.55; text-wrap: pretty; }
-.h-experiment:is(:hover, :focus-visible) h3, .h-research-studies a:is(:hover, :focus-visible) strong { text-decoration: underline; text-underline-offset: 4px; }
+.h-experiment:has(h3 a:is(:hover, :focus-visible)) h3, .h-research-studies li:has(> span > a:is(:hover, :focus-visible)) > span > a strong { text-decoration: underline; text-underline-offset: 4px; }
 .h-run-plot, .h-chip-plot { min-height: clamp(129px, 14vw, 168px); }
 .h-run-plot { display: grid; align-content: center; gap: 12px; }
 .h-run-row { display: grid; grid-template-columns: 6ch 1fr 4ch; align-items: center; gap: 12px; font: 600 .875rem/1.1 var(--mono); color: var(--dim); }
@@ -192,7 +205,7 @@ html:has(.h-opening) { overflow: hidden; }
   list-style: none;
   border-top: 1px solid var(--line);
 }
-.h-research-studies a { display: flex; align-items: flex-start; gap: 12px; }
+.h-research-studies li { display: flex; align-items: flex-start; gap: 12px; }
 .h-research-studies svg { flex: none; color: var(--accent); }
 .h-research-studies strong { display: block; color: var(--text); font: 700 1.125rem/1.2 var(--display); }
 .h-research-studies small { display: block; margin-top: 5px; color: var(--dim); font-size: .9375rem; line-height: 1.45; }
@@ -256,14 +269,14 @@ html:has(.h-opening) { overflow: hidden; }
   .h-research-copy { grid-template-columns: 1fr; gap: 13px; }
   .h-research-copy p { max-width: 52ch; }
   .h-research-studies { gap: 14px; }
-  .h-research-studies a { display: grid; gap: 8px; }
+  .h-research-studies li { display: grid; gap: 8px; }
   .h-download { grid-template-columns: minmax(0, .68fr) minmax(0, 1fr); }
 }
 @media (max-width: 580px) {
   .h-research-links, .h-research-studies { grid-template-columns: minmax(0, 1fr); }
   .h-research-links { gap: 26px; }
   .h-run-plot, .h-chip-plot { min-height: 118px; }
-  .h-research-studies a { display: flex; gap: 13px; }
+  .h-research-studies li { display: flex; gap: 13px; }
   .h-download { grid-template-columns: 1fr; gap: 12px; justify-items: center; text-align: center; }
   .h-folder-stage { min-height: 0; width: min(64%, 200px); padding-top: 12px; }
   .h-project-folder { width: 100%; }

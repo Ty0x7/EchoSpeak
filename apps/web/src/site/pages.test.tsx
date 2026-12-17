@@ -60,13 +60,18 @@ describe("front page", () => {
     }
   });
 
+  it("shows the quoted words of the file on a number's link", () => {
+    expect(section(html, 'id="streams-title"')).toContain('title="In the file: 47 sandbox tests pass"');
+    expect(section(html, 'id="research-title"')).toMatch(/title="In the file: Execution success[^"]*48% \| 83%"/);
+  });
+
   it("still has the place the menu's See it work link goes to", () => {
     expect(html.match(/id="watch"/g)).toHaveLength(1);
     expect(section(html, 'id="agents-title"')).toContain('id="watch"');
   });
 
-  it("puts every number of the updates inside a link", () => {
-    for (const mark of ['id="latest-title"', 'id="streams-title"']) {
+  it("puts every number of the updates and of the research teaser inside a link", () => {
+    for (const mark of ['id="latest-title"', 'id="streams-title"', 'id="research-title"']) {
       expect(outsideLinks(section(html, mark)).match(/\S*\d\S*/g) ?? []).toEqual([]);
     }
   });
