@@ -710,7 +710,7 @@ class Config:
     def _load_env_vars(self):
         """Load configuration from environment variables."""
         local_provider_raw = os.getenv("LOCAL_MODEL_PROVIDER", "lmstudio")
-        embedding_provider_raw = os.getenv("EMBEDDING_PROVIDER", "openai")
+        embedding_provider_raw = os.getenv("EMBEDDING_PROVIDER", "ollama")  # local; cloud embeddings only when chosen
         try:
             local_provider = ModelProvider(local_provider_raw)
         except Exception:
