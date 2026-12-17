@@ -23,7 +23,7 @@ def _run(tui, args):
         return {"status": "queued"}
     tui.client.request = request
     tui.client.post = lambda path, body=None, **k: request("POST", path, body)
-    tui.client.get = lambda path, **k: {"settings": {"voice_read_aloud_terminal": False}}
+    tui.client.get = lambda path, **k: {"settings": {"voice_read_aloud": False}}
 
     async def go():
         await tui.cmd_voice(args)
@@ -36,7 +36,7 @@ def test_on_and_off_persist_with_list_args(args, expected):
     with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
         tui, _ = make_tui()
         calls, notes = _run(tui, args)
-        assert ("PUT", "/settings", {"voice_read_aloud_terminal": expected}) in calls
+        assert ("PUT", "/settings", {"voice_read_aloud": expected}) in calls
         assert ("reads replies aloud" if expected else "silent") in notes[-1]
 
 

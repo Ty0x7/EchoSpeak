@@ -23,6 +23,8 @@ import workbenchCss from "./workbench/workbench.css?inline";
 import { CreationsPage } from "./creations/CreationsPage";
 import { FirstRunSetup } from "./setup/FirstRunSetup";
 import { SettingsPanel } from "./settings/SettingsPanel";
+import { parseBool, parseEffort, useSavedSetting } from "./settings/useSavedSetting";
+import { watchSettings } from "./settings/settingsLive";
 import { SystemCheckNotice } from "./settings/SystemCheck";
 import { PausedNotice, StopEverythingButton } from "./dashboard/StopEverything";
 import { LeanMessage } from "./lean/LeanMessage";
@@ -762,22 +764,19 @@ export const Dashboard: React.FC<{
     providerInfo, setProviderModels, providerDraft, setProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
     refreshProviderInfo, showModelPicker, modelPickerOptions, modelPickerValue, modelsLoading,
   } = useProviderSettings({ apiBase, activeThreadIdRef, cancelSessionTurn });
-  const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(
-    () => window.localStorage.getItem("echospeak.chat.thinking_enabled") !== "false",
+  // How hard the model thinks is a saved setting shared with the terminal (settings.json `chat_*`); localStorage
+  // only mirrors it for the Companion window, which reads it from there.
+  const [settingError, setSettingError] = useState("");
+  const [thinkingEnabled, setThinkingEnabled] = useSavedSetting<boolean>(
+    apiBase, "chat_thinking_enabled", window.localStorage.getItem("echospeak.chat.thinking_enabled") !== "false", parseBool,
+    (value) => window.localStorage.setItem("echospeak.chat.thinking_enabled", String(value)),
+    "echospeak.chat.thinking_enabled", setSettingError,
   );
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
-    const stored = window.localStorage.getItem("echospeak.chat.reasoning_effort");
-    return stored === "minimal" || stored === "low" || stored === "medium" || stored === "high" ||
-      stored === "extra_high" || stored === "max" || stored === "ultra"
-      ? stored
-      : "medium";
-  });
-  useEffect(() => {
-    window.localStorage.setItem("echospeak.chat.thinking_enabled", String(thinkingEnabled));
-  }, [thinkingEnabled]);
-  useEffect(() => {
-    window.localStorage.setItem("echospeak.chat.reasoning_effort", reasoningEffort);
-  }, [reasoningEffort]);
+  const [reasoningEffort, setReasoningEffort] = useSavedSetting<ReasoningEffort>(
+    apiBase, "chat_reasoning_effort", parseEffort(window.localStorage.getItem("echospeak.chat.reasoning_effort")) ?? "medium", parseEffort,
+    (value) => window.localStorage.setItem("echospeak.chat.reasoning_effort", value),
+    "echospeak.chat.reasoning_effort", setSettingError,
+  );
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   // The scroller is keyed by conversation, so it's replaced on every switch: observers follow the element
@@ -1726,7 +1725,15 @@ export const Dashboard: React.FC<{
       void refreshRoster();
     };
     window.addEventListener("focus", onFocus);
-    return () => { alive = false; window.removeEventListener("focus", onFocus); };
+    // Another look (the terminal, the Settings window) changed a setting: follow it now, not at the next restart.
+    const stopWatching = watchSettings(apiBase, (saved) => {
+      if (!alive) return;
+      void loadAssistantMode(apiBase, fetchWithTimeout).then(mode => { if (alive) setAssistantMode(mode); });
+      void refreshApprovalMode();
+      if (saved.lean_approval_mode !== undefined) setApprovalMode(String(saved.lean_approval_mode));
+      void refreshProviderInfo();
+    });
+    return () => { alive = false; stopWatching(); window.removeEventListener("focus", onFocus); };
   }, [apiBase]);
   const unifiedLayout = assistantMode === "unified" && overviewRows !== null;
   const overviewKey = `${threads.length}:${threads.map(t => t.id + t.name + t.messageCount).join("|").length}:${rooms.length}:${[...inFlightSessionIds].join(",")}:${activeProjectId}`;
@@ -2330,7 +2337,7 @@ export const Dashboard: React.FC<{
                     <ComposerInput
                       coding={mainPage === "code"}
                       threads={threads} projects={projects} activeThreadId={activeThreadId}
-                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError}
+                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError || settingError}
                       folderPathFromDrop={folderPathFromDrop} attachFolder={attachFolder} onRemoveFolder={async () => {
                         const response = await fetch(`${apiBase}/projects/deactivate?thread_id=${encodeURIComponent(activeThreadId)}`, { method: "POST" });
                         if (!response.ok) return;

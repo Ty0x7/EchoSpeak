@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { noteOwnRevision, watchSettings } from "./settingsLive";
 
 export type SettingsMap = Record<string, any>;
 export type SaveState = "idle" | "saving" | "saved" | "error";
@@ -30,8 +31,11 @@ export function useSettings(apiBase: string) {
     // Wait for pending edits before refreshing so their newer values win.
     const voiceChanged = () => { void saveQueue.current.then(load); };
     window.addEventListener("echospeak.voice-settings-changed", voiceChanged);
-    return () => window.removeEventListener("echospeak.voice-settings-changed", voiceChanged);
-  }, [load]);
+    // A change made in the terminal or another window shows here without reopening Settings. Edits still waiting to
+    // be saved go first, so a newer value here is never replaced by an older one.
+    const stopWatching = watchSettings(apiBase, () => { void saveQueue.current.then(load); });
+    return () => { stopWatching(); window.removeEventListener("echospeak.voice-settings-changed", voiceChanged); };
+  }, [load, apiBase]);
 
   const save = useCallback(
     (patch: SettingsMap) => {
@@ -55,6 +59,7 @@ export function useSettings(apiBase: string) {
         }
         const data = await resp.json();
         setSettings(data.settings || {});
+        noteOwnRevision(apiBase, data.revision);
         // The chat's model picker listens so a new default shows up there too.
         const detail = JSON.parse(JSON.stringify(patch, (key, value) => /api_key|secret|token|password/i.test(key) && typeof value === "string" ? (value ? "***" : "") : value));
         window.dispatchEvent(new CustomEvent("echospeak:settings-saved", { detail }));

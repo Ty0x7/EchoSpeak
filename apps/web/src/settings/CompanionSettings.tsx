@@ -92,10 +92,6 @@ export function CompanionSettings({ s, save, apiBase }: { s: SettingsMap; save: 
         <Select value={String(s.companion_checkin_minutes ?? 0)} onChange={v => save({ companion_checkin_minutes: Number(v) })}
           options={[{ value: "0", label: "Off" }, { value: "30", label: "Every 30 minutes" }, { value: "60", label: "Every 60 minutes" }]} />
       </Row>
-      <Row label="Humour">
-        <Select value={String(s.companion_humor ?? 1)} onChange={v => save({ companion_humor: Number(v) })}
-          options={[{ value: "0", label: "None" }, { value: "1", label: "Light" }, { value: "2", label: "Playful" }]} />
-      </Row>
       <Row label="Wording" help="Phrases: your SOUL's lines, no model. Local model: your local model rewords each line; any rewrite that adds a fact is thrown away.">
         <Select value={String(s.companion_soul_style || "templates")} onChange={v => save({ companion_soul_style: v })}
           options={[{ value: "templates", label: "Phrases (fastest)" }, { value: "local_model", label: "Local model" }]} />

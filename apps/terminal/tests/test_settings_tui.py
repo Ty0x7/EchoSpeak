@@ -2,7 +2,7 @@
 
 Prompted by a real session (18 November 2026): the owner asked Echo to build a Pong game, Echo said
 file creation was turned off in settings, and the terminal offered no way to see or change that. Every
-action switch was off, and "Write files" also needs the master switch "Actions on this computer".
+action switch was off, and "Create and edit files" also needs the master switch "Allow actions on this computer".
 
 Pure helpers are tested directly; the screens through the app's real key bindings, against a client
 that records what is written, so a screen that looks right but saves the wrong thing fails here.
@@ -48,28 +48,28 @@ def test_switches_can_be_named_the_way_people_say_them():
     assert control.switch_key("files") == "allow_file_write"
     assert control.switch_key("terminal") == "allow_terminal_commands"
     assert control.switch_key("actions") == "enable_system_actions"
-    assert control.switch_key("Write files") == "allow_file_write"
+    assert control.switch_key("Create and edit files") == "allow_file_write"
     assert control.switch_key("nonsense") is None
 
 
 def test_the_owners_pong_answer_gets_a_hint_naming_the_switches_that_are_really_off():
     hint = control.blocked_hint([PONG], ALL_OFF)
-    assert hint and "Write files" in hint and "Actions on this computer" in hint and "/permissions" in hint
+    assert hint and "Create and edit files" in hint and "Allow actions on this computer" in hint and "/permissions" in hint
     assert control.blocked_hint([PONG], {**ALL_OFF, "enable_system_actions": True, "allow_file_write": True}) is None
     assert control.blocked_hint(["Here is your Pong game, saved to pong.html."], ALL_OFF) is None
     # Explaining permissions is not being blocked by one.
     assert control.blocked_hint(["chmod changes a file's permissions; 644 means the owner can write it."], ALL_OFF) is None
     term = control.blocked_hint(["Error: terminal commands are disabled in Settings > Permissions."],
                                 {**ALL_OFF, "enable_system_actions": True})
-    assert term and "Terminal commands" in term and "Actions on this computer" not in term
+    assert term and "Run terminal commands" in term and "Allow actions on this computer" not in term
 
 
 def test_agent_tool_groups_have_names_and_say_which_switch_still_gates_them():
     rows = control.toolset_rows(["core", "terminal", "web"], ["core", "web", "terminal", "desktop"], ALL_OFF)
     by_id = {r["id"]: r for r in rows}
     assert by_id["core"]["label"] == "Files and basics" and by_id["core"]["on"]
-    assert "Write files" in by_id["core"]["needs"]               # writing still needs the global switch
-    assert "Terminal commands" in by_id["terminal"]["needs"]
+    assert "Create and edit files" in by_id["core"]["needs"]               # writing still needs the global switch
+    assert "Run terminal commands" in by_id["terminal"]["needs"]
     assert by_id["desktop"]["on"] is False and by_id["web"]["needs"] == ""
     on = {**ALL_OFF, "enable_system_actions": True, "allow_terminal_commands": True}
     assert control.toolset_rows(["terminal"], ["terminal"], on)[0]["needs"] == ""
@@ -150,16 +150,16 @@ def test_settings_opens_a_hub_and_permissions_turn_write_files_on_with_the_maste
         assert any("Permissions" in label for label in labels) and any("Agents" in label for label in labels)
         await _step(tui, "1")                                         # Permissions
         assert "Permissions" in _title(tui)
-        write = next(i for i, o in enumerate(tui.dialog.options) if "Write files" in o.label)
+        write = next(i for i, o in enumerate(tui.dialog.options) if "Create and edit files" in o.label)
         await _step(tui, str(write + 1))
-        assert tui.dialog is not None and "Write files" in _title(tui)
+        assert tui.dialog is not None and "Create and edit files" in _title(tui)
         body = " ".join(t for _s, t in tui.dialog.body)
-        assert "Actions on this computer" in body                     # it says what else turns on
+        assert "Allow actions on this computer" in body                     # it says what else turns on
         await _step(tui, "y")
         put = [w for w in tui.client.writes if w[0] == "PUT"]
         assert put == [("PUT", "/settings", {"enable_system_actions": True, "allow_file_write": True})]
         assert "Permissions" in _title(tui)                           # the list stays open for the next change
-        row = next(o for o in tui.dialog.options if "Write files" in o.label)
+        row = next(o for o in tui.dialog.options if "Create and edit files" in o.label)
         assert "[on]" in row.label
         await _step(tui, Keys.Escape)
         assert "Settings" in _title(tui)                              # back to the hub
@@ -221,7 +221,7 @@ def test_a_blocked_answer_ends_with_one_line_pointing_at_the_switch():
         tui.run.feed({"type": "agent_done", "message_id": "m1", "text": PONG}, tui.now())
         await tui._end_run("completed")
         said = "\n".join("".join(part[1] for part in row) for row in tui._transcript_rows())
-        assert "Write files" in said and "/permissions" in said
+        assert "Create and edit files" in said and "/permissions" in said
     session(go, SettingsClient())
 
 
