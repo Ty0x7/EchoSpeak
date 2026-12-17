@@ -803,7 +803,7 @@ class EchoTUI:
             current = entry is item
             clock = ""
             if current:
-                clock = "needs your OK" if waiting else M.fmt_elapsed(now - run.task_step[1])
+                clock = TK.NEEDS_OK if waiting else M.fmt_elapsed(now - run.task_step[1])
             left = f" {TK.mark(entry, g)} {TK.row_text(entry)}"
             narrow = w < L.NARROW or not clock
             if narrow:

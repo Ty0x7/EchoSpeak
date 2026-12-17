@@ -131,7 +131,9 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
       let next: LeanLiveState = { ...state, tasks: kept, tasksSince: fresh ? at : state.tasksSince };
       const line = endLine(kept);
       const last = state.order[state.order.length - 1];
-      if (line && last && !(state.tasks && state.tasks.list_id === kept.list_id && state.tasks.state === kept.state)) {
+      const endKey = `${kept.list_id}:${kept.state}`;
+      if (line && last && !(state.tasksEnded ?? []).includes(endKey)) {
+        next = { ...next, tasksEnded: [...(state.tasksEnded ?? []), endKey] };
         next = patchMessage(next, last, (m) => ({ ...m, segments: [...m.segments, { kind: "note", step: 0, text: line, at }] }));
       }
       return next;

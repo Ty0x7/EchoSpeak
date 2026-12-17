@@ -259,6 +259,42 @@
     ],
     "more": ""
    }
+  },
+  {
+   "name": "escape codes and control characters never reach the screen",
+   "snapshot": {
+    "list_id": "f",
+    "revision": 2,
+    "state": "active",
+    "done": 0,
+    "total": 2,
+    "items": [
+     {
+      "n": 1,
+      "text": "Fix \u001b[31mred\u001b[0m door\u0007",
+      "status": "in_progress"
+     },
+     {
+      "n": 2,
+      "text": "Report \u0000\u001b]0;title\u0007now",
+      "status": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "header": "Tasks 0 of 2",
+    "one_row": "Tasks 0 of 2 · Fix red door",
+    "end_line": "",
+    "rows": [
+     "1 Fix red door",
+     "2 Report now"
+    ],
+    "status": [
+     "in_progress",
+     "pending"
+    ],
+    "more": ""
+   }
   }
  ]
 }

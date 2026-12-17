@@ -105,3 +105,13 @@ def test_the_tasks_command_prints_the_list_and_ctrl_t_is_bound():
         asyncio.run(tui.cmd_tasks([]))
         text = "\n".join(b.text for b in shown)
         assert "Tasks 1 of 2" in text and "kept this" in text and "◉ 2 Step 2" in text
+
+
+def test_tasks_prints_only_the_newest_notes_and_a_bounded_number_of_lines():
+    notes = [f"note {k}" for k in range(12)]
+    snap = {"state": "active", "done": 0, "total": 60,
+            "items": [_item(1, "in_progress", notes=notes)] + [_item(n, "pending") for n in range(2, 61)]}
+    lines = TK.full_lines(snap, Glyphs())
+    assert len(lines) <= TK.FULL_LINES
+    assert any("note 11" in line for line in lines) and not any("note 8" in line for line in lines)
+    assert lines[-1].strip().endswith("lines") and "+" in lines[-1]

@@ -43,8 +43,11 @@ export function acceptTasks(old: TaskSnapshot | undefined, next: unknown): TaskS
   return Number(snap.revision || 0) >= Number(old.revision || 0) ? snap : old;
 }
 
+// Terminal escape sequences and control characters never reach the screen (the terminal does the same: render.sanitize).
+const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-Z\\-_]/g;
+const CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 const oneLine = (text: unknown, limit: number) => {
-  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  const flat = String(text ?? "").replace(ESCAPES, "").replace(CONTROLS, "").replace(/\s+/g, " ").trim();
   return flat.length > limit ? flat.slice(0, limit - 1) + "…" : flat;
 };
 

@@ -65,3 +65,16 @@ describe("the task_list event in the live state", () => {
     expect(leanReducer(start, { type: "task_list", items: "x" } as LeanEvent)).toBe(start);
   });
 });
+
+describe("one end line per list and ending, as in the terminal", () => {
+  it("a list that stops, resumes and stops again gets one stop line", () => {
+    const start = leanReducer(emptyLive("r1"), { type: "agent_start", request_id: "r1", message_id: "m1", agent: { id: "echo", name: "Echo" } } as LeanEvent);
+    const ev = (revision: number, state: string) => snapEvent({ revision, state, reason: "step limit", done: 1 });
+    let live = leanReducer(start, ev(1, "active"));
+    live = leanReducer(live, ev(2, "stopped"));
+    live = leanReducer(live, ev(3, "active"));
+    live = leanReducer(live, ev(4, "stopped"));
+    const notes = live.messages.m1.segments.filter((s) => s.kind === "note");
+    expect(notes).toHaveLength(1);
+  });
+});

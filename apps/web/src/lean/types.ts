@@ -110,6 +110,8 @@ export type LeanLiveState = {
   tasks?: TaskSnapshot;
   /** When this run first saw the list (the header's clock). */
   tasksSince?: number;
+  /** list_id:state of the lists whose end line is already in the message (once each, as in the terminal). */
+  tasksEnded?: string[];
   order: string[];
   messages: Record<string, LeanMessageData>;
 };

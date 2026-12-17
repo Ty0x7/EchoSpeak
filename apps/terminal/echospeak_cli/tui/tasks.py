@@ -125,8 +125,19 @@ def more_text(more: int) -> str:
     return f"+{more} more"
 
 
+FULL_NOTES = 3        # newest notes per step that /tasks prints
+FULL_LINES = 40       # lines /tasks prints at most (the rest is counted)
+
+
 def full_lines(snap: dict, glyphs: Any) -> list[str]:
-    """Every step with its notes and why dropped ones were dropped, for /tasks."""
+    """Every step with its newest notes and why dropped ones were dropped, for /tasks: at most FULL_LINES lines."""
+    lines = _full_lines(snap, glyphs)
+    if len(lines) <= FULL_LINES:
+        return lines
+    return lines[:FULL_LINES - 1] + [f"   {more_text(len(lines) - FULL_LINES + 1)} lines"]
+
+
+def _full_lines(snap: dict, glyphs: Any) -> list[str]:
     lines = [one_row(snap) if snap.get("state") in ("finished", "stopped") else header(snap)]
     for item in _items(snap):
         line = f"{mark(item, glyphs)} {row_text(item)}"
@@ -135,6 +146,6 @@ def full_lines(snap: dict, glyphs: Any) -> list[str]:
         elif item.get("status") == "done" and item.get("unverified"):
             line += " · not checked"
         lines.append(line)
-        for note in item.get("notes") or []:
+        for note in (item.get("notes") or [])[-FULL_NOTES:]:
             lines.append(f"    {glyphs.elbow} {one_line(sanitize(note), 120)}")
     return lines
