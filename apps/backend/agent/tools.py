@@ -5125,11 +5125,9 @@ def project_status(workspace_path: str = "") -> str:
 
         # ── 1. Git Status ──
         try:
-            git_result = subprocess.run(
-                ["git", "status", "--porcelain", "-b"],
-                cwd=str(ws_root), capture_output=True, text=True, timeout=10
-            )
-            if git_result.returncode == 0:
+            from agent.lean.safe_git import run_git
+            git_result = run_git(str(ws_root), ["status", "--porcelain", "-b"], timeout=10)
+            if git_result is not None and git_result.returncode == 0:
                 git_lines = git_result.stdout.strip().split("\n")
                 branch_line = git_lines[0] if git_lines else "unknown"
                 changes = [l for l in git_lines[1:] if l.strip()]
