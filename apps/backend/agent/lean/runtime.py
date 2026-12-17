@@ -1234,6 +1234,17 @@ class LeanSession:
             # Added before the work grant is taken, so set_objective is part of it.
             ledger = self._verifier_for(persona)
             toolbox.native.setdefault("set_objective", verification.objective_tool(ledger))
+        checklist = None
+        if ledger is not None and depth == 0 and settings.task_list_on():
+            # The agent the user talks to gets its checklist wherever set_objective is offered; not plain Chat, guests,
+            # planning turns or delegated helpers (design spec §3.4, card H2).
+            from agent.lean import task_list as task_list_mod
+            asked = request_text(self._user_message or message)
+            checklist = task_list_mod.for_request(
+                self.session_id, asked, work_record.is_continuation(asked) and self.caller_role == "owner",
+                request_id=self.request_id, emit=self.emit, ledger=ledger, check_command=ledger.check_command,
+                save=task_list_mod.saver(self.session_id), reorder=settings.task_order_on())
+            toolbox.native.setdefault(task_list_mod.NAME, checklist.tool())
         original_names = set(toolbox.names)
         if self._is_discussion():
             original_names.update({"assign_tasks", "complete_task"})
@@ -1249,7 +1260,7 @@ class LeanSession:
             toolbox.focus(code_mode.focus(), named_in=message)
         elif not guest and self._small_builder(persona):
             # A builder on a local model sees its file, terminal and team tools; the rest load on demand.
-            toolbox.focus(BUILDER_FOCUS, named_in=message)
+            toolbox.focus(BUILDER_FOCUS | {"read_output"}, named_in=message)
         elif not guest and self._local_model(persona):
             # Any other agent on a local model: everyday tools up front, the rest through find_tools (R12).
             toolbox.focus(chat_mode.COMPACT_FOCUS if chat_run is not None and chat_run.profile == "compact" else CHAT_FOCUS,
@@ -1595,6 +1606,13 @@ class LeanSession:
         elif clock_query:
             turn.prefetch = None
             turn.prefetch_reply = lambda _rows: memory_quality.saved_clock_reply(memories)
+        if checklist is not None:
+            turn.task_list = checklist
+            # A "continue" carries the list on: its note goes on the request from the first step; another request
+            # gets one line about a stopped list, and the model decides (design spec §3.4).
+            turn.task_note_at_start = checklist.state == "active" and bool(checklist.items)
+            if checklist.parked_line():
+                turn.request_note = (turn.request_note + "\n" if turn.request_note else "") + checklist.parked_line()
         if ledger is not None:
             turn.verifier = ledger
             if ledger.resumed and ledger.active():

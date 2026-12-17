@@ -49,13 +49,14 @@ class QueryRequest(BaseModel):
     include_memory: bool = Field(default=True, description="Include conversation memory")
     thread_id: Optional[str] = Field(default=None, description="Conversation Session id")
     workspace: Optional[str] = Field(default=None, description="Optional workspace/mode override (ex: auto|chat|coding|research)")
-    thinking_enabled: bool = Field(
-        default=True,
-        description="Request provider-native reasoning controls when the selected provider supports them",
+    thinking_enabled: Optional[bool] = Field(
+        default=None,
+        description="Request provider-native reasoning controls when the selected provider supports them. "
+                    "Left out, the saved Chat setting (chat_thinking_enabled) decides.",
     )
-    reasoning_effort: Literal[
+    reasoning_effort: Optional[Literal[
         "minimal", "low", "medium", "high", "extra_high", "max", "ultra"
-    ] = Field(default="medium")
+    ]] = Field(default=None, description="Left out, the saved Chat setting (chat_reasoning_effort) decides.")
     client_request_id: Optional[str] = Field(
         default=None,
         min_length=8,
@@ -92,6 +93,18 @@ class QueryResponse(BaseModel):
     trace_id: Optional[str] = None
     thread_state: Optional[dict[str, Any]] = None
     voice_turn_id: Optional[str] = None
+
+
+def chat_controls(request: "QueryRequest") -> tuple[bool, str]:
+    """(thinking, effort) for a turn: what the message carries, else the saved Chat settings. The terminal sends
+    neither, so its chats follow the same setting as the app's."""
+    thinking = request.thinking_enabled
+    if thinking is None:
+        thinking = bool(getattr(config, "chat_thinking_enabled", True))
+    effort = request.reasoning_effort or str(getattr(config, "chat_reasoning_effort", "") or "medium")
+    if effort not in {"minimal", "low", "medium", "high", "extra_high", "max", "ultra"}:
+        effort = "medium"
+    return thinking, effort
 
 
 def _prepare_query_transport(request: QueryRequest, request_id: str) -> str:
@@ -348,6 +361,7 @@ def query(request: QueryRequest):
         # payloads do not override backend-selected workspace/mode.
         thread_state = get_state_store().get_thread_state(request.thread_id).model_dump()
         handler = _EventSink()
+        _controls = chat_controls(request)
         response, success = agent.process_query(
             request.message,
             include_memory=request.include_memory,
@@ -356,8 +370,8 @@ def query(request: QueryRequest):
             source=source,
             cancel_event=cancel_event,
             request_id=request_id,
-            thinking_enabled=request.thinking_enabled,
-            reasoning_effort=request.reasoning_effort,
+            thinking_enabled=_controls[0],
+            reasoning_effort=_controls[1],
         )
         doc_sources = agent.get_last_doc_sources() if request.include_memory else []
         store = get_state_store()
@@ -473,6 +487,7 @@ async def query_stream(request: QueryRequest):
         source = _prepare_query_transport(request, request_id)
         _record_session_message(request.thread_id, request.message)
         agent = get_agent(request.thread_id)
+        _controls = chat_controls(request)
         _start_agent_thread(
             agent=agent,
             message=request.message,
@@ -482,8 +497,8 @@ async def query_stream(request: QueryRequest):
             request_id=request_id,
             q=q,
             cancel_event=cancel_event,
-            thinking_enabled=request.thinking_enabled,
-            reasoning_effort=request.reasoning_effort,
+            thinking_enabled=_controls[0],
+            reasoning_effort=_controls[1],
             source=source,
             voice_turn_id=str(request.voice_turn_id or ""),
             agent_id=str(request.agent_id or ""),

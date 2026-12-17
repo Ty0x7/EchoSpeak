@@ -280,6 +280,10 @@ class Renderer:
                 self.trim_update = text
                 return []
             return self._note(text, "  ")
+        if kind == "task_list" and evt.get("change") in {"created", "ticked", "replanned", "stopped", "finished", "resumed"}:
+            from .tui import tasks as TK     # the same words as the TUI and the app
+
+            return self._note(TK.end_line(evt) or TK.one_row(evt), "  ")
         if kind == "auto_continue":
             return self._note(f"kept going: still making progress (limit now {evt.get('limit')} steps)", "  ")
         if kind == "memory_saved":

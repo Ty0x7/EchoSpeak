@@ -199,7 +199,7 @@ export function ChoiceCards({
   onChange,
 }: {
   value: string;
-  options: { value: string; title: string; body: string; badge?: string }[];
+  options: { value: string; title: string; body: string; badge?: string; disabled?: boolean }[];
   onChange(v: string): void;
 }) {
   return (
@@ -210,6 +210,7 @@ export function ChoiceCards({
           type="button"
           className={`st-choice${value === o.value ? " is-on" : ""}`}
           aria-pressed={value === o.value}
+          disabled={o.disabled}
           onClick={() => onChange(o.value)}
         >
           <span className="st-choice-radio" aria-hidden />

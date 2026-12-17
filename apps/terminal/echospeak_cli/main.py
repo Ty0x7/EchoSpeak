@@ -291,7 +291,8 @@ def plain_model_setup(app: App) -> None:
         return
     found = discovery.find_endpoint() or {}
     data = str(found.get("data_dir") or discovery.data_dir())
-    reason = control.model_setup_reason(settings, [m.name for m in models], control.confirmed_model(data))
+    saved, saved_ctx = control.model_saved(app.client)
+    reason = control.model_setup_reason(settings, [m.name for m in models], control.confirmed_model(data), saved)
     if not reason or not models:
         return
     app.out.line(reason + " Choose Echo's model (saved for the app too):")
@@ -306,9 +307,10 @@ def plain_model_setup(app: App) -> None:
         app.out.line("no model confirmed; it stays as it is")
         return
     name = models[int(raw) - 1].name
-    control.save_default_model(app.client, name, base)
+    ctx = saved_ctx or control.DEFAULT_CONTEXT   # keep the window already saved
+    control.save_default_model(app.client, name, base, ctx)
     control.confirm_model(data, f"ollama:{name}")
-    app.out.line(f"model: {name} (context {control.DEFAULT_CONTEXT:,} tokens)")
+    app.out.line(f"model: {name} (context {ctx:,} tokens)")
 
 
 def cmd_attach(args) -> int:

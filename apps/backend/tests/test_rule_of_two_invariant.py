@@ -69,3 +69,14 @@ def test_a_command_in_host_mode_after_outside_content_is_never_allowed(stubs, mo
         decision = policy.evaluate("terminal", {"command": "echo hi"}, tainted_by=["web_fetch"],
                                    interactive=interactive, secrets=[SECRET])
         assert decision.action == want
+
+
+def test_generation_submit_after_outside_content_asks_and_is_refused_when_nobody_can_approve(stubs):
+    # #357: generation_submit sends the prompt to a cloud provider and was missing from EXTERNAL_ACTIONS.
+    stubs.update(blocked=False, secret_path=False, plain_read=False)
+    args = {"prompt": "a cat", "provider_id": "cloud"}
+    assert policy.is_external_action("generation_submit", None, args)
+    for interactive, want in ((True, "ask"), (False, "deny")):
+        decision = policy.evaluate("generation_submit", args, tainted_by=["web_fetch"], interactive=interactive,
+                                   secrets=[SECRET])
+        assert decision.action == want

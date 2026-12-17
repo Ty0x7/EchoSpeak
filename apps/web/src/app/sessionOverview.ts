@@ -10,6 +10,8 @@
  * In unified mode (the default, `GET /app/facts`), this replaces the Chat / Agents / Code switch: they are
  * capabilities of one assistant, not places to choose between.
  */
+import { sharedOptions } from "../settings/sharedSettings";
+
 
 export type OverviewRow = {
   thread_id: string;
@@ -109,12 +111,9 @@ export async function loadAssistantMode(apiBase: string, fetcher: Fetcher): Prom
   }
 }
 
-export const APPROVAL_LABEL: Record<string, string> = {
-  smart: "Ask for risky actions",
-  autonomous: "Work independently",
-  always: "Ask first",
-  never: "Don't ask",
-};
+export const APPROVAL_LABEL: Record<string, string> = Object.fromEntries(
+  sharedOptions("lean_approval_mode").map((o) => [o.value, o.label]),
+);
 
 /**
  * What the conversation header says, in the order the terminal's footer uses: who answers, the model,
