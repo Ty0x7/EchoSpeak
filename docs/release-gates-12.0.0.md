@@ -45,7 +45,7 @@ Reported by the engineering session from the issue sweep; the owner decides ever
 | Scored tasks | at least **60**, with at least 8 in each of six categories: coding, debugging, research, tool use, planning, reviewing | 59 harness tasks, not sorted into these categories |
 | Held-out tasks (never looked at while changing anything) | at least **20** of the 60 | held-out tasks exist; the count per category is not measured |
 | Local models with full results | at least **3**: Ternary Bonsai 2.5 27B, Qwen 3.5 9B, Qwen4-35B-A3B | 2 with full results (November, raw runs gone); Qwen4 has development-set results only |
-| Runs per task per model | at least **3**, with the spread shown | 2 in the November comparison |
+| Runs per task per model | **2**, with the spread shown, and ties broken by more tasks (owner decision, 17 December 2026) | 2 in the November comparison |
 | Blind review of the scorer | at least **10%** of runs, and every run the scorer and a model judge disagree on | 44 runs reviewed once, on 12 December |
 | Raw runs | kept, with a verified second copy, so every published number can be re-scored | kept from 11 December on; one copy |
 
