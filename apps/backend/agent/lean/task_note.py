@@ -27,7 +27,7 @@ MAX_FILES = 6
 @dataclass
 class TaskState:
     """What the note is built from: loop state only. Steps and kept notes are the agent's words; the rest is
-    EchoSpeak's (tasks-design-1215 SPEC §3.1, trust)."""
+    EchoSpeak's (design spec §3.1, trust)."""
     request: str = ""                 # the user's current request, as sent
     continuing: str = ""              # the earlier request a "continue" carries on, when the conversation held it
     goal: str = ""                    # the runtime's goal, when it says more than the request (a continued objective)
@@ -45,7 +45,7 @@ class TaskState:
 
 def _flat(text: str, limit: int) -> str:
     # One line, no markup: the note is EchoSpeak's own channel, and an error line or a request must not open or close
-    # a tag in it (tasks-design-1215 SPEC §3.4, sanitising).
+    # a tag in it (design spec §3.4, sanitising).
     text = " ".join(str(text or "").split()).replace("<", "‹").replace(">", "›")
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 

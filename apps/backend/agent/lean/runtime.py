@@ -1237,7 +1237,7 @@ class LeanSession:
         checklist = None
         if ledger is not None and depth == 0 and settings.task_list_on():
             # The agent the user talks to gets its checklist wherever set_objective is offered; not plain Chat, guests,
-            # planning turns or delegated helpers (tasks-design-1215 SPEC §3.4, card H2).
+            # planning turns or delegated helpers (design spec §3.4, card H2).
             from agent.lean import task_list as task_list_mod
             asked = request_text(self._user_message or message)
             checklist = task_list_mod.for_request(
@@ -1628,7 +1628,7 @@ class LeanSession:
         if checklist is not None:
             turn.task_list = checklist
             # A "continue" carries the list on: its note goes on the request from the first step; another request
-            # gets one line about a stopped list, and the model decides (tasks-design-1215 SPEC §3.4).
+            # gets one line about a stopped list, and the model decides (design spec §3.4).
             turn.task_note_at_start = checklist.state == "active" and bool(checklist.items)
             if checklist.parked_line():
                 turn.request_note = (turn.request_note + "\n" if turn.request_note else "") + checklist.parked_line()

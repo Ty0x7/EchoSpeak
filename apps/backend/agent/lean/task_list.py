@@ -1,4 +1,4 @@
-"""task_list: the agent's checklist for work with several steps (card H2 = tasks-design-1215 SPEC PR 1).
+"""task_list: the agent's checklist for work with several steps (card H2 = design spec PR 1).
 
 The model sends the plan (`tasks`) and then one number per finished step (`done`); the harness owns every state:
 exactly one step is in progress while any is open (the first open one), finished steps are frozen, and a re-plan drops

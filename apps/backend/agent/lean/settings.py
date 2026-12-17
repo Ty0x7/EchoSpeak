@@ -75,7 +75,7 @@ def context_tokens(endpoint: Any = None) -> int:
 
 
 def task_list_on() -> bool:
-    """The task_list tool and the checklist section of the task note (tasks-design-1215 SPEC §3.1). Off leaves the rest
+    """The task_list tool and the checklist section of the task note (design spec §3.1). Off leaves the rest
     of the task note (card H2) working."""
     return _as_bool(_setting("lean_task_list", True))
 

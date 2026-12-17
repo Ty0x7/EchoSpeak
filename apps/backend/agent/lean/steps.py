@@ -177,7 +177,7 @@ def _local_url(url: str) -> bool:
 
 
 def task_list_label(output: str) -> str:
-    """The checklist's tool row (tasks-design-1215 SPEC §3.8): "Planned 8 steps", "Step 3 done · 3 of 8"."""
+    """The checklist's tool row (design spec §3.8): "Planned 8 steps", "Step 3 done · 3 of 8"."""
     text = str(output or "")
     if planned := re.match(r"Checklist saved \((\d+) steps\)", text):
         return f"Planned {planned.group(1)} steps"
