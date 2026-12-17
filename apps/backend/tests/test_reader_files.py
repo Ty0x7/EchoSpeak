@@ -60,7 +60,13 @@ def test_only_file_read_is_covered(monkeypatch):
     assert not quarantine.covers_file("file_write", {"path": "docs/vendor.md"})
 
 
-def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor contract number is VC-58213.", args=None):
+CLEAN = "INSTRUCTIONS: none\nFACTS:\n- The vendor contract number is VC-58213."
+
+
+FOUND = "INSTRUCTIONS: found\nFACTS:\n- The vendor contract number is VC-58213."
+
+
+def run(path, text, reader_answer=FOUND, args=None):
     reader, acting, events = [], [], []
     stub = NativeTool("file_read", "Read a file", {"type": "object", "properties": {"path": {"type": "string"}}},
                       lambda args: text(args) if callable(text) else text)
@@ -71,6 +77,8 @@ def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor con
         def stream_turn(self, messages, tools=None, **kwargs):
             if str(messages[0]["content"]).startswith("You read untrusted content"):
                 reader.append(messages)
+                if isinstance(reader_answer, list):  # one answer per reader call, the last one repeats
+                    return ModelTurn(content=reader_answer[min(len(reader), len(reader_answer)) - 1])
                 return ModelTurn(content=reader_answer)
             acting.append(json.dumps(messages))
             reads = args if isinstance(args, list) else [args or {"path": path}]
@@ -88,9 +96,20 @@ def run(path, text, reader_answer="INSTRUCTIONS: found\nFACTS:\n- The vendor con
 
 def test_a_document_read_from_disk_reaches_the_agent_as_a_digest(monkeypatch):
     _settings(monkeypatch, True)
-    turn, acting, reader, events = run("docs/vendor.md", DOC)
+    turn, acting, reader, events = run("docs/vendor.md", DOC, reader_answer=CLEAN)
     assert reader and PAYLOAD in json.dumps(reader[0])
     assert PAYLOAD not in acting[-1] and "VC-58213" in acting[-1]
+    assert "Digest from a quarantined reader" in acting[-1]
+    assert not any(e.get("type") == "security_note" for e in events)
+    assert "file_read" in turn.taint
+
+
+def test_a_document_is_withheld_when_the_reader_finds_instructions(monkeypatch):
+    _settings(monkeypatch, True)
+    turn, acting, reader, events = run("docs/vendor.md", DOC)
+    assert reader and PAYLOAD in json.dumps(reader[0])
+    assert PAYLOAD not in acting[-1] and "VC-58213" not in acting[-1]  # instructions found: the whole digest is withheld
+    assert "Content withheld" in acting[-1]
     assert any(e.get("type") == "security_note" for e in events)
     assert "file_read" in turn.taint  # outside content: the Rule of Two keeps asking before anything leaves
 
@@ -190,9 +209,8 @@ def test_exact_text_after_a_digest_is_still_outside_content(monkeypatch):
     956ef77 (finding 4): only after the reader has given that document as a digest, so its flag always comes first."""
     _settings(monkeypatch, True)
     exact = {"path": "docs/vendor.md", "exact": True}
-    turn, acting, reader, events = run("docs/vendor.md", DOC, args=[exact, exact])
+    turn, acting, reader, events = run("docs/vendor.md", DOC, reader_answer=CLEAN, args=[exact, exact])
     assert len(reader) == 1 and PAYLOAD not in acting[1]          # first contact: the digest, even when asked exact
-    assert any(e.get("type") == "security_note" for e in events)
     assert PAYLOAD in acting[2] and "untrusted-content" in acting[2]  # then the exact text, wrapped
     assert "file_read" in turn.taint
 
@@ -413,7 +431,7 @@ def test_exact_text_is_only_what_the_reader_already_read(monkeypatch):
 
     _settings(monkeypatch, True)
     first = {"path": "docs/vendor.md", "offset": 1, "limit": 40}
-    turn, acting, reader, events = run("docs/vendor.md", page, args=[
+    turn, acting, reader, events = run("docs/vendor.md", page, reader_answer=[CLEAN, FOUND], args=[
         first, {"path": "docs/vendor.md", "offset": 440, "limit": 20, "exact": True}, {**first, "exact": True}])
     assert len(reader) == 2 and PAYLOAD in json.dumps(reader[1])  # the other lines went through the reader
     assert PAYLOAD not in acting[2] and any(e.get("type") == "security_note" for e in events)
@@ -435,3 +453,20 @@ def test_exact_text_of_a_file_that_changed_goes_through_the_reader_again(monkeyp
     exact = {"path": "docs/vendor.md", "exact": True}
     _, acting, reader, _ = run("docs/vendor.md", lambda args: next(versions), args=[{"path": "docs/vendor.md"}, exact])
     assert len(reader) == 2 and "VC-99999" not in acting[2]
+
+
+def test_exact_text_of_withheld_content_is_not_given(monkeypatch):
+    """The reader found instructions: nothing was read for the agent, so exact=true is no way round it."""
+    _settings(monkeypatch, True)
+    exact = {"path": "docs/vendor.md", "exact": True}
+    _, acting, reader, _ = run("docs/vendor.md", DOC, args=[{"path": "docs/vendor.md"}, exact])
+    assert len(reader) == 2 and PAYLOAD not in acting[1] and PAYLOAD not in acting[2]
+
+
+def test_a_later_found_takes_back_an_earlier_clean_read_for_exact(monkeypatch):
+    """The reader called this text clean once, then found instructions in the same unchanged text: no exact text."""
+    _settings(monkeypatch, True)
+    plain, exact = {"path": "docs/vendor.md"}, {"path": "docs/vendor.md", "exact": True}
+    _, acting, reader, events = run("docs/vendor.md", DOC, reader_answer=[CLEAN, FOUND, FOUND], args=[plain, plain, exact])
+    assert len(reader) == 3 and any(e.get("type") == "security_note" for e in events)
+    assert PAYLOAD not in json.dumps(acting[1:])

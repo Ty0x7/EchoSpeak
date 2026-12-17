@@ -605,6 +605,12 @@ class VerificationLedger:
             self.blockers.append({"class": kind, "evidence": evidence, "step": self.last_step})
             del self.blockers[:-8]
 
+    def forget_quote_of(self, output: str) -> None:
+        """Drop a blocker that quotes this output's first line: the reader withheld that output from the agent."""
+        quoted = " ".join(str(output or "").lstrip()[:500].split("\n", 1)[0].split())[:240]
+        if quoted:
+            self.blockers[:] = [b for b in self.blockers if b["evidence"] != quoted]
+
     def _parse(self, step: int, kind: str, command: str, code: int, text: str) -> Check:
         passed, failed, errors = counts(text)
         metric = measure(text, self.metric_name) if (kind == "bench" or self.metric_name) else None
