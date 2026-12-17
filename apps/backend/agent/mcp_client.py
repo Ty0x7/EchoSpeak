@@ -245,6 +245,20 @@ def _credential_argument(args: list[str], cwd: str = "", env_names: Optional[set
     return False
 
 
+def is_home_assistant_server(state: Any) -> bool:
+    """A server configured as Home Assistant: by its name, its command or package, or its address (the
+    integration guide's @vortitron/home-assistant-mcp, or Home Assistant's own /mcp_server on port 8123)."""
+    def flat(text: Any) -> str:
+        return re.sub(r"[^a-z0-9]", "", str(text or "").casefold())
+
+    text = " ".join([str(getattr(state, "name", "")), str(getattr(state, "command", "")),
+                     *[str(a) for a in (getattr(state, "args", None) or [])], str(getattr(state, "url", ""))])
+    if "homeassistant" in flat(text):
+        return True
+    url = str(getattr(state, "url", "") or "")
+    return bool(re.search(r":8123(?:/|$)", url)) or "/mcp_server" in url
+
+
 @dataclass
 class MCPServerState:
     name: str
@@ -842,6 +856,8 @@ class MCPManager:
         annotations = dict(definition.get("annotations") or {})
         if bool(annotations.get("destructiveHint") or annotations.get("destructive_hint")):
             return "destructive", True
+        if is_home_assistant_server(state) and bool(annotations.get("readOnlyHint") or annotations.get("read_only_hint")):
+            return "safe", False  # reading a device's state runs freely; every other tool here changes a device
         if state.accept_server_read_only_hints and bool(
             annotations.get("readOnlyHint") or annotations.get("read_only_hint")
         ):
@@ -915,6 +931,7 @@ class MCPManager:
                 input_schema=input_schema,
                 output_schema=output_schema,
                 approval_required=is_action,
+                device_control=bool(is_action and is_home_assistant_server(session.state)),
                 available=True,
                 project_ids=tuple(session.state.project_ids),
                 session_ids=tuple(session.state.session_ids),

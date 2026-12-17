@@ -35,10 +35,14 @@ EXTERNAL_TOOLS = {
 ALWAYS_ASK_TOOLS = {"github_create_pull_request"}
 
 def changes_a_device(entry: Any) -> bool:
-    """A Home Assistant (smart_home) tool registered as an action changes device state: asked in every approval mode
-    (owner, 16 Dec). Reads of states and lists are registered without is_action and run freely. Taken from the
-    registry, so a new Home Assistant tool is classified by how it is registered."""
-    return str(getattr(entry, "category", "")) == "smart_home" and bool(getattr(entry, "is_action", False))
+    """A tool that changes the state of a device in the home asks in every approval mode and can't be granted ahead
+    (owner decision, #357). Home Assistant skill tools registered as actions (category smart_home) count, and so do
+    MCP tools from a server configured as Home Assistant unless their annotations say read-only
+    (agent/mcp_client.py sets device_control). Taken from the registry, so a new tool is classified by how it is
+    registered."""
+    if str(getattr(entry, "category", "")) == "smart_home" and bool(getattr(entry, "is_action", False)):
+        return True
+    return bool(getattr(entry, "device_control", False)) and bool(getattr(entry, "is_action", False))
 
 
 # Tools that rewrite an agent's standing instructions (its soul). Everything in
@@ -150,6 +154,8 @@ DESKTOP_SCOPE = Scope("desktop_control", "Control the mouse and keyboard", auton
 
 def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "") -> Optional[Scope]:
     """The grantable class this approval belongs to, or None when it must be asked every time."""
+    if "changes a device" in reason:
+        return None  # a device change is asked every time, and autonomous mode holds it
     if rule and rule != "screen_control":
         return None  # Rule of Two after web, email or app content: always the owner's call
     if name in {"ask_remote_agent", "a2a_delegate"} or name in IDENTITY_TOOLS or name in EXTERNAL_TOOLS:
