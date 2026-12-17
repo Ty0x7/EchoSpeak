@@ -65,7 +65,8 @@
 .l-hero h1 span { display: block; color: var(--accent); font-variant-numeric: tabular-nums; }
 .l-tagline { margin: 22px 0 0; max-width: 24ch; color: var(--text); font: 700 clamp(1.35rem, 2.5vw, 2rem)/1.2 var(--display); letter-spacing: -.02em; text-wrap: balance; }
 .l-lede { margin: 14px 0 0; max-width: 58ch; color: var(--dim); font-size: clamp(1rem, 1.5vw, 1.125rem); line-height: 1.65; text-wrap: pretty; }
-.l-jump { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+/* Narrow enough that the six chips wrap three and three, not five and one. */
+.l-jump { display: flex; flex-wrap: wrap; gap: 8px; max-width: 26rem; margin-top: 24px; }
 .site .l-jump a { padding: 7px 13px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--panel); color: var(--text); font-size: .875rem; font-weight: 650; transition: border-color .15s; }
 .site .l-jump a:hover { border-color: var(--accent); }
 .l-hero-art { position: relative; display: grid; place-items: center; aspect-ratio: 1; container-type: inline-size; isolation: isolate; }
