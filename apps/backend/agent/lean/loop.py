@@ -908,7 +908,7 @@ class LeanTurn:
 
     def _say_sandbox_fallback(self) -> None:
         """Auto could not start the sandbox: say so in the chat and the log, whatever the approval mode."""
-        if "terminal" not in self.toolbox.names:
+        if "terminal" not in self.toolbox.names or getattr(self, "_fallback_said", False):
             return
         from agent.lean import linux_sandbox, terminal
 
@@ -918,6 +918,7 @@ class LeanTurn:
         if os.name == "posix":
             detail = str(linux_sandbox.available()[1] or "").strip()
         reason = f" ({detail[:160]})" if detail else ""
+        self._fallback_said = True  # once per run, however many steps follow
         logger.warning("Auto: sandbox unavailable{}; terminal commands run on this PC", reason)
         self.emit({"type": "answer_note", "step": 0, "check": "sandbox_fallback",
                    "note": f"Auto couldn't start the sandbox{reason}. Commands in this turn run on this PC."})
@@ -993,6 +994,7 @@ class LeanTurn:
             # Deterministic retrieval as the turn's first step, recorded like the model's own calls.
             step = 1
             self.emit({"type": "step_start", "step": step})
+            self._say_sandbox_fallback()  # a sandbox lost mid-run is announced at the step where it is seen
             calls = [ToolCall(f"prefetch_{self.message_id}_{index}", name, json.dumps(args))
                      for index, (name, args) in enumerate(planned)]
             messages.append({"role": "assistant", "content": "", "tool_calls": [
@@ -1028,6 +1030,7 @@ class LeanTurn:
                 tools = self.toolbox.schemas()
             self._fit_context(messages, tools)
             self.emit({"type": "step_start", "step": step})
+            self._say_sandbox_fallback()  # a sandbox lost mid-run is announced at the step where it is seen
             try:
                 turn = self._call_model(messages, tools, step)
             except _RetryStep:
