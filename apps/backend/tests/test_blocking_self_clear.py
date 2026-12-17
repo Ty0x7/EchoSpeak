@@ -1,4 +1,4 @@
-"""Echo clears its own locks inside the sandbox (owner's rule, 16 December 2026): items 1 and 2.
+"""Echo clears its own locks inside the sandbox (owner's rule): items 1 and 2.
 
 1. A sandboxed command that ends `unknown` (timeout, tool error) is checked by the harness: the process recorded at
    launch (pid + start time + boot id + pid namespace) must be gone and nothing may be left in its group; what the

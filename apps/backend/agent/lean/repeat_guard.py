@@ -1,4 +1,4 @@
-"""What counts as "changed" for the identical-call guard (owner's rule, 16 December 2026).
+"""What counts as "changed" for the identical-call guard (owner's rule).
 
 The third identical call of a tool in a request is refused ("You already called ... with exactly these arguments").
 It used to be reset only by file-tool writes, so a file changed through the terminal (`sed -i`, a formatter) or a
@@ -49,7 +49,7 @@ def output_digest(text: str) -> str:
 # A command that makes its own changing output (a random number, the date, a process id, a temp file name): a
 # difference in what it prints says nothing about the work, so it never restarts the count.
 _VOLATILE = re.compile(r"\$RANDOM|\$\$|\$SECONDS|\$EPOCH|\$\(\s*(?:date|uuidgen|mktemp|shuf)\b|`\s*(?:date|uuidgen|mktemp|shuf)\b"
-                       r"|(?:^|[\s;&|(])(?:date|uuidgen|mktemp|shuf|ps|top|uptime|free)\b|/dev/u?random")
+                       r"|(?:^|[\s;&|(])(?:date|uuidgen|mktemp|shuf|ps|top|uptime|free)\b|/dev/u?random|/proc/|\$BASHPID|\$PPID|\$SRANDOM|\btime\.(?:time|monotonic|perf_counter)|\bdatetime\b|\bDate\.now|\bperformance\.now|\brandom\b|\brand\(|\bstat\b[^;|&]*%[xyzXYZ]")
 
 
 def volatile_command(command: str) -> bool:

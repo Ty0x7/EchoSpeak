@@ -38,7 +38,7 @@ CONTENT_HASH_LIMIT = 32 * 1024 * 1024
 def content_stamp(path: str) -> Optional[tuple]:
     """Who a file's contents are, for the repeat guards: a hash of the bytes, so a touch, a copy over it or a rewrite
     with the same text is not a change, and any edit (also one made through the terminal) is. The owner's rule
-    (16 December 2026): "changed" means the file's contents changed. Cached by the file's stat, which only saves
+    (the owner's rule): "changed" means the file's contents changed. Cached by the file's stat, which only saves
     the hashing; a changed stat with the same bytes gives the same stamp."""
     key = os.path.realpath(path)
     stat = stamp_of(key)
@@ -220,3 +220,35 @@ def read_terminal(command: str, output: str, cwd: str,
     body = output.split("\n", 1)[1] if "\n" in output else ""
     lines = terminal_lines(program, body, file_lines, first, last)
     return (str(target), lines) if lines else None
+
+
+_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target", ".cache",
+              ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".idea", ".vscode", "coverage"}
+TREE_FILE_LIMIT = 4000
+TREE_HASH_LIMIT = 1024 * 1024
+
+
+def tree_state(root: str) -> Optional[str]:
+    """A digest of the contents of the project's files, however they were changed (file tools, `sed -i`, a
+    formatter, a script); None when the folder can't be read. A write that leaves the bytes as they were is no change.
+    Folders that tools and caches churn are left out, and so are files past the limit."""
+    base = Path(root)
+    if not base.is_dir():
+        return None
+    digest, seen = hashlib.sha256(), 0
+    for folder, names, files in os.walk(base):
+        names[:] = sorted(n for n in names if n not in _SKIP_DIRS)
+        for name in sorted(files):
+            if name.endswith((".pyc", ".log")):
+                continue
+            seen += 1
+            if seen > TREE_FILE_LIMIT:
+                return digest.hexdigest()
+            path = os.path.join(folder, name)
+            try:
+                big = os.stat(path).st_size > TREE_HASH_LIMIT
+            except OSError:
+                continue
+            stamp = stamp_of(path) if big else content_stamp(path)   # big files: their stat stands for them
+            digest.update(f"{os.path.relpath(path, base)}\0{stamp}\0".encode("utf-8", "replace"))
+    return digest.hexdigest()

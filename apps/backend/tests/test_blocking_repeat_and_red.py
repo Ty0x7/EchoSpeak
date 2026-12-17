@@ -1,13 +1,14 @@
-"""The identical-call guard and the failure streak, by what actually changed (owner's rule, 16 December 2026).
+"""The identical-call guard and the failure streak, by what actually changed (owner's rule).
 
 3. The third identical call is refused. Its count starts again only when the file's contents changed, or the output
-   changed (times, durations, process ids, ports, UUIDs/hex ids and temp paths ignored). The owner's re-read loop
-   (index.html read 3 times with file_read, then ~20 times with `sed -n` in the terminal) is still caught.
+   changed (times, durations, process ids, ports, UUIDs/hex ids and temp paths ignored). A re-read loop
+   (a file read with file_read, then read again and again with `sed -n` in the terminal) is still caught.
 4. "Three red test runs" is not a stop: red, a change, red again is the work. Only the same failure again with
    nothing changed in between is a streak. The work clock is not touched.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -34,7 +35,7 @@ def _session(tmp_path: Path, calls, terminal=None, extra=None):
     turns = [ModelTurn(tool_calls=[ToolCall(f"c{i}", name, args)]) for i, (name, args) in enumerate(calls)]
     client = Client(turns + [ModelTurn(content="Done.", finish_reason="stop")])
     events: list = []
-    _turn(box, client, ["allow"] * 40, events).run("Build a zombie game as one index.html in this folder.")
+    _turn(box, client, ["allow"] * 40, events).run("Build a small game as one index.html in this folder.")
     return [[m for m in call if m.get("role") == "tool"][-1]["content"] for call in client.calls[1:]], events
 
 
@@ -46,9 +47,9 @@ def _cmd(command: str):
 
 def test_times_durations_ids_ports_and_temp_paths_are_ignored():
     from agent.lean import repeat_guard
-    a = ("[ok · 1.2s · sandbox · /home/p] built in 340ms at 2026-12-16 03:06:11, pid 4412 on http://localhost:5173/ "
+    a = ("[ok · 1.2s · sandbox · /home/p] built in 340ms at 2001-01-01 10:20:30, pid 4412 on http://localhost:5173/ "
          "run 3f2a9b1c-1111-2222-3333-444455556666 id 3f2a9b1c7d tmp /tmp/abc123/x.js")
-    b = ("[ok · 2.9s · sandbox · /home/p] built in 12ms at 2026-12-16 03:09:55, pid 4999 on http://localhost:5199/ "
+    b = ("[ok · 2.9s · sandbox · /home/p] built in 12ms at 2001-01-01 10:25:41, pid 4999 on http://localhost:5199/ "
          "run aaaaaaaa-1111-2222-3333-444455556666 id aa11bb22cc tmp /tmp/zzz/x.js")
     assert repeat_guard.output_digest(a) == repeat_guard.output_digest(b)
 
@@ -104,7 +105,7 @@ def test_a_file_whose_contents_changed_through_the_terminal_is_read_again(tmp_pa
     assert REFUSED not in results[3] and "waveOne" in results[3]
 
 
-# ── item 3: the owner's re-read loop, shape of his zombie session ─────────
+# ── item 3: a re-read loop through the terminal ─────────
 
 FIRST = [_read(1, 200), _read(201, 200), _read(1, 201)]
 
@@ -166,6 +167,7 @@ def _red_session(calls, outputs, tmp_path, monkeypatch):
 @pytest.fixture
 def _terminal_allowed(monkeypatch):
     from config import config
+    monkeypatch.setattr(config, "file_tool_root", "")
     for switch in ("enable_system_actions", "allow_terminal_commands", "allow_file_write"):
         monkeypatch.setattr(config, switch, True)
 
@@ -222,3 +224,110 @@ def test_python_object_addresses_are_ignored():
     a = "FAILED test_x - <Game object at 0x7f3a2b1c4d90> != 3"
     b = "FAILED test_x - <Game object at 0x7f99aa00bb10> != 3"
     assert repeat_guard.output_digest(a) == repeat_guard.output_digest(b)
+
+
+# ── item 4: a change is a change in file contents, by any route ───────────
+
+def _red_loop(tmp_path, monkeypatch, calls, terminal_extra=None, edit=None, with_root=True):
+    from agent.lean import evidence
+    from tests.test_lean_runtime import ScriptedClient, _toolbox, _turn as lean_turn
+    monkeypatch.setattr(evidence, "_resolve", lambda raw: (tmp_path / str(raw)) if str(raw or "").strip() else None)
+    (tmp_path / "game.py").write_text("version 0\n")
+    runs = []
+
+    def terminal(args):
+        command = args.get("command")
+        if command.startswith("pytest"):
+            runs.append(command)
+            return RED
+        return terminal_extra(command)
+
+    box = _toolbox({"terminal": terminal, "file_edit": edit or (lambda a: "Edited game.py")})
+    if with_root:
+        box.project_root = str(tmp_path)
+    client = ScriptedClient([ModelTurn(tool_calls=[ToolCall(f"c{i}", n, a)]) for i, (n, a) in enumerate(calls)]
+                            + [ModelTurn(content="done")])
+    lean_turn(client, box, []).run("fix the tests")
+    return [str(c[-1]["content"]) for c in client.calls[1:]], runs
+
+
+@pytest.mark.parametrize("with_root", [True, False])
+def test_red_then_a_terminal_fix_then_red_is_not_a_stop(_terminal_allowed, tmp_path, monkeypatch, with_root):
+    """sed -i, a formatter or a patch script changes the file's contents: that is a change."""
+    n = {"v": 0}
+
+    def extra(command):
+        n["v"] += 1
+        (tmp_path / "game.py").write_text(f"version {n['v']}\n")
+        return "[ok · 0.1s · sandbox · /p]\n"
+
+    variants = ["pytest -q", "pytest -q tests", "pytest -q tests/test_game.py", "pytest tests -q", "pytest -x -q"]
+    calls = []
+    for i in range(4):
+        calls += [_cmd(variants[i]), _cmd(f"sed -i s/version/ver/ game.py # {i}")]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls + [_cmd(variants[4])], terminal_extra=extra, with_root=with_root)
+    assert len(runs) == 5 and not any(NOTE in r for r in results)          # before: a note at the fifth red run
+
+
+@pytest.mark.parametrize("with_root", [True, False])
+def test_edits_that_leave_the_bytes_alone_are_not_a_change(_terminal_allowed, tmp_path, monkeypatch, with_root):
+    """Ten reds of the same failure, each followed by an 'edit' that reports success and changes nothing: the
+    streak note still comes, as often as it did before (every third run)."""
+    def same_bytes(args):
+        (tmp_path / "game.py").write_text("version 0\n")
+        return "Edited game.py"
+
+    calls = []
+    for i in range(10):
+        calls += [_cmd("pytest -q"), ("file_edit", json.dumps({"path": "game.py", "old_text": "version 0", "new_text": "version 0", "n": i}))]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls, edit=same_bytes, with_root=with_root)
+    notes = [i for i, r in enumerate(results) if "times in a row in this request" in r]
+    assert len(runs) == 10 and len(notes) >= 3                              # main: notes at 3, 6 and 9
+
+
+def test_a_refusal_after_the_third_red_run_carries_no_second_note(_terminal_allowed, tmp_path, monkeypatch):
+    third = [_cmd("pytest -q a"), _cmd("pytest -q b"), _cmd("pytest -q b"), _cmd("pytest -q b")]
+    results, runs = _red_loop(tmp_path, monkeypatch, third, terminal_extra=lambda c: "")
+    assert len(runs) == 3 and NOTE in results[2] and REFUSED in results[3] and NOTE not in results[3]
+
+
+def test_a_refusal_is_not_counted_as_a_failure_of_its_own(_terminal_allowed, tmp_path, monkeypatch):
+    # Three refusals of the same text would reach three of their own and note, if refusals counted as runs.
+    results, runs = _red_loop(tmp_path, monkeypatch, [RUN, RUN, RUN, RUN, RUN, RUN], terminal_extra=lambda c: "")
+    assert len(runs) == 2 and not any(NOTE in r for r in results)
+
+
+# ── item 3: no list of changing tokens is complete ────────────────────────
+
+def _run_variant(tmp_path, suffix, counter_start=100):
+    import subprocess
+    ran = []
+
+    def terminal(args):
+        ran.append(1)
+        return f"[ok · 0.1s · sandbox · /p]\n" + f"{counter_start + len(ran)}"
+
+    results, _ = _session(tmp_path, [_cmd("sed -n '50,150p' index.html" + suffix)] * 8, terminal=terminal)
+    return len(ran), sum(REFUSED in r for r in results)
+
+
+@pytest.mark.parametrize("suffix", ["; cat /proc/uptime", "; python3 -c 'import time;print(time.time())'",
+                                    "; echo $BASHPID", "; cat /proc/loadavg"])
+def test_the_four_review_variants_run_no_more_than_before(tmp_path, suffix):
+    ran, refused = _run_variant(tmp_path, suffix)
+    assert ran == 2 and refused == 6
+
+
+def test_an_unlisted_changing_token_buys_at_most_two_more_runs(tmp_path):
+    ran, refused = _run_variant(tmp_path, "; wc -c < notes.txt")          # nothing on any list
+    assert ran == 5 and refused == 3                                       # before this cap: 8 of 8
+
+
+def test_a_refused_call_is_never_counted_as_a_red_run(_terminal_allowed):
+    from tests.test_lean_runtime import ScriptedClient, _toolbox, _turn as lean_turn
+    turn = lean_turn(ScriptedClient([]), _toolbox({"terminal": lambda a: ""}), [])
+    args = {"command": "pytest -q"}
+    assert [turn._red_streak("terminal", args, RED, "failed") for _ in range(2)] == [1, 2]
+    assert turn._red_streak("terminal", args, "Not run: this exact call was already denied", "skipped") == -1
+    assert turn._red_streak("terminal", args, "Not run: this exact call was already denied", "refused") == -1
+    assert turn._red_streak("terminal", args, RED, "failed") == 3
