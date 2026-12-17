@@ -26,7 +26,7 @@ import { CompanionSettings } from "./CompanionSettings";
 import { ShowMore, useShowMore } from "../lean/ShowMore";
 import { ThemePicker } from "../theme/ThemePicker";
 import { requestSetup } from "../setup/openSetup";
-import { terminalWhere } from "./terminalWhere";
+import { autoBody, cardFor, hostBody, sandboxBody, sandboxUnavailable, sandboxValue, showsMemoryLimit, statusLine, usesDocker } from "./terminalView";
 
 type SectionId =
   | "general"
@@ -1007,6 +1007,8 @@ type TerminalInfo = {
   mode: string;
   label?: string;
   resolved?: string;
+  platform?: string;
+  bwrap?: { available?: boolean; detail?: string };
   network: string;
   host_shell: string;
   mounts: { host: string; container: string }[];
@@ -1032,10 +1034,10 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
   }, [refresh, info?.setup?.running]);
 
   const rawMode = String(s.terminal_execution_mode || "auto");
-  const mode = rawMode === "host" ? "host" : rawMode === "docker" ? "docker" : "auto";
+  const card = cardFor(rawMode);
+  const mode = card === "sandbox" ? "docker" : card; // "docker" here means a sandbox of either kind
   const docker = info?.docker || {};
-  // In Auto, the sandbox is used whenever Docker is running.
-  const usesSandbox = mode === "docker" || (mode === "auto" && Boolean(docker.docker_running));
+  const usesSandbox = usesDocker(info, card, rawMode);
   const network = ["none", "off"].includes(String(s.terminal_docker_network)) ? "off" : ["bridge", "on"].includes(String(s.terminal_docker_network)) ? "on" : "ask";
   const setup = async () => {
     await fetch(`${apiBase}/lean/terminal/setup`, { method: "POST" });
@@ -1047,66 +1049,38 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
     void refresh();
   };
 
-  let tone: "ok" | "warn" | "err" | "idle" = "idle";
-  let statusText = "Checking…";
-  if (info) {
-    const where = terminalWhere(info);
-    if (mode === "host") {
-      tone = "ok";
-      statusText = `${where?.label || "This PC"} · ${info.host_shell}`;
-    } else if (where?.sandboxed && info.resolved === "bwrap") {
-      tone = "ok";
-      statusText = where.label;
-    } else if (mode === "auto" && !docker.docker_running) {
-      tone = "ok";
-      statusText = `${where?.label || "Running on this PC"} · start Docker Desktop to use the sandbox`;
-    } else if (info.setup?.running) {
-      tone = "warn";
-      statusText = info.setup.message || "Setting up…";
-    } else if (!docker.docker_installed) {
-      tone = "err";
-      statusText = "Docker isn't installed";
-    } else if (!docker.docker_running) {
-      tone = "warn";
-      statusText = "Docker Desktop isn't running";
-    } else if (docker.container_running) {
-      tone = "ok";
-      statusText = "Sandbox running";
-    } else {
-      tone = "warn";
-      statusText = docker.image_ready ? "Sandbox stopped (starts on first command)" : "Sandbox not set up yet";
-    }
-  }
+  const { tone, text: statusText, help: statusHelp } = statusLine(info, card);
 
   return (
     <>
       <Group title="Where commands run">
         <ChoiceCards
-          value={mode}
-          onChange={(v) => save({ terminal_execution_mode: v })}
+          value={card}
+          onChange={(v) => save({ terminal_execution_mode: v === "sandbox" ? sandboxValue(info) : v })}
           options={[
             {
               value: "auto",
               title: "Auto",
               badge: "Recommended",
-              body: "Uses the sandbox whenever Docker Desktop is running, and this PC otherwise. Agents ask before leaving the sandbox.",
+              body: autoBody(info),
             },
             {
-              value: "docker",
+              value: "sandbox",
               title: "Sandbox",
               badge: "Safer",
-              body: "A Linux container with Node, Python, and git. It only sees the folders agents are allowed to use, so commands can't touch the rest of your PC.",
+              body: sandboxBody(info),
+              disabled: sandboxUnavailable(info),
             },
             {
               value: "host",
               title: "This PC",
-              body: "Runs PowerShell directly, with every tool you have installed. Fastest and most capable. Risky commands still ask first.",
+              body: hostBody(info),
             },
           ]}
         />
       </Group>
       <Group title="Status">
-        <Row label={<Status tone={tone}>{statusText}</Status>} help={usesSandbox ? info?.setup?.ok === false ? info.setup.message : docker.detail : undefined}>
+        <Row label={<Status tone={tone}>{statusText}</Status>} help={usesSandbox ? (info?.setup?.ok === false ? info.setup.message : statusHelp || docker.detail) : statusHelp}>
           {usesSandbox ? (
             <div className="st-inline-actions">
               <button type="button" className="es-btn es-btn-sm" onClick={() => void reset()} disabled={!docker.docker_running}>Reset</button>
@@ -1144,9 +1118,11 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
               ]}
             />
           </Row>
-          <Row label="Memory limit">
-            <Select value={String(s.terminal_docker_memory || "4g").replace("512m", "4g")} onChange={(v) => save({ terminal_docker_memory: v })} options={["2g", "4g", "6g", "8g"].map((m) => ({ value: m, label: m.toUpperCase().replace("G", " GB") }))} />
-          </Row>
+          {!showsMemoryLimit(info, usesSandbox) ? null : (
+            <Row label="Memory limit">
+              <Select value={String(s.terminal_docker_memory || "4g").replace("512m", "4g")} onChange={(v) => save({ terminal_docker_memory: v })} options={["2g", "4g", "6g", "8g"].map((m) => ({ value: m, label: m.toUpperCase().replace("G", " GB") }))} />
+            </Row>
+          )}
         </Group>
       ) : null}
     </>
