@@ -8,6 +8,8 @@ continue, and file_write over an existing file is refused until every line of it
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import threading
 from pathlib import Path
 
@@ -49,11 +51,12 @@ def _project(tmp_path: Path, files: dict[str, str]) -> Path:
     return root
 
 
-def _play(monkeypatch, root: Path, request: str, steps: list) -> dict:
+def _play(monkeypatch, root: Path, request: str, steps: list, *, mode: str = "never", reply: str = "allow",
+          interactive: bool = True) -> dict:
     """Play `steps` ((tool, args) or a callable run between calls) with the real file_read and simple write/edit."""
     from agent.lean import settings
 
-    monkeypatch.setattr(settings, "approval_mode", lambda: "always")
+    monkeypatch.setattr(settings, "approval_mode", lambda: mode)
     monkeypatch.setattr(settings, "read_outline_first", lambda: False)
     box = Toolbox(toolsets=["none"], session_id="t", project_root=str(root))
 
@@ -67,26 +70,38 @@ def _play(monkeypatch, root: Path, request: str, steps: list) -> dict:
         (root / args["path"]).write_text(text.replace(args["old_text"], args["new_text"]))
         return f"Edited {args['path']}"
 
+    def terminal(args):
+        done = subprocess.run(["bash", "-c", args["command"]], cwd=root, capture_output=True, text=True, timeout=20)
+        return f"[exit {done.returncode}] {done.stdout}{done.stderr}"
+
+    def move(args):
+        (root / args["src"]).replace(root / args["dst"])
+        return f"Moved {args['src']} to {args['dst']}"
+
     obj = {"type": "object"}
-    box.native = {"file_write": NativeTool("file_write", "", obj, write),
+    box.native = {"terminal_run": NativeTool("terminal_run", "", obj, terminal),
+                  "file_move": NativeTool("file_move", "", obj, move),
+                  "file_write": NativeTool("file_write", "", obj, write),
                   "file_edit": NativeTool("file_edit", "", obj, edit),
                   "file_read": NativeTool("file_read", "", obj, coding.file_read)}
-    monkeypatch.setattr(box, "entry", lambda name: _Entry("destructive", True, "file_ops"))
+    monkeypatch.setattr(box, "entry", lambda name: _Entry("safe", False, "file_ops") if name == "file_read"
+                        else _Entry("destructive", True, "file_ops"))
     turns = [ModelTurn(tool_calls=[ToolCall(f"c{i}", tool, json.dumps(args))]) for i, (tool, args) in enumerate(steps)]
     client = ScriptedClient([*turns, ModelTurn(content="Done.")])
     events: list[dict] = []
     turn = _turn(client, box, events)
-    turn.interactive = True
+    turn.interactive = interactive
 
     def emit(event):
         events.append(event)
         if event["type"] == "approval_request":
-            threading.Timer(0.01, lambda: get_approval_broker().resolve(event["id"], "allow")).start()
+            threading.Timer(0.01, lambda: get_approval_broker().resolve(event["id"], reply)).start()
 
     turn._emit = emit
     turn.run(request)
     ends = [e for e in events if e["type"] == "tool_end"]
     return {"outputs": [str(e.get("output", "")) for e in ends], "events": events,
+            "cards": [e for e in events if e["type"] == "approval_request"],
             "text": {p.name: p.read_text() for p in root.iterdir() if p.is_file()}}
 
 
@@ -252,3 +267,117 @@ def _run_with_callable(monkeypatch, root, steps):
 
     monkeypatch.setattr(coding, "file_read", hooked)
     return _play(monkeypatch, root, "Rework cfg.txt.", calls)
+
+
+# ── review round: the user's own words, the approval card, other spellings, other ways to replace a file ─────────────
+
+
+def _partial_then(root: Path, call: tuple[str, dict], name: str = "big.txt") -> list:
+    return [_read(root, name, limit=2000), call]
+
+
+def test_a_request_to_overwrite_the_file_is_not_refused_after_looking_at_it(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    out = _play(monkeypatch, root, "Overwrite big.txt with a fresh two-line file. I don't need what is in it now.",
+                _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})))
+    assert out["text"]["big.txt"] == REWRITE
+
+
+def test_a_card_the_user_answers_decides_instead_of_a_hard_refusal(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    steps = _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE}))
+    denied = _play(monkeypatch, root, "Rework big.txt.", steps, mode="always", reply="deny")
+    ours = [c for c in denied["cards"] if "never seen" in json.dumps(c)]
+    assert denied["text"]["big.txt"] == BIG and len(ours) == 1, (denied["outputs"], len(ours))
+    assert "260 lines of big.txt never seen" in json.dumps(ours[0])
+    allowed = _play(monkeypatch, root, "Rework big.txt.", steps, mode="smart", reply="allow")
+    assert allowed["text"]["big.txt"] == REWRITE and any("never seen" in json.dumps(c) for c in allowed["cards"])
+
+
+@pytest.mark.parametrize("mode,interactive", [("autonomous", True), ("always", False), ("never", True)])
+def test_with_nobody_to_ask_the_refusal_stays_hard(tmp_path, monkeypatch, mode, interactive):
+    root = _project(tmp_path, {"big.txt": BIG})
+    out = _play(monkeypatch, root, "Rework big.txt.", _partial_then(root, ("file_write", {"path": "big.txt", "content": REWRITE})),
+                mode=mode, interactive=interactive)
+    assert out["text"]["big.txt"] == BIG and any(_refused(o) for o in out["outputs"]), out["outputs"]
+
+
+def test_a_symlink_to_the_file_shares_its_record(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    (root / "alias.txt").symlink_to("big.txt")
+    out = _play(monkeypatch, root, "Rework alias.txt.",
+                _partial_then(root, ("file_write", {"path": "alias.txt", "content": REWRITE})))
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
+
+
+def test_a_symlinked_project_folder_shares_its_record(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    link = tmp_path / "link"
+    link.symlink_to(root, target_is_directory=True)
+    out = _play(monkeypatch, root, "Rework big.txt.",
+                [("file_read", {"path": str(link / "big.txt"), "limit": 2000}),
+                 ("file_write", {"path": "big.txt", "content": REWRITE})])
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
+
+
+def test_a_hard_link_shares_its_record(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    os.link(root / "big.txt", root / "twin.txt")
+    out = _play(monkeypatch, root, "Rework twin.txt.",
+                _partial_then(root, ("file_write", {"path": "twin.txt", "content": REWRITE})))
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
+
+
+@pytest.mark.parametrize("command", [
+    "cat > big.txt <<'EOF'\nnew\nEOF", "printf 'new\\n' > big.txt", "printf 'new\\n' | tee big.txt", "mv fresh.txt big.txt",
+    "cp fresh.txt big.txt",
+])
+def test_a_command_that_replaces_the_file_is_checked_too(tmp_path, monkeypatch, command):
+    root = _project(tmp_path, {"big.txt": BIG, "fresh.txt": "new\n"})
+    out = _play(monkeypatch, root, "Rework big.txt.", _partial_then(root, ("terminal_run", {"command": command, "where": "sandbox"})))
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
+    assert "terminal" not in out["outputs"][1].replace("this command", "")
+
+
+def test_a_file_move_onto_the_file_is_checked_too(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG, "fresh.txt": "new\n"})
+    out = _play(monkeypatch, root, "Rework big.txt.", _partial_then(root, ("file_move", {"src": "fresh.txt", "dst": "big.txt"})))
+    assert out["text"]["big.txt"] == BIG and _refused(out["outputs"][1])
+
+
+def test_appending_with_a_command_is_not_a_replacement(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"big.txt": BIG})
+    out = _play(monkeypatch, root, "Add a line to big.txt.",
+                _partial_then(root, ("terminal_run", {"command": "echo more >> big.txt", "where": "sandbox"})))
+    assert out["text"]["big.txt"].endswith("more\n")
+
+
+def test_one_missing_line_is_called_a_line(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"cfg.txt": "a\nb\nc\n"})
+    out = _play(monkeypatch, root, "Rework cfg.txt.",
+                [_read(root, "cfg.txt", limit=1), _read(root, "cfg.txt", offset=3, limit=1),
+                 ("file_write", {"path": "cfg.txt", "content": REWRITE})])
+    assert "Line 2 of 3 was not shown" in out["outputs"][2]
+
+
+def test_a_line_too_long_for_any_read_is_said_plainly_not_looped_on(tmp_path, monkeypatch):
+    text = "head\n" + "x" * 20000 + "\ntail\n"
+    root = _project(tmp_path, {"min.js": text})
+    out = _play(monkeypatch, root, "Rework min.js.",
+                [_read(root, "min.js", limit=10), ("file_write", {"path": "min.js", "content": REWRITE})])
+    assert "too long for any read to show whole" in out["outputs"][1] and "Read the missing lines" not in out["outputs"][1]
+    card = _play(monkeypatch, root, "Rework min.js.",
+                 [_read(root, "min.js", limit=10), ("file_write", {"path": "min.js", "content": REWRITE})],
+                 mode="smart", reply="allow")
+    assert card["text"]["min.js"] == REWRITE  # the owner can still say yes
+
+
+def test_a_file_that_changed_while_it_was_read_keeps_the_same_line_count_check(tmp_path, monkeypatch):
+    small = "".join(f"line {n}\n" for n in range(1, 31))
+    root = _project(tmp_path, {"cfg.txt": small})
+
+    def change():
+        (root / "cfg.txt").write_text(small.replace("line 7", "LINE 7"))
+
+    out = _run_with_callable(monkeypatch, root, [_read(root, "cfg.txt"), change, ("file_write", {"path": "cfg.txt", "content": REWRITE})])
+    assert "LINE 7" in out["text"]["cfg.txt"] and any(_refused(o) for o in out["outputs"])

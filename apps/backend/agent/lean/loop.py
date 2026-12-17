@@ -548,6 +548,7 @@ class LeanTurn:
         # Which lines of each file file_read showed, and its sha256 just before each write call (overwrite_scope.Seen).
         self._seen_lines: dict[Path, overwrite_scope.Seen] = {}
         self._seen_before: dict[str, str] = {}
+        self._unseen_cards: dict[str, str] = {}  # call id -> what the approval card says (_approve)
         # LEAN_QUARANTINE_FILES. Documents a whole-file file_write of this request wrote, with the sha256 of what the
         # agent's own write and edits left there (read back exact while they still hold only that; _own_document);
         # the authored files' sha256 just before each write or edit call (_before_change); per read call, whether it
@@ -2076,15 +2077,24 @@ class LeanTurn:
                     self._tool_finished(call, name, args, step, False, kept, 0, outcome="skipped")
                     continue
                 self._made_files |= overwriting.fresh
-            unseen = (overwrite_scope.coverage_problem(
+            gap = (overwrite_scope.coverage_gap(
                 name, args, self._project_root(), self._seen_lines, self._made_files,
-                getattr(self, "_provenance", None) or removal_scope.Provenance()) if not problem else "")
-            if unseen:
-                # A whole-file write over a file the agent has only partly seen (agent/lean/overwrite_scope.py).
-                policy.audit(policy.Decision("deny", unseen, "overwrite_scope"), name=name, args=args,
+                getattr(self, "_provenance", None) or removal_scope.Provenance()) if not problem else None)
+            if gap is not None and overwrite_scope.user_allows(
+                    gap.path, self._removal_intent(), self._card_answers(),
+                    getattr(self, "_provenance", None) or removal_scope.Provenance(),
+                    getattr(self, "_unnamed_removed", set()), self._project_root()):
+                gap = None  # the user's own words, or their answer on a card, already say this file may be replaced
+            if gap is not None and self.interactive and settings.approval_mode() in {"smart", "always"}:
+                # Part of the file was never shown to the agent: the owner decides, on a card that says so (_approve).
+                self._unseen_cards[call.id] = gap.note
+            elif gap is not None:
+                # Autonomous, background and "never" runs have nobody to ask: a whole-file replacement of a file the
+                # agent hasn't seen all of (agent/lean/overwrite_scope.py) isn't run.
+                policy.audit(policy.Decision("deny", gap.message, "overwrite_scope"), name=name, args=args,
                              session_id=self.session_id, agent=self.persona.id, outcome="blocked")
-                results[call.id] = (False, unseen)
-                self._tool_finished(call, name, args, step, False, unseen, 0, outcome="skipped")
+                results[call.id] = (False, gap.message)
+                self._tool_finished(call, name, args, step, False, gap.message, 0, outcome="skipped")
                 continue
             if not problem and (self.unavailable_delegates or self.failed_delegates):
                 from agent.lean.agent_reach import artifact_attribution_problem
@@ -3427,6 +3437,7 @@ class LeanTurn:
         entry = self.toolbox.entry(name)
         needs, reason = tool_needs_approval(entry, name, args)
         consent = str(getattr((getattr(self.toolbox, "native", None) or {}).get(name), "consent", "") or "")
+        consent = consent or self._unseen_cards.get(call.id, "")
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
             needs, reason = True, consent
