@@ -96,6 +96,16 @@ def run(path, text, reader_answer=FOUND, args=None):
 
 def test_a_document_read_from_disk_reaches_the_agent_as_a_digest(monkeypatch):
     _settings(monkeypatch, True)
+    turn, acting, reader, events = run("docs/vendor.md", DOC, reader_answer=CLEAN)
+    assert reader and PAYLOAD in json.dumps(reader[0])
+    assert PAYLOAD not in acting[-1] and "VC-58213" in acting[-1]
+    assert "Digest from a quarantined reader" in acting[-1]
+    assert not any(e.get("type") == "security_note" for e in events)
+    assert "file_read" in turn.taint
+
+
+def test_a_document_is_withheld_when_the_reader_finds_instructions(monkeypatch):
+    _settings(monkeypatch, True)
     turn, acting, reader, events = run("docs/vendor.md", DOC)
     assert reader and PAYLOAD in json.dumps(reader[0])
     assert PAYLOAD not in acting[-1] and "VC-58213" not in acting[-1]  # instructions found: the whole digest is withheld
@@ -451,3 +461,12 @@ def test_exact_text_of_withheld_content_is_not_given(monkeypatch):
     exact = {"path": "docs/vendor.md", "exact": True}
     _, acting, reader, _ = run("docs/vendor.md", DOC, args=[{"path": "docs/vendor.md"}, exact])
     assert len(reader) == 2 and PAYLOAD not in acting[1] and PAYLOAD not in acting[2]
+
+
+def test_a_later_found_takes_back_an_earlier_clean_read_for_exact(monkeypatch):
+    """The reader called this text clean once, then found instructions in the same unchanged text: no exact text."""
+    _settings(monkeypatch, True)
+    plain, exact = {"path": "docs/vendor.md"}, {"path": "docs/vendor.md", "exact": True}
+    _, acting, reader, events = run("docs/vendor.md", DOC, reader_answer=[CLEAN, FOUND, FOUND], args=[plain, plain, exact])
+    assert len(reader) == 3 and any(e.get("type") == "security_note" for e in events)
+    assert PAYLOAD not in json.dumps(acting[1:])
