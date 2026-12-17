@@ -140,14 +140,27 @@ EDIT = ("file_edit", '{"path": "game.py", "old_text": "a", "new_text": "b"}')
 RUN = _cmd("pytest -q")
 
 
-def _red_session(calls, outputs):
+def _red_session(calls, outputs, tmp_path, monkeypatch):
+    """Real edits: file_edit writes game.py, so a rerun after it is a real rerun."""
+    from agent.lean import evidence
     from tests.test_lean_runtime import ScriptedClient, _toolbox, _turn as lean_turn
-    feed = iter(outputs)
-    box = _toolbox({"terminal": lambda a: next(feed), "file_edit": lambda a: "Edited game.py"})
+    monkeypatch.setattr(evidence, "_resolve", lambda raw: (tmp_path / str(raw)) if str(raw or "").strip() else None)
+    feed, runs, edits = iter(outputs), [], []
+
+    def terminal(args):
+        runs.append(args.get("command"))
+        return next(feed)
+
+    def edit(args):
+        edits.append(1)
+        (tmp_path / "game.py").write_text(f"version {len(edits)}\n")
+        return "Edited game.py"
+
+    box = _toolbox({"terminal": terminal, "file_edit": edit})
     client = ScriptedClient([ModelTurn(tool_calls=[ToolCall(f"c{i}", n, a)]) for i, (n, a) in enumerate(calls)]
                             + [ModelTurn(content="done")])
     lean_turn(client, box, []).run("fix the tests")
-    return [str(c[-1]["content"]) for c in client.calls[1:]]
+    return [str(c[-1]["content"]) for c in client.calls[1:]], runs
 
 
 @pytest.fixture
@@ -157,22 +170,55 @@ def _terminal_allowed(monkeypatch):
         monkeypatch.setattr(config, switch, True)
 
 
-def test_red_fix_red_fix_red_is_not_a_stop(_terminal_allowed):
-    results = _red_session([RUN, EDIT, RUN, EDIT, RUN], [RED, RED, RED])
-    assert not any(NOTE in r for r in results)                             # before: the third red run was told to stop
+def test_red_fix_red_fix_red_is_not_a_stop(_terminal_allowed, tmp_path, monkeypatch):
+    results, runs = _red_session([RUN, EDIT, RUN, EDIT, RUN], [RED, RED, RED], tmp_path, monkeypatch)
+    assert runs == ["pytest -q"] * 3                                       # all three really ran, red
+    assert not any(NOTE in r or REFUSED in r for r in results)             # before: the third red run was told to stop
 
 
-def test_the_same_failure_three_times_with_nothing_changed_still_is(_terminal_allowed):
-    results = _red_session([RUN, _cmd("pytest -q tests"), _cmd("pytest -q tests/test_game.py")], [RED, RED, RED])
-    assert NOTE in results[2]
+def test_the_same_failure_three_times_with_nothing_changed_still_is(_terminal_allowed, tmp_path, monkeypatch):
+    results, runs = _red_session([RUN, _cmd("pytest -q tests"), _cmd("pytest -q tests/test_game.py")], [RED, RED, RED],
+                                 tmp_path, monkeypatch)
+    assert len(runs) == 3 and NOTE in results[2]
 
 
-def test_a_failure_that_changes_every_run_is_not_a_streak_either(_terminal_allowed):
-    results = _red_session([RUN, _cmd("pytest -q tests"), _cmd("pytest -q tests/test_game.py")], [RED, OTHER_RED, RED])
-    assert not any(NOTE in r for r in results)
+def test_a_refused_repeat_in_between_does_not_reset_the_streak(_terminal_allowed, tmp_path, monkeypatch):
+    results, runs = _red_session([RUN, RUN, RUN, _cmd("pytest -q tests")], [RED, RED, RED], tmp_path, monkeypatch)
+    assert REFUSED in results[2] and len(runs) == 3 and NOTE in results[3]
 
 
-def test_other_failing_commands_still_count_as_before(_terminal_allowed):
+def test_alternating_failures_with_nothing_changed_are_still_a_streak(_terminal_allowed, tmp_path, monkeypatch):
+    commands = [_cmd(f"pytest -q -k t{n}") for n in range(5)]
+    results, runs = _red_session(commands, [RED, OTHER_RED, RED, OTHER_RED, RED], tmp_path, monkeypatch)
+    assert NOTE in results[4]
+
+
+def test_a_failure_that_changes_every_run_is_not_a_streak_either(_terminal_allowed, tmp_path, monkeypatch):
+    outputs = [RED, OTHER_RED, RED.replace("3 != 4", "5 != 6").replace("test_wave", "test_third")]
+    results, runs = _red_session([RUN, _cmd("pytest -q tests"), _cmd("pytest -q tests/test_game.py")], outputs, tmp_path, monkeypatch)
+    assert len(runs) == 3 and not any(NOTE in r for r in results)
+
+
+def test_other_failing_commands_still_count_as_before(_terminal_allowed, tmp_path, monkeypatch):
     broken = "[exit code 2 · 0.1s · sandbox · /p]\nsh: nosuchtool: not found"
-    results = _red_session([_cmd("nosuchtool a"), _cmd("nosuchtool b"), _cmd("nosuchtool c")], [broken] * 3)
+    results, _ = _red_session([_cmd("nosuchtool a"), _cmd("nosuchtool b"), _cmd("nosuchtool c")], [broken] * 3, tmp_path, monkeypatch)
     assert NOTE in results[2]
+
+
+# ── item 3: a changing token in the command's own output ──────────────────
+
+@pytest.mark.parametrize("suffix", ["; echo $RANDOM", "; date", "; echo $$", "; echo $(date +%s)"])
+def test_a_command_that_prints_something_changing_is_still_a_repeat(tmp_path, suffix):
+    counter = iter(range(100, 200))
+    seen = []
+    command = "sed -n '50,150p' index.html" + suffix
+    results, _ = _session(tmp_path, [_cmd(command)] * 6,
+                          terminal=lambda a: seen.append(1) or f"[ok · 0.1s · sandbox · /p]\nline\n{next(counter)}")
+    assert len(seen) == 2 and all(REFUSED in r for r in results[2:])        # as on main: caught on the third call
+
+
+def test_python_object_addresses_are_ignored():
+    from agent.lean import repeat_guard
+    a = "FAILED test_x - <Game object at 0x7f3a2b1c4d90> != 3"
+    b = "FAILED test_x - <Game object at 0x7f99aa00bb10> != 3"
+    assert repeat_guard.output_digest(a) == repeat_guard.output_digest(b)

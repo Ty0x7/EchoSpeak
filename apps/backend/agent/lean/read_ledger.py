@@ -32,6 +32,7 @@ def stamp_of(path: str) -> Optional[tuple]:
 
 
 _CONTENT: dict[str, tuple[tuple, str]] = {}
+CONTENT_HASH_LIMIT = 32 * 1024 * 1024
 
 
 def content_stamp(path: str) -> Optional[tuple]:
@@ -44,6 +45,8 @@ def content_stamp(path: str) -> Optional[tuple]:
     if stat is None:
         _CONTENT.pop(key, None)
         return None
+    if stat[2] > CONTENT_HASH_LIMIT:
+        return ("stat", stat)   # too big to hash on every look: the file's stat stands for it
     cached = _CONTENT.get(key)
     if cached is not None and cached[0] == stat:
         return ("sha", cached[1])

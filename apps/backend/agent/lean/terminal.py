@@ -1848,7 +1848,7 @@ class Terminal:
                     os.close(fd)
             from agent.coordination import note_launch
 
-            note_launch(popen.pid, where=where, command=command, log=log, err=err)
+            note_launch(popen.pid, where=where, command=command, log=log, err=err, network=bool(network))
             # Wait in short slices, showing the newest output line under the step as it runs.
             from agent.lean import progress
 

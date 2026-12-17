@@ -24,6 +24,7 @@ _MASKS = (
     (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<uuid>"),
     (re.compile(r"(?:/private)?(?:/tmp|/var/tmp|/var/folders)/[^\s'\"):,;\]]+"), "<tmp>"),
     (re.compile(r"(?i)\b[a-z]:\\(?:users\\[^\\\s]+\\appdata\\local\\)?temp\\[^\s'\"]+"), "<tmp>"),
+    (re.compile(r"\b0x[0-9a-fA-F]+\b"), "<addr>"),
     (re.compile(r"\b[0-9a-fA-F]{8,}\b"), "<hex>"),
     (re.compile(r"(?i)\b(pid|process|port|ppid|id)([ =:#]+)\d+\b"), r"\1\2<n>"),
     (re.compile(r"(?i)(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\[::\]):\d{2,5}"), r"\1:<port>"),
@@ -43,3 +44,13 @@ def normalise(text: str) -> str:
 
 def output_digest(text: str) -> str:
     return hashlib.sha256(normalise(text).encode("utf-8", "replace")).hexdigest()
+
+
+# A command that makes its own changing output (a random number, the date, a process id, a temp file name): a
+# difference in what it prints says nothing about the work, so it never restarts the count.
+_VOLATILE = re.compile(r"\$RANDOM|\$\$|\$SECONDS|\$EPOCH|\$\(\s*(?:date|uuidgen|mktemp|shuf)\b|`\s*(?:date|uuidgen|mktemp|shuf)\b"
+                       r"|(?:^|[\s;&|(])(?:date|uuidgen|mktemp|shuf|ps|top|uptime|free)\b|/dev/u?random")
+
+
+def volatile_command(command: str) -> bool:
+    return bool(_VOLATILE.search(str(command or "")))

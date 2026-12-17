@@ -205,14 +205,19 @@ def launch_scope(collected: list):
         _LAUNCHES.reset(token)
 
 
-def note_launch(pid, *, where: str, command: str = "", log="", err="") -> None:
-    """Called by the terminal right after it starts a process: who it is (pid, start time, boot id, pid namespace)
-    and where it runs. Only the current tool call's list is touched; outside a call nothing happens."""
+def note_launch(pid, *, where: str, command: str = "", log="", err="", network=None) -> None:
+    """Called by the terminal right after it starts a process: who it is (pid, start time, boot id, pid namespace),
+    where it runs and whether it had network access (None: not known). Only the current tool call's list is touched;
+    outside a call nothing happens. More launches than fit are marked, never dropped silently."""
     collected = _LAUNCHES.get()
-    if collected is None or len(collected) >= 8:
+    if collected is None:
+        return
+    if len(collected) >= 8:
+        if not any(item.get("overflow") for item in collected):
+            collected.append({"overflow": True})
         return
     collected.append({"pid": int(pid), "where": where, "command": str(command)[:200], "log": str(log), "err": str(err),
-                      "identity": process_identity(pid)})
+                      "network": network, "identity": process_identity(pid)})
 
 
 def _group_alive(pgid: int) -> bool:
@@ -261,8 +266,9 @@ def self_check_unknown(action: dict) -> str:
     if action.get("status") != "unknown" or action.get("read_only") or action.get("tool") not in _SELF_CLEAR_TOOLS:
         return ""
     launched = action.get("launched") or []
-    if not launched or any(item.get("where") != "bwrap" or not item.get("identity") for item in launched):
-        return ""
+    if not launched or any(item.get("overflow") or item.get("where") != "bwrap" or not item.get("identity")
+                           or item.get("network") is not False for item in launched):
+        return ""   # unknown or online (it could have sent data out): stays held for the owner
     for item in launched:
         if _identity_state(item["identity"]) != "gone" or _group_alive(int(item["pid"])):
             return ""
@@ -271,9 +277,12 @@ def self_check_unknown(action: dict) -> str:
     for item in launched:
         last = _tail_text(item.get("err")) or _tail_text(item.get("log")) or last
     command = launched[0].get("command") or action["tool"]
+    from agent.lean.terminal import redirect_targets
+    files = ", ".join(redirect_targets(command)[:6]) if command != action["tool"] else ""
     found = (f"Echo checked the sandbox command {json.dumps(command)}: its process has exited and nothing it started is "
-             "still running. " + ("Its last output: " + redact_secrets(last)[-400:] if last else "It left no output to read."))
-    return " ".join(found.split())[:600]
+             "still running. " + ("Its last output: " + redact_secrets(last)[-400:] if last else "It left no output to read.")
+             + " Files it was writing may be half-written" + (f" ({files})" if files else "") + ": check them.")
+    return " ".join(found.split())[:900]
 
 
 def _legacy_pid(action: dict):
@@ -675,8 +684,9 @@ class Coordinator:
                             continue
                         if other["work_id"] == context.work_id:
                             continue  # review R3: a task's own dev server doesn't block its next edit
-                        earlier = data["works"].get(other["work_id"], {})
-                        if work.get("session_id") and earlier.get("session_id") == work.get("session_id"):
+                        # The chat that started the process (its attempt's), not the one that created the work.
+                        mine = data["attempts"].get(context.attempt_id, {}).get("session_id")
+                        if mine and data["attempts"].get(other.get("attempt_id"), {}).get("session_id") == mine:
                             continue  # same chat, an earlier message: Echo's own dev server doesn't block its chat
                     blockers.append(other)
                 if blockers:
@@ -716,7 +726,7 @@ class Coordinator:
             row.update(status="background" if background else "completed" if ok else "unknown" if uncertain and not row["read_only"] else "failed",
                        outcome=outcome, effects=list(effects)[:30], ended_at=time.time())
             if row["status"] == "unknown" and launched:
-                row["launched"] = list(launched)[:8]
+                row["launched"] = list(launched)[:9]
             if background:
                 pid = next((e.get("pid") for e in effects if e.get("running") and e.get("pid")), None) or _tracked_pid(effects)
                 identity = process_identity(pid) if pid else None

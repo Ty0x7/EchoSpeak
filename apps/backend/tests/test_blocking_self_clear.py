@@ -14,6 +14,7 @@ import threading
 
 import pytest
 
+from agent import coordination
 from agent.state import StateStore
 
 
@@ -35,7 +36,7 @@ def _end(child):
 
 
 def _unknown_command(ledger, *, where="bwrap", project="proj", session="chat-a", tool="terminal",
-                     kill=True, log_text="", launch=True):
+                     kill=True, log_text="", launch=True, network=False):
     """A sandboxed command whose call ended with an error and left its outcome unknown."""
     row = ledger.create(objective="Build", agent_id="echo", project_id=project, session_id=session,
                         tools=["terminal", "file_write", "process_start"])
@@ -52,7 +53,7 @@ def _unknown_command(ledger, *, where="bwrap", project="proj", session="chat-a",
     launched = []
     with launch_scope(launched):
         if launch:
-            note_launch(child.pid, where=where, command="npm run build", log=log or "", err="")
+            note_launch(child.pid, where=where, command="npm run build", log=log or "", err="", network=network)
     if kill:
         _end(child)
     ledger.action_result(action, ok=False, outcome="interrupted", launched=launched)
@@ -113,7 +114,7 @@ def test_a_child_left_in_the_group_keeps_it_held(tmp_path):
                               start_new_session=True)
     launched = []
     with launch_scope(launched):
-        note_launch(leader.pid, where="bwrap", command="x")
+        note_launch(leader.pid, where="bwrap", command="x", network=False)
     leader.wait()
     try:
         ledger.action_result(action, ok=False, outcome="interrupted", launched=launched)
@@ -139,17 +140,90 @@ def test_what_it_cannot_confirm_stays_held(tmp_path, where, tool, launch):
     assert _action(tmp_path, action)["status"] == "unknown"
 
 
-def test_a_reused_pid_is_not_taken_for_the_command(tmp_path):
-    """The recorded start time decides: a different live process under the same pid is not 'still running', and the
-    command itself is gone; but with the pid namespace of another boot nothing can be said, so it stays held."""
+def test_a_pid_with_another_start_time_is_not_the_command_and_stays_held_while_its_group_lives(tmp_path):
+    """Pid reuse: same pid, different start time. The recorded identity is then 'gone' (that process ended), but
+    something alive still sits in the group, so nothing is cleared."""
+    ledger = _ledger(tmp_path)
+    child, action, _ = _unknown_command(ledger, kill=False)
+    try:
+        data = json.loads((tmp_path / "coordination.json").read_text())
+        identity = data["actions"][action]["launched"][0]["identity"]
+        assert coordination._identity_state(identity) == "same"
+        identity["start"] += 1
+        assert coordination._identity_state(identity) == "gone"
+        (tmp_path / "coordination.json").write_text(json.dumps(data))
+        with pytest.raises(PermissionError, match="outcome is unknown"):
+            _next_write(ledger)
+    finally:
+        _end(child)
+
+
+def test_another_boot_or_namespace_stays_held(tmp_path):
     ledger = _ledger(tmp_path)
     child, action, _ = _unknown_command(ledger)
     data = json.loads((tmp_path / "coordination.json").read_text())
-    data["actions"][action]["launched"][0]["identity"]["boot"] = "another-boot"
-    data["actions"][action]["launched"][0]["identity"]["ns"] = -1
+    data["actions"][action]["launched"][0]["identity"].update(boot="another-boot", ns=-1)
     (tmp_path / "coordination.json").write_text(json.dumps(data))
     with pytest.raises(PermissionError, match="outcome is unknown"):
         _next_write(ledger)
+
+
+@pytest.mark.parametrize("network", [True, None])
+def test_a_command_with_network_or_unknown_network_stays_held(tmp_path, network):
+    """It could have sent data out (policy.is_external_action): the owner decides."""
+    ledger = _ledger(tmp_path)
+    child, action, _ = _unknown_command(ledger, network=network)
+    with pytest.raises(PermissionError, match="outcome is unknown"):
+        _next_write(ledger)
+    assert _action(tmp_path, action)["status"] == "unknown"
+
+
+def test_the_terminal_records_the_network_state_it_launched_with(tmp_path, monkeypatch):
+    from agent.coordination import launch_scope
+    from agent.lean import terminal
+    seen = []
+    for want in (True, False):
+        monkeypatch.setattr(terminal, "_host_launch", lambda *a, **k: _child("pass"))
+        launched = []
+        with launch_scope(launched):
+            launch = terminal.Terminal(str(tmp_path))._launch("echo hi", tmp_path, 5, "bwrap", network=want)
+        seen.append((want, launched[0]["network"]))
+    assert seen == [(True, True), (False, False)]
+
+
+def test_more_launches_than_fit_stay_held(tmp_path):
+    ledger = _ledger(tmp_path)
+    row = ledger.create(objective="Build", agent_id="echo", project_id="proj", session_id="chat-a", tools=["terminal"])
+    ctx = ledger.claim(row["id"], session_id="chat-a")
+    action = ledger.action_intent(ctx, "call", "terminal", {"command": "x"}, read_only=False)
+    from agent.coordination import launch_scope, note_launch
+    launched = []
+    children = [_child() for _ in range(9)]
+    with launch_scope(launched):
+        for child in children:
+            note_launch(child.pid, where="bwrap", command="x", network=False)
+    for child in children:
+        _end(child)   # all nine are gone, all eight recorded identities say so: only the overflow keeps it held
+    assert any(item.get("overflow") for item in launched)
+    ledger.action_result(action, ok=False, outcome="interrupted", launched=launched)
+    with pytest.raises(PermissionError, match="outcome is unknown"):
+        _next_write(ledger)
+
+
+def test_the_note_says_which_files_may_be_half_written(tmp_path):
+    ledger = _ledger(tmp_path)
+    row = ledger.create(objective="Build", agent_id="echo", project_id="proj", session_id="chat-a", tools=["terminal"])
+    ctx = ledger.claim(row["id"], session_id="chat-a")
+    action = ledger.action_intent(ctx, "call", "terminal", {"command": "x"}, read_only=False)
+    from agent.coordination import launch_scope, note_launch
+    launched = []
+    child = _child()
+    with launch_scope(launched):
+        note_launch(child.pid, where="bwrap", command="cat > notes.txt", network=False)
+    _end(child)
+    ledger.action_result(action, ok=False, outcome="interrupted", launched=launched)
+    assert _next_write(ledger)
+    assert "half-written" in _action(tmp_path, action)["reconciliation"] and "notes.txt" in _action(tmp_path, action)["reconciliation"]
 
 
 def test_the_real_loop_records_the_launch_when_the_tool_errors(tmp_path, monkeypatch):
@@ -172,7 +246,7 @@ def test_the_real_loop_records_the_launch_when_the_tool_errors(tmp_path, monkeyp
     def terminal(args):
         child = _child("import time; time.sleep(0.5)")
         started.append(child)
-        note_launch(child.pid, where="bwrap", command="npm run build")
+        note_launch(child.pid, where="bwrap", command="npm run build", network=False)
         child.wait()
         raise RuntimeError("the connection to the sandbox was lost")
 
@@ -232,3 +306,22 @@ def test_a_chat_without_an_id_is_not_treated_as_the_same_chat(tmp_path):
             _next_write(ledger, session="")
     finally:
         _end(server)
+
+
+def test_the_chat_that_started_the_process_counts_not_the_chat_that_made_the_work(tmp_path):
+    """A work created in chat-a and resumed from chat-b starts the dev server: chat-b is not blocked by it,
+    chat-a (which did not start it) is."""
+    ledger = _ledger(tmp_path)
+    row = ledger.create(objective="Serve", agent_id="echo", project_id="proj", session_id="chat-a", tools=["terminal"])
+    ctx = ledger.claim(row["id"], session_id="chat-b")
+    action = ledger.action_intent(ctx, "serve", "terminal", {"command": "npm run dev"}, read_only=False)
+    child = _child()
+    try:
+        ledger.action_result(action, ok=True, outcome="ok",
+                             effects=[{"kind": "process", "running": "p1", "pid": child.pid, "command": "npm run dev"}])
+        ledger.finish(ctx, status="completed", verification="observed")
+        assert _next_write(ledger, session="chat-b")
+        with pytest.raises(PermissionError, match="still running"):
+            _next_write(ledger, session="chat-a")
+    finally:
+        _end(child)

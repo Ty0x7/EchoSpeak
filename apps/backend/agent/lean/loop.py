@@ -479,7 +479,7 @@ class LeanTurn:
         # (agent/lean/repeat_guard.py).
         self._repeat_seen: dict[str, tuple] = {}
         # The last failed test run (what failed, and how many file changes had been made) for _red_test_moved_on.
-        self._red_test: Optional[tuple] = None
+        self._red_seen: tuple = (0, {})
         self._changes_made = 0
         # Files read in this request, by path: how often in full while unchanged (file size and time), and their
         # outline for compaction. The third whole read says why re-reading can't fit (owner's GTA session,
@@ -940,7 +940,7 @@ class LeanTurn:
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs, self._command_sigs = call_counts, set(), set(), set()
         self._repeat_seen = {}
-        self._red_test, self._changes_made = None, 0
+        self._red_seen, self._changes_made = (0, {}), 0
         self._forget_read_coverage()
         self._ledger = read_ledger.ReadLedger()
         for carried in self.carried_reads:
@@ -2251,10 +2251,11 @@ class LeanTurn:
             elif ok:
                 self._refusal_streak = 0
             streak = 0 if ok else self._fail_streak.get(name, 0) + 1
-            if not ok and self._red_test_moved_on(name, _args, output):
-                streak = 1   # red, then a change, then red again (or another failure) is the work, not a streak
+            red = self._red_streak(name, _args, output, outcome) if not ok else None
+            if red is not None:
+                streak = self._fail_streak.get(name, 0) if red == -1 else red   # red, a change, red again is the work; only the same failure with no change counts
             self._fail_streak[name] = streak
-            if streak and streak % FAIL_STREAK_NOTE == 0:
+            if streak and streak % FAIL_STREAK_NOTE == 0 and red != -1:
                 # Loop detection beyond identical calls: variations of a failing call rarely recover.
                 text += (f"\n\n[EchoSpeak: {name} has failed {streak} times in a row in this request. Stop trying "
                          "variations of it. Read the errors above, then take a different approach or tell the user "
@@ -3032,18 +3033,24 @@ class LeanTurn:
             return True
         return False
 
-    def _red_test_moved_on(self, name: str, args: dict[str, Any], output: str) -> bool:
-        """Whether this failed test run is not a repeat of the one before it. "Three red runs" is no reason to stop
-        (owner, 16 December 2026): red, fix, red is normal. Only the same failure (the same failing tests and first
-        error) again with no file changed in between is a streak. Anything but a test run keeps counting as before."""
+    def _red_streak(self, name: str, args: dict[str, Any], output: str, outcome: str) -> Optional[int]:
+        """For a failed test run: how many times this same failure has now happened with no file changed since the
+        first of them (None for anything but a test run, which counts as before). "Three red runs" is no reason to
+        stop (owner, 16 December 2026): red, fix, red is normal, and a refused repeat is not a run. Alternating
+        failures with nothing changed are still the same failures repeating."""
         from agent.lean.verification import check_kind, failing_names, first_assertion
 
         if name not in TERMINAL_READERS or check_kind(str(args.get("command") or args.get("cmd") or "")) != "test":
-            return False
+            return None
+        if not evidence.ran(outcome):
+            return -1   # a refusal: not a run, nothing counted and no note
         names, first = failing_names(output), repeat_guard.normalise(first_assertion(output))
         shown = (tuple(names), first) if names or first else (repeat_guard.output_digest(output),)
-        before, self._red_test = self._red_test, (shown, self._changes_made)
-        return before is not None and (before[0] != shown or before[1] != self._changes_made)
+        if self._red_seen[0] != self._changes_made:
+            self._red_seen = (self._changes_made, {})
+        counts = self._red_seen[1]
+        counts[shown] = counts.get(shown, 0) + 1
+        return counts[shown]
 
     def _file_changed_since_last(self, signature: str) -> bool:
         """Whether the file an identical earlier file_read showed has other contents now."""
@@ -3064,7 +3071,8 @@ class LeanTurn:
         elif name in OUTPUT_REPEAT_TOOLS:
             digest = repeat_guard.output_digest(output)
             before = self._repeat_seen.get(signature)
-            if before and before[0] == "out" and before[1] != digest:
+            command = str(args.get("command") or args.get("cmd") or "")
+            if before and before[0] == "out" and before[1] != digest and not repeat_guard.volatile_command(command):
                 self._call_counts[signature] = 0
             self._repeat_seen[signature] = ("out", digest)
 
