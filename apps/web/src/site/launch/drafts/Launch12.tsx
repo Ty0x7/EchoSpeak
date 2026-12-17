@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { Face, Icon, SiteFooter, SiteHeader } from "../../Chrome";
+import { Face, Icon, SiteFooter, SiteHeader, WindowsLater } from "../../Chrome";
 import { EvidenceText } from "../../updates/EvidenceText";
 import "../../site.css";
 import "../../updates/updates.css";
@@ -217,11 +217,13 @@ export default function Launch12() {
         <section className="shell l-download" aria-labelledby="download-title">
           <h2 id="download-title">{DOWNLOAD.title}</h2>
           <p>{DOWNLOAD.text}</p>
-          <button className="btn btn-primary" type="button" disabled>
-            <Icon name="down" size={18} />
-            <span className="btn-text"><strong>Download</strong><small>Not released yet</small></span>
-          </button>
-          <p className="l-download-current"><EvidenceText>{DOWNLOAD.current}</EvidenceText></p>
+          <div className="platform-actions">
+            <button className="btn btn-primary" type="button" disabled>
+              <Icon name="down" size={18} />
+              <span className="btn-text"><strong>{DOWNLOAD.button}</strong><small>{DOWNLOAD.state}</small></span>
+            </button>
+            <WindowsLater />
+          </div>
         </section>
       </main>
       <SiteFooter />

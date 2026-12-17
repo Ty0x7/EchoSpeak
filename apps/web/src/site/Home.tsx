@@ -4,7 +4,6 @@ import { Face, PlatformActions, Icon, SiteFooter, SiteHeader } from "./Chrome";
 import { AgentWalkthrough } from "./Showcases";
 import "./site.css";
 import "./home.css";
-import { useLatestRelease } from "./release";
 import { EvidenceText } from "./updates/EvidenceText";
 import { LatestUpdate, UpdateStreams } from "./updates/Updates";
 
@@ -132,7 +131,6 @@ function ResearchTeaser() {
 }
 
 function DownloadSection() {
-  const release = useLatestRelease();
   return (
     <section className="shell h-download" aria-labelledby="download-title">
       <div className="h-folder-stage" aria-hidden="true">
@@ -147,7 +145,6 @@ function DownloadSection() {
         <h2 id="download-title">Give Echo<br />a project.</h2>
         <p>Install EchoSpeak, choose your model and open a folder. Your first conversation starts there.</p>
         <PlatformActions />
-        <a className="h-release-link" href={release.notesUrl}>{release.version ? `Public release v${release.version}` : "Public release notes"}</a>
       </div>
     </section>
   );

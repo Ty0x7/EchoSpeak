@@ -220,7 +220,6 @@ html:has(.h-opening) { overflow: hidden; }
 }
 .h-download h2 { margin: 0; font-size: clamp(3.55rem, 6.4vw, 6.4rem); line-height: .94; letter-spacing: -.055em; }
 .h-download-copy p { max-width: 38ch; margin: 18px 0 21px; color: var(--dim); text-wrap: pretty; }
-.h-download .h-release-link { display: inline-block; margin-top: 14px; color: var(--dim); font-size: .875rem; text-decoration: underline; text-underline-offset: 3px; }
 .h-folder-stage { display: grid; place-items: center; min-height: 13rem; perspective: 900px; }
 .h-project-folder {
   width: min(87%, 300px);

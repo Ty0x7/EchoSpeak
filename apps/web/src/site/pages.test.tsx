@@ -2,6 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { Docs } from "./Docs";
 import { Home } from "./Home";
 import Launch12 from "./launch/drafts/Launch12";
 import { REPO_BLOB } from "./research/posts";
@@ -102,5 +103,32 @@ describe("12.0.0 launch draft, as drawn", () => {
 
   it("puts every number inside a link (the release's own name aside)", () => {
     expect(outsideLinks(main).replace(/12\.0\.0/g, "").match(/\S*\d\S*/g) ?? []).toEqual([]);
+  });
+});
+
+// Linux only until 12.0.0 (docs/release-gates-12.0.0.md); the website shows Windows as "coming later".
+describe("Windows is coming later, on every page", () => {
+  const sources = import.meta.glob(["./**/*.{ts,tsx}", "!./**/*.test.{ts,tsx}"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+  const pages: [string, string][] = [["front page", render(<Home />)], ["docs", render(<Docs />)], ["12.0.0 draft", render(<Launch12 />)]];
+
+  it.each(pages)("%s: no Windows download, and no claim that Windows works now", (_name, html) => {
+    expect(html).not.toMatch(/Download for Windows|Windows installer|Windows 10|Windows 11|x64 installer/);
+    expect(html).not.toMatch(/href="[^"]*(\.exe|\.msi|releases\/latest)[^"]*"/);
+    // Every sentence that names Windows says it is coming later.
+    const text = html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g, " ").replace(/<[^>]+>/g, " ").replace(/&#?\w+;/g, "'");
+    const mentions = text.split(/(?<=[.?!])\s+|\s{2,}/).filter((sentence) => /\bWindows\b/.test(sentence));
+    expect(mentions.length, "Windows is named").toBeGreaterThan(0);
+    // A question that names Windows ("Windows, Mac or Linux?") is answered by the sentence after it.
+    for (const sentence of mentions.filter((m) => !m.trim().endsWith("?"))) expect(sentence, sentence).toMatch(/coming later/);
+  });
+
+  it.each(pages)("%s: the way in is the Linux setup", (_name, html) => {
+    expect(html).toMatch(/Set up on Linux|Download for Linux/);
+  });
+
+  it("the site no longer looks up a Windows installer", () => {
+    for (const [path, text] of Object.entries(sources)) {
+      expect(/exeUrl|msiUrl|\.exe\b|\.msi\b|api\.github\.com/.test(text), `${path} still reaches for an installer`).toBe(false);
+    }
   });
 });

@@ -49,7 +49,7 @@ export const HERO = {
   lede: `12.0.0 gathers the harness work since ${cite("11.14.0", "CHANGES.md", "v11.14.0 — A harness you can check")} into one finished release. Everything marked Shipped is in the source today. Everything marked Coming in 12.0.0 is not done yet.`,
   facts: [
     { label: "Release date", value: "Not set", text: `It ships when its [release gates](${GATES_PAGE}) are met, not on a date.` },
-    { label: "Platforms", value: "To be confirmed", text: `Until 12.0.0, new versions are [installed locally on Linux](${GATES_PAGE} "Linux local installs only until 12.0.0"), and the newest published Windows installer is ${cite("11.12.0", GATES_PAGE, "the newest published release stays v11.12.0")}. The launch states which platforms are supported.` },
+    { label: "Platforms", value: "Linux", text: `Windows is coming later. Until 12.0.0, new versions are [installed locally on Linux](${GATES_PAGE} "Linux local installs only until 12.0.0").` },
     { label: "Price", value: "Free", text: "Open source, on [GitHub](https://github.com/Ty0x7/EchoSpeak)." },
   ],
 };
@@ -168,8 +168,9 @@ export const GATES = {
 
 export const DOWNLOAD = {
   title: "Download EchoSpeak 12.0.0",
-  text: "12.0.0 is not released, so there is nothing to download yet. The installer, its size and its date go here at launch.",
-  current: "Until then, the current public release is on [GitHub](https://github.com/Ty0x7/EchoSpeak/releases).",
+  text: "12.0.0 is not released, so there is nothing to download yet. The Linux download, its size and its date go here at launch.",
+  button: "Download for Linux",
+  state: "Not released yet",
 };
 
 /** Every string on the page, for the evidence check. */
@@ -181,5 +182,5 @@ export const LAUNCH_12_TEXT: string[] = [
   ...MEMORY.flatMap((m) => [m.label, m.before, m.after]),
   ...TIERS,
   GATES.title, GATES.lede, GATES.more, ...GATES.items.flatMap((g) => [g.title, g.status]),
-  DOWNLOAD.title, DOWNLOAD.text, DOWNLOAD.current,
+  DOWNLOAD.title, DOWNLOAD.text, DOWNLOAD.button, DOWNLOAD.state,
 ];

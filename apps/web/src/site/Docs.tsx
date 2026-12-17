@@ -28,7 +28,7 @@ const SECTIONS: Section[] = [
         <p>Install a client, confirm that your model can answer, and start with a simple prompt.</p>
         <Steps
           items={[
-            <><strong>Install EchoSpeak</strong><p>Download the Windows installer or follow the Linux desktop build guide.</p>
+            <><strong>Install EchoSpeak</strong><p>Follow the Linux desktop build guide. Windows is coming later.</p>
               <PlatformActions linuxUrl={`${GITHUB_URL}/blob/main/apps/desktop/LINUX.md`} /></>,
             <><strong>Connect and verify a model</strong><p>Choose Ollama, <a href="https://lmstudio.ai" target="_blank" rel="noreferrer">LM Studio</a>, a compatible local server or a supported cloud provider. In <em>Settings › Models</em>, select the model, then choose <em>Test response</em> under <em>Check provider</em>.</p></>,
             <><strong>Start a conversation</strong><p>Type a prompt in the composer. Attach a folder when you want Echo to work with project files, or choose <em>Voice</em> to speak.</p>
@@ -61,7 +61,7 @@ const SECTIONS: Section[] = [
     icon: "spark",
     body: <>
       <p>Images and videos you make with Echo have their own home: <em>Creations</em>, in the sidebar.</p>
-      <Steps items={[<>Open <em>Creations › Creation settings</em> and enable creation. Choose Gemini for images, Veo or MiniMax for videos, or ComfyUI locally.</>, <>Add your provider key or connect a local server. Optional managed setup detects Windows NVIDIA hardware and downloads an isolated runtime and starter models after you choose to install.</>, <>Ask Echo to create an image or make a video in chat. Cloud requests ask approval before submission. The finished result appears in chat and your library.</>]} />
+      <Steps items={[<>Open <em>Creations › Creation settings</em> and enable creation. Choose Gemini for images, Veo or MiniMax for videos, or ComfyUI locally.</>, <>Add your provider key or connect a local server. The managed local setup is for Windows, which is coming later.</>, <>Ask Echo to create an image or make a video in chat. Cloud requests ask approval before submission. The finished result appears in chat and your library.</>]} />
       <p>Preview, download, rename, archive and restore your creations. Open the original chat to return to the idea behind them.</p>
       <Tip>Cloud providers may charge for generation. Local models are large optional downloads and need compatible hardware. Stopping a job does not guarantee that provider processing or billing stops.</Tip>
     </>,
@@ -292,11 +292,11 @@ const SECTIONS: Section[] = [
   {
     id: "requirements",
     title: "Requirements",
-    icon: "windows",
+    icon: "check",
     body: (
       <dl className="doc-reqs">
         {[
-          ["System", "Windows 10 or 11 (x64 installer), Linux x86-64 (build from source)"],
+          ["System", "Linux x86-64 (build from source). Windows is coming later."],
           ["Disk", "App storage plus separate space for optional speech and generation models"],
           ["Memory", "Local model requirements depend on model size, quantization and runtime"],
           ["Local models", "Ollama, LM Studio or a compatible model server. Hardware requirements depend on the model and allocated context."],
@@ -313,10 +313,10 @@ const SECTIONS: Section[] = [
       <div className="doc-faq">
         {[
           ["Is it free?", "Yes. EchoSpeak is free and open source (MIT). Local models are free too; cloud models bill you directly."],
-          ["Mac or Linux?", "Linux x86-64 can be built from source. There is a published Windows installer. A macOS package is currently unavailable."],
+          ["Windows, Mac or Linux?", "Linux x86-64 can be built from source. Windows is coming later. A macOS package is currently unavailable."],
           ["Which model should I use?", "Choose a compatible model that supports the tools you need and fits your machine or API account. Verify its response in setup or Settings before starting work."],
           ["Does it need the internet?", "Configured local chat and file tools can work offline. Downloads, web tools, cloud models, cloud speech and cloud generation need network access."],
-          ["How do I update?", "Use Settings › About when your installed build offers an update, or install a new build from the appropriate release or source tree."],
+          ["How do I update?", "Linux builds do not update themselves. Install a newer build from the source tree. Settings › About shows the version you have."],
           ["Where's my data?", "EchoSpeak stores its local data under your user account. The data directory depends on the platform and launch configuration."],
         ].map(([q, a]) => (
           <details key={q}><summary>{q}</summary><p>{a}</p></details>
