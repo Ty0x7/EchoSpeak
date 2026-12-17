@@ -17,11 +17,10 @@ from agent.lean.toolbox import NativeTool
 ASK_USER = "ask_user"
 
 ASK_USER_DESCRIPTION = (
-    "Ask the user a short question with 2-4 concrete choices and wait for their answer. "
-    "Use it when you are blocked (a tool keeps failing, something isn't set up) or when the choice is "
-    "genuinely theirs (which option, whether to go ahead). Don't use it for things you can decide or look up. "
-    "Each option is a short action, e.g. 'Read a news site directly', 'Set up a search key', 'Skip it'. "
-    "A question is not a permission: an answer never turns on a tool or a setting that is off."
+    "Ask the user a short question with 2-4 concrete choices and wait. Only when you are blocked or the choice "
+    "is genuinely theirs; not for things you can decide or look up. Each option is a short action, e.g. "
+    "'Set up a search key', 'Skip it'. A question is not a permission: an answer never turns on a tool or a "
+    "setting that is off."
 )
 
 PARAMETERS: dict[str, Any] = {
@@ -33,10 +32,7 @@ PARAMETERS: dict[str, Any] = {
             "items": {"type": "string"},
             "description": "2-4 short choices, each an action the user can pick.",
         },
-        "allow_other": {
-            "type": "boolean",
-            "description": "Also let the user type their own answer (default true).",
-        },
+        "allow_other": {"type": "boolean", "description": "Let the user type their own answer (default true)."},
     },
     "required": ["question", "options"],
 }

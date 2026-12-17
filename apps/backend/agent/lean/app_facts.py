@@ -104,7 +104,8 @@ def _mode_line(short: bool = False) -> str:
 def section(*, name: str, model: str = "", provider: str = "", short: bool = False) -> str:
     """The "About EchoSpeak" prompt section for the agent called ``name`` on ``model``.
 
-    ``short`` is for small local models, whose window is the tightest: every line here is sent on every call.
+    ``short`` is for local models, whose window is the tightest: every line here is sent on every call (card H1,
+    the H1 measurement: about 220 tokens fewer than the long form at the same facts).
     The D1-D8 campaign of 17 November 2026 measured the first, longer version (about 2,000 characters) pushing
     the 6,000-line-log case to the 16,384-token window; the short form keeps the facts the audit needed.
     """
@@ -120,7 +121,8 @@ def section(*, name: str, model: str = "", provider: str = "", short: bool = Fal
             "version number from memory, files or the web.",
             f"- The agents, all of them: {roster_line(name)}. Tools are not agents.",
             _mode_line(short=True),
-            f"- Terminal commands: {commands} (← on an empty input lists sessions). Never invent a command.",
+            f"- Terminal commands: {commands} (← on an empty input lists sessions). Desktop: {DESKTOP_PLACES}. "
+            "Never invent a command, a mode or a setting.",
         ])
     return "\n".join([
         "## About EchoSpeak (from the running app)",

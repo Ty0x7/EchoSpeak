@@ -79,17 +79,38 @@ BUILDER_FOCUS = {
 # What any agent on a local model is shown up front in ordinary chat (review R12): the everyday
 # tools. Always-on tools ride along; the rest (media, shopping, stocks, integrations, proposals…)
 # stay callable by name and load through find_tools. Cloud models keep every schema.
+# Card H1: weather, sports, reminders and vision_qa wait behind find_tools too, unless the request
+# asks for one (REQUEST_TOOLS); about 1,000 tokens a call on a 16-32K window.
 CHAT_FOCUS = BUILDER_FOCUS | {
     "calculate", "file_write", "create_artifact", "update_artifact",
-    "set_reminder", "list_reminders", "cancel_reminder",
-    "web_search", "safe_web_fetch", "weather_live", "sports_live",
-    "take_screenshot", "read_image", "vision_qa", "computer_action", "open_application",
+    "web_search", "safe_web_fetch",
+    "take_screenshot", "read_image", "computer_action", "open_application",
     "memory_save", "memory_search", "chat_search", "document_search",
     # Offered only when this request asks for deep research, so it stays when present.
     "spawn_workers",
     # Saved long results: listed up front here; only the coding profile lists it on the first save (card H1b).
     "read_output",
 }
+
+# Tools a focus leaves behind find_tools that the request itself brings back up front (Toolbox.list_requested).
+# Card H1: their schemas cost every call of a coding turn about 800 tokens, and a turn that needs
+# one says so. "When do the Oilers play next?" still sees sports_live (conversation audit, 16 November 2026).
+REQUEST_TOOLS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (re.compile(r"(?i)\b(weather|forecast|temperatures?|rain(ing)?|snow(ing)?|sunny|humid(ity)?|wind chill)\b"),
+     ("weather_live",)),
+    (re.compile(r"(?i)\b(scores?|standings|playoffs?|nhl|nba|nfl|mlb|mls|fixtures?|next (game|match)|"
+                r"(play|plays|playing) (next|tonight|today|tomorrow)|who won)\b"), ("sports_live",)),
+    (re.compile(r"(?i)\b(search the web|web search|look (it )?up|google|online|internet|news|latest|documentation|"
+                r"release notes|changelog|prices?)\b|https?://|www\."), ("web_search", "safe_web_fetch")),
+    (re.compile(r"(?i)\b(calculate|compute|percent(age)?|convert|how much is)\b|\d\s*[-+*/^%x×]\s*\d"), ("calculate",)),
+    (re.compile(r"(?i)\b(remind(er|ers)?|alarm|timer|notify me|wake me)\b"),
+     ("set_reminder", "list_reminders", "cancel_reminder")),
+    (re.compile(r"(?i)\b(remember|recall|memor(y|ies)|you know about me|my preferences?)\b"), ("memory_search",)),
+    (re.compile(r"(?i)\b(image|picture|photo|screenshot|diagram)s?\b"), ("vision_qa",)),
+    (re.compile(r"(?i)\b(undo|revert|roll ?back)\b"), ("checkpoint_undo",)),
+    (re.compile(r"(?i)\b(project status|todos?|build scripts?)\b"), ("project_status",)),
+    (re.compile(r"(?i)\b(list|folders?|director(y|ies)|ls|what files)\b"), ("file_list",)),
+)
 
 # Lean-native tools that change this PC, held to the same Settings › Permissions
 # switches as their registry counterparts (file_write, terminal_run in agent/tools.py).
@@ -178,9 +199,8 @@ TOOL_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "system_info": {"description": "This PC: OS, CPU, GPU, memory, disk, network (VPN or not, Wi-Fi or wired) and installed desktop apps."},
     "file_list": {
-        "description": "List what is directly inside one folder (files and subfolders). To find files by name "
-        "anywhere below a folder use file_find; to search text inside files use file_search.",
-        "params": {"path": "Folder to list (default: the project folder).", "limit": "Most entries to return."},
+        "description": "List one folder's files and subfolders. By name anywhere below: file_find; text inside: file_search.",
+        "params": {"path": "Folder (default: the project folder).", "limit": "Most entries."},
     },
     "web_search": {
         "description": "Search the web for current or factual information. Returns titles, links and snippets. "
@@ -191,7 +211,10 @@ TOOL_OVERRIDES: dict[str, dict[str, Any]] = {
                          "Use 2-3 for comparisons, prices, reviews and 'best X' questions."}},
     },
     "safe_web_fetch": {
-        "params": {"max_text_chars": "Cap on the page text returned; leave it unset unless the page is huge."},
+        "description": "Read a public web page without cookies or clicks: its text, tables and metadata. Use it when "
+        "search snippets don't hold the answer.",
+        "params": {"url": "A public http(s) URL.", "objective": "What you need from this page.",
+                   "max_text_chars": "Leave unset unless the page is huge."},
     },
     "weather_live": {
         "description": "Current weather and today's forecast for a place, from a weather API. "
@@ -490,9 +513,8 @@ class Toolbox:
             return
         self.native["find_tools"] = NativeTool(
             name="find_tools",
-            description=("Load more tools by what they do, e.g. \"web search\", \"blender render\" or \"obs scenes\": "
-                         "the user's connected apps and any of your tools not listed yet. They become callable "
-                         "from your next step."),
+            description=("Load tools not listed yet, by what they do or the app's name, e.g. \"web search\", "
+                         "\"weather\", \"obs scenes\". Callable from your next step."),
             parameters={"type": "object", "properties": {
                 "query": {"type": "string", "description": "What you need to do, or the app's name."},
             }, "required": ["query"]},
@@ -541,9 +563,15 @@ class Toolbox:
         self._offer_find_tools()
         self.schema_version += 1
         named = f" Connected apps: {', '.join(apps)}; find_tools with an app's name loads its tools." if apps else ""
+        # Examples a model is likely to need first, then the rest alphabetically (the first six alphabetically were
+        # agent_sessions, analyze_screen, cancel_reminder ...: they said little about what waits).
+        examples = [name for name in self.EXAMPLES_FIRST if name in held] + sorted(held - set(self.EXAMPLES_FIRST))
         self.notes.append(f"Only your main tools are listed, to keep this model focused. {len(held)} more "
-                          f"(for example {', '.join(sorted(held)[:6])}) load when you call find_tools with what you need."
+                          f"(for example {', '.join(examples[:6])}) load when you call find_tools with what you need."
                           + named)
+
+    EXAMPLES_FIRST = ("web_search", "take_screenshot", "weather_live", "sports_live", "calculate", "memory_search",
+                      "set_reminder", "process_output")
 
     # Words that say nothing about which tool is meant.
     _PLAIN = frozenset("""a an and are as at be by can do does did for from get give go have help how i if in into is it
@@ -595,6 +623,16 @@ class Toolbox:
             self.deferred.difference_update(found)
             self.schema_version += 1
         return found
+
+    def list_requested(self, request: str) -> list[str]:
+        """List the deferred tools whose kind of request this is (REQUEST_TOOLS), so a focused local model that
+        doesn't carry weather, sports or reminder schemas on every call still has them up front when asked."""
+        text = str(request or "")
+        found = [name for pattern, names in REQUEST_TOOLS if pattern.search(text) for name in names if name in self.deferred]
+        if found:
+            self.deferred.difference_update(found)
+            self.schema_version += 1
+        return list(dict.fromkeys(found))
 
     # Naming MCP, a connector or an integration is asking about connections (campaign round 3, mcplab).
     _CONNECT_REQUEST = re.compile(r"(?i)\bmcp\b|\bmodel context protocol\b|\bintegrations?\b|\bconnectors?\b")
@@ -906,7 +944,22 @@ class Toolbox:
         result.output = self._in_tool_context(lambda: guard_output(name, args, output))
         if snap is not None and result.ok:
             self._attach_file_change(snap, result)
+        self._list_follow_ups(name, result)
         return result
+
+    # Tools that are only of use after another one ran (card H1): a focused model is not sent their schemas until then.
+    FOLLOW_UPS = {"terminal": ("process_output", "process_stop"), "create_artifact": ("update_artifact",)}
+
+    def _list_follow_ups(self, name: str, result: ToolResult) -> None:
+        waiting = [tool for tool in self.FOLLOW_UPS.get(name, ()) if tool in self.deferred]
+        if not waiting:
+            return
+        if name == "terminal" and "process_id=" not in str(result.output or "") and "process_stop" not in str(result.output or ""):
+            return                       # finished in the foreground: no process to check on
+        if name == "create_artifact" and not result.ok:
+            return
+        self.deferred.difference_update(waiting)
+        self.schema_version += 1
 
     # ── structured file changes (agent/lean/file_changes.py) ────────────
     def _in_tool_context(self, fn: Callable[[], Any]) -> Any:
