@@ -28,6 +28,7 @@ RULE = ("- Work with 3 or more steps: call task_list with the steps first, in th
         "Then one step at a time: finish it, call task_list with done, start the next.")
 
 MAX_OPEN, STEP_CHARS, NOTE_CHARS = 10, 60, 120
+NOTES_KEPT = 5                          # newest notes kept per step (the snapshot is re-sent on every change)
 MAX_CREATED, MAX_REPLANS = 20, 4
 GATE_REFUSALS = 2                       # a failing check refuses a check step's tick this often, then accepts it unverified
 STALE_AT = (16, 32, 64)                 # steps with the current step open and no tick: one nudge at each, then silence
@@ -36,6 +37,9 @@ TASK_KEYS = ("tasks", "todos", "plan", "steps", "items", "task_list")
 DONE_KEYS = ("done", "id", "step", "n", "taskId", "task_id", "completed", "complete")
 TEXT_KEYS = ("text", "content", "title", "step", "subject", "task")
 _TAG = re.compile(r"<[^>]*>")
+# Terminal escape sequences (CSI, OSC, other ESC pairs), then the remaining C0/C1 controls except whitespace.
+_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _LEAD = re.compile(r"^\s*(?:\[[ xX]?\]\s*|[-*•]\s+|\(?\d+[.)]\s*|#\d+[.:)]?\s*|step\s+\d+[.:)]\s*)+", re.I)
 _FILE = re.compile(r"(?<![\w/.-])((?:[\w-]+/)*[\w-]+\.[A-Za-z]\w{0,5})\b")
 
@@ -52,7 +56,9 @@ RANK = {"look": 0, "change": 1, "check": 2, "report": 3}
 
 def clean(text: Any, limit: int) -> str:
     """One line of plain text, at most `limit` characters, cut at a word: no newlines, markup or tags (SPEC §3.4)."""
-    text = _TAG.sub("", str(text or "")).replace("<", "").replace(">", "")
+    text = _ESCAPE.sub("", str(text or ""))
+    text = _CONTROL.sub("", text)
+    text = _TAG.sub("", text).replace("<", "").replace(">", "")
     text = " ".join(text.replace("`", "'").split())
     if len(text) <= limit:
         return text
@@ -263,7 +269,7 @@ class TaskList:
                 done.append(text)
         return texts, done
 
-    def _ordered(self, texts: list[str]) -> tuple[list[tuple[str, str]], str]:
+    def _ordered(self, texts: list[str], room: int = 1) -> tuple[list[tuple[str, str]], str]:
         """[(text, added_by)] in the order the harness keeps, and the line saying what it changed (SPEC §3.7)."""
         said: list[str] = []
         if self.reorder and len(texts) > 1:
@@ -272,7 +278,7 @@ class TaskList:
         steps = [(t, "model") for t in texts]
         kinds = [kind(t) for t in texts]
         changes = [i for i, k in enumerate(kinds) if k == "change"]
-        if self.reorder and changes and not any(k == "check" for k in kinds[changes[-1] + 1:]):
+        if room > 0 and self.reorder and changes and not any(k == "check" for k in kinds[changes[-1] + 1:]):
             check = clean(f"Run '{self.check_command}'", STEP_CHARS) if self.check_command else "Check that it works"
             at = next((i for i in range(changes[-1] + 1, len(steps)) if kinds[i] == "report"), len(steps))
             steps.insert(at, (check, "harness"))
@@ -294,7 +300,9 @@ class TaskList:
         new = [t for t in texts if t.lower() not in kept]
         if self.created_total + len(new) > MAX_CREATED:
             return "Finish the steps you have."
-        steps, said = self._ordered(texts)
+        # The harness's own check step counts against the caps: it is added only while there is room for it.
+        room = min(MAX_OPEN - len(texts), MAX_CREATED - self.created_total - len(new))
+        steps, said = self._ordered(texts, room)
         said = f" {said}" if said else ""
         now = self.clock()
         if not replanning:
@@ -327,7 +335,10 @@ class TaskList:
             opened.append(item)
         self.items = [i for i in self.items if i.status in ("done", "dropped")] + opened
         self._advance(now)
-        self._changed("replanned", reason="left out of a re-plan" if dropped else "")
+        ended = not self.open_items()
+        if ended:
+            self.state = "finished"          # only finished steps were sent: nothing is left to do
+        self._changed("finished" if ended else "replanned", reason="left out of a re-plan" if dropped else "")
         gone = f" Dropped: {', '.join(map(str, dropped))}." if dropped else ""
         return f"Plan changed: {len(opened)} steps left.{gone}{cut}{said} {self.now()}".strip()
 
@@ -358,6 +369,11 @@ class TaskList:
             return f"{last.failed} failed" + (f": {names}" if names else "")
         return f"exit {last.exit_code}"
 
+    def _check_passed(self) -> bool:
+        """The ledger holds a passing check after the last change."""
+        checks = list(getattr(self.ledger, "checks", None) or [])
+        return bool(checks) and not int(getattr(self.ledger, "changes_since_check", 0) or 0) and bool(checks[-1].ok)
+
     def _tick(self, done: Any, note: str) -> str:
         if not self.live():
             return "There is no checklist yet: send tasks to make one."
@@ -386,6 +402,8 @@ class TaskList:
                     replies.append(f"Not marked: the last check failed ({failing}). Fix it, or re-plan.")
                     continue
                 unverified = True
+            elif kind(item.text) == "check" and self.ledger is not None and not self._check_passed():
+                unverified = True            # no passing check after the last change: it shows as not verified
             self.ticks += 1
             replies.append(self._finish(item, "model", note, unverified))
             note = ""
@@ -396,7 +414,7 @@ class TaskList:
         item.status, item.ended_at, item.by, item.unverified = "done", now, by, unverified
         item.started_at = item.started_at or now
         if note:
-            item.notes.append(note)
+            item.notes = (item.notes + [note])[-NOTES_KEPT:]
         self.accepted += 1
         self._advance(now)
         finished = not self.open_items()
@@ -417,7 +435,7 @@ class TaskList:
         if not self.live():
             return "There is no checklist yet: send tasks to make one."
         target = self.current() or self.items[-1]
-        target.notes.append(note)
+        target.notes = (target.notes + [note])[-NOTES_KEPT:]
         self._changed("noted")
         return "Kept."
 

@@ -10,7 +10,7 @@ their own bar instead:
 - the Tasks rule and schema have the owner's own budget, at most 230 (tests/test_task_list.py, on the Tasks branch).
 
 The bar is an ESTIMATE (characters / 4.2 for the prompt, / 3.85 for the tool JSON), not a tokenizer count; the real
-counts are reported in the PR. The turns are built as context-space-1215 measured them (helpers from H1's
+counts are reported in the PR. The turns are built as the fixed-overhead measurement builds them (helpers from H1's
 tests/test_fixed_overhead.py, which these branches don't have).
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ SOUL = Path(__file__).resolve().parents[1] / "SOUL.md"
 SYS_CHARS_PER_TOKEN = 4.2
 TOOL_CHARS_PER_TOKEN = 3.85
 
-# The measured requests (context-space-1215/tools/overhead_case.py: OVH-P with a project, OVH-C without).
+# The measured requests (a request with a project, and one without).
 REQUESTS = {"project": "In game/main.js, make step3 return x * 3 instead. Keep everything else.",
             "chat": "Fix the bug in my game so the screen is not black."}
 

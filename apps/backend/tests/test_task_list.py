@@ -519,3 +519,65 @@ def test_reading_the_list_never_creates_a_thread(store):
 
     assert get_task_list(thread_id="never-seen") is None
     assert "never-seen" not in store["store"]._thread_state
+
+
+# ── round 2 of review (#441): not verified, notes, caps, re-plans, control characters ───────────────
+def test_a_check_step_ticked_with_no_check_run_is_not_verified():
+    # The harness adds "Run 'pytest -q'" so that a check happens; closing it with no check after the last change
+    # must show as not verified (the tick is still accepted, so the model is never trapped).
+    tl, _ = _list(ledger=_ledger(True, changes_since=2), check_command="pytest -q")
+    tl.run({"tasks": ["Read a.py", "Fix a.py", "Report back"]})
+    check = next(i for i in tl.items if i.added_by == "harness")
+    tl.work_calls = 10
+    for n in range(1, check.n + 1):
+        tl.run({"done": n})
+    assert check.status == "done" and check.unverified is True
+    assert tl.run({"note": "x"}) == "Kept."
+    # With a passing check after the last change it is verified, as before.
+    ok, _ = _list(ledger=_ledger(True, changes_since=0), reorder=False)
+    ok.run({"tasks": ["Run the tests", "Report"]})
+    ok.work_calls = 1
+    ok.run({"done": 1})
+    assert ok.items[0].unverified is False
+
+
+def test_a_step_keeps_only_its_newest_notes():
+    tl, events = _list(reorder=False)
+    tl.run({"tasks": ["Fix a", "Report"]})
+    for k in range(40):
+        tl.run({"note": f"note {k}"})
+    assert tl.items[0].notes == [f"note {k}" for k in range(40 - task_list.NOTES_KEPT, 40)]
+    assert len(events[-1]["items"][0]["notes"]) == task_list.NOTES_KEPT
+
+
+def test_the_added_check_step_respects_the_caps():
+    tl, _ = _list(check_command="pytest -q")
+    steps = ["Read a.py"] + [f"Fix part {k}" for k in range(1, 10)]          # 10 steps, the last one a change
+    tl.run({"tasks": steps})
+    assert len(tl.open_items()) <= task_list.MAX_OPEN and tl.created_total <= task_list.MAX_CREATED
+    # With room for it the step is still added.
+    roomy, _ = _list(check_command="pytest -q")
+    roomy.run({"tasks": ["Read a.py", "Fix a.py", "Report back"]})
+    assert any(i.added_by == "harness" for i in roomy.items)
+    # Near the created cap the step is not added past 20.
+    late, _ = _list(check_command="pytest -q")
+    late.created_total = task_list.MAX_CREATED - 3
+    late.run({"tasks": ["Read a.py", "Fix a.py", "Report back"]})
+    assert late.created_total <= task_list.MAX_CREATED
+
+
+def test_a_replan_with_only_finished_steps_ends_the_list():
+    tl, events = _list(reorder=False)
+    tl.run({"tasks": ["Fix a", "Fix b", "Report"]})
+    tl.work_calls = 5
+    tl.run({"done": 1})
+    tl.run({"tasks": ["Fix a"]})                          # only the finished step is sent again
+    assert tl.open_items() == [] and tl.state == "finished"
+    assert events[-1]["state"] == "finished" and events[-1]["current"] is None
+
+
+def test_control_characters_and_escape_codes_are_stripped_from_steps_and_notes():
+    tl, _ = _list(reorder=False)
+    tl.run({"tasks": ["Fix \x1b[31mred\x1b[0m door\x07", "Report \x00\x1b]0;title\x07now"], "note": "a\x1b[2Jb"})
+    assert [i.text for i in tl.items] == ["Fix red door", "Report now"]
+    assert tl.items[0].notes == ["ab"]
