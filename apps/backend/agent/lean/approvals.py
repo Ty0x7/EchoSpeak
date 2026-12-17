@@ -150,9 +150,13 @@ def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "")
     if name in DESKTOP_CONTROL_TOOLS or rule == "screen_control":
         return DESKTOP_SCOPE
     if name in {"terminal", "terminal_run", "process_start"}:
+        from agent.lean.terminal import SAFE_DELETE_REASON
+
         command = str(args.get("command") or args.get("cmd") or "")
-        if dangerous_command(command) or "delete or overwrite" in reason:
+        if reason != SAFE_DELETE_REASON and (dangerous_command(command) or "delete or overwrite" in reason):
             return None
+        if reason == SAFE_DELETE_REASON:
+            return Scope("terminal:build_cleanup", "Delete build output and files undo can restore, in the sandbox", autonomous=True)
         if "outside the sandbox" in reason:
             return Scope("terminal:host", "Run commands on this PC that aren't dangerous", autonomous=True)
         if "internet" in reason:
@@ -235,7 +239,7 @@ def set_grant_store(store: Optional[GrantStore]) -> None:
     _GRANTS = store or GrantStore()
 
 
-def tool_needs_approval(entry: Any, name: str, args: dict[str, Any]) -> tuple[bool, str]:
+def tool_needs_approval(entry: Any, name: str, args: dict[str, Any], project_root: str = "") -> tuple[bool, str]:
     """Return (needs_approval, reason)."""
     # An independent agent may execute the request on another machine. The
     # explicit approval promised by this integration applies in every mode.
@@ -264,7 +268,7 @@ def tool_needs_approval(entry: Any, name: str, args: dict[str, Any]) -> tuple[bo
         # This PC: ask for dangerous commands (terminal.approval_for).
         from agent.lean.terminal import approval_for
 
-        return approval_for(args)
+        return approval_for(args, project_root)
     if name in EXTERNAL_TOOLS or str(getattr(entry, "category", "")) in {"discord", "email", "communications"} and getattr(entry, "is_action", False):
         return True, "this sends something outside your machine"
     if str(getattr(entry, "risk_level", "")) == "destructive":

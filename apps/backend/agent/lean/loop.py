@@ -3401,13 +3401,13 @@ class LeanTurn:
         concern writes, which never run in parallel)."""
         if not self.toolbox.is_parallel_safe(name) or call.id in self._policy_reasons:
             return False
-        needs, _reason = tool_needs_approval(self.toolbox.entry(name), name, args)
+        needs, _reason = tool_needs_approval(self.toolbox.entry(name), name, args, str(getattr(self.toolbox, "project_root", "") or ""))
         return not needs and settings.approval_mode() not in {"always"}
 
     def _approve(self, call: Any, name: str, args: dict[str, Any], step: int) -> tuple[bool, str, str]:
         """(allowed, the result text when not, and its outcome: refused, denied, held or skipped)."""
         entry = self.toolbox.entry(name)
-        needs, reason = tool_needs_approval(entry, name, args)
+        needs, reason = tool_needs_approval(entry, name, args, str(getattr(self.toolbox, "project_root", "") or ""))
         consent = str(getattr((getattr(self.toolbox, "native", None) or {}).get(name), "consent", "") or "")
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.

@@ -138,15 +138,33 @@ def docker_network() -> str:
 
 
 # In the sandbox the workspace folders are still your real files.
-_WORKSPACE_DESTRUCTIVE = re.compile(
+_LEAVES_MACHINE = re.compile(
+    r"(?ix)(^|[\s;&|(])(git\s+push|"
+    r"gh\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|gh\s+api)"
+)
+_LOCAL_DESTRUCTIVE = re.compile(
     r"(?ix)(^|[\s;&|(])(rm\s|rmdir|unlink\s|shred\s|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--|"
-    r"git\s+push|git\s+rebase|git\s+restore|git\s+branch\s+-D|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|"
-    r"gh\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|gh\s+api|"
+    r"git\s+rebase|git\s+restore|git\s+branch\s+-D|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|"
     r"find\s+.*-delete|truncate\s)"
 )
+_WORKSPACE_DESTRUCTIVE = re.compile(_LOCAL_DESTRUCTIVE.pattern + "|" + _LEAVES_MACHINE.pattern.replace("(?ix)", "", 1))
+
+SAFE_DELETE_REASON = "this deletes build output or files undo can restore, inside the sandbox"
+LEAVES_MACHINE_REASON = "this sends your work off your machine (git push or a GitHub change)"
 
 
-def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
+def _safe_delete(command: str, args: dict[str, Any], project_root: str) -> bool:
+    from agent.lean.safe_delete import only_safe_deletes
+
+    roots = workspace_roots(project_root)
+    if not roots:
+        return False
+    raw = str(args.get("cwd") or "").strip()
+    cwd = roots[0] if raw in {"", "."} else (Path(raw).expanduser() if Path(raw).expanduser().is_absolute() else roots[0] / raw)
+    return only_safe_deletes(command, _WORKSPACE_DESTRUCTIVE, cwd, roots)
+
+
+def approval_for(args: dict[str, Any], project_root: str = "") -> tuple[bool, str]:
     """When a terminal command needs the user's OK. Called by approvals.py."""
     from agent.lean.approvals import dangerous_command
 
@@ -165,7 +183,11 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
     if args.get("network") and network_policy() == "ask":
         return True, "this command needs internet access"
     if _WORKSPACE_DESTRUCTIVE.search(command):
-        return True, "this can delete or overwrite files in your project"
+        if _safe_delete(command, args, project_root):
+            return True, SAFE_DELETE_REASON  # autonomous mode runs it (approvals.scope_for); other modes still ask
+        if _LOCAL_DESTRUCTIVE.search(command):
+            return True, "this can delete or overwrite files in your project"
+        return True, LEAVES_MACHINE_REASON
     return False, ""
 
 
