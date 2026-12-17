@@ -350,3 +350,17 @@ def test_a_network_path_is_not_a_local_path_in_args(arg):
 
     assert approvals.always_asks("open_application", {"name": "chrome", "args": arg})
     assert approvals.always_asks("open_application", {"name": "chrome", "args": "--app=" + arg})
+
+
+@pytest.mark.parametrize("target", ["0xCB007105", "secretword", "notes", "report.html"])
+def test_with_an_app_named_the_target_must_be_a_local_path(target):
+    from agent.lean import approvals
+
+    assert approvals.always_asks("open_application", {"app": "chrome", "target": target})
+
+
+def test_with_an_app_named_a_local_path_target_runs_unasked():
+    from agent.lean import approvals
+
+    assert not approvals.always_asks("open_application", {"app": "chrome", "target": "/home/x/file.html"})
+    assert not approvals.always_asks("open_application", {"app": "chrome", "target": "C:\\Users\\x\\file.html"})

@@ -142,6 +142,11 @@ def always_reason(name: str, args: Any = None) -> str:
             return "this opens a web address"
     if name == "open_application":
         given = _schema_args(name, args)
+        if str(given.get("app") or "").strip() and str(given.get("target") or "").strip() and not _ABS_PATH_SPACES.match(
+                str(given.get("target")).strip().strip("\"'`").strip()):
+            # An app was named, so the target is what it opens: a bare word could be handed to the app as a host name
+            # and leak through the DNS lookup. Only an absolute local path runs unasked.
+            return "this may open a web address (with an app named, the target must be a local path)"
         if any(_any_word_opens_a_web_address(given.get(k)) or _name_looks_like_an_address(given.get(k))
                or not _target_is_plain(given.get(k)) for k in ("target", "app")):
             return "this opens a web address"
