@@ -472,3 +472,36 @@ def test_database_deleted_between_listing_and_copy_is_skipped(data, tmp_path, mo
     folder = backup.create_backup(data, tmp_path / "bk", "1", log=lines.append)
     assert any("vanished" in l and "chats.db" in l for l in lines)
     assert backup.verify_backup(folder) == []
+
+
+def test_restore_refuses_a_mount_point(data, tmp_path, monkeypatch):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    mnt = tmp_path / "mnt"
+    mnt.mkdir()
+    real = os.path.ismount
+    monkeypatch.setattr(backup.os.path, "ismount", lambda p: str(p) == str(mnt) or real(p))
+    with pytest.raises(backup.BackupError, match="mount point"):
+        backup.restore_backup(folder, mnt, live_data_dir=data)
+    assert os.listdir(tmp_path / "mnt") == [] and not [p for p in tmp_path.iterdir() if ".restoring-" in p.name]
+
+
+def test_relative_targets_are_normalised(data, tmp_path, monkeypatch, capsys):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "x").mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("ECHOSPEAK_DATA_DIR", str(data))
+    (work / "keep").write_text("k")
+    assert cli.main(["restore", str(folder), "--to", "."]) == 1          # not empty: clean refusal
+    assert cli.main(["restore", str(folder), "--to", "x/.."]) == 1       # same folder
+    assert "current folder" in capsys.readouterr().err
+    assert cli.main(["restore", str(folder), "--to", "/"]) == 1
+    (work / "keep").unlink()
+    (work / "x").rmdir()
+    assert cli.main(["restore", str(folder), "--to", "."]) == 1          # even empty: it would replace the cwd
+    assert "current folder" in capsys.readouterr().err and os.listdir(work) == []
+    assert cli.main(["restore", str(folder), "--to", "new"]) == 0
+    assert (work / "new" / "a.txt").read_text() == "alpha"
+    assert cli.main(["backup", "--to", "bk2/../bk3"]) == 0
+    assert (work / "bk3").is_dir() and not (work / "bk2").exists()

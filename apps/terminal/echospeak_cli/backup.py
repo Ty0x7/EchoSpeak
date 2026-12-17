@@ -186,7 +186,7 @@ def _mkdirs(root: Path, rel: str) -> None:
 
 def create_backup(data_dir: Path, dest_root: Path, app_version: str,
                   log: Callable[[str], None] = lambda _m: None) -> Path:
-    data_dir, dest_root = Path(os.path.realpath(data_dir)), Path(dest_root)
+    data_dir, dest_root = Path(os.path.realpath(data_dir)), Path(os.path.abspath(os.path.expanduser(dest_root)))
     if not data_dir.is_dir():
         raise BackupError(f"data folder not found: {data_dir}")
     for guard in (app_folder(data_dir), data_dir):
@@ -404,7 +404,9 @@ def _open_dir(name: str, dir_fd: int) -> int:
 
 def restore_backup(folder: Path, dest: Path, live_data_dir: Path,
                    log: Callable[[str], None] = lambda _m: None) -> Path:
-    folder, dest = Path(folder), Path(dest)
+    folder, dest = Path(folder), Path(os.path.abspath(os.path.expanduser(dest)))
+    if not dest.name:
+        raise BackupError("refusing: the target cannot be the top of the file system")
     if live_data_dir is None:
         raise BackupError("internal: the live data folder must be given")
     m = load_manifest(folder)
@@ -416,6 +418,12 @@ def restore_backup(folder: Path, dest: Path, live_data_dir: Path,
         raise BackupError("refusing: the target overlaps the backup")
     if dest.is_symlink():
         raise BackupError("refusing: the target is a symlink")
+    if dest.exists() and os.path.realpath(dest) == os.path.realpath(os.getcwd()):
+        raise BackupError("refusing: the target is the current folder (it would be replaced under your shell); "
+                          "name a new folder instead")
+    if dest.exists() and os.path.ismount(dest):
+        raise BackupError(f"refusing: the target is a mount point ({dest}); restore into a new folder on it, "
+                          f"for example {dest / 'echospeak-data'}")
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         raise BackupError(f"refusing: the target is not empty: {dest}")
     problems = verify_backup(folder)

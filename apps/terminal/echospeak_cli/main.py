@@ -605,7 +605,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_serve)
     sp = sub.add_parser("backup", parents=[common], help="copy the data folder to a new timestamped folder (copy-only), or --verify one",
                         description="Copies the data folder into a NEW timestamped folder with a MANIFEST.json. "
-                                    "Never deletes or overwrites anything. Does not need the backend.")
+                                    "Never deletes or overwrites anything. Does not need the backend. Limits: do not use a bind mount of a subfolder "
+                                    "of the app folder as --to; the target must be a Linux filesystem (FAT/exFAT cannot hold the 600/700 modes); "
+                                    "a hard-linked copy of a backup fails --verify.")
     sp.add_argument("--to", default="", metavar="DIR", help="where to put the new folder (default: ~/echospeak-backups; never inside the app folder)")
     sp.add_argument("--verify", default="", metavar="FOLDER", help="re-check a backup against its manifest: files, sizes, hashes, modes, extras (finds corruption, not tampering)")
     sp.set_defaults(func=cmd_backup)
