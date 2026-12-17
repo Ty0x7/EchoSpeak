@@ -1,5 +1,6 @@
 """echospeak backup / restore: copy-only, manifest-checked, sealed on synthetic data."""
 import hashlib
+from pathlib import Path
 import os
 import sqlite3
 import stat
@@ -309,17 +310,19 @@ def test_restore_modes_700_and_logs_private(data, tmp_path):
     assert stat.S_IMODE((dest / "logs" / "app.log").stat().st_mode) == 0o600
 
 
-def test_restore_never_follows_a_planted_symlink(data, tmp_path):
+def test_restore_never_follows_a_symlink_planted_after_the_empty_check(data, tmp_path, monkeypatch):
     folder = backup.create_backup(data, tmp_path / "bk", "1")
     dest = tmp_path / "r"
-    dest.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    # plant a symlink where a folder is about to be created
-    os.symlink(outside, dest / "sub")
+
+    def plant(working):  # runs after the emptiness check, before the first write
+        os.symlink(outside, working / "sub")
+    monkeypatch.setattr(backup, "_after_empty_check", plant)
     with pytest.raises(backup.BackupError):
         backup.restore_backup(folder, dest, live_data_dir=data)
     assert os.listdir(outside) == []
+    assert not dest.exists()
 
 
 def test_live_dir_is_required(data, tmp_path):
@@ -386,3 +389,86 @@ def test_deadline_stops_a_stalled_copy(data, tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "SQLITE_DEADLINE_S", -1.0)
     with pytest.raises(backup.BackupError, match="chats.db stayed locked"):
         backup.create_backup(data, tmp_path / "bk", "1")
+
+
+def test_read_only_look_at_a_backed_up_database_keeps_verify_green(data, tmp_path):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    c = sqlite3.connect(Path(folder / "data" / "chats.db").as_uri() + "?mode=ro", uri=True)
+    assert c.execute("SELECT count(*) FROM t").fetchone()[0] >= 500
+    c.close()
+    assert backup.verify_backup(folder) == []
+    backup.restore_backup(folder, tmp_path / "r", live_data_dir=data)
+
+
+def test_verify_ignores_empty_sidecars_but_not_other_extras(data, tmp_path):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    (folder / "data" / "chats.db-wal").write_bytes(b"")
+    (folder / "data" / "chats.db-shm").write_bytes(b"\0" * 32768)
+    assert backup.verify_backup(folder) == []
+    (folder / "data" / "chats.db-wal").write_bytes(b"data")
+    assert any("chats.db-wal" in p for p in backup.verify_backup(folder))
+
+
+def test_failed_restore_goes_to_a_marked_sibling_and_leaves_target_alone(data, tmp_path, monkeypatch):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    real = backup.shutil.copyfileobj
+    n = {"i": 0}
+
+    def flaky(r, w, size):
+        n["i"] += 1
+        if n["i"] == 2:
+            raise OSError(28, "No space left on device")
+        return real(r, w, size)
+    monkeypatch.setattr(backup.shutil, "copyfileobj", flaky)
+    for target_exists in (False, True):
+        n["i"] = 0
+        dest = tmp_path / ("r_exists" if target_exists else "r_new")
+        if target_exists:
+            dest.mkdir()
+        with pytest.raises(backup.BackupError, match="UNFINISHED") as e:
+            backup.restore_backup(folder, dest, live_data_dir=data)
+        assert "was not changed" in str(e.value) and "left as it is" not in str(e.value)
+        assert (not dest.exists()) or os.listdir(dest) == []
+        left = [p for p in tmp_path.iterdir() if p.name.startswith(dest.name + ".restoring-")]
+        assert len(left) == 1 and (left[0] / backup.INCOMPLETE_NAME).exists()
+
+
+def test_successful_restore_leaves_no_working_folder(data, tmp_path):
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    backup.restore_backup(folder, tmp_path / "r", live_data_dir=data)
+    assert [p.name for p in tmp_path.iterdir() if ".restoring-" in p.name] == []
+    assert not (tmp_path / "r" / backup.INCOMPLETE_NAME).exists()
+
+
+def test_data_folder_reached_through_a_symlink_still_guards_the_app_folder(data, tmp_path):
+    link = tmp_path / "shortcut"
+    link.symlink_to(data)  # a name that is not "runtime"
+    with pytest.raises(backup.BackupError, match="outside the app folder"):
+        backup.create_backup(link, data.parent / "x", "1")
+
+
+def test_restore_applies_only_owner_permission_bits(data, tmp_path):
+    import json
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    mp = folder / "MANIFEST.json"
+    m = json.loads(mp.read_text())
+    for e in m["files"]:
+        if e["path"] == "a.txt":
+            e["mode"] = 0o6777
+    mp.write_text(json.dumps(m))
+    os.chmod(folder / "data" / "a.txt", 0o700)
+    dest = backup.restore_backup(folder, tmp_path / "r", live_data_dir=data)
+    assert stat.S_IMODE((dest / "a.txt").stat().st_mode) == 0o700
+
+
+def test_database_deleted_between_listing_and_copy_is_skipped(data, tmp_path, monkeypatch):
+    def gone(src, dst, rel):
+        if rel == "chats.db":
+            os.unlink(src)
+            raise sqlite3.OperationalError("unable to open database file")
+        return 0, True
+    monkeypatch.setattr(backup, "_copy_sqlite", gone)
+    lines = []
+    folder = backup.create_backup(data, tmp_path / "bk", "1", log=lines.append)
+    assert any("vanished" in l and "chats.db" in l for l in lines)
+    assert backup.verify_backup(folder) == []

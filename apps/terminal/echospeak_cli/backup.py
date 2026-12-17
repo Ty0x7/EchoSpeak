@@ -45,7 +45,7 @@ def default_backup_root() -> Path:
 
 def app_folder(data_dir: Path) -> Path:
     """The folder that holds the data folder and the app's other state (webview storage, logs)."""
-    data_dir = Path(data_dir)
+    data_dir = Path(os.path.realpath(data_dir))
     return data_dir.parent if data_dir.name == "runtime" else data_dir
 
 
@@ -156,6 +156,9 @@ def _copy_sqlite(src: Path, dst: Path, rel: str) -> tuple[int, bool]:
         target = sqlite3.connect(str(dst))
         try:
             source.backup(target, pages=200, progress=progress, sleep=0.05)
+            # The copy keeps the source's WAL mode; looking at it read-only would then leave -wal/-shm
+            # beside it. Plain journal mode keeps the backup one file. The app turns WAL back on itself.
+            target.execute("PRAGMA journal_mode=DELETE")
         except _Busy:
             raise BackupError(f"database {rel} stayed locked for {int(SQLITE_DEADLINE_S)} s; backup stopped") from None
         finally:
@@ -183,7 +186,7 @@ def _mkdirs(root: Path, rel: str) -> None:
 
 def create_backup(data_dir: Path, dest_root: Path, app_version: str,
                   log: Callable[[str], None] = lambda _m: None) -> Path:
-    data_dir, dest_root = Path(data_dir), Path(dest_root)
+    data_dir, dest_root = Path(os.path.realpath(data_dir)), Path(dest_root)
     if not data_dir.is_dir():
         raise BackupError(f"data folder not found: {data_dir}")
     for guard in (app_folder(data_dir), data_dir):
@@ -237,6 +240,8 @@ def _fill(folder: Path, data_dir: Path, app_version: str, log: Callable[[str], N
                     dbs[rel], healthy = _copy_sqlite(src, dst, rel)
                 except sqlite3.DatabaseError as exc:
                     if isinstance(exc, sqlite3.OperationalError):
+                        if not src.exists():
+                            raise FileNotFoundError(str(src)) from None
                         raise
                     shutil.copyfile(src, dst)  # unreadable as a database: keep the bytes, say so
                     dbs[rel], healthy = -1, False
@@ -247,6 +252,8 @@ def _fill(folder: Path, data_dir: Path, app_version: str, log: Callable[[str], N
                 shutil.copy2(src, dst)
         except FileNotFoundError:
             skipped.append(f"vanished while copying: {rel}")
+            if dst.exists():
+                dst.unlink()  # our own half-made copy, not part of the backup
             continue
         mode = 0o600 if secret else ((st.st_mode & 0o700) or 0o600)
         os.chmod(dst, mode)
@@ -304,13 +311,26 @@ def load_manifest(folder: Path) -> dict:
     return m
 
 
+def _is_empty_sidecar(rel: str, path: Path, db_names: set) -> bool:
+    for suf in _DB_SIDECARS:
+        if rel.endswith(suf) and rel[: -len(suf)] in db_names:
+            return suf == "-shm" or path.stat().st_size == 0
+    return False
+
+
 def _safe_rel(rel: str) -> bool:
     p = Path(rel)
     return bool(rel) and not p.is_absolute() and ".." not in p.parts and str(p) != "."
 
 
+def _safe_mode(entry: dict) -> int:
+    """Owner-only bits: never setuid/setgid/sticky, never group or world."""
+    return 0o600 if entry.get("secret") else ((entry["mode"] & 0o700) or 0o600)
+
+
 def _check_tree(root: Path, manifest: dict) -> list[str]:
     problems, expected_files, expected_dirs = [], set(), set()
+    db_names = set(manifest.get("database_schema_versions", {}))
     for rel in manifest["dirs"]:
         if not _safe_rel(rel):
             problems.append(f"unsafe path in manifest: {rel}")
@@ -338,7 +358,7 @@ def _check_tree(root: Path, manifest: dict) -> list[str]:
             problems.append(f"content differs: {rel}")
         elif entry.get("secret") and stat.S_IMODE(st.st_mode) != 0o600:
             problems.append(f"secret file is not mode 600: {rel}")
-        elif stat.S_IMODE(st.st_mode) != entry["mode"]:
+        elif stat.S_IMODE(st.st_mode) != _safe_mode(entry):
             problems.append(f"mode differs: {rel}")
     if root.is_dir():
         for rel, kind, _p in _Walk(root):
@@ -348,6 +368,8 @@ def _check_tree(root: Path, manifest: dict) -> list[str]:
                 elif stat.S_IMODE(_p.lstat().st_mode) != 0o700:
                     problems.append(f"folder is not mode 700: {rel}")
             elif rel not in expected_files:
+                if _is_empty_sidecar(rel, _p, db_names):
+                    continue  # a read-only look at a database leaves these; they hold no data
                 problems.append(f"not in manifest: {rel}")
     return problems
 
@@ -399,17 +421,41 @@ def restore_backup(folder: Path, dest: Path, live_data_dir: Path,
     problems = verify_backup(folder)
     if problems:
         raise BackupError("the backup does not match its manifest, nothing restored: " + "; ".join(problems[:5]))
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    tmp = dest.with_name(f"{dest.name}.restoring-{stamp}")
     try:
-        dest.mkdir(parents=True, exist_ok=True)
-        _restore_files(folder / PAYLOAD_DIR, dest, m)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.mkdir(tmp, 0o700)  # exclusive: a leftover with this name is refused
+    except OSError as exc:
+        raise BackupError(f"cannot create the working folder {tmp}: {exc}") from None
+    marker = tmp / INCOMPLETE_NAME
+    try:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, b"This restore was not finished. Do not use it.\n")
+        os.close(fd)
+        _restore_files(folder / PAYLOAD_DIR, tmp, m)
+        os.unlink(marker)  # our own marker
+        problems = _check_tree(tmp, m)
+        if problems:
+            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+            raise BackupError("the restored copy does not match the manifest: " + "; ".join(problems[:5]))
+        os.rename(tmp, dest)  # only now does the target appear (an empty target folder is replaced)
     except (OSError, BackupError) as exc:
-        raise BackupError(f"{exc}. The target was left as it is: {dest}") from None
-    problems = _check_tree(dest, m)
-    if problems:
-        raise BackupError("the restored copy does not match the manifest: " + "; ".join(problems[:5]))
+        if not marker.exists() and tmp.exists():
+            try:
+                os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            except OSError:
+                pass
+        raise BackupError(f"{exc}. The target {dest} was not changed. An UNFINISHED copy is kept at {tmp} "
+                          f"(marked {INCOMPLETE_NAME}); do not use it, delete it by hand when you are done.") from None
     for s in m.get("symlinks", []):
         log(f"symlink recorded, not recreated: {s['path']} -> {s['target']}")
     return dest
+
+
+def _after_empty_check(_path: Path) -> None:
+    """Test hook: runs between the emptiness check and the first write."""
 
 
 def _restore_files(src_root: Path, dest: Path, m: dict) -> None:
@@ -418,9 +464,10 @@ def _restore_files(src_root: Path, dest: Path, m: dict) -> None:
     top = os.open(dest, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _FLAGS_O)
     handles = {"": top}
     try:
-        if os.listdir(top):
-            raise BackupError(f"refusing: the target is not empty: {dest}")
+        if set(os.listdir(top)) - {INCOMPLETE_NAME}:
+            raise BackupError(f"refusing: the working folder is not empty: {dest}")
         os.fchmod(top, 0o700)
+        _after_empty_check(dest)
 
         def dir_fd(rel: str) -> int:
             if rel in handles:
@@ -445,7 +492,7 @@ def _restore_files(src_root: Path, dest: Path, m: dict) -> None:
             with open(src, "rb") as r, os.fdopen(fd, "wb") as w:
                 shutil.copyfileobj(r, w, 1 << 20)
                 w.flush()
-                os.fchmod(w.fileno(), 0o600 if entry.get("secret") else entry["mode"])
+                os.fchmod(w.fileno(), _safe_mode(entry))
                 st = src.stat()
                 os.utime(w.fileno(), ns=(st.st_atime_ns, st.st_mtime_ns))
     finally:
