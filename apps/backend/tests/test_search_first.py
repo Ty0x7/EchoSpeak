@@ -67,7 +67,7 @@ def test_the_same_range_again_and_a_whole_read_are_not_new_ranges(short_root, mo
 
 
 def test_no_paging_line_when_the_crowded_advice_already_says_it(short_root, monkeypatch):
-    # The read_thrash session shape: the first pass marks game.js crowded (#397). After a search over it, three more
+    # The read_thrash shape: the first pass marks game.js crowded (#397). After a search over it, three more
     # ranges would earn the line, but the crowded advice already tells the model to search and read a few dozen lines.
     search = ("file_search", '{"pattern": "drawArrays", "path": "game.js"}')
     client, events = _run(short_root, monkeypatch, FIRST_PASS + [search, _read(40, 40), _read(100, 40), _read(160, 40)])
