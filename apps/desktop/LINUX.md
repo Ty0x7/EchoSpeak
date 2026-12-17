@@ -49,6 +49,10 @@ distribution or a standalone build, Rust via rustup, the `-dev` packages listed 
 Build). Check a build with `objdump -T <file> | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1`
 over `usr/bin/echospeak-desktop` and the backend's `.so` files.
 
+`scripts/check-glibc-floor.sh PATH/TO/EchoSpeak.AppImage [FLOOR]` does this for every ELF file inside an
+AppImage and fails above the floor (default 2.35, Ubuntu 22.04's glibc). The `AppImage glibc floor` workflow builds
+the AppImage on an `ubuntu-22.04` runner on every pull request that touches the desktop app and runs that check.
+
 ## Where things are
 
 | What | Location |
