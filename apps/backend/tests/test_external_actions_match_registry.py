@@ -48,7 +48,10 @@ def registry():
     from agent.tool_registry import ToolRegistry
     from agent.tools import TOOL_METADATA, get_available_tools
 
+    from agent import skills_registry
+
     saved = dict(ToolRegistry._entries)  # put the process-wide registry back afterwards
+    loaded_before = set(skills_registry._loaded_skill_tool_modules)
     import agent.generation_runtime  # noqa: F401  (registers generation_submit)
     import agent.voice_runtime  # noqa: F401
 
@@ -60,6 +63,7 @@ def registry():
     assert len(entries) > 50, "the registry did not load"
     yield entries
     ToolRegistry._entries = saved
+    skills_registry._loaded_skill_tool_modules.intersection_update(loaded_before)  # so a later test can load them again
 
 
 def unclassified_actions(registry, external):
