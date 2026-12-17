@@ -151,6 +151,16 @@ describe("front-page updates", () => {
     expect(heading, `${day} ${monthName} ${year} in the heading lines of ${u.page}`).toMatch(new RegExp(`(?<!\\d)${day} ${monthName}[a-z]* ${year}\\b`));
   });
 
+  // The front page's heading may be shorter than the title, but it is cut from it, not written afresh.
+  it("an update's short heading is its title's own words", () => {
+    expect(UPDATES[0].headline, "the latest update has a short heading").toBeTruthy();
+    for (const u of UPDATES) {
+      if (!u.headline) continue;
+      expect(u.title, u.name).toContain(u.headline);
+      expect(u.headline.split(/\s+/).length, `${u.name}: a few words`).toBeLessThanOrEqual(8);
+    }
+  });
+
   it("a harness update carries the changelog's own title for that version", () => {
     const changes = readFileSync(repoFile("CHANGES.md"), "utf8");
     for (const u of UPDATES.filter((x) => x.kind === "harness")) {

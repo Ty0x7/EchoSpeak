@@ -18,6 +18,8 @@ export interface Update {
   /** What was updated, with its version if it has one: "EchoSpeak 11.18.14", "Qwen4-35B-A3B". */
   name: string;
   title: string;
+  /** A few words for the front page's heading, cut word for word from the title. Optional. */
+  headline: string;
   /** ISO date, 2026-12-16. */
   date: string;
   /** What the date is, when it is not the release date: "Measured". */
@@ -46,6 +48,7 @@ function parse(raw: string): Update {
     kind: (head.kind as UpdateKind) || "harness",
     name: head.name || "",
     title: head.title || "",
+    headline: head.headline || "",
     date: head.date || "",
     dated: head.dated || "",
     page: head.page || "",

@@ -94,7 +94,8 @@ example), write each as its own page and link them.
 The front page shows the latest update near the top, and further down the latest harness update and the latest
 model update. Each is one file in `apps/web/content/updates/`, with its kind, name, title, date, full page, summary
 and status in the header and the details below. The newest file of all is the latest update; the newest of each kind
-fills its place further down. The full page of a small update is its note under `docs/releases/`; of a model, its
+fills its place further down. An optional `headline` is a few words cut from the title, shown as the heading of
+the latest update. The full page of a small update is its note under `docs/releases/`; of a model, its
 page under `docs/local-models/`; of a major release, its launch page.
 
 A release does not change the front page by itself, because a version bump never republishes the site. After a

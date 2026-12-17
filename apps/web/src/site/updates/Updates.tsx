@@ -40,7 +40,7 @@ export function LatestUpdate() {
           <span className="u-kind">{KIND_LABEL[update.kind]}</span>
         </div>
         <div className="u-latest-main">
-          <h2 id="latest-title"><a href={evidenceHref(update.page)} target="_blank" rel="noreferrer">{update.title}</a></h2>
+          <h2 id="latest-title"><a href={evidenceHref(update.page)} target="_blank" rel="noreferrer" title={update.title}>{update.headline || update.title}</a></h2>
           <p className="u-summary"><EvidenceText>{update.summary}</EvidenceText></p>
           <p className="u-status"><EvidenceText>{update.status}</EvidenceText></p>
           <div className="u-actions">

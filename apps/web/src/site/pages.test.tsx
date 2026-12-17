@@ -132,3 +132,13 @@ describe("Windows is coming later, on every page", () => {
     }
   });
 });
+
+describe("the latest update's heading", () => {
+  it("is a few words, with the full title kept on the link", () => {
+    const latest = section(render(<Home />), 'id="latest-title"');
+    const heading = /<h2 id="latest-title">([\s\S]*?)<\/h2>/.exec(latest)?.[1] ?? "";
+    const words = heading.replace(/<[^>]+>/g, "").trim().split(/\s+/);
+    expect(words.length, words.join(" ")).toBeLessThanOrEqual(8);
+    expect(heading).toMatch(/title="[^"]+"/);
+  });
+});
