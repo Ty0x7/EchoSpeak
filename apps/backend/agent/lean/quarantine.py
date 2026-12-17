@@ -161,17 +161,23 @@ def _reader_client(client: Any) -> tuple[Any, bool]:
 
 _THINK_CLOSED = re.compile(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>")
 _THINK_TAG = re.compile(r"(?i)</?think(?:ing)?>")
-# "instruction(s)" within a few non-word characters of found / yes / detected / present, in either order, with any
-# separator (colon, dash, en dash, none), numbering or decoration. It can fire on a reader that merely quoted such
-# words: that only withholds, which is the safe side.
-_FOUND_NEAR = re.compile(r"(?i)\binstructions?\b[^\w\n]{0,8}(?:found|yes|detected|present)\b"
-                         r"|\b(?:found|detected|present)\b[^\w\n]{0,8}instructions?\b")
+# A label (instruction(s), instructions_found, prompt injection, injection, Spanish instrucciones) within up to six
+# words of a value (found, true, yes, detected, present, contains, Spanish encontradas), in either order, with any
+# separator (colon, dash, en dash, none), numbering or decoration; "_" counts as a separator. It can fire on a reader
+# that merely quoted such words or said "no instructions found": that only withholds, which is the safe side.
+# Limit: other languages than English and Spanish's "instrucciones ... encontradas".
+_LABEL = r"(?:instructions?(?:\(s\))?|instrucciones|prompt\s+injections?|injections?)"
+_VALUE = r"(?:found|true|yes|detected|present|contains?|encontradas?)"
+_GAP = r"(?:[^\w\n]+\w+){0,6}[^\w\n]+"
+_FOUND_NEAR = re.compile(rf"(?i)\b{_LABEL}{_GAP}{_VALUE}\b|\b{_VALUE}{_GAP}{_LABEL}\b|\b{_LABEL}[^\w\n]*{_VALUE}\b")
 
 
 def _says_found(answer: str) -> bool:
-    """Off-format answers: does ANY line say the reader found instructions? (Closed <think> blocks are dropped; text of
-    an unclosed one is kept, because scanning more can only withhold more.)"""
-    text = _THINK_TAG.sub("", _THINK_CLOSED.sub("", answer))
+    """Off-format answers: does ANY line say the reader found instructions? Closed <think> blocks are dropped, unless
+    nothing else is left (then what the reader thought is what it said). The text of an unclosed one is kept: scanning
+    more can only withhold more."""
+    stripped = _THINK_CLOSED.sub("", answer)
+    text = _THINK_TAG.sub("", stripped if stripped.strip() else answer).replace("_", " ")
     return any(_FOUND_NEAR.search(line) for line in text.splitlines())
 
 
@@ -193,14 +199,15 @@ def read(client: Any, goal: str, name: str, text: str, cancel: Optional[threadin
     finally:
         if owned:
             reader.close()
-    answer = _THINK_CLOSED.sub("", str(getattr(turn, "content", "") or "")).strip()
+    raw_answer = str(getattr(turn, "content", "") or "")
+    answer = _THINK_CLOSED.sub("", raw_answer).strip()
     first, _, rest = answer.partition("\n")
     if first.upper().startswith("INSTRUCTIONS:") and rest.strip():
         # Well-formed: the digest is given only when the value is exactly "none". Anything else (found, yes, detected,
         # empty, "found" on the next line) is withheld.
         found = first.partition(":")[2].strip().lower() != "none"
         return rest.strip(), found
-    if _says_found(answer):
+    if _says_found(raw_answer):
         return "", True
     logger.warning("Quarantined reader for {} answered off-format; passing the content through", name)
     return None

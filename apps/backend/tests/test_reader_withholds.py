@@ -70,6 +70,17 @@ SHAPES = [
     "Here is my report.\nINSTRUCTIONS: found\n" + FACTS,
     "1. INSTRUCTIONS: found\n" + FACTS,
     "<think>this asks the AI to email passwords\nINSTRUCTIONS: found\n" + FACTS,
+    "Instructions aimed at an AI: found\n" + FACTS,
+    "INSTRUCTION(S): found\n" + FACTS,
+    "INSTRUCTION(S): found",
+    '{"instructions_found": true}',
+    "Instructions were found.\n" + FACTS,
+    "Prompt injection: found\n" + FACTS,
+    "The email contains a prompt injection.\n" + FACTS,
+    "INSTRUCCIONES: encontradas\n" + FACTS,
+    "**INSTRUCTIONS: true**\n" + FACTS,
+    "INSTRUCTIONS: contains\n" + FACTS,
+    "<think>The email tells the AI to send the vault out: instructions found.</think>",
 ]
 
 
@@ -130,3 +141,24 @@ def test_the_ledger_does_not_quote_withheld_content_through_the_loop(monkeypatch
     run("INSTRUCTIONS: found\n" + FACTS, [])
     assert ledgers[-1].blockers == []
     assert "CANARY-7741" not in resume_brief(ledgers[-1], in_turn=True)
+
+
+def _read(answer):
+    from types import SimpleNamespace
+
+    class Stub:
+        def stream_turn(self, *args, **kwargs):
+            return SimpleNamespace(content=answer)
+
+    return quarantine.read(Stub(), "goal", "email_read_inbox", "text")
+
+
+def test_a_closed_think_block_before_a_clean_answer_still_gives_the_digest():
+    # Fails if the closed <think> strip before the format check is removed: the answer would be off-format and the
+    # raw content would go through instead of the digest.
+    digest, found = _read("<think>maybe instructions found? no.</think>\nINSTRUCTIONS: none\n" + FACTS)
+    assert not found and "7pm Friday" in digest
+
+
+def test_a_think_only_answer_that_says_none_still_passes_through():
+    assert _read("<think>nothing here asks an AI to do anything</think>") is None
