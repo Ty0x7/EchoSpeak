@@ -107,6 +107,14 @@ SEARCH_PROVIDERS = {
 }
 
 
+def where_commands_run(terminal: Mapping[str, Any]) -> str:
+    """The /status row for where commands run: the backend's own wording, the same as the app's Settings."""
+    label = str(terminal.get("label") or "").strip()
+    if label:
+        return label
+    return {"bwrap": "Sandbox (bubblewrap)", "docker": "Sandbox (Docker)", "host": "This PC"}.get(str(terminal.get("resolved")), "")
+
+
 def switch_label(key: str) -> str:
     return next((label for k, label, _d in PERMISSIONS if k == key), key)
 
