@@ -81,3 +81,9 @@ def test_once_records_exist_a_retired_or_foreign_record_does_not_unlock_the_vect
     assert _shown(_Store({"mem-1": _row(TEXT, owner_id="other-owner")}), {}) is False
     assert _shown(_Store({"mem-1": _row(TEXT, owner_id=None)}), {}) is False  # a record with no owner is nobody's
 
+
+
+def test_fallback_hides_a_vector_that_carries_a_project_or_a_session() -> None:
+    # The fallback is for old account memories. A vector that names a project or a session is not one.
+    assert _shown(_Store({}), {"project_id": "project-a"}) is False
+    assert _shown(_Store({}), {"thread_id": "session-a"}) is False
