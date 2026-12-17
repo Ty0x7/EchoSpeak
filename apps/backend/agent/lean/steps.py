@@ -109,6 +109,17 @@ def _test_counts(output: str) -> tuple[Optional[int], Optional[int]]:
     return None, None
 
 
+_WHERE = re.compile(r"\A\[[^\]\n]*· (sandbox|this PC) ·")
+
+
+def where_tag(name: str, output: str) -> str:
+    """Where a terminal command ran, from its result header: "in sandbox", "on this PC", or "" (not run / not a command)."""
+    if name not in {"terminal", "terminal_run"}:
+        return ""
+    found = _WHERE.match((output or "").lstrip())
+    return "" if not found else ("on this PC" if found.group(1) == "this PC" else "in sandbox")
+
+
 def _terminal_summary(output: str) -> str:
     passed, failed = _test_counts(output)
     if passed is not None or failed is not None:

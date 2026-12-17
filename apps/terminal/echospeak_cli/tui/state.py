@@ -626,6 +626,8 @@ class Run:
             summary = (summary + " · " if summary else "") + "you allowed it"
         elif status == "held":
             summary = "held for your OK · /approvals"
+        if evt.get("where") and status in {"ok", "fail"}:   # "in sandbox" / "on this PC" (backend wording, as in the app)
+            summary = (summary + " · " if summary else "") + one_line(evt.get("where"), 20)
         output = sanitize(evt.get("output") or "")
         preview, more = self._preview(name, ok, output) if status not in {"denied", "held"} else ([], 0)
         if status == "denied":

@@ -32,6 +32,8 @@ export type LeanSegment =
       doneLabel?: string;
       /** What came back, in a few words ("14 results · read 2 pages"). */
       summary?: string;
+      /** Where a terminal command ran: "in sandbox" or "on this PC". */
+      where?: string;
       /** Counts behind the summary (results, pages, products). */
       meta?: Record<string, number>;
       /** Live structured state from the tool (tool_state), e.g. research workers. */

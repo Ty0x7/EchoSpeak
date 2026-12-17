@@ -217,6 +217,7 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
                 detail: undefined,
                 doneLabel: evt.done_label ? String(evt.done_label) : undefined,
                 summary: evt.summary ? String(evt.summary) : undefined,
+                where: evt.where ? String(evt.where) : undefined,
                 meta: numericMeta(evt.meta),
               }
             : s
@@ -371,6 +372,7 @@ export function messageFromTimeline(args: {
         widgets: Array.isArray(row.widgets) && row.widgets.length ? row.widgets : undefined,
         doneLabel: row.done_label ? String(row.done_label) : undefined,
         summary: row.summary ? String(row.summary) : undefined,
+        where: row.where ? String(row.where) : undefined,
         meta: numericMeta(row.meta),
         ...(row.state && typeof row.state === "object" && row.state.kind === "workers" ? { state: row.state as WorkersState } : {}),
       });

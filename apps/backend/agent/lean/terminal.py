@@ -118,6 +118,25 @@ def resolved_mode() -> str:
     return mode
 
 
+def where_label(setting: str, resolved: str, *, probe_detail: str = "", usable: bool = True) -> str:
+    """The one wording for where commands run, shown the same in the TUI and the app."""
+    if resolved == "host":
+        if setting == "host":
+            return "This PC"
+        if setting == "auto":
+            return "Auto → This PC"
+        return "Sandbox (unavailable)"
+    if not usable and setting != "auto":
+        return "Sandbox (unavailable)"  # saved as the sandbox, but it can't start: every command is refused
+    kind = "bubblewrap" if resolved == "bwrap" else "Docker"
+    return f"Auto → Sandbox ({kind})" if setting == "auto" else f"Sandbox ({kind})"
+
+
+def fell_back_to_host() -> bool:
+    """Auto could not start a sandbox, so commands run on this PC."""
+    return execution_mode() == "auto" and resolved_mode() == "host"
+
+
 def network_policy() -> str:
     """Sandbox internet access: "ask" (off until a command needs it and you approve), "on" or "off"."""
     from agent import privacy
@@ -2106,6 +2125,13 @@ def terminal_status() -> dict[str, Any]:
         ok, detail = linux_sandbox.available()
         info["bwrap"] = {"available": ok, "detail": detail}
     info["resolved"] = resolved_mode()  # where commands run right now: "bwrap", "docker" or "host"
+    if info["resolved"] == "bwrap":
+        usable = bool(info.get("bwrap", {}).get("available", True))
+    elif info["resolved"] == "docker":
+        usable = bool(info["docker"].get("docker_running"))
+    else:
+        usable = True
+    info["label"] = where_label(mode, info["resolved"], usable=usable)
     info["host_shell"] = "PowerShell 7" if shutil.which("pwsh") else "Windows PowerShell" if os.name == "nt" else "bash"
     info["git_bash"] = git_bash()
     info["host_programs"] = sorted(host_programs())

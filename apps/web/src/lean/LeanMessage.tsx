@@ -185,7 +185,7 @@ function ToolRow({ seg }: { seg: ToolSeg }) {
   useTicker(seg.status === "running");
   const elapsed = seg.status === "running" ? Date.now() - seg.startedAt : seg.durationMs || 0;
   const label = seg.status === "done" && seg.doneLabel ? seg.doneLabel : seg.label;
-  const sub = seg.status === "running" ? seg.detail : seg.summary;
+  const sub = seg.status === "running" ? seg.detail : [seg.summary, seg.where].filter(Boolean).join(" · ");
   return (
     <div className="lm-tool" data-status={seg.status}>
       <button type="button" className="lm-tool-head" onClick={() => setOpen((v) => !v)} aria-expanded={open} disabled={!seg.output}>
