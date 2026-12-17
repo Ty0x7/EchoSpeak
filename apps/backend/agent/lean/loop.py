@@ -572,6 +572,10 @@ class LeanTurn:
         # Files the agent read or edited in this request, and paths it created (agent/lean/overwrite_scope.py, #178).
         self._known_files: set[Path] = set()
         self._made_files: set[Path] = set()
+        # Which lines of each file file_read showed, and its sha256 just before each write call (overwrite_scope.Seen).
+        self._seen_lines: dict[Path, overwrite_scope.Seen] = {}
+        self._seen_before: dict[str, str] = {}
+        self._unseen_cards: dict[tuple[int, str], str] = {}  # (step, call id) -> what the approval card adds (_approve)
         # LEAN_QUARANTINE_FILES. Documents a whole-file file_write of this request wrote, with the sha256 of what the
         # agent's own write and edits left there (read back exact while they still hold only that; _own_document);
         # the authored files' sha256 just before each write or edit call (_before_change); per read call, whether it
@@ -2201,6 +2205,21 @@ class LeanTurn:
                     self._tool_finished(call, name, args, step, False, kept, 0, outcome="skipped")
                     continue
                 self._made_files |= overwriting.fresh
+            gaps = (overwrite_scope.coverage_gaps(
+                name, args, self._project_root(), self._seen_lines, self._made_files,
+                getattr(self, "_provenance", None) or removal_scope.Provenance()) if not problem else [])
+            can_ask = self.interactive and settings.approval_mode() in {"smart", "always"}
+            if gaps and can_ask and len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) <= 65536:
+                # Part of a file was never shown to the agent: the owner decides, on a card that says so (_approve).
+                self._unseen_cards[(step, call.id)] = overwrite_scope.card_note(gaps)
+            elif gaps:
+                # Nobody to ask (autonomous, background, "never"), or the call is too large for a card to show.
+                message = overwrite_scope.refusal(gaps)
+                policy.audit(policy.Decision("deny", message, "overwrite_scope"), name=name, args=args,
+                             session_id=self.session_id, agent=self.persona.id, outcome="blocked")
+                results[call.id] = (False, message)
+                self._tool_finished(call, name, args, step, False, message, 0, outcome="skipped")
+                continue
             if not problem and (self.unavailable_delegates or self.failed_delegates):
                 from agent.lean.agent_reach import artifact_attribution_problem
 
@@ -2313,7 +2332,7 @@ class LeanTurn:
                                 meta=result.meta, outcome=result.outcome, effects=result.effects)
             self._note_source(name, args, result.ok, own=self._own_reads[call.id])
 
-        limit = 14000
+        limit = tool_outputs.RESULT_LIMIT
         reader = quarantine.mode()
         for call, name, _args, _ in prepared:
             ok, output = results.get(call.id, (False, "No result."))
@@ -2339,6 +2358,7 @@ class LeanTurn:
                         # A digest isn't the file: it doesn't count as having read it before replacing it whole
                         # (overwrite_scope; review of 19c4ed7: a README was rewritten from a 300-word digest).
                         self._known_files -= overwrite_scope.read_paths(name, _args, self._project_root()) | {document}
+                        overwrite_scope.forget(self._seen_lines, name, _args, self._project_root())
                         if whole:
                             self._digested.add(seen)
                     if read[1]:
@@ -3273,6 +3293,10 @@ class LeanTurn:
 
     def _before_change(self, call_id: str, name: str, args: dict[str, Any]) -> None:
         """The authored files' sha256 just before a write or edit call runs (see _note_authored)."""
+        if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS:
+            for target in overwrite_scope.read_paths(name, args, self._project_root()):
+                if target in self._seen_lines:
+                    self._seen_before[call_id] = self._file_digest(target)
         if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS and self._authored:
             self._authored_before[call_id] = {
                 target: self._file_digest(target)
@@ -3620,6 +3644,11 @@ class LeanTurn:
         entry = self.toolbox.entry(name)
         needs, reason = tool_needs_approval(entry, name, args)
         consent = str(getattr((getattr(self.toolbox, "native", None) or {}).get(name), "consent", "") or "")
+        unseen = self._unseen_cards.pop((step, call.id), "")
+        if unseen:
+            # Shown next to the call's own reason when it has one (a command's network or delete ask).
+            base = consent or (reason if needs else "")
+            consent = f"{base}; {unseen}" if base else unseen
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
             needs, reason = True, consent
@@ -3930,6 +3959,10 @@ class LeanTurn:
                      effects=[e.get("kind") for e in result.effects][:8])
             if not result.ok:
                 span.status = "error"
+            if name == "file_read" and result.ok:
+                from agent.lean.coding import whole_lines
+
+                result.output = whole_lines(result.output)  # never head and tail around a hidden middle
             return result
 
     def _span(self, name: str, **attrs: Any):
@@ -4066,6 +4099,10 @@ class LeanTurn:
                                                  f"{args.get('command') or args.get('cmd') or ''}\n{output or ''}"):
                 self._mcp_command_ran = True
             self._known_files |= overwrite_scope.read_paths(name, args, self._project_root())
+            overwrite_scope.note_read(self._seen_lines, name, args, output or "", self._project_root())
+            if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS:
+                overwrite_scope.note_changed(self._seen_lines, name, args, self._project_root(),
+                                             self._seen_before.pop(getattr(call, "id", ""), ""))
             observed = evidence.written_files(effects)
             # Files seen on disk count; a path the harness couldn't resolve falls back to the call's own arguments.
             self._written |= observed or written_names(name, args)
