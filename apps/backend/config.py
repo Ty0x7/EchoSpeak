@@ -917,6 +917,10 @@ class Config:
         # Desktop app: closing the main window keeps EchoSpeak running in the system tray, so reminders and
         # their Windows notifications still arrive. Off by default; the desktop shell reads it at startup.
         self.desktop_close_to_tray = os.getenv("DESKTOP_CLOSE_TO_TRAY", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # Start the shared backend when the desktop session starts (Linux). Only the setting exists so far: it
+        # defaults to off and nothing reads it yet. Plain key beside desktop_close_to_tray so the settings
+        # schema (cs/shared-settings, GET /settings/schema) can list it as a bool with no migration.
+        self.start_backend_at_login = os.getenv("ECHOSPEAK_START_AT_LOGIN", "false").strip().lower() in {"1", "true", "yes", "on"}
         # Settings › Search by meaning: the local ONNX model when no provider is used ("off", "fast", "better").
         self.embedding_local_model = os.getenv("EMBEDDING_LOCAL_MODEL", "fast").strip().lower() or "fast"
         self.doc_rerank_enabled = os.getenv("DOC_RERANK_ENABLED", "false").lower() == "true"
@@ -1534,6 +1538,7 @@ class Config:
             "doc_rrf_k",
             "embedding_local_model",
             "desktop_close_to_tray",
+            "start_backend_at_login",
             "doc_rerank_enabled",
             "doc_rerank_model",
             "doc_rerank_k",

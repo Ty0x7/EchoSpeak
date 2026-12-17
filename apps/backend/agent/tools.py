@@ -2635,7 +2635,9 @@ def analyze_screen(context: str = "") -> str:
 
         screen_image = capture_screen()
         if screen_image is None:
-            return "Failed to capture screen."
+            from io_module.vision import last_capture_error
+
+            return "Failed to capture screen: " + last_capture_error() if last_capture_error() else "Failed to capture screen."
 
         # Desktop screenshots can be very large; downscale to improve VLM reliability.
         screen_image = _resize_for_vision(screen_image, max_dim=1024)

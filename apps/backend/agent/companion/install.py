@@ -14,6 +14,7 @@ it cannot add context to, block or alter an agent's turn.
 from __future__ import annotations
 
 import json
+import contextlib
 import os
 import shutil
 import sys
@@ -267,6 +268,30 @@ def write_scope(*, roots: list[str] | None = None, agents: dict[str, bool] | Non
 AUTOSTART = "echo-companion.desktop"
 
 
+# The unit systemd's XDG autostart generator makes from echo-companion.desktop (the "-" is escaped).
+AUTOSTART_UNIT = "app-echo\\x2dcompanion@autostart.service"
+RESTART_DROPIN = "echospeak-restart.conf"
+
+
+def _systemctl(*args: str) -> bool:
+    """`systemctl --user ...`, best effort: False when there is no systemd or it fails. Tests replace this."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("systemctl")
+    if not exe:
+        return False
+    try:
+        return subprocess.run([exe, "--user", *args], capture_output=True, timeout=15).returncode == 0
+    except Exception:
+        return False
+
+
+def restart_dropin_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.expanduser("~/.config")
+    return Path(base) / "systemd" / "user" / (AUTOSTART_UNIT + ".d") / RESTART_DROPIN
+
+
 def autostart_path() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.expanduser("~/.config")
     return Path(base) / "autostart" / AUTOSTART
@@ -313,9 +338,17 @@ def set_autostart(enabled: bool) -> dict[str, Any]:
     never require turning autostart off and on again.
     """
     path = autostart_path()
+    drop = restart_dropin_path()
     if not enabled:
         path.unlink(missing_ok=True)
-        return {"enabled": False, "path": str(path)}
+        drop.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            drop.parent.rmdir()
+        # The login session already generated its unit from the file: reload so it goes, and stop the
+        # running companion now (not at the next login).
+        _systemctl("daemon-reload")
+        stopped = _systemctl("stop", AUTOSTART_UNIT)
+        return {"enabled": False, "path": str(path), "stopped": stopped}
     launcher = companion_launcher()
     if launcher is None:
         raise ValueError("This build doesn't include the desktop companion")
@@ -324,4 +357,10 @@ def set_autostart(enabled: bool) -> dict[str, Any]:
     path.write_text("[Desktop Entry]\nType=Application\nName=Echo Companion\n"
                     "Comment=Echo on your desktop: what your agents are doing, out loud\n"
                     f"Exec={stable}\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n", encoding="utf-8")
+    # The generated unit has Restart=no (uwsm), so a crash leaves it dead until the next login. A drop-in in the
+    # user's config (which outranks the generated one) restarts it after a crash only: quitting it by hand
+    # (exit 0) still keeps it closed.
+    drop.parent.mkdir(parents=True, exist_ok=True)
+    drop.write_text("[Service]\nRestart=on-failure\nRestartSec=5\n", encoding="utf-8")
+    _systemctl("daemon-reload")
     return {"enabled": True, "path": str(path), "launcher": str(stable)}

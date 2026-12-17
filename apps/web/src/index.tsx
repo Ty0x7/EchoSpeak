@@ -1542,7 +1542,14 @@ export const Dashboard: React.FC<{
       const resp = await fetchWithTimeout(`${apiBase}/vision/analyze`, { method: "POST" }, 6000);
       if (!resp.ok) {
         const t = await resp.text();
-        throw new Error(t || `${resp.status} ${resp.statusText}`);
+        // The backend says why (no grim on Wayland, a black frame, ...): switch the monitor off and tell him
+        // once, instead of staying "on" while reading nothing.
+        let reason = t;
+        try { reason = String(JSON.parse(t)?.detail || t); } catch { /* plain text */ }
+        setMonitoring(false);
+        setMonitorText("");
+        window.alert(`Screen monitor stopped: ${reason || `${resp.status} ${resp.statusText}`}`);
+        return;
       }
       const data = (await resp.json()) as VisionAnalyzeResponse;
       setMonitorText(String(data?.text || ""));
