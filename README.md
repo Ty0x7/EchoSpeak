@@ -12,7 +12,7 @@ EchoSpeak is a local-first AI workspace for research, coding, and creative work.
 | **Terminal** | [Install the terminal client](apps/terminal/README.md) from source and connect it to the shared backend. |
 | **Windows** | Coming later. |
 
-**Development milestone** · [11.16.0 release notes](docs/releases/v11.16.0.md). **Platforms** · Linux; Windows is coming later. Check the installed client with `echospeak --version` and its shared backend with `echospeak backend status`.
+**Development milestone** · [11.18.14 release notes](docs/releases/v11.18.14.md). **Platforms** · Linux; Windows is coming later. Check the installed client with `echospeak --version` and its shared backend with `echospeak backend status`.
 
 ## What you can do
 

@@ -17,7 +17,7 @@ We chose that constraint for accessibility. EchoSpeak also supports larger local
 ## What a small machine forces us to answer
 
 - **What fits.** At our tested settings, Qwen 3.5 9B in 4-bit precision ran 25 to 28 of its 33 layers on the GPU.
-  The 1.76-bit Ternary Bonsai 27B ran with a 32K window by using a 4-bit cache.
+  The ternary Bonsai 27B ran with a 32K window by using a 4-bit cache.
 - **Where the time goes.** On this card, re-reading a long prompt costs more than writing an answer. How we lay out a
   prompt changed a 13K-token follow-up turn from 5.73 s to 0.31 s of prompt processing.
 - **What the software must carry.** The harness checks completion claims against the work and can request an
