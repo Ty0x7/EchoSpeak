@@ -5,6 +5,7 @@ import { systemSpeaker } from "../systemSpeaker";
 import { isDesktopRuntime } from "../desktop/bridge";
 import type { SpeechScope, VoiceTranscript, VoiceTransportPhase } from "../voiceTransport";
 import { NativeLiveInput, liveAudioPlayback } from "../liveVoiceTransport";
+import { parseBool, useSavedSetting } from "../settings/useSavedSetting";
 
 /** Mic capture (Ctrl+M), the "Hey Echo" wake listener, read-aloud and voice mode. */
 export function useVoice({
@@ -36,8 +37,10 @@ export function useVoice({
 }) {
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
-  const [voiceReadAloud, setVoiceReadAloud] = useState<boolean>(
-    () => window.localStorage.getItem("echospeak.voice.read_aloud") === "true",
+  // One switch for the app and the terminal (settings.json `voice_read_aloud`); localStorage only mirrors it.
+  const [voiceReadAloud, setVoiceReadAloud] = useSavedSetting<boolean>(
+    apiBase, "voice_read_aloud", window.localStorage.getItem("echospeak.voice.read_aloud") === "true", parseBool,
+    (value) => window.localStorage.setItem("echospeak.voice.read_aloud", String(value)),
   );
   const [voiceConversationMode, setVoiceConversationMode] = useState<boolean>(false);
   const [wakeWordEnabled, setWakeWordEnabled] = useState<boolean>(
@@ -53,10 +56,6 @@ export function useVoice({
   const pausedRef = useRef(false);
   const voiceInputRef = useRef<LocalVoiceInput | NativeLiveInput | null>(null);
   if (voiceInputRef.current == null) voiceInputRef.current = new LocalVoiceInput();
-
-  useEffect(() => {
-    window.localStorage.setItem("echospeak.voice.read_aloud", String(voiceReadAloud));
-  }, [voiceReadAloud]);
 
   const speakLocalText = async (
     text: string,

@@ -112,7 +112,7 @@ APPROVAL_LIMITS = ("Approval modes only decide what waits for you. They never ov
 
 
 def mode_name(mode: str) -> str:
-    """The approval mode's name as the owner sees it ("Ask first"), from its stored value ("always")."""
+    """The approval mode's name as the owner sees it (for example for "always")."""
     return option_label("lean_approval_mode", mode)
 
 

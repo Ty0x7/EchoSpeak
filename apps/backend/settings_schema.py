@@ -25,7 +25,6 @@ GROUPS: list[dict[str, Any]] = [
     {"id": "voice", "label": "Voice", "order": 60},
     {"id": "search", "label": "Search", "order": 70},
     {"id": "assistant", "label": "Assistant", "order": 80},
-    {"id": "companion", "label": "Echo Companion", "order": 90},
 ]
 
 
@@ -151,12 +150,8 @@ _READ_ALOUD = _s(
     "voice_read_aloud", "bool", "Read replies aloud", "voice", False, short_label="read aloud",
     help="Speak each finished reply with the voice from Settings, Voice. One switch for the app and the terminal.")
 
-_COMPANION = _s(
-    "companion_enabled", "bool", "Echo Companion", "companion", False, apply="companion",
-    help="The small avatar that tells you what your coding agents did.")
-
 SETTINGS: list[dict[str, Any]] = [
-    *_PERMISSIONS, _APPROVAL, _PRIVACY, _CONTEXT, _EFFORT, _THINKING, _READ_ALOUD, _SEARCH, _ASSISTANT, _COMPANION,
+    *_PERMISSIONS, _APPROVAL, _PRIVACY, _CONTEXT, _EFFORT, _THINKING, _READ_ALOUD, _SEARCH, _ASSISTANT,
 ]
 for _i, _row in enumerate(SETTINGS):
     _row["order"] = (_i + 1) * 10

@@ -39,11 +39,6 @@
    "id": "assistant",
    "label": "Assistant",
    "order": 80
-  },
-  {
-   "id": "companion",
-   "label": "Echo Companion",
-   "order": 90
   }
  ],
  "settings": [
@@ -421,21 +416,6 @@
     "tui"
    ],
    "type": "select"
-  },
-  {
-   "apply": "companion",
-   "default": false,
-   "group": "companion",
-   "help": "The small avatar that tells you what your coding agents did.",
-   "key": "companion_enabled",
-   "label": "Echo Companion",
-   "order": 180,
-   "scope": "global",
-   "surfaces": [
-    "app",
-    "tui"
-   ],
-   "type": "bool"
   }
  ],
  "version": 1
