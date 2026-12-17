@@ -98,6 +98,20 @@ def _running(tui: A.EchoTUI, tools: int = 2, tail: bool = True, pending: int = 2
                                           f"also make sure the CLI flag --week {i} works the same way in every locale"))
 
 
+def _tasks(tui: A.EchoTUI, collapsed: bool = False, long: bool = False) -> None:
+    """A running turn with the agent's Tasks checklist (card L3)."""
+    _running(tui)
+    names = ["Read the game", "Find the loop", "Fix the resize handler", "Add the restart key",
+             "Add the score counter", "Run the game and take a screenshot", "Tidy up", "Ship it"]
+    if long:
+        names = [n + " in the very long file name that goes on and on 日本語のテキスト" for n in names]
+    statuses = ["done", "done", "done", "in_progress", "pending", "pending", "pending", "pending"]
+    tui.run.feed({"type": "task_list", "list_id": "tl", "revision": 3, "state": "active", "done": 3, "total": 8,
+                  "items": [{"n": i + 1, "text": t, "status": st} for i, (t, st) in enumerate(zip(names, statuses))]},
+                 time.monotonic())
+    tui.tasks_collapsed = collapsed
+
+
 def _approval(tui: A.EchoTUI, diff: bool = True) -> None:
     _running(tui, tools=0, tail=False, pending=0)
     evt = {"type": "approval_request", "approval_id": "a1", "tool": "file_edit" if diff else "terminal",
@@ -179,6 +193,9 @@ STATES: dict[str, Callable[[A.EchoTUI], None]] = {
     # s12 Phase 8: a running command with output lines under it, and the context bar under the input.
     "running-output": lambda t: _running_output(t),
     "idle-context": lambda t: setattr(t, "context", (29_800, 32_768)),
+    "running-tasks": _tasks,
+    "running-tasks-folded": lambda t: _tasks(t, collapsed=True),
+    "running-tasks-long": lambda t: _tasks(t, long=True),
     "approval-diff": _approval,
     "approval-command": lambda t: _approval(t, diff=False),
     "question": _question,
@@ -215,7 +232,7 @@ def render_live(tui: A.EchoTUI, out: SizedOutput, width: int, height: int) -> tu
 def fragment_overflow(tui: A.EchoTUI, width: int) -> list[str]:
     """Lines produced by the live-region text functions that are wider than the terminal."""
     bad = []
-    for name in ("_top_rule", "_bottom_rule", "_tail_text", "_steps_text", "_status_text", "_pending_text",
+    for name in ("_top_rule", "_bottom_rule", "_tail_text", "_steps_text", "_tasks_text", "_status_text", "_pending_text",
                  "_menu_text", "_shortcuts_text", "_footer_text", "_dialog_footer", "_dialog_text", "_diff_pane_text",
                  "_browser_text", "_ctxbar_text"):
         frags = getattr(tui, name)()
@@ -339,3 +356,53 @@ def test_header_tracks_explicit_legacy_mode_and_preserves_named_agents():
         tui.agent_name, tui.agent_title = "Jarvis", "Researcher"
         tui._sync_default_identity()
         assert (tui.agent_name, tui.agent_title) == ("Jarvis", "Researcher")
+
+
+def _tasks_rows(width, height, state="running-tasks"):
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        tui, out = make_tui()
+        out.size = Size(rows=height, columns=width)
+        with set_app(tui.app):
+            STATES[state](tui)
+        rows, _ = render_live(tui, out, width, height)
+        return tui, rows
+
+
+def test_tasks_section_shows_the_window_and_the_same_words_as_the_app():
+    tui, rows = _tasks_rows(100, 40)
+    text = "\n".join(rows)
+    for words in ("Tasks 3 of 8", "✓ 3 Fix the resize handler", "◉ 4 Add the restart key",
+                  "○ 5 Add the score counter", "○ 6 Run the game and take a screenshot", "+2 more"):
+        assert words in text, words
+    assert "Step 1" not in text and "1 Fix" not in text
+    assert tui._rows("tasks") == 6
+
+
+def test_ctrl_t_folds_the_section_to_one_row_and_back():
+    tui, rows = _tasks_rows(100, 40, "running-tasks-folded")
+    assert tui._rows("tasks") == 1
+    assert any("Tasks 3 of 8 · Add the restart key" in r for r in rows)
+    assert not any("Add the score counter" in r for r in rows)
+
+
+def test_tasks_goes_before_the_input_on_a_short_terminal():
+    tui, rows = _tasks_rows(80, 8)
+    assert any(r.lstrip().startswith(tui.caps.glyphs.prompt) for r in rows)
+    assert tui._rows("tasks") <= 1
+
+
+def test_micro_width_gets_one_row():
+    tui, _ = _tasks_rows(24, 30)
+    assert tui._rows("tasks") == 1
+
+
+def test_the_section_is_gone_when_the_list_is_finished():
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        tui, out = make_tui()
+        out.size = Size(rows=40, columns=100)
+        with set_app(tui.app):
+            _tasks(tui)
+            tui.run.feed({"type": "task_list", "list_id": "tl", "revision": 4, "state": "finished", "done": 8,
+                          "total": 8, "items": [{"n": 1, "text": "x", "status": "done"}]}, time.monotonic())
+        render_live(tui, out, 100, 40)
+        assert tui._rows("tasks") == 0

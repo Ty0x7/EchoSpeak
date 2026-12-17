@@ -46,6 +46,7 @@ from . import diffview as DV
 from . import layout as L
 from . import motion as M
 from . import sessionpage
+from . import tasks as TK
 from .commands import COMMANDS, KEYS_HELP, SHORTCUTS, filter_commands, lookup, visible
 from .dialog import Action, Dialog, Option, approval_options, question_options
 from .sessions import SessionBrowser, from_thread, plain_recap  # noqa: F401 (plain_recap: re-exported)
@@ -287,6 +288,8 @@ class EchoTUI:
         self.project_name = ""
         self.features: set[str] = set()
         self.commands = COMMANDS
+        self.last_tasks: Optional[dict] = None   # the newest checklist this app saw (for /tasks after the run)
+        self.tasks_collapsed = False     # ctrl+t: the Tasks section as one row
         # live state
         self.run: Optional[Run] = None
         self.run_gen = 0
@@ -510,6 +513,8 @@ class EchoTUI:
                                  filter=shown("tail")),
             ConditionalContainer(Window(FormattedTextControl(self._steps_text), dont_extend_height=True),
                                  filter=shown("steps")),
+            ConditionalContainer(Window(FormattedTextControl(self._tasks_text), dont_extend_height=True),
+                                 filter=shown("tasks")),
             ConditionalContainer(Window(FormattedTextControl(self._status_text), height=1), filter=shown("status")),
             ConditionalContainer(Window(FormattedTextControl(self._pending_text), dont_extend_height=True),
                                  filter=shown("pending")),
@@ -576,6 +581,8 @@ class EchoTUI:
                 # One line per running step, plus a running command's newest output lines under it.
                 tail = sum(min(self._tail_cap(), len(t.tail)) for t in running[:3])
                 wants.append(L.Want("steps", min(3, tools) + (1 if tools > 3 else 0) + tail, 1, 4))
+            if self._tasks_live():
+                wants.append(L.Want("tasks", self._tasks_natural(), 1, 4))
             # A single running step already names the activity and shows its elapsed time. An open approval
             # or question says what it waits for in its own title, so the status line doesn't repeat it.
             asking = self.dialog is not None and self.dialog.kind in {"approval", "question"}
@@ -759,6 +766,57 @@ class EchoTUI:
         if more:
             lines.append([("class:dim", M.truncate(f"{indent}  +{more} more", w))])
         return self._join(lines)
+
+    # ── the Tasks section (SPEC 3.9; wording shared with the app, tui/tasks.py) ────────────
+    def _tasks_live(self) -> bool:
+        """The agent's checklist is on screen while the run goes and the list is still open."""
+        snap = self.run.tasks if self.run is not None else None
+        return bool(snap) and snap.get("state") == "active"
+
+    def _tasks_one_row(self) -> bool:
+        return self.tasks_collapsed or self.width() < L.MICRO
+
+    def _tasks_natural(self) -> int:
+        if self._tasks_one_row():
+            return 1
+        return 1 + TK.SLOTS
+
+    def _tasks_text(self) -> StyleAndTextTuples:
+        run = self.run
+        rows = self._rows("tasks")
+        snap = run.tasks if run is not None else None
+        if not snap or rows <= 0:
+            return []
+        w, g = self.width(), self.caps.glyphs
+        now = self.now()
+        item = TK.current(snap)
+        waiting = run.needs_ok()
+        if self._tasks_one_row() or rows == 1:
+            glyph = g.task_doing if item else g.task_open
+            return [("", " "), ("class:accent", glyph + " "),
+                    ("", M.truncate(TK.one_row(snap), max(1, w - 3)))]
+        spent = M.fmt_elapsed(now - run.tasks_since)
+        lines: list[StyleAndTextTuples] = [[("class:bold", M.truncate(" " + TK.header(snap), max(1, w - M.width_of(spent) - 3))),
+                                            ("class:dim", f" {g.sep} {spent}")]]
+        shown, more = TK.window(snap, rows - 1)
+        for entry in shown:
+            current = entry is item
+            clock = ""
+            if current:
+                clock = "needs your OK" if waiting else M.fmt_elapsed(now - run.task_step[1])
+            left = f" {TK.mark(entry, g)} {TK.row_text(entry)}"
+            narrow = w < L.NARROW or not clock
+            if narrow:
+                lines.append([("class:accent" if current else "class:dim" if entry.get("status") == "done" else "",
+                               M.truncate(left, max(1, w - 1)))])
+            else:
+                room = max(1, w - M.width_of(clock) - 3)
+                text = M.truncate(left, room)
+                pad = " " * max(1, w - M.width_of(text) - M.width_of(clock) - 1)
+                lines.append([("class:accent" if current else "", text), ("", pad), ("class:dim", clock)])
+        if more:
+            lines.append([("class:dim", M.truncate("   " + TK.more_text(more), w))])
+        return self._join(lines[:rows])
 
     def _tail_cap(self) -> int:
         """Output lines a running command may show under its step: more on a tall terminal, none on a tiny one."""
@@ -1314,6 +1372,12 @@ class EchoTUI:
         def _question(event) -> None:
             self.show_shortcuts = not self.show_shortcuts
 
+        @kb.add("c-t")
+        def _ctrl_t(event) -> None:
+            self.tasks_collapsed = not self.tasks_collapsed
+            self._forget_plan()
+            event.app.invalidate()
+
         @kb.add("c-o")
         def _ctrl_o(event) -> None:
             self._spawn(self._pager())
@@ -1817,6 +1881,9 @@ class EchoTUI:
             if kind == "event":
                 etype = str(payload.get("type") or "")
                 blocks = run.feed(payload, now)
+                if etype == "task_list" and run.tasks:
+                    self.last_tasks = run.tasks
+                    self._forget_plan()
                 # The run keeps its own full-detail transcript; it joins the session's when the run ends.
                 self.emit(*blocks, transcript=False)
                 if run.redraw:              # a line already on screen changed (the turn's trim line, card H3)
@@ -2207,7 +2274,7 @@ class EchoTUI:
         rows = [[c.name + (" " + c.args if c.args else ""), c.desc + ("" if c.live else "")] for c in self.commands]
         self.emit(B.Table(rows, title="Commands"))
         self.emit(B.Table([[k, v] for k, v in KEYS_HELP], title="Keys"))
-        self.emit(B.Note("", "During a task, /stop /status /usage /approvals /transcript /diff /preview /verbose /copy /help /detach /quit "
+        self.emit(B.Note("", "During a task, /stop /status /usage /tasks /approvals /transcript /diff /preview /verbose /copy /help /detach /quit "
                              "run at once; other commands wait for the turn to end. Start a message with // to send a "
                              "literal slash.", "dim", 2))
 
@@ -2488,6 +2555,17 @@ class EchoTUI:
         if self.running:
             rows.append(["running", f"this session · {self.run.request_id}"])
         self.emit(B.Table(rows, title="Status"))
+
+    async def cmd_tasks(self, args) -> None:
+        """The agent's whole checklist, with notes and what was dropped (SPEC 3.9)."""
+        snap = self.run.tasks if self.run is not None and self.run.tasks else self.last_tasks
+        if snap is None and self.sid:
+            snap = TK.accept(None, await self.call(self.client.get, "/lean/task-list", thread_id=self.sid))
+        if not snap:
+            self.note("No checklist in this session.")
+            return
+        for line in TK.full_lines(snap, self.caps.glyphs):
+            self.note(line)
 
     async def cmd_usage(self, args) -> None:
         t = self.session_tokens
