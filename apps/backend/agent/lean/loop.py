@@ -3088,7 +3088,8 @@ class LeanTurn:
         it would reset the stuck counter. Then only the files the file tools wrote can show a change."""
         if old == new:
             return False
-        if old[0] == new[0] == "tree" and str(old[1]).split(":", 1)[0] != str(new[1]).split(":", 1)[0]:
+        modes = [str(state[1]).split(":", 1)[0] if state[1] else "" for state in (old, new)]
+        if modes[0] and modes[1] and modes[0] != modes[1]:   # tree or loose (a capped walk), either way
             return old[2] != new[2]
         return True
 

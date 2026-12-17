@@ -19,7 +19,6 @@ import os
 import re
 import shlex
 import stat as stat_module
-import subprocess
 from pathlib import Path
 from typing import Any, Callable, Optional
 

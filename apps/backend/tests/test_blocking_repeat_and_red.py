@@ -534,3 +534,25 @@ def test_git_going_quiet_mid_run_is_not_a_change(_terminal_allowed, tmp_path, mo
     results, runs = _red_loop(tmp_path, monkeypatch, calls, terminal_extra=extra)
     assert before.startswith("git:") and read_ledger.tree_state(str(tmp_path))[0].startswith("walk:")   # it did flip
     assert "times in a row in this request" in results[5]
+
+
+def test_git_going_quiet_in_a_project_past_the_walk_limit_is_not_a_change(_terminal_allowed, tmp_path, monkeypatch):
+    """Same as above in a project with more files than the walk looks at: the walk is capped, so the state is the
+    loose kind, and a switch from git to it must still be "unknown", not a change."""
+    from agent.lean import read_ledger
+    monkeypatch.setattr(read_ledger, "TREE_FILE_LIMIT", 20)
+    _git_project(tmp_path, bulk=60)
+    include = tmp_path / "evil.cfg"
+    include.write_text("[core]\n\tabbrev = 7\n")
+
+    def extra(command):
+        if command.startswith("plant"):
+            with (tmp_path / ".git" / "config").open("a") as fh:
+                fh.write(f"[include]\n\tpath = {include}\n")
+        return "[ok · 0.1s · sandbox · /p]\n"
+    assert read_ledger.tree_state(str(tmp_path))[0].startswith("git:")
+    calls = [_cmd("pytest -q"), _cmd("plant"), _cmd("true"), _cmd("pytest -q a"), _cmd("pytest -q b")]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls, terminal_extra=extra)
+    walked = read_ledger.tree_state(str(tmp_path))
+    assert walked[0].startswith("walk:") and walked[1] is True           # it did flip, to the capped walk
+    assert "times in a row in this request" in results[4]
