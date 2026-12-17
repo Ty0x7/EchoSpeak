@@ -3063,7 +3063,7 @@ class LeanTurn:
         # what the test command itself writes (a report, a cache) is not a change.
         pre, post = self._pre_states.pop(call_id, None), self._post_states.pop(call_id, None) or self._tree_state()
         last, counts = self._red_seen
-        if last is not None and (pre if pre is not None else post) != last:
+        if last is not None and self._state_changed(last, pre if pre is not None else post):
             counts = {}
         self._red_seen = (post, counts)
         counts[shown] = counts.get(shown, 0) + 1
@@ -3080,6 +3080,17 @@ class LeanTurn:
         if digest and not truncated:
             return ("tree", digest, edited)
         return ("loose", digest, edited, self._shell_changes)
+
+    @staticmethod
+    def _state_changed(old: tuple, new: tuple) -> bool:
+        """Whether two `_tree_state` values differ. Digests made in different modes (git and the file walk) can not be
+        compared: git can stop answering mid-run (a planted config include), and that must not read as a change, or
+        it would reset the stuck counter. Then only the files the file tools wrote can show a change."""
+        if old == new:
+            return False
+        if old[0] == new[0] == "tree" and str(old[1]).split(":", 1)[0] != str(new[1]).split(":", 1)[0]:
+            return old[2] != new[2]
+        return True
 
     def _file_changed_since_last(self, signature: str) -> bool:
         """Whether the file an identical earlier file_read showed has other contents now."""
@@ -3106,7 +3117,7 @@ class LeanTurn:
             resets, post = 0, self._post_states.setdefault(call_id, self._tree_state())
             if before and before[0] == "out":
                 resets = before[3]
-                if self._pre_states.get(call_id) not in (None, before[2]):
+                if self._pre_states.get(call_id) is not None and self._state_changed(before[2], self._pre_states[call_id]):
                     resets = 0   # something changed between the two calls: the budget is back
                 if before[1] != digest and not repeat_guard.volatile_command(command) and resets < MAX_OUTPUT_RESETS:
                     # no list of changing tokens is complete (a counter, a load average, a clock)

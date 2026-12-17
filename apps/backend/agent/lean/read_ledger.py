@@ -306,6 +306,7 @@ def tree_state(root: str) -> tuple[Optional[str], bool]:
     a formatter, a script). A write that leaves the bytes as they were is no change. In a git work tree only what git
     reports as changed or untracked is hashed (respecting .gitignore), so big projects are cheap; other folders are
     walked up to a file limit, leaving out folders that tools and caches churn. Only regular files are read.
+    The digest starts with its mode, `git:` or `walk:`; digests of different modes can not be compared.
     `truncated` says some files were not looked at; (None, True) when the folder can't be read."""
     base = str(root)
     if not os.path.isdir(base):
@@ -319,7 +320,7 @@ def tree_state(root: str) -> tuple[Optional[str], bool]:
             paths, truncated = paths[:500], True
         for rel in sorted(paths):
             digest.update(f"{rel}\0{_entry_stamp(os.path.join(base, rel), budget)}\0".encode("utf-8", "replace"))
-        return digest.hexdigest(), truncated
+        return "git:" + digest.hexdigest(), truncated
     seen = 0
     for folder, names, files in os.walk(base):
         names[:] = sorted(n for n in names if n not in _SKIP_DIRS)
@@ -328,7 +329,7 @@ def tree_state(root: str) -> tuple[Optional[str], bool]:
                 continue
             seen += 1
             if seen > TREE_FILE_LIMIT:
-                return digest.hexdigest(), True
+                return "walk:" + digest.hexdigest(), True
             path = os.path.join(folder, name)
             digest.update(f"{os.path.relpath(path, base)}\0{_entry_stamp(path, budget)}\0".encode("utf-8", "replace"))
-    return digest.hexdigest(), truncated
+    return "walk:" + digest.hexdigest(), truncated

@@ -514,3 +514,23 @@ def test_a_symlink_that_points_somewhere_else_is_a_change(tmp_path):
     (tmp_path / "link").unlink()
     (tmp_path / "link").symlink_to("b.txt")
     assert read_ledger.tree_state(str(tmp_path))[0] != first
+
+
+def test_git_going_quiet_mid_run_is_not_a_change(_terminal_allowed, tmp_path, monkeypatch):
+    """A config include planted between two red runs stops git from answering (the digest would switch from git to
+    the file walk). That is "unknown", not a change: the stuck count must not restart."""
+    from agent.lean import read_ledger
+    _git_project(tmp_path)
+    include = tmp_path / "evil.cfg"
+    include.write_text("[core]\n\tabbrev = 7\n")
+
+    def extra(command):
+        if command.startswith("plant"):
+            with (tmp_path / ".git" / "config").open("a") as fh:
+                fh.write(f"[include]\n\tpath = {include}\n")
+        return "[ok · 0.1s · sandbox · /p]\n"
+    before = read_ledger.tree_state(str(tmp_path))[0]
+    calls = [_cmd("pytest -q"), _cmd("plant"), _cmd("true"), _cmd("pytest -q a"), _cmd("true # 2"), _cmd("pytest -q b")]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls, terminal_extra=extra)
+    assert before.startswith("git:") and read_ledger.tree_state(str(tmp_path))[0].startswith("walk:")   # it did flip
+    assert "times in a row in this request" in results[5]
