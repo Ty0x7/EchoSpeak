@@ -209,7 +209,11 @@ def _bwrap(binary: str, mount: Path, repo: Path, git_argv: list[str], env: dict,
             command += ["--ro-bind", str(folder), str(folder)]
     for folder in sorted(write):
         command += ["--bind", folder, folder]
-    command += _mask_private(mount, write)
+    masks, masked = _mask_private(mount, write)
+    command += masks
+    for folder in sorted(write):       # a writable folder inside a masked one (the relay) is mounted again, last
+        if any(Path(folder) == m or Path(folder).is_relative_to(m) for m in masked):
+            command += ["--bind", folder, folder]
     sandbox_env = {key: value for key, value in env.items() if key.startswith("GIT_")}
     sandbox_env.update({"HOME": "/tmp", "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"})
     for key, value in sandbox_env.items():
@@ -217,21 +221,29 @@ def _bwrap(binary: str, mount: Path, repo: Path, git_argv: list[str], env: dict,
     return [*command, "--chdir", str(repo), "--", *git_argv]
 
 
-def _mask_private(mount: Path, write: set) -> list[str]:
+def _mask_private(mount: Path, write: set) -> tuple[list[str], list[Path]]:
     """When the mounted folder holds the home folder's private places (the project IS the home folder, or
-    contains them), hide them the way the terminal sandbox does: empty folders and empty credential files."""
+    contains them), hide them the way the terminal sandbox does: empty folders and empty credential files.
+    EchoSpeak's own data folder is hidden too, as the terminal sandbox does."""
     from agent.lean.linux_sandbox import HIDDEN_DIRS, HIDDEN_FILES
     home = Path(os.path.expanduser("~")).resolve()
     args: list[str] = []
-    for rel in HIDDEN_DIRS:
-        path = home / rel
+    masked: list[Path] = []
+    candidates = [home / rel for rel in HIDDEN_DIRS]
+    try:
+        from config import DATA_DIR
+        candidates.append(Path(DATA_DIR).resolve())
+    except Exception:
+        pass
+    for path in candidates:
         if path.is_dir() and path.is_relative_to(mount) and str(path) not in write:
             args += ["--tmpfs", str(path)]
+            masked.append(path)
     for rel in HIDDEN_FILES:
         path = home / rel
         if path.is_file() and path.is_relative_to(mount):
             args += ["--ro-bind", "/dev/null", str(path)]
-    return args
+    return args, masked
 
 
 def _wrap(binary: str, mount: Path, repo: Path, git_argv: list[str], env: dict, writable: Sequence[Path]) -> list[str]:
@@ -492,8 +504,8 @@ def sandbox_write_argv(repo: str | os.PathLike, args: Sequence[str]) -> list[str
     mount = _mount_root(folder)
     # A hook, include, fsmonitor ... in the project's own config is refused before the owner's commit runs, not run
     # inside it. (File hooks are off anyway: core.hooksPath=/dev/null is on the command line.)
-    _overrides(binary, mount, folder, _env(), 10)
-    inner = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []), *_owner_identity(),
+    blanks = _overrides(binary, mount, folder, _env(), 10)      # also blanks every filter command by name
+    inner = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []), *blanks, *_owner_identity(),
              "-C", str(folder), *words]
     return _bwrap(binary, mount, folder, inner, _env(), [mount])
 
@@ -524,11 +536,34 @@ _BUNDLE_CAP = 2 * 1024 ** 3
 _BUNDLE_NAME = "push.bundle"
 
 
+def _relay_root() -> Path:
+    """Where relay folders live: inside EchoSpeak's data folder, which the terminal sandbox hides, on disk."""
+    from config import DATA_DIR
+    return Path(DATA_DIR) / "git-relay"
+
+
+def _trusted_dir(path: Path, private: bool) -> None:
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Unavailable("untrusted", f"{path} is not a folder of yours")
+    mode = stat.S_IMODE(info.st_mode)
+    if (private and mode != 0o700) or (not private and mode & 0o022):
+        raise Unavailable("untrusted", f"{path} has unsafe permissions")
+
+
 def _scratch_folder(prefix: str) -> Path:
-    """A fresh folder on disk (not tmpfs) under the owner's cache."""
-    base = Path(os.path.expanduser("~")) / ".cache" / "echospeak"
-    base.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix=prefix, dir=str(base))).resolve()
+    """A fresh folder on disk (not tmpfs) under the relay root. Every level is checked: a real folder (no
+    symlink), owned by the user, private (0700) for the ones we make."""
+    base = _relay_root()
+    _trusted_dir(base.parent, private=False)
+    try:
+        os.mkdir(base, 0o700)
+    except FileExistsError:
+        pass
+    _trusted_dir(base, private=True)
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=str(base)))
+    _trusted_dir(folder, private=True)
+    return folder.resolve()
 
 
 def _limit_file_size():

@@ -47,6 +47,16 @@ def home(tmp_path, monkeypatch):
     return fake
 
 
+@pytest.fixture(autouse=True)
+def data_dir(tmp_path, monkeypatch):
+    """EchoSpeak's data folder for the test (the terminal sandbox hides it; relay folders live inside it)."""
+    import config as config_module
+    folder = tmp_path / "data"
+    folder.mkdir(mode=0o700)
+    monkeypatch.setattr(config_module, "DATA_DIR", folder)
+    return folder
+
+
 @pytest.fixture
 def repo(tmp_path, home):
     folder = tmp_path / "project"
@@ -443,7 +453,98 @@ def test_the_reviewed_commit_must_still_be_head(sandbox_only, repo):
         safe_git.relay_push(repo, URL, "main", timeout=20, expected_head=old)
 
 
-def test_both_scratch_folders_are_removed(sandbox_only, repo, home):
+def test_both_scratch_folders_are_removed(sandbox_only, repo, data_dir):
     attempt_push(repo)
-    cache = home / ".cache" / "echospeak"
-    assert not cache.exists() or list(cache.iterdir()) == []
+    relay = data_dir / "git-relay"
+    assert relay.is_dir() and list(relay.iterdir()) == []
+
+
+# ---- round 6: the relay lives where the terminal sandbox cannot see or write ----
+
+def test_the_terminal_sandbox_cannot_see_or_write_the_relay_base(sandbox_only, repo, tmp_path, home, data_dir):
+    from agent.lean import linux_sandbox
+    scratch = safe_git._scratch_folder("relay-host-")
+    base = scratch.parent
+    log = repo / "writer.log"
+    script = (f"touch '{base}/evil' 2>/dev/null; echo write=$? > '{log}'; ls -A '{base}' >> '{log}' 2>&1; "
+              f"touch '{scratch}/evil2' 2>/dev/null; echo write2=$? >> '{log}'")
+    argv = linux_sandbox.wrap(["/bin/sh", "-c", script], cwd=repo, writable=[repo], hidden=[data_dir], home=home)
+    done = subprocess.run(argv, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": str(home)}, timeout=30)
+    assert done.returncode == 0, done.stderr
+    text = log.read_text(encoding="utf-8")
+    assert scratch.name not in text and "evil" not in text
+    assert not (base / "evil").exists() and not (scratch / "evil2").exists()
+    assert base.is_relative_to(data_dir)
+
+
+def test_a_symlink_or_loose_folder_at_the_relay_base_is_refused(sandbox_only, repo, tmp_path, data_dir):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (data_dir / "git-relay").symlink_to(elsewhere)
+    with pytest.raises(safe_git.Unavailable):
+        safe_git._scratch_folder("relay-out-")
+    assert list(elsewhere.iterdir()) == []
+    (data_dir / "git-relay").unlink()
+    (data_dir / "git-relay").mkdir(mode=0o755)
+    os.chmod(data_dir / "git-relay", 0o755)
+    with pytest.raises(safe_git.Unavailable):
+        safe_git._scratch_folder("relay-out-")
+    result = attempt_push(repo)
+    assert isinstance(result, safe_git.Unavailable)
+
+
+def test_the_relay_folder_is_private_and_on_disk(sandbox_only, data_dir):
+    folder = safe_git._scratch_folder("relay-out-")
+    assert folder.parent == (data_dir / "git-relay").resolve()
+    assert oct(os.lstat(folder.parent).st_mode & 0o777) == "0o700" and oct(os.lstat(folder).st_mode & 0o777) == "0o700"
+    shutil.rmtree(folder)
+
+
+def test_the_writable_relay_wins_over_the_data_folder_mask(sandbox_only, tmp_path, monkeypatch, home):
+    """The project IS the home folder and the data folder is inside it: the data folder is masked, but the
+    bundle can still be written into the relay folder inside it."""
+    import config as config_module
+    data = home / ".local" / "share" / "ai.echospeak.desktop"
+    data.mkdir(parents=True, mode=0o700)
+    monkeypatch.setattr(config_module, "DATA_DIR", data)
+    g(home, "init", "-q", "-b", "main")
+    (home / "a.txt").write_text("one\n", encoding="utf-8")
+    g(home, "add", "a.txt")
+    g(home, "commit", "-qm", "start")
+    (data / "keep.txt").write_text("private", encoding="utf-8")
+    calls = []
+    real = subprocess.run
+
+    def spy(argv, *a, **k):
+        calls.append(list(argv))
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    result = None
+    try:
+        safe_git.relay_push(home, URL, "main", timeout=20, expected_head=head(home))
+    except (safe_git.Unavailable, ValueError) as exc:
+        result = exc
+    bundle = [c for c in calls if "bundle" in c and "create" in c]
+    assert len(bundle) == 1
+    argv = bundle[0]
+    tmpfs = [argv[i + 1] for i, x in enumerate(argv) if x == "--tmpfs"]
+    assert str(data) in tmpfs                                  # the data folder is masked ...
+    out = [argv[i + 1] for i, x in enumerate(argv) if x == "--bind"][-1]
+    last_bind = max(i for i, x in enumerate(argv) if x == "--bind" and argv[i + 1] == out)
+    assert last_bind > argv.index("--tmpfs")                    # ... and the relay folder is bound after the mask
+    assert any("--git-dir" in c and "push" in c for c in calls), result   # the bundle was made: the host push was reached
+
+
+def test_a_planted_clean_filter_does_not_run_during_the_owners_add(sandbox_only, repo, tmp_path):
+    script, marker = program(tmp_path, code="cat")
+    inside = repo / "filter-ran"
+    filt = repo / ".filter.sh"
+    filt.write_text(f"#!/bin/sh\ntouch '{inside}'\ncat\n", encoding="utf-8")
+    filt.chmod(0o755)
+    append(repo, f"[filter \"x\"]\n\tclean = {filt}\n\trequired = true\n")
+    (repo / ".gitattributes").write_text("*.txt filter=x\n", encoding="utf-8")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    done = run(wb.Workbench.git_args(str(repo), "add", "--", "a.txt"))
+    assert done.returncode == 0, done.stderr
+    assert not inside.exists() and not marker.exists()
