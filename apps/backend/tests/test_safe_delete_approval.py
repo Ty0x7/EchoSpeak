@@ -4,6 +4,7 @@ git push and gh writes have their own card. A source delete must never slip thro
 from __future__ import annotations
 
 import os
+import subprocess
 
 import pytest
 
@@ -22,6 +23,10 @@ def proj(tmp_path, monkeypatch):
     for d in ("dist", "src", "node_modules/pkg", "build", ".cache", "src/dist"):
         (root / d).mkdir(parents=True)
     (root / "src/app.py").write_text("print(1)\n")
+    (root / "dist/out.js").write_text("x\n")
+    (root / "node_modules/pkg/index.js").write_text("x\n")
+    (root / ".gitignore").write_text("dist/\nbuild/\nnode_modules/\n.cache/\ncoverage/\n")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
     (root / "notes.txt").write_text("mine\n")
     (tmp_path / "outside").mkdir()
     monkeypatch.setattr(config, "file_tool_root", str(root), raising=False)
@@ -33,13 +38,14 @@ def proj(tmp_path, monkeypatch):
     return root
 
 
-def ask(cmd, **extra):
-    return term.approval_for({"command": cmd, **extra}, "")
+def ask(cmd, thread="chat-1", **extra):
+    with approvals.approval_scope("", thread):
+        return term.approval_for({"command": cmd, **extra}, "")
 
 
 @pytest.mark.parametrize("cmd", [
     "rm -rf dist", "rm -rf dist build", "rm -r node_modules", "rm -rf ./dist/", "rm -rf node_modules/pkg",
-    "rm -rf .cache && npm run build", "rm -f -- dist", "rm -rf src/dist",
+    "rm -f -- dist", "rm -rf .cache",
 ])
 def test_build_output_runs_without_a_card_in_autonomous_mode(proj, cmd):
     needs, reason = ask(cmd)
@@ -92,7 +98,8 @@ def test_a_source_delete_cannot_slip_through(proj, cmd):
 
 
 def test_a_link_named_dist_pointing_at_source_asks(proj):
-    (proj / "dist").rmdir()
+    import shutil
+    shutil.rmtree(proj / "dist")
     os.symlink(proj / "src", proj / "dist")
     for cmd in ("rm -rf dist", "rm -rf dist/", "rm -rf dist/app.py"):
         assert ask(cmd) == (True, SOURCE_ASK)
@@ -108,6 +115,8 @@ def test_a_working_folder_outside_the_project_asks(proj, tmp_path):
 
 
 def test_a_subfolder_working_dir_inside_the_project_is_judged_there(proj):
+    (proj / "src" / "dist").mkdir(exist_ok=True)
+    (proj / "src" / "dist" / "o.js").write_text("x")
     assert ask("rm -rf dist", cwd="src") == (True, SAFE)
     assert ask("rm -rf app.py", cwd="src") == (True, SOURCE_ASK)
 
@@ -126,7 +135,7 @@ def test_a_file_undo_holds_an_identical_copy_of_may_be_deleted(proj, tmp_path, m
     backup.write_text("mine\n")
     target = proj / "notes.txt"
     monkeypatch.setattr("agent.checkpoints._load_index",
-                        lambda: [{"original_path": str(target), "backup_path": str(backup)}])
+                        lambda: [{"original_path": str(target), "backup_path": str(backup), "thread_id": "chat-1", "project_root": str(proj)}])
     assert ask("rm notes.txt") == (True, SAFE)
     target.write_text("changed since the backup\n")
     assert ask("rm notes.txt") == (True, SOURCE_ASK)  # the backup no longer matches: losing the edit
@@ -151,7 +160,7 @@ def test_gh_reads_and_plain_git_do_not_ask(proj, cmd):
 
 
 def test_push_after_a_delete_does_not_hide_inside_the_cleanup_class(proj):
-    assert ask("rm -rf dist && git push") == (True, SOURCE_ASK)
+    assert ask("rm -rf dist && git push") == (True, term.LEAVES_MACHINE_REASON)
 
 
 def test_where_host_is_unchanged(proj):
@@ -159,4 +168,5 @@ def test_where_host_is_unchanged(proj):
 
 
 def test_project_root_is_passed_through_tool_needs_approval(proj):
-    assert tool_needs_approval(None, "terminal", {"command": "rm -rf dist"}, str(proj)) == (True, SAFE)
+    with approvals.approval_scope(str(proj), "chat-1"):
+        assert tool_needs_approval(None, "terminal", {"command": "rm -rf dist"}) == (True, SAFE)

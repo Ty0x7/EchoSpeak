@@ -9,6 +9,8 @@ of the whole turn ending.
 from __future__ import annotations
 from agent.atomic_replace import replace as atomic_replace
 
+import contextlib
+import contextvars
 import re
 import threading
 import time
@@ -138,6 +140,26 @@ class Scope:
     autonomous: bool = False
 
 
+# A push or a GitHub change leaves the machine: its card is asked every time, never granted ahead, never auto-approved.
+LEAVES_MACHINE_REASON = "this sends your work off your machine (git push or a GitHub change)"
+
+_SCOPE: contextvars.ContextVar[tuple[str, str]] = contextvars.ContextVar("approval_scope", default=("", ""))
+
+
+@contextlib.contextmanager
+def approval_scope(project_root: str = "", thread_id: str = ""):
+    """Which project folder and chat the call being judged belongs to (read by terminal.approval_for)."""
+    token = _SCOPE.set((str(project_root or ""), str(thread_id or "")))
+    try:
+        yield
+    finally:
+        _SCOPE.reset(token)
+
+
+def current_scope() -> tuple[str, str]:
+    return _SCOPE.get()
+
+
 DESKTOP_SCOPE = Scope("desktop_control", "Control the mouse and keyboard", autonomous=True)
 
 
@@ -239,7 +261,7 @@ def set_grant_store(store: Optional[GrantStore]) -> None:
     _GRANTS = store or GrantStore()
 
 
-def tool_needs_approval(entry: Any, name: str, args: dict[str, Any], project_root: str = "") -> tuple[bool, str]:
+def tool_needs_approval(entry: Any, name: str, args: dict[str, Any]) -> tuple[bool, str]:
     """Return (needs_approval, reason)."""
     # An independent agent may execute the request on another machine. The
     # explicit approval promised by this integration applies in every mode.
@@ -268,7 +290,7 @@ def tool_needs_approval(entry: Any, name: str, args: dict[str, Any], project_roo
         # This PC: ask for dangerous commands (terminal.approval_for).
         from agent.lean.terminal import approval_for
 
-        return approval_for(args, project_root)
+        return approval_for(args)
     if name in EXTERNAL_TOOLS or str(getattr(entry, "category", "")) in {"discord", "email", "communications"} and getattr(entry, "is_action", False):
         return True, "this sends something outside your machine"
     if str(getattr(entry, "risk_level", "")) == "destructive":
