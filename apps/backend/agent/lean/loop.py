@@ -335,9 +335,8 @@ REREAD_STOP = 4
 # and a wide read (more than CROWDED_WIDE lines) of lines already shown since it last changed is answered with that
 # instead of the lines. Narrow windows around the code to change still go through.
 CROWDED_WIDE = 80
-# Card H1b (zombie session, 15 December 2026, READ-PATTERNS.md): the models paged through the same file range after
-# range (85 reads of another range of an already-read file) where a search and a ~40-line read would have found the
-# code (9 times). The third range of one file in a request with no file_search / file_find over it since gets one
+# Card H1b: models paged through the same file range after range where a search and a ~40-line read would have found
+# the code. The third range of one file in a request with no file_search / file_find over it since gets one
 # line naming the file's functions and pointing to file_search. Not when the crowded advice already says it.
 PAGING_NOTE_AT = 3
 PAGING_NAMES = 16
