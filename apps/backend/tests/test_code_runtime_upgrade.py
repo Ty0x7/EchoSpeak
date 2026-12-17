@@ -1,4 +1,5 @@
 """Deterministic protocol metadata, quota parsing and Git admission regressions."""
+from tests.test_code_sessions import _fixture_git
 import json
 from pathlib import Path
 import subprocess
@@ -44,9 +45,9 @@ def test_git_discovery_errors_are_actionable(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match='timed out'): wt.preflight(tmp_path)
 
 def test_git_failure_retains_the_actual_bounded_diagnostic(tmp_path):
-    wt.git(tmp_path, 'init')
+    _fixture_git(tmp_path, 'init')
     with pytest.raises(ValueError) as error:
-        wt.git(tmp_path, 'worktree', 'invalid-operation')
+        wt.git(tmp_path, 'worktree', 'invalid-operation', writable=[tmp_path])
     message = str(error.value)
     assert 'Git worktree failed (exit' in message
     assert 'usage:' in message.lower() or 'unknown subcommand' in message.lower()
@@ -54,10 +55,10 @@ def test_git_failure_retains_the_actual_bounded_diagnostic(tmp_path):
 
 def test_worktree_add_failure_exposes_git_reason_without_changing_the_source(tmp_path):
     root = tmp_path / 'source'; root.mkdir()
-    wt.git(root, 'init')
+    _fixture_git(root, 'init')
     (root / 'owner.txt').write_text('owner content')
-    wt.git(root, 'add', 'owner.txt')
-    wt.git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture')
+    _fixture_git(root, 'add', 'owner.txt')
+    _fixture_git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture')
     # A deliberately obstructed admin path produces a real Git worktree exit 128.
     (root / '.git' / 'worktrees').write_text('fixture obstruction')
     with pytest.raises(ValueError) as error:
@@ -118,11 +119,11 @@ def test_git_preflight_distinguishes_folder_unborn_and_nested_without_changing_f
     monkeypatch.setenv('GIT_CEILING_DIRECTORIES',str(tmp_path))
     folder=tmp_path/'repo';folder.mkdir()
     with pytest.raises(ValueError,match='not a Git repository'):wt.preflight(folder)
-    wt.git(folder,'init')
+    _fixture_git(folder,'init')
     (folder/'owner.txt').write_text('unchanged')
     with pytest.raises(ValueError,match='initial commit'):wt.preflight(folder)
-    wt.git(folder,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','add','owner.txt')
-    wt.git(folder,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fixture')
+    _fixture_git(folder,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','add','owner.txt')
+    _fixture_git(folder,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fixture')
     assert len(wt.preflight(folder))==40
     sub=folder/'sub';sub.mkdir()
     with pytest.raises(ValueError,match='repository root'):wt.preflight(sub)

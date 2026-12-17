@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from agent.lean import git_context, removal_scope
+from agent.lean import git_context, removal_scope, safe_git
 from agent.lean.safe_git import run_git
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -20,6 +20,16 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not 
 def _setup(cmd_root, *args):
     subprocess.run(["git", "-C", str(cmd_root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
                    check=True, capture_output=True)
+
+
+@pytest.fixture(params=["sandbox", "floor"], autouse=True)
+def mode(request, monkeypatch):
+    """`sandbox`: the Linux route (git inside bubblewrap). `floor`: the deny-list route used on other systems."""
+    if request.param == "floor":
+        monkeypatch.setattr(safe_git, "_sandboxed", lambda: False)
+    elif not safe_git._sandboxed() or not safe_git._bwrap_ready(safe_git._find('bwrap') or ''):
+        pytest.skip("bubblewrap is not available here")
+    return request.param
 
 
 @pytest.fixture

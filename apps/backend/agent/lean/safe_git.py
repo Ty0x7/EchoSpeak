@@ -2,83 +2,237 @@
 
 The backend runs on the host, with network and the whole home folder. A project folder is
 writable from inside the sandbox, so anything git reads from it (``.git/config``,
-``.gitattributes``, hooks) is untrusted. Git can run programs from that data: filters
-(``filter.<name>.clean/smudge/process``), ``core.fsmonitor``, hooks, ``diff.external`` and
-``diff.<name>.textconv/command``, and any ``[include]`` pulls in yet another config file.
+``.gitattributes``, hooks, submodules) is untrusted. Git can run programs from that data:
+filters, ``core.fsmonitor``, hooks (files and ``hook.<name>.command``), ``diff.external``,
+textconv, gpg programs, ``remote.<x>.uploadpack`` (a partial clone fetches lazily), and any
+``[include]`` pulls in yet another config file. A deny list can never be complete, and the
+model can change the folder between our check and git's run. So:
 
-``run_git`` is the one way the backend runs git on such a folder:
+1. **Linux: git runs inside bubblewrap.** No network, its own PID namespace, an empty home,
+   no credentials in the environment, the project mounted read-only at its real path and
+   nothing else of the user's files visible. If the sandbox cannot start the answer is
+   ``None`` ("git info unavailable"); host git is never used on Linux.
+2. **Everywhere (the floor, also used inside the sandbox):** only read-only subcommands are
+   allowed, the environment is rebuilt, code-running settings are overridden on the command
+   line, lazy fetching is off, and the repository's own config is read first without
+   following includes. An include, a partial clone, a config hook, ``core.worktree`` or an
+   unreadable config means git is not run at all.
 
-- the environment is rebuilt: no system or global config, no ``GIT_*`` variables from outside;
-- code-running settings are overridden on the command line (which beats every config file);
-- the repository's own config is read first *without following includes*. Any include, or a
-  setting we cannot override safely, means git is not run at all and the caller gets ``None``;
-- stdin is closed and there is a timeout.
-
-``None`` always means "no git information"; callers must treat it like "not a repository".
+``None`` always means "git information unavailable"; callers must say so, not "not a repository".
+A few EchoSpeak-owned worktree paths need a write (``worktree add``, ``read-tree``); they ask
+for it with ``writable=`` and then only those folders are mounted read-write.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Optional, Sequence
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_PROBE_RUN = subprocess.run   # the sandbox probe is not affected by code that wraps subprocess.run
 
-# Fixed overrides. Command-line values beat repository, global and system config.
+
+class Unavailable(Exception):
+    """Git cannot be run safely here. ``kind``: missing, timeout, sandbox, untrusted or refused."""
+
+    def __init__(self, kind: str, detail: str = ""):
+        super().__init__(detail or kind)
+        self.kind = kind
+
+# Command-line values beat repository, global and system config.
 _FIXED = (
     "core.fsmonitor=false", "core.hooksPath=/dev/null", "core.untrackedCache=false",
     "core.pager=cat", "core.editor=", "core.sshCommand=", "core.gitProxy=", "core.askPass=",
-    "diff.external=", "credential.helper=", "protocol.ext.allow=never",
-    "status.submoduleSummary=false", "transfer.bundleURI=false",
+    "credential.helper=", "protocol.ext.allow=never", "protocol.allow=never",
+    "status.submoduleSummary=false", "transfer.bundleURI=false", "log.showSignature=false",
+    "gpg.program=", "gpg.ssh.program=", "gpg.x509.program=", "gpg.ssh.defaultKeyCommand=",
+    "safe.bareRepository=explicit",
 )
 
-# Config variables that name a program. Found in the repository's own config they are blanked.
+# Config variables that name a program (section -> last part). Blanked by name when found.
 _PROGRAM_VARIABLES = {
-    "filter": {"clean", "smudge", "process"},
+    "filter": {"clean", "smudge", "process", "required"},
     "diff": {"command", "textconv"},
     "merge": {"driver", "recursivedriver"},
     "difftool": {"cmd"},
     "mergetool": {"cmd"},
-    "remote": {"vcs", "uploadpack", "receivepack"},
-    "gpg": {"program"},
     "credential": {"helper"},
 }
-# An include pulls in a file we did not read, so nothing after it can be trusted: refuse.
-_REFUSED = re.compile(r"^(include|includeif)\b", re.I)
+# Settings after which git is not run at all.
+_REFUSED = re.compile(
+    r"^(include|includeif)\b"                 # another file we did not read
+    r"|^hook\."                               # config hooks
+    r"|^core\.worktree$"                      # points outside the project
+    r"|^extensions\.partialclone$|^extensions\.worktreeconfig$"
+    r"|\.(promisor|partialclonefilter|uploadpack|receivepack|vcs)$",
+    re.I)
 _SAFE_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.@_/+:\-]*$")
 _MAX_CONFIG = 256_000
 
+# Read-only subcommands, with the options that would make them write or run something refused.
+_READ_ONLY = {"status", "diff", "log", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file",
+              "symbolic-ref", "for-each-ref", "merge-base", "describe", "name-rev", "diff-tree", "diff-index"}
+_NEVER_ARGS = re.compile(r"^(--output(=|$)|--ext-diff$|--textconv$|--recurse-submodules|--open-files-in-pager|"
+                         r"--exec-path|--upload-pack|--receive-pack|--git-dir|--work-tree|--no-index$|"
+                         r"--config-env|--show-signature$|--paginate)")
+_BRANCH_READ = {"--show-current", "--list", "-l", "-a", "-r", "-v", "--all", "--remotes"}
+
+
+def _subcommand_allowed(words: Sequence[str], writable: bool) -> bool:
+    """Only reads, plus (when the caller names folders to write) the two writes the worktree code needs."""
+    if not words or words[0].startswith("-"):
+        return False
+    name, rest = words[0], list(words[1:])
+    if any(_NEVER_ARGS.match(word) for word in rest):
+        return False
+    if name in _READ_ONLY:
+        return True
+    if name == "branch":
+        return bool(rest) and all(word in _BRANCH_READ for word in rest)
+    if name == "remote":
+        return rest in ([], ["-v"]) or (rest[:1] == ["get-url"] and len(rest) == 2)
+    if name == "config":
+        return bool(rest) and rest[0] in {"--get", "--get-all", "--get-regexp", "--list", "-l"}
+    if name == "clean":
+        return any(word in {"-n", "--dry-run"} or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", word) for word in rest)
+    if writable:
+        return name in {"read-tree", "worktree"}
+    return False
+
+
+def _find(program: str) -> Optional[str]:
+    """The first executable on PATH (searched here so nothing that wraps shutil.which can swap it)."""
+    names = (program + ".exe", program + ".cmd") if os.name == "nt" else (program,)
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        for name in names:
+            candidate = os.path.join(folder or ".", name)
+            if os.path.isabs(candidate) and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
 
 def _git_binary() -> Optional[str]:
-    return shutil.which("git")
+    return _find("git")
+
+
+_READY: dict[str, tuple[float, bool]] = {}
+
+
+def _bwrap_ready(exe: str) -> bool:
+    """Can bubblewrap start a sandbox here (user namespaces can be switched off)? Cached for five minutes."""
+    now = time.monotonic()
+    seen = _READY.get(exe)
+    if seen and now - seen[0] < 300:
+        return seen[1]
+    try:
+        ok = _PROBE_RUN([exe, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-all", "--die-with-parent",
+                             "--", "/usr/bin/env", "true"],
+                            capture_output=True, timeout=10, stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    _READY[exe] = (now, ok)
+    return ok
 
 
 def _env() -> dict:
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    if os.environ.get("GIT_CEILING_DIRECTORIES"):   # only ever narrows where git may look for a repository
+        env["GIT_CEILING_DIRECTORIES"] = os.environ["GIT_CEILING_DIRECTORIES"]
     env.update({
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1",
         "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "GIT_ASKPASS": "",
-        "GIT_EDITOR": "true", "GIT_CONFIG_COUNT": "0",
+        "GIT_EDITOR": "true", "GIT_CONFIG_COUNT": "0", "GIT_NO_LAZY_FETCH": "1",
     })
-    env.pop("GIT_EXTERNAL_DIFF", None)
     return env
 
 
-def _overrides(binary: str, repo: str, env: dict, timeout: float) -> Optional[list[str]]:
-    """``-c`` arguments that blank every program setting in the repository's own config, or None to refuse."""
-    base = [binary, *sum((["-c", item] for item in _FIXED), []), "-C", repo]
+def _sandboxed() -> bool:
+    """Linux always uses bubblewrap; other systems use the floor on the host."""
+    return sys.platform.startswith("linux")
+
+
+def _linked_gitdirs(repo: Path) -> Optional[list[Path]]:
+    """Folders outside the project a linked worktree's `.git` file points at, or None if it is not trustworthy.
+
+    Only a real handshake counts: the pointed-at folder must point back at this project's `.git` file.
+    """
+    dotgit = repo / ".git"
+    if dotgit.is_dir() or not dotgit.exists():
+        return []
     try:
-        listed = subprocess.run([*base, "config", "--list", "-z", "--no-includes"],
-                                capture_output=True, timeout=timeout, env=env, cwd=repo,
+        text = dotgit.read_text(encoding="utf-8", errors="replace").strip()
+        if not text.startswith("gitdir:"):
+            return None
+        gitdir = Path(text[len("gitdir:"):].strip())
+        gitdir = (gitdir if gitdir.is_absolute() else repo / gitdir).resolve(strict=True)
+        back = Path((gitdir / "gitdir").read_text(encoding="utf-8").strip())
+        if not (back.is_absolute() and back.resolve(strict=False) == dotgit.resolve()):
+            return None
+        common = (gitdir / "commondir").read_text(encoding="utf-8").strip()
+        common_dir = (gitdir / common).resolve(strict=True)
+    except (OSError, ValueError):
+        return None
+    return [common_dir, gitdir]
+
+
+def _bwrap(binary: str, mount: Path, repo: Path, git_argv: list[str], env: dict, writable: Sequence[Path]) -> list[str]:
+    exe = _find("bwrap")
+    if not exe or not _bwrap_ready(exe):
+        raise Unavailable("sandbox", "the Git sandbox could not start")
+    extra = _linked_gitdirs(mount)
+    if extra is None:
+        raise Unavailable("untrusted", "the worktree link is not trusted")
+    git_real = Path(binary).resolve()
+    command = [exe, "--unshare-all", "--new-session", "--die-with-parent", "--cap-drop", "ALL", "--clearenv",
+               "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", "/usr", "/usr"]
+    for path in ("/bin", "/lib", "/lib64", "/sbin", "/etc/ld.so.cache"):
+        command += ["--ro-bind-try", path, path]
+    if not (git_real.is_relative_to("/usr") or git_real.is_relative_to("/bin")):
+        command += ["--ro-bind", str(git_real.parent), str(git_real.parent)]
+    write = {str(Path(p).resolve()) for p in writable}
+    for folder in [mount, *extra]:
+        if str(folder) not in write:
+            command += ["--ro-bind", str(folder), str(folder)]
+    for folder in sorted(write):
+        command += ["--bind", folder, folder]
+    sandbox_env = {key: value for key, value in env.items() if key.startswith("GIT_")}
+    sandbox_env.update({"HOME": "/tmp", "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"})
+    for key, value in sandbox_env.items():
+        command += ["--setenv", key, value]
+    return [*command, "--chdir", str(repo), "--", *git_argv]
+
+
+def _wrap(binary: str, mount: Path, repo: Path, git_argv: list[str], env: dict, writable: Sequence[Path]) -> list[str]:
+    """The full command: bubblewrap on Linux, the plain git command elsewhere."""
+    if _sandboxed():
+        return _bwrap(binary, mount, repo, git_argv, env, writable)
+    return git_argv
+
+
+def _pre_args(blanks: Sequence[str] = ()) -> list[str]:
+    return ["--no-optional-locks", *sum((["-c", item] for item in _FIXED), []), *blanks]
+
+
+def _overrides(binary: str, mount: Path, repo: Path, env: dict, timeout: float) -> list[str]:
+    """``-c`` arguments that blank every program setting in the repository's own config, or None to refuse."""
+    inner = [binary, *_pre_args(), "-C", str(repo), "config", "--list", "-z", "--no-includes"]
+    command = _wrap(binary, mount, repo, inner, env, ())
+    try:
+        listed = subprocess.run(command, capture_output=True, timeout=timeout, env=_host_env(env), cwd=_cwd(repo),
                                 stdin=subprocess.DEVNULL, creationflags=_CREATE_NO_WINDOW)
+    except FileNotFoundError:
+        raise Unavailable("missing", "git was not found") from None
+    except subprocess.TimeoutExpired:
+        raise Unavailable("timeout", "reading the Git settings timed out") from None
     except (OSError, subprocess.SubprocessError):
-        return None
+        raise Unavailable("sandbox", "git could not start") from None
     if listed.returncode != 0 or len(listed.stdout) > _MAX_CONFIG:
-        return None
+        raise Unavailable("untrusted", "the Git settings could not be read safely")
     args: list[str] = []
     seen: set[str] = set()
     # `config --list -z` prints "key\nvalue" entries separated by NUL.
@@ -87,39 +241,92 @@ def _overrides(binary: str, repo: str, env: dict, timeout: float) -> Optional[li
             continue
         key = raw.decode("utf-8", "replace").partition("\n")[0]
         if not key or _REFUSED.search(key):
-            return None
+            raise Unavailable("untrusted", f"setting {key.split('.')[0]!r} is not trusted")
         pieces = key.split(".")
         if len(pieces) >= 3 and pieces[-1].lower() in _PROGRAM_VARIABLES.get(pieces[0].lower(), ()):
             if not _SAFE_KEY.match(key):
-                return None
+                raise Unavailable("untrusted", "an unusual setting name")
             if key not in seen:
                 seen.add(key)
-                args += ["-c", key + "="]
+                args += ["-c", key + ("=false" if pieces[-1].lower() == "required" else "=")]
     return args
+
+
+def _host_env(env: dict) -> dict:
+    """What the launching process gets: on Linux bubblewrap rebuilds the child's environment itself."""
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin")} if _sandboxed() else env
+
+
+def _cwd(repo: Path) -> Optional[str]:
+    return None if _sandboxed() else str(repo)
+
+
+def _mount_root(folder: Path) -> Path:
+    """The folder to mount: the repository root that holds ``folder`` (never the home folder or above)."""
+    home = Path(os.path.expanduser("~")).resolve()
+    for candidate in [folder, *folder.parents]:
+        if candidate == home or candidate in home.parents or candidate == Path(candidate.anchor):
+            break
+        if (candidate / ".git").exists():
+            return candidate
+    return folder
+
+
+def plan(repo: str | os.PathLike, args: Sequence[str], timeout: float = 3.0,
+         writable: Sequence[str | os.PathLike] = ()) -> tuple[list[str], dict, Optional[str]]:
+    """(argv, env, cwd) for a safe ``git <args>`` run. Raises ``Unavailable`` when it cannot be made safe."""
+    binary = _git_binary()
+    folder = str(repo or "")
+    if not binary:
+        raise Unavailable("missing", "git was not found")
+    if not folder or not Path(folder).is_dir():
+        raise Unavailable("refused", "the folder does not exist")
+    folder_path = Path(folder).resolve()
+    paths = [Path(p) for p in writable]
+    words = list(args)
+    if not _subcommand_allowed(words, bool(paths)):
+        raise Unavailable("refused", "that Git subcommand is not a permitted one")
+    env = _env()
+    mount = _mount_root(folder_path)
+    blanks = _overrides(binary, mount, folder_path, env, timeout)
+    words = _hardened(words)
+    inner = [binary, *_pre_args(blanks), "-C", str(folder_path), *words]
+    return _wrap(binary, mount, folder_path, inner, env, paths), _host_env(env), _cwd(folder_path)
+
+
+def prepare(repo: str | os.PathLike, args: Sequence[str], timeout: float = 3.0,
+            writable: Sequence[str | os.PathLike] = ()) -> Optional[tuple[list[str], dict, Optional[str]]]:
+    try:
+        return plan(repo, args, timeout, writable)
+    except Unavailable:
+        return None
+
+
+def _hardened(words: list[str]) -> list[str]:
+    name = words[0]
+    extra = []
+    if name in {"status", "diff"} and not any(w.startswith("--ignore-submodules") for w in words):
+        extra.append("--ignore-submodules=all")
+    if name in {"diff", "log", "show", "diff-tree", "diff-index"}:
+        extra += ["--no-ext-diff", "--no-textconv"]
+    return [name, *extra, *words[1:]]
 
 
 def run_git(repo: str | os.PathLike, args: Sequence[str], timeout: float = 3.0,
             ) -> Optional["subprocess.CompletedProcess[str]"]:
-    """Run ``git <args>`` in ``repo`` with nothing in the folder able to run a program.
+    """Run read-only ``git <args>`` in ``repo`` with nothing in the folder able to run a program.
 
-    Returns the finished process (check ``returncode`` yourself), or ``None`` when git is missing, the
-    folder is not safe to ask, it timed out or could not start.
+    Returns the finished process (check ``returncode`` yourself), or ``None`` when git information is
+    unavailable: git missing, the sandbox cannot start, the folder's config is not trusted, the subcommand is
+    not an allowed read, it timed out or could not start.
     """
-    binary = _git_binary()
-    folder = str(repo or "")
-    if not binary or not folder or not Path(folder).is_dir():
+    plan = prepare(repo, args, timeout)
+    if plan is None:
         return None
-    env = _env()
-    blanks = _overrides(binary, folder, env, timeout)
-    if blanks is None:
-        return None
-    command = [binary, "--no-optional-locks", *sum((["-c", item] for item in _FIXED), []), *blanks, "-C", folder]
-    words = list(args)
-    if words and words[0] in {"status", "diff"} and not any(word.startswith("--ignore-submodules") for word in words):
-        words.insert(1, "--ignore-submodules=all")
+    command, env, cwd = plan
     try:
-        return subprocess.run([*command, *words], capture_output=True, text=True, timeout=timeout, env=env,
-                              cwd=folder, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+        return subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd,
+                              stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                               creationflags=_CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None

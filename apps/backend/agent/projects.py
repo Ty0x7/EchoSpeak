@@ -193,7 +193,11 @@ class ProjectManager:
             from agent.lean.safe_git import run_git
             result = run_git(cwd, args, timeout=3)
             return result.stdout.strip() if result is not None and result.returncode == 0 else ""
-        root = run("rev-parse", "--show-toplevel")
+        from agent.lean.safe_git import run_git
+        probe = run_git(cwd, ["rev-parse", "--show-toplevel"], timeout=3)
+        if probe is None:
+            return {"is_repository": False, "git_info_unavailable": True}
+        root = probe.stdout.strip() if probe.returncode == 0 else ""
         if not root:
             return {"is_repository": False}
         branch = run("branch", "--show-current") or run("rev-parse", "--short", "HEAD")

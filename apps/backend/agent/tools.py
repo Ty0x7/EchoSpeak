@@ -4600,6 +4600,8 @@ class SelfRollbackArgs(BaseModel):
     steps: int = Field(default=1, ge=1, le=10, description="Number of commits to roll back")
 
 
+# TODO(#455): self_edit/self_rollback still run Git writes (add, commit, reset) on the host in EchoSpeak's own
+# source tree. Reads (_git_repo_precondition, self_git_status) already use agent.lean.safe_git.
 def _git_repo_precondition(cwd: Path) -> Optional[dict]:
     """Return None when git identity is usable; else structured fail-closed payload.
 
@@ -4607,42 +4609,25 @@ def _git_repo_precondition(cwd: Path) -> Optional[dict]:
     mutate when HEAD/index/worktree identity cannot be established.
     """
     try:
-        top = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        if top.returncode != 0:
+        from agent.lean.safe_git import run_git
+        top = run_git(cwd, ["rev-parse", "--show-toplevel"], timeout=15)
+        if top is None or top.returncode != 0:
             return {
                 "ok": False,
                 "error_code": "missing_precondition",
                 "error": "Not a git repository or git is unavailable.",
                 "retryable": False,
             }
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        if head.returncode != 0 or not str(head.stdout or "").strip():
+        head = run_git(cwd, ["rev-parse", "HEAD"], timeout=15)
+        if head is None or head.returncode != 0 or not str(head.stdout or "").strip():
             return {
                 "ok": False,
                 "error_code": "missing_precondition",
                 "error": "Git HEAD is unavailable; cannot bind self-edit/rollback identity.",
                 "retryable": False,
             }
-        status = subprocess.run(
-            ["git", "status", "--porcelain=v1", "-b"],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        if status.returncode != 0:
+        status = run_git(cwd, ["status", "--porcelain=v1", "-b"], timeout=15)
+        if status is None or status.returncode != 0:
             return {
                 "ok": False,
                 "error_code": "missing_precondition",
@@ -4855,23 +4840,13 @@ def self_git_status() -> str:
     
     try:
         # Get status
-        status_result = subprocess.run(
-            ["git", "status", "--short"],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        
-        # Get recent commits
-        log_result = subprocess.run(
-            ["git", "log", "--oneline", "-n", "10"],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        
+        from agent.lean.safe_git import run_git
+        status_result = run_git(PROJECT_ROOT, ["status", "--short"], timeout=15)
+        log_result = run_git(PROJECT_ROOT, ["log", "--oneline", "-n", "10"], timeout=15)
+        if status_result is None or log_result is None or status_result.returncode or log_result.returncode:
+            return json.dumps({"ok": False, "error_code": "missing_precondition",
+                               "error": "Git information is unavailable for this folder.", "retryable": False})
+
         return json.dumps(
             {
                 "ok": True,
@@ -5127,7 +5102,11 @@ def project_status(workspace_path: str = "") -> str:
         try:
             from agent.lean.safe_git import run_git
             git_result = run_git(str(ws_root), ["status", "--porcelain", "-b"], timeout=10)
-            if git_result is not None and git_result.returncode == 0:
+            if git_result is None:
+                sections.append("## Git Status\nGit information is unavailable for this folder (its Git settings "
+                                "were not trusted, or Git could not be run safely). That is not the same as "
+                                "\"not a repository\".\n")
+            elif git_result.returncode == 0:
                 git_lines = git_result.stdout.strip().split("\n")
                 branch_line = git_lines[0] if git_lines else "unknown"
                 changes = [l for l in git_lines[1:] if l.strip()]

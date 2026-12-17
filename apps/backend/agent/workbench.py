@@ -223,6 +223,8 @@ class Workbench:
 
     @staticmethod
     def git_args(root, *args):
+        # TODO(#455): these owner-confirmed writes (add, commit, push, switch) still run Git on the host and
+        # still honour config hooks. Reads go through agent.lean.safe_git; writes need their own sandboxed route.
         return [shutil.which("git") or "git", "--no-optional-locks", "-c", "core.hooksPath=", "-c", "core.fsmonitor=false",
                 "-c", "transfer.bundleURI=false", *git_ops._filter_overrides(Path(root)), "-C", root, *args]
 
