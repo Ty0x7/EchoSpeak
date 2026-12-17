@@ -343,11 +343,13 @@ def test_event_snapshot_and_revision(store):
     assert get_task_list(thread_id="nothing-here") is None
 
 
-def test_old_clients_ignore_the_event():
-    # The web reducer handles only its allow-list; the TUI test is apps/terminal/tests/test_task_list_event.py.
+def test_the_clients_know_the_event():
+    # Before the Tasks panel (PR 2/3) the clients had to ignore the event; now both read it (their own tests:
+    # apps/terminal/tests/test_tasks_view.py, apps/web/src/lean/tasksView.test.ts). The web allow-list names it, and
+    # `task_board` keeps its own meaning.
     reducer = (REPO / "apps/web/src/lean/liveReducer.ts").read_text(encoding="utf-8")
     allow = reducer[reducer.index("LEAN_EVENT_TYPES = new Set(["):reducer.index("]);")]
-    assert '"task_list"' not in allow and '"task_board"' in allow
+    assert '"task_list"' in allow and '"task_board"' in allow
 
 
 # ── 11, 14, 16-21: the loop ────────────────────────────────────────────

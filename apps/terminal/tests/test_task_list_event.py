@@ -1,5 +1,5 @@
-"""The backend's new `task_list` event (card H2, design spec §3.8): this TUI has no Tasks view yet (PR 2),
-so it must take the event with no output and no error. The checklist is still visible as ordinary tool rows."""
+"""The backend's `task_list` event (card H2, design spec §3.8): a live tick adds no transcript block in the
+TUI (the Tasks section and the tool rows show it; tests/test_tasks_view.py), and the plain CLI prints one line."""
 from __future__ import annotations
 
 import os
@@ -26,5 +26,5 @@ def test_the_tui_takes_the_event_quietly():
     assert run.feed(EVENT, 2.0) == []
 
 
-def test_the_plain_renderer_takes_it_quietly():
-    assert "".join(Renderer().feed(EVENT)) == ""
+def test_the_plain_renderer_prints_its_one_line():
+    assert "".join(Renderer().feed(EVENT)).strip() == "Tasks 1 of 3 · Fix game.js"
