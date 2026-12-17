@@ -34,6 +34,13 @@ EXTERNAL_TOOLS = {
 # Published under the owner's GitHub identity: asked in every approval mode, like A2A.
 ALWAYS_ASK_TOOLS = {"github_create_pull_request"}
 
+def changes_a_device(entry: Any) -> bool:
+    """A Home Assistant (smart_home) tool registered as an action changes device state: asked in every approval mode
+    (owner, 16 Dec). Reads of states and lists are registered without is_action and run freely. Taken from the
+    registry, so a new Home Assistant tool is classified by how it is registered."""
+    return str(getattr(entry, "category", "")) == "smart_home" and bool(getattr(entry, "is_action", False))
+
+
 # Tools that rewrite an agent's standing instructions (its soul). Everything in
 # them is obeyed in every later chat, so a bad write persists (Hermes gates its
 # SOUL.md the same way): always shown to the user first, unless approvals are off.
@@ -243,6 +250,8 @@ def tool_needs_approval(entry: Any, name: str, args: dict[str, Any]) -> tuple[bo
         return True, "this sends a task to an independent agent"
     if name in ALWAYS_ASK_TOOLS:
         return True, "this opens a pull request under your GitHub account"
+    if changes_a_device(entry):
+        return True, "this changes a device in your home"
     if name == "use_project_folder":
         # Trusting a folder with file and terminal access is the owner's decision in every mode (#187).
         from agent.lean.project_offer import reason_for
