@@ -5,7 +5,7 @@ fit dropped it to make room for the fixed prompt and the file, so the request be
 prompt (RESEARCH.md §1.2: T14 then worked on EchoSpeak's own screenshot code instead of the game; T9 asked the owner
 what the pending changes were). The note is built from the loop's state (the request, the request a "continue"
 carries on, set_objective's objective, the files edited and read, the last error) with no model call, at most 400
-tokens, and is attached after every _fit_context pass that changed the conversation.
+tokens, and is attached after every _fit_and_note pass that changed the conversation.
 
 Scripted model, synthetic files; the window and the sizes follow tests/test_read_thrash.py.
 """
@@ -128,7 +128,7 @@ def test_after_a_summary_the_note_goes_into_the_rewritten_request(monkeypatch):
         call = {"id": f"c{n}", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}
         messages += [{"role": "assistant", "content": f"step {n} " + "thinking " * 700, "tool_calls": [call]},
                      {"role": "tool", "tool_call_id": f"c{n}", "name": "web_search", "content": f"result {n}"}]
-    turn._fit_context(messages, [])
+    turn._fit_and_note(messages, [])
     assert any(e["type"] == "context_compacted" for e in events)
     request = messages[1]["content"]
     # Before: the summary and the request, nothing on what was edited or what failed.

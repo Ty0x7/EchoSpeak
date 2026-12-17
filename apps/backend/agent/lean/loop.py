@@ -1059,7 +1059,7 @@ class LeanTurn:
                 # find_tools loaded connected-app tools in the last step.
                 tools_version = self.toolbox.schema_version
                 tools = self.toolbox.schemas()
-            self._fit_context(messages, tools)
+            self._fit_and_note(messages, tools)
             self.emit({"type": "step_start", "step": step})
             try:
                 turn = self._call_model(messages, tools, step)
@@ -1098,7 +1098,7 @@ class LeanTurn:
                     if exc.window:
                         # The server named its window: trim to it, not to the configured one (#336).
                         window.learn(getattr(self.client, "endpoint", None), exc.window)
-                    self._fit_context(messages, tools, aggressive=True)
+                    self._fit_and_note(messages, tools, aggressive=True)
                     step -= 1
                     continue
                 if exc.context_overflow:
@@ -4074,7 +4074,7 @@ class LeanTurn:
                 logger.debug("Lean tool run persistence failed", exc_info=True)
 
     # ── context ─────────────────────────────────────────────────────────
-    def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> str:
+    def _fit_and_note(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> str:
         """Fit the conversation to the window (_fit_messages) and keep the task note in view (card H2).
 
         Returns what the fit did: "" (nothing), "trimmed" or "compacted". From the first change on, the turn keeps
@@ -4166,7 +4166,7 @@ class LeanTurn:
         """The fit itself: "compacted", "trimmed" (cleared, shrunk or dropped history) or "" when nothing changed."""
         before = (len(messages), [m.get("content") for m in messages])
         compactions = self.compactions
-        self._fit_steps(messages, tools, aggressive)
+        self._fit_context(messages, tools, aggressive)
         self._fit_compacted = self.compactions != compactions
         if self._fit_compacted:
             return "compacted"
@@ -4190,7 +4190,7 @@ class LeanTurn:
             return int(_estimate_tokens(messages, tools) * scale)
         return window, budget, size
 
-    def _fit_steps(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
+    def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
         """Fit the prompt to the window and say so when that changed it (_say_trimmed; card H3: the owner saw the
         context meter drop from 98% to 68% with no word why; context-space-1215, TURN-2245.md section 6)."""
         window, budget, size = self._fit_room(aggressive)

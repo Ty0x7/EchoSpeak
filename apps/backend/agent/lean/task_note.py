@@ -3,7 +3,7 @@
 context-space-1215 (RESEARCH.md §1.2, §5): in the owner's zombie session the Qwen4 turns asked to "continue" carried
 no earlier conversation (the fit dropped it to make room), so the request being continued was not in the prompt at
 all; T14 then worked on the wrong thing, and T9 asked the owner what the pending changes were. The note is built from
-the loop's own state, with no model call, capped at TASK_NOTE_TOKENS, and attached after every _fit_context pass that
+the loop's own state, with no model call, capped at TASK_NOTE_TOKENS, and attached after every _fit_and_note pass that
 changed the conversation (LeanTurn._attach_task_note).
 
 The note is a list of sections rendered in order (SECTIONS). The task checklist (task_list.py, tasks-design-1215 SPEC
