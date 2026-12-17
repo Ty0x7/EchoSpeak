@@ -223,8 +223,15 @@ class Workbench:
 
     @staticmethod
     def git_args(root, *args):
-        return [shutil.which("git") or "git", "--no-optional-locks", "-c", "core.hooksPath=", "-c", "core.fsmonitor=false",
-                "-c", "transfer.bundleURI=false", *git_ops._filter_overrides(Path(root)), "-C", root, *args]
+        # Owner-confirmed writes (add, commit, push, switch) still run Git on the host, because they need the
+        # owner's credentials and network. They get a floor (agent.lean.safe_git.host_write_argv): the repository's
+        # own config is refused if it names a hook, an ssh/proxy command, an include, ... and hooks, fsmonitor,
+        # filters and ext:: are off. TODO(#455): the config can still change between that check and the run.
+        from agent.lean import safe_git
+        try:
+            return safe_git.host_write_argv(root, args)
+        except safe_git.Unavailable as exc:
+            raise ValueError(safe_git.describe(exc)) from None
 
     async def read_git(self, context, *args):
         return (await asyncio.to_thread(git_ops.git, Path(context["root"]), *args)).decode("utf-8", "replace")

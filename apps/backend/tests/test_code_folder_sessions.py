@@ -2,6 +2,7 @@
 
 Owned local protocol/CLI fixtures only. No provider inference or owner files.
 """
+from tests.test_code_sessions import _fixture_git
 import json
 from pathlib import Path
 import sys
@@ -107,7 +108,7 @@ def test_git_can_be_added_later_without_replacing_the_folder_session(folder):
     assert not service.call(bench.summary(context))['git']['is_git']
     assert service.call(bench.file(context, 'hello.txt'))['text'] == 'owner local content'
     # Represents the owner's agent/terminal initializing Git on request, not automatic setup.
-    wt.git(source, 'init'); wt.git(source, 'config', 'user.name', 'Fixture'); wt.git(source, 'config', 'user.email', 'fixture@example.invalid')
+    _fixture_git(source, 'init'); _fixture_git(source, 'config', 'user.name', 'Fixture'); _fixture_git(source, 'config', 'user.email', 'fixture@example.invalid')
     initialized = service.call(bench.summary(context))
     assert initialized['git']['is_git'] and not initialized['git']['has_commits']
     assert any(r['path'] == 'hello.txt' for r in initialized['git']['changes'])
@@ -185,8 +186,8 @@ def test_failed_connection_releases_folder_writer_lock(folder, monkeypatch):
 
 def test_legacy_worktree_rows_remain_isolated_and_retryable(folder):
     service, item, source = folder
-    wt.git(source, 'init'); wt.git(source, 'add', 'hello.txt')
-    wt.git(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture')
+    _fixture_git(source, 'init'); _fixture_git(source, 'add', 'hello.txt')
+    _fixture_git(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture')
     row = service.call(service.create(item.id, 'codex', 'legacy-worktree', workspace_mode='worktree'))
     metadata = service.directory / row['id'] / 'session.json'
     saved = json.loads(metadata.read_text()); saved.pop('workspace_mode'); saved['creation_context'].pop('workspace_mode')
