@@ -35,6 +35,15 @@ describe("lean live reducer", () => {
     expect(isLeanEvent({ type: "answer_note", ...base } as LeanEvent) && isLeanEvent({ type: "answer_continue", ...base } as LeanEvent)).toBe(true);
   });
 
+  it("keeps where a terminal command ran on the step", () => {
+    const state = run([
+      { type: "agent_start", ...base, agent: { id: "echo", name: "Echo" } },
+      { type: "tool_start", ...base, step: 1, id: "t1", name: "terminal", label: "Running `ls`" },
+      { type: "tool_end", ...base, step: 1, id: "t1", name: "terminal", ok: true, output: "a", summary: "Done", where: "in sandbox" },
+    ] as LeanEvent[]);
+    expect((state.messages.m1.segments[0] as { where?: string }).where).toBe("in sandbox");
+  });
+
   it("keeps thinking, tools, and text in the order they streamed", () => {
     const state = run([
       { type: "agent_start", ...base, agent: { id: "echo", name: "Echo" } },

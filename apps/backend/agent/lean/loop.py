@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shlex
 import threading
@@ -905,9 +906,26 @@ class LeanTurn:
                               stop=str(getattr(result, "stop_reason", "") or ("error" if result is None else "")),
                               prompt_tokens=int(self.usage.get("prompt", 0)), completion_tokens=int(self.usage.get("completion", 0)))
 
+    def _say_sandbox_fallback(self) -> None:
+        """Auto could not start the sandbox: say so in the chat and the log, whatever the approval mode."""
+        if "terminal" not in self.toolbox.names:
+            return
+        from agent.lean import linux_sandbox, terminal
+
+        if not terminal.fell_back_to_host():
+            return
+        detail = ""
+        if os.name == "posix":
+            detail = str(linux_sandbox.available()[1] or "").strip()
+        reason = f" ({detail[:160]})" if detail else ""
+        logger.warning("Auto: sandbox unavailable{}; terminal commands run on this PC", reason)
+        self.emit({"type": "answer_note", "step": 0, "check": "sandbox_fallback",
+                   "note": f"Auto couldn't start the sandbox{reason}. Commands in this turn run on this PC."})
+
     def _run(self, user_message: str, *, announce: bool = True) -> TurnResult:
         if announce:
             self.announce()
+        self._say_sandbox_fallback()
         tools = self.toolbox.schemas()
         tools_version = getattr(self.toolbox, "schema_version", 0)
         messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
@@ -3810,6 +3828,7 @@ class LeanTurn:
         ran_command = name in {"terminal", "terminal_run"} and evidence.ran(outcome) and exit_code_known(output)
         done = steps.done_label(label) if ok or ran_command else label
         summary = steps.summarize(name, args, ok, output, facts)
+        where = steps.where_tag(name, output or "")
         if outcome == "no_effect":
             summary = "No visible change on screen"  # the row says what the screen showed, whatever the reply claims
         preview = (output or "").strip()
@@ -3845,6 +3864,8 @@ class LeanTurn:
                 item.update({"status": "done" if ok else "failed", "output": preview, "duration_ms": duration_ms,
                              "done_label": done, "summary": summary,
                              "meta": {k: v for k, v in facts.items() if k != "file_change"}, "outcome": outcome})
+                if where:
+                    item["where"] = where
                 if effects:
                     item["effects"] = effects[:8]
                 item.pop("detail", None)
@@ -3852,6 +3873,8 @@ class LeanTurn:
                     item["widgets"] = cards
         event = {"type": "tool_end", "step": step, "id": call.id, "name": name, "ok": ok, "outcome": outcome,
                  "output": preview, "duration_ms": duration_ms, "done_label": done, "summary": summary, "meta": facts}
+        if where:
+            event["where"] = where
         if effects:
             event["effects"] = effects[:8]
         if cards:

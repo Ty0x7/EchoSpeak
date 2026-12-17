@@ -26,6 +26,7 @@ import { CompanionSettings } from "./CompanionSettings";
 import { ShowMore, useShowMore } from "../lean/ShowMore";
 import { ThemePicker } from "../theme/ThemePicker";
 import { requestSetup } from "../setup/openSetup";
+import { terminalWhere } from "./terminalWhere";
 
 type SectionId =
   | "general"
@@ -1004,6 +1005,8 @@ function PermissionsSection({ s, save, apiBase }: { s: SettingsMap; save: Save; 
 // ── Terminal ────────────────────────────────────────────────────────────
 type TerminalInfo = {
   mode: string;
+  label?: string;
+  resolved?: string;
   network: string;
   host_shell: string;
   mounts: { host: string; container: string }[];
@@ -1047,12 +1050,16 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
   let tone: "ok" | "warn" | "err" | "idle" = "idle";
   let statusText = "Checking…";
   if (info) {
+    const where = terminalWhere(info);
     if (mode === "host") {
       tone = "ok";
-      statusText = `Ready · ${info.host_shell}`;
+      statusText = `${where?.label || "This PC"} · ${info.host_shell}`;
+    } else if (where?.sandboxed && info.resolved === "bwrap") {
+      tone = "ok";
+      statusText = where.label;
     } else if (mode === "auto" && !docker.docker_running) {
       tone = "ok";
-      statusText = `Running on this PC · start Docker Desktop to use the sandbox`;
+      statusText = `${where?.label || "Running on this PC"} · start Docker Desktop to use the sandbox`;
     } else if (info.setup?.running) {
       tone = "warn";
       statusText = info.setup.message || "Setting up…";
