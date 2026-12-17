@@ -299,6 +299,9 @@ def add_note(messages: list[dict[str, Any]], text: str) -> None:
         messages.append({"role": "user", "content": note})
 # Failures in a row of one tool (any arguments) before the agent is told to change approach.
 FAIL_STREAK_NOTE = 3
+# Tools that read a web address: after outside content, with nobody to answer a card, they are held for the owner.
+_HELD_UNATTENDED = frozenset({"safe_web_fetch", "youtube_transcript"})
+
 # Refused or blocked actions (denied, policy, privacy, switched off, held): a firm note after
 # this many in a row, and the turn hands back to the user after this many in total. Persisting
 # after a "no" is a known failure mode; Claude Code (3 in a row / 20) and Codex auto-review
@@ -2080,7 +2083,14 @@ class LeanTurn:
                                            project_root=str(getattr(self.toolbox, "project_root", "") or ""))
                 if decision.action != "allow" and getattr(self, "trace", None) is not None:
                     self.trace.event("policy.decision", step=step, tool=name, action=decision.action, rule=decision.rule)
-                if decision.action == "deny":
+                if (decision.action == "deny" and decision.rule == "rule_of_two" and not self.interactive
+                        and name in _HELD_UNATTENDED):
+                    # A page read after outside content, and nobody can answer a card (a worker, a routine): the call
+                    # is held for the owner like autonomous mode holds it (see _approve), not run and not silently
+                    # refused. Other outward actions stay refused where nobody can approve.
+                    self._policy_reasons[call.id] = decision.reason
+                    self._policy_rules[call.id] = decision.rule
+                elif decision.action == "deny":
                     policy.audit(decision, name=name, args=args, session_id=self.session_id, agent=self.persona.id, outcome="blocked")
                     self._policy_reasons[call.id] = decision.reason
                     problem = "policy"
@@ -3785,7 +3795,7 @@ class LeanTurn:
         grant = file_access.grant_key(folder) if folder is not None else policy.grant_name(name)
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
         # content asks every time.
-        grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and name not in approvals.ALWAYS_ASK_TOOLS and not approvals.changes_a_device(entry, args)
+        grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and not approvals.always_asks(name, args) and not approvals.changes_a_device(entry, args)
                      and not consent)
         if policy_reason and grantable and broker.granted(self.session_id, grant):
             policy.audit(policy.Decision("allow", policy_reason, "screen_control"), name=name, args=args,
@@ -3842,13 +3852,37 @@ class LeanTurn:
                 approval_id = "apr_" + digest([context.attempt_id, name, args])[:24]
                 context.coordinator.approval(context, approval_id=approval_id, tool=name, args=args,
                     summary=describe_call(name, args), reason=reason or policy_reason)
-                self.held.append({"tool": name, "summary": describe_call(name, args), "reason": reason})
+                if not any(h.get("sig") == self._sig(name, args) for h in self.held):
+                    self.held.append({"tool": name, "summary": describe_call(name, args), "reason": reason, "approvable": True,
+                                      "sig": self._sig(name, args)})
                 self.emit({"type": "approval_held", "id": approval_id, "work_id": context.work_id, "summary": describe_call(name, args)})
                 return False, "Not run: waiting for an exact-action approval in EchoSpeak. Resume the work after review.", "held"
+            if name not in _HELD_UNATTENDED:
+                return False, (
+                    f"{name} needs the user's approval, which can only be given in the EchoSpeak app. "
+                    "It was not run. Tell the user to ask for it from the app."
+                ), "refused"
+            # A page read where nobody is here to answer (a worker, a routine, a channel): held for the owner like
+            # autonomous mode holds it, not run and not silently refused, and listed in the result so it can be reviewed.
+            summary = describe_call(name, args)
+            held_reason = reason or policy_reason
+            sig = self._sig(name, args)  # the full URL, not the short text shown on the card
+            if any(h.get("sig") == sig for h in self.held):
+                # A retry of a call already held counts once.
+                return False, (f"Not run: {name} is already waiting for the owner's approval. Don't retry it or work "
+                               "around it; say plainly in your answer what is waiting."), "held"
+            self.held.append({"tool": name, "summary": summary, "reason": held_reason, "approvable": False, "sig": sig})
+            self.timeline.append({"kind": "approval", "step": step, "id": f"held_{len(self.held)}", "tool_call_id": call.id,
+                                  "summary": summary, "reason": held_reason, "decision": "held", "at": time.time()})
+            self.emit({"type": "approval_held", "step": step, "tool_call_id": call.id, "tool": name, "summary": summary,
+                       "reason": held_reason})
+            policy.audit(policy.Decision("ask", held_reason, "held_unattended"), name=name, args=args,
+                         session_id=self.session_id, agent=self.persona.id, outcome="held for the owner")
             return False, (
-                f"{name} needs the user's approval, which can only be given in the EchoSpeak app. "
-                "It was not run. Tell the user to ask for it from the app."
-            ), "refused"
+                f"Not run: {name} needs the owner's approval ({held_reason}), and nobody can give it from here. It is "
+                "waiting for the owner. Don't retry it or work around it. Continue with the rest of the task, and say "
+                "plainly in your answer what is waiting for approval."
+            ), "held"
         # The approval card promises exact arguments. Refuse calls too large to
         # present intact instead of approving a truncated command or hidden key.
         if len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) > 65536:
