@@ -17,6 +17,9 @@ REPO_ROOT="$(cd -- "$DESKTOP_ROOT/../.." && pwd)"
 WEB_ROOT="$REPO_ROOT/apps/web"
 BUNDLE_ROOT="$DESKTOP_ROOT/src-tauri/target/release/bundle"
 
+# shellcheck source=node-deps.sh
+source "$SCRIPT_DIR/node-deps.sh"
+
 die() { echo "build-linux: $*" >&2; exit 1; }
 [[ "$(uname -s)" == "Linux" ]] || die "Linux only; use build-windows.ps1 on Windows"
 
@@ -48,7 +51,7 @@ done
 python3 "$REPO_ROOT/scripts/check-version.py"
 
 echo "==> Web UI"
-[[ -d "$WEB_ROOT/node_modules" ]] || npm --prefix "$WEB_ROOT" ci
+ensure_node_modules "$WEB_ROOT"
 npm --prefix "$WEB_ROOT" run build
 
 echo "==> Backend sidecar"
@@ -62,7 +65,7 @@ fi
 
 python3 "$SCRIPT_DIR/check-backend-package.py" "$DESKTOP_ROOT/src-tauri/backend-dist"
 
-[[ -d "$DESKTOP_ROOT/node_modules" ]] || npm --prefix "$DESKTOP_ROOT" ci
+ensure_node_modules "$DESKTOP_ROOT"
 PRODUCT="$(node -p 'require(process.argv[1]).productName' "$DESKTOP_ROOT/src-tauri/tauri.conf.json")"
 # The bundled linuxdeploy ships an older strip that cannot read binaries from current
 # toolchains (.relr.dyn); the release profile already strips the app binary.
