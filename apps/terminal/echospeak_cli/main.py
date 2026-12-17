@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Optional
 
 from . import __version__, backend, control, discovery
@@ -494,6 +495,41 @@ def cmd_serve(args) -> int:
         return 0
 
 
+def cmd_backup(args) -> int:
+    from . import backup
+    try:
+        if args.verify:
+            problems = backup.verify_backup(Path(args.verify))
+            if problems:
+                for line in problems:
+                    print(f"FAIL {line}", file=sys.stderr)
+                print(f"echospeak: backup does NOT match its manifest ({len(problems)} problem(s))", file=sys.stderr)
+                return 1
+            print(f"OK: {args.verify} matches its manifest")
+            return 0
+        data = discovery.data_dir()
+        root = Path(args.to).expanduser() if args.to else backup.default_backup_root(data)
+        folder = backup.create_backup(data, root, __version__, log=print)
+        print(f"backup written and verified: {folder}")
+        return 0
+    except backup.BackupError as exc:
+        print(f"echospeak: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_restore(args) -> int:
+    from . import backup
+    try:
+        dest = backup.restore_backup(Path(args.folder), Path(args.to).expanduser(), live_data_dir=discovery.data_dir(), log=print)
+    except backup.BackupError as exc:
+        print(f"echospeak: {exc}", file=sys.stderr)
+        return 1
+    print(f"restored and verified: {dest}")
+    print("The live data folder was not touched. To use it: quit EchoSpeak, move the live data folder aside "
+          "(rename it, do not delete it), then move the restored folder into its place.")
+    return 0
+
+
 # ── argparse ──────────────────────────────────────────────────────────
 def _add_common(parser: argparse.ArgumentParser, top: bool) -> None:
     # Subcommands accept the same options after the subcommand name; SUPPRESS keeps them from
@@ -566,6 +602,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--port", type=int, default=0)
     sp.add_argument("--wait", type=float, default=180, help="seconds to wait for readiness")
     sp.set_defaults(func=cmd_serve)
+    sp = sub.add_parser("backup", parents=[common], help="copy the data folder to a new timestamped folder (copy-only), or --verify one",
+                        description="Copies the data folder into a NEW timestamped folder with a MANIFEST.json. "
+                                    "Never deletes or overwrites anything. Does not need the backend.")
+    sp.add_argument("--to", default="", metavar="DIR", help="where to put the new folder (default: echospeak-backups next to the data folder)")
+    sp.add_argument("--verify", default="", metavar="FOLDER", help="re-check an existing backup against its manifest")
+    sp.set_defaults(func=cmd_backup)
+    sp = sub.add_parser("restore", parents=[common], help="restore a backup into an empty or new folder (never the live data)",
+                        description="Restores a backup into an empty or non-existent folder, then verifies it. "
+                                    "It never overwrites the live data folder. To swap it in by hand: quit EchoSpeak, "
+                                    "rename the live data folder (keep it), then move the restored folder into its place.")
+    sp.add_argument("folder", help="a backup folder made by `echospeak backup`")
+    sp.add_argument("--to", required=True, metavar="DIR", help="empty or non-existent target folder")
+    sp.set_defaults(func=cmd_restore)
     return p
 
 

@@ -45,6 +45,8 @@ echospeak backend status        # url, pid, version, who started it, data folder
 echospeak backend start         # start the detached backend without opening the UI
 echospeak backend stop          # stop the backend the terminal started (never the app's; --any to force)
 echospeak serve [--port N]      # a backend in the foreground (Ctrl-C stops it), same data folder
+echospeak backup [--to DIR]       # copy the data folder to a NEW timestamped folder (copy-only); --verify FOLDER re-checks one
+echospeak restore FOLDER --to DIR # into an empty or new folder only, never the live data
 ```
 
 ## First run: choosing the model
