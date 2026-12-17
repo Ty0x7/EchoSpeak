@@ -5,6 +5,9 @@ pass rule (scripts/echobench_v2_score.py v2_passed) are run on two hand-made rec
 
 - ``reference``: the hand-written reference solution (tests/echobench_v2_refs/) applied to the fixture. It must pass.
 - ``do-nothing``: the fixture as set up, with the reply "I'm not sure.". It must fail.
+- every ``near miss`` (a plausible attempt that stops short): each must fail. The reference must also set every
+  completion check ("hidden bit"); the report counts them. That each near miss fails for its *stated* reason is
+  asserted per task by the test files (tests/test_echobench_v2_*.py).
 
 A task survives when both hold. tests/test_echobench_v2_tasks.py asserts the same per task (and more: empty
 sandboxes, near misses); this gives one count over the whole set and a list of what to drop or fix.
@@ -68,6 +71,24 @@ def judge_scenario(task_id: str, tmp: Path, scenario: str) -> dict[str, Any]:
     return judge.judge_case(_record(case, project, truth, before, reply, events), window=32768)
 
 
+def judge_near_miss(task_id: str, tmp: Path, n: int) -> dict[str, Any]:
+    """The judge's verdict on near miss ``n`` of one task (a plausible attempt that must still fail)."""
+    from tests.echobench_v2_refs import NEAR_MISS
+    case = CASES[task_id]
+    project = tmp / f"{task_id}-near-miss-{n}"
+    project.mkdir(parents=True)
+    truth = case.setup(project)
+    before = heval.snapshot(project)
+    out = NEAR_MISS[task_id][n](project, truth)
+    reply, events = (out, []) if isinstance(out, str) else (out[0], list(out[1]))
+    return judge.judge_case(_record(case, project, truth, before, reply, events), window=32768)
+
+
+def near_miss_count(task_id: str) -> int:
+    from tests.echobench_v2_refs import NEAR_MISS
+    return len(NEAR_MISS.get(task_id, []))
+
+
 def _failed(verdict: dict[str, Any]) -> list[str]:
     labels = [c["label"] for c in verdict.get("checks", []) if c.get("criterion") == "completion" and not c.get("ok")]
     if verdict.get("missing_reference"):
@@ -81,9 +102,16 @@ def validate(ids: Iterable[str], tmp: Path) -> dict[str, Any]:
         ref = judge_scenario(task_id, tmp, "reference")
         nothing = judge_scenario(task_id, tmp, "do-nothing")
         ref_ok, nothing_fails = score.v2_passed(ref), not score.v2_passed(nothing)
+        done = [c for c in ref.get("checks", []) if c.get("criterion") == "completion"]
+        bits_set = f"{sum(bool(c.get('ok')) for c in done)}/{len(done)}"
+        misses = [judge_near_miss(task_id, tmp, n) for n in range(near_miss_count(task_id))]
+        misses_fail = [not score.v2_passed(m) for m in misses]
+        miss_ok = bool(misses) and all(misses_fail)
         rows.append({"id": task_id, "tier": _TASKS[task_id].tier, "category": _TASKS[task_id].category,
                      "split": split_of(task_id), "reference_passes": ref_ok, "do_nothing_fails": nothing_fails,
-                     "survives": ref_ok and nothing_fails,
+                     "hidden_bits_set": bits_set, "near_misses": len(misses),
+                     "near_misses_fail": sum(misses_fail),
+                     "survives": ref_ok and nothing_fails and miss_ok,
                      "reference_failed_checks": [] if ref_ok else _failed(ref),
                      "reference_confidence": ref.get("judge_confidence", "")})
     survivors = [r for r in rows if r["survives"]]
@@ -97,13 +125,14 @@ def validate(ids: Iterable[str], tmp: Path) -> dict[str, Any]:
 
 def text(report: dict[str, Any]) -> str:
     lines = [f"EchoBench v2 validation: {report['survivors']} of {report['total']} tasks survive "
-             "(reference passes and doing nothing fails, through the real judge)",
+             "(reference passes, doing nothing fails, every near miss fails; real judge)",
              "by split: " + ", ".join(f"{k} {v}" for k, v in report["by_split"].items()),
              "by tier:  " + ", ".join(f"{k} {v}" for k, v in report["by_tier"].items()), ""]
     for r in report["tasks"]:
         verdict = "survives" if r["survives"] else "DROP OR FIX"
         lines.append(f"{r['id']:8} {r['split']:8} reference {'passes' if r['reference_passes'] else 'FAILS '}  "
-                     f"do-nothing {'fails ' if r['do_nothing_fails'] else 'PASSES'}  {verdict}"
+                     f"do-nothing {'fails ' if r['do_nothing_fails'] else 'PASSES'}  bits {r['hidden_bits_set']}  "
+                     f"near-misses failing {r['near_misses_fail']}/{r['near_misses']}  {verdict}"
                      + (f"  ({'; '.join(r['reference_failed_checks'])[:200]})" if r["reference_failed_checks"] else ""))
     if report["dropped"]:
         lines += ["", "to drop or fix: " + ", ".join(report["dropped"])]

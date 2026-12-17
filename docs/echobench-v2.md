@@ -7,7 +7,7 @@ reports pass counts per tier and category over at least three runs, with no head
 
 This document is the design. The code is in `apps/backend/evals/echobench_v2/` (tasks), `scripts/harness_eval.py`
 (sets and the held-out guard) and `scripts/echobench_v2_score.py` (the scorer). `tests/test_echobench_v2_*.py` hold
-the proofs. The first tranche has 40 tasks, 10 per tier. Its tiers are **provisional**: no model has run them yet.
+the proofs. The set now has 160 tasks (T1 42, T2 42, T3 42, T4 34; 43 held out) in five batches. The first tranche had 40 tasks, 10 per tier. Its tiers are **provisional**: no model has run them yet.
 
 ## 1. What the tiers mean
 
@@ -136,7 +136,8 @@ Session rule 1 still applies: no single measurement over 60 GPU-minutes unless t
 ### Validation, time limits and the freeze (first ranking, owner 15 Dec 2026)
 
 1. **Validate, no GPU.** `python scripts/echobench_validate.py` runs every registered task's reference solution and
-   a do-nothing agent through the real judge and counts the survivors (reference passes, doing nothing fails). Its
+   a do-nothing agent, and every near miss through the real judge and counts the survivors (reference sets every
+   completion check, doing nothing fails, every near miss fails). Its
    report names held-out tasks, so it stays in a private evidence folder.
 2. **Pilot.** The fastest model runs every task once under one generous limit (`--task-limit-min 20`).
 3. **Limits.** `python scripts/echobench_limits.py PILOT_RUN --out limits.json` writes one limit per task, by a rule

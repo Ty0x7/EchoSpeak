@@ -135,6 +135,18 @@ def test_validation_drops_a_task_whose_reference_fails_or_whose_do_nothing_passe
     assert report["survivors"] == 0
 
 
+def test_validation_counts_near_misses_and_drops_a_task_whose_near_miss_passes(tmp_path, monkeypatch):
+    first = [t.id for t in TASKS if t.tier == 1][0]
+    report = validate.validate([first], tmp_path)
+    row = report["tasks"][0]
+    assert row["near_misses"] >= 1 and row["near_misses_fail"] == row["near_misses"] and row["survives"]
+    assert row["hidden_bits_set"].split("/")[0] == row["hidden_bits_set"].split("/")[1]
+    # a "near miss" that is the reference itself passes, so the task must not survive
+    monkeypatch.setitem(refs.NEAR_MISS, first, [refs.REFERENCE[first]])
+    row = validate.validate([first], tmp_path / "again")["tasks"][0]
+    assert row["near_misses_fail"] == 0 and not row["survives"]
+
+
 def test_validation_includes_held_out_tasks_and_marks_them():
     held = [t.id for t in TASKS if t.heldout]
     assert held and set(held) <= set(validate.all_ids())
