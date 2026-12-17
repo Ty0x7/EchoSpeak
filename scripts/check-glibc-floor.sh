@@ -51,7 +51,9 @@ echo "Highest GLIBC version needed: $HIGHEST (floor: $FLOOR)"
 echo "Files needing $HIGHEST:"
 awk -F'\t' -v v="$HIGHEST" '$1 == v { print "  " $2 }' "$REPORT" | sort | head -n 40
 while IFS=$'\t' read -r v path; do
-  [[ "$(printf '%s\n%s\n' "$FLOOR" "$v" | sort -V | tail -n1)" != "$FLOOR" ]] && echo "  above floor: GLIBC_$v  $path"
+  if [[ "$(printf '%s\n%s\n' "$FLOOR" "$v" | sort -V | tail -n1)" != "$FLOOR" ]]; then
+    echo "  above floor: GLIBC_$v  $path"
+  fi
 done < <(sort -V "$REPORT") | tail -n 40
 if [[ "$(printf '%s\n%s\n' "$FLOOR" "$HIGHEST" | sort -V | tail -n1)" != "$FLOOR" ]]; then
   echo "FAIL: the AppImage needs GLIBC_$HIGHEST, above the GLIBC_$FLOOR floor." >&2
