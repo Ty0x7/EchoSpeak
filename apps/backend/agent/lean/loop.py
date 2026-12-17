@@ -912,6 +912,8 @@ class LeanTurn:
             return
         from agent.lean import linux_sandbox, terminal
 
+        started = getattr(self, "_sandbox_checked", False)   # False: this is the check at the start of the run
+        self._sandbox_checked = True
         if not terminal.fell_back_to_host():
             return
         detail = ""
@@ -919,9 +921,15 @@ class LeanTurn:
             detail = str(linux_sandbox.available()[1] or "").strip()
         reason = f" ({detail[:160]})" if detail else ""
         self._fallback_said = True  # once per run, however many steps follow
-        logger.warning("Auto: sandbox unavailable{}; terminal commands run on this PC", reason)
-        self.emit({"type": "answer_note", "step": 0, "check": "sandbox_fallback",
-                   "note": f"Auto couldn't start the sandbox{reason}. Commands in this turn run on this PC."})
+        if not started:
+            note = f"Auto couldn't start the sandbox{reason}. Commands in this turn run on this PC."
+            logger.warning("Auto: sandbox unavailable{}; terminal commands run on this PC", reason)
+        else:
+            # The turn's terminal was bound to the sandbox when it began: its commands are refused, never run unconfined.
+            note = (f"The sandbox stopped working during this turn{reason}. Echo's commands are refused until it's back; "
+                    "nothing runs on this PC.")
+            logger.warning("The sandbox stopped working during this turn{}; commands are refused, nothing runs on this PC", reason)
+        self.emit({"type": "answer_note", "step": 0, "check": "sandbox_fallback", "note": note})
 
     def _run(self, user_message: str, *, announce: bool = True) -> TurnResult:
         if announce:

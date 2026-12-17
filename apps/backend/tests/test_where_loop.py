@@ -84,7 +84,10 @@ def test_fallback_seen_mid_run_is_announced_once(tmp_path, monkeypatch):
     finally:
         logger.remove(sink)
     notes = [e for e in events if e["type"] == "answer_note" and e.get("check") == "sandbox_fallback"]
-    assert len(notes) == 1 and "run on this PC" in notes[0]["note"]
-    assert len([line for line in logs if "sandbox unavailable" in line]) == 1
+    assert len(notes) == 1 and notes[0]["note"].startswith("The sandbox stopped working during this turn")
+    assert "nothing runs on this PC" in notes[0]["note"] and "refused" in notes[0]["note"]
+    assert "run on this PC" not in notes[0]["note"].replace("nothing runs on this PC", "")
+    stopped = [line for line in logs if "sandbox stopped working" in line]
+    assert len(stopped) == 1 and "nothing runs on this PC" in stopped[0]
     first_step = next(i for i, e in enumerate(events) if e["type"] == "step_start")
     assert events.index(notes[0]) > first_step   # said at a later step, not at the start of the run
