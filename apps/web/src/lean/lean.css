@@ -1420,3 +1420,40 @@
 .echo-side-working-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--es-accent); box-shadow: 0 0 0 0 rgba(var(--es-wash-rgb), 0.35); animation: echo-side-pulse 1.4s ease-out infinite; }
 @keyframes echo-side-pulse { 0% { box-shadow: 0 0 0 0 rgba(var(--es-wash-rgb), 0.35); } 100% { box-shadow: 0 0 0 6px rgba(var(--es-wash-rgb), 0); } }
 @media (prefers-reduced-motion: reduce) { .echo-side-working-dot { animation: none; } }
+
+/* ── Tasks strip: the agent's checklist, in the layout above the status pill (SPEC 3.10) ── */
+.lm-tasks {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(720px, calc(100% - 24px));
+  width: 100%;
+  margin: 0 auto 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--es-line-2);
+  background: rgba(var(--es-surface-rgb), 0.9);
+  color: var(--es-dim);
+  font: 550 12px var(--es-font);
+  box-sizing: border-box;
+}
+.lm-tasks[data-collapsed="true"] { flex-direction: row; align-items: center; }
+.lm-tasks-head {
+  display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto;
+  padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.lm-tasks-head:disabled { cursor: default; }
+.lm-tasks-head:focus-visible, .lm-tasks-close:focus-visible { outline: 2px solid rgba(var(--es-edge-rgb), calc(0.6 * var(--es-edge-k))); outline-offset: 2px; }
+.lm-tasks-title { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--es-text-strong); }
+.lm-tasks-time { flex: 0 0 auto; color: var(--es-faint); font: 500 11px var(--es-mono); font-variant-numeric: tabular-nums; }
+.lm-tasks-close { flex: 0 0 auto; border: 0; background: none; color: var(--es-faint); font-size: 16px; line-height: 1; cursor: pointer; }
+.lm-tasks-rows { margin: 0; padding: 0 0 0 18px; list-style: none; display: flex; flex-direction: column; gap: 1px; }
+.lm-tasks-rows li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.lm-tasks-text { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lm-tasks-rows li[data-status="done"] { color: var(--es-faint); }
+.lm-tasks-rows li[data-current="true"] { color: var(--es-text-strong); }
+.lm-tasks-more { color: var(--es-faint); padding-left: 20px; }
+/* With a list showing, the status pill sits under it in the flow instead of floating above the composer. */
+.input-bar:has(> .lm-tasks) > .lm-status { position: static; transform: none; animation: none; margin: 0 auto 8px; }
+@media (prefers-reduced-motion: reduce) { .lm-tasks { transition: none; } }
