@@ -17,7 +17,7 @@ usage() { sed -n '2,12p' "$0"; exit 2; }
 [[ $# -ge 1 ]] || usage
 
 SCRATCH=""
-cleanup() { [[ -n "$SCRATCH" ]] && rm -rf -- "$SCRATCH"; }
+cleanup() { if [[ -n "$SCRATCH" ]]; then rm -rf -- "$SCRATCH"; fi; }
 trap cleanup EXIT
 
 if [[ "$1" == "--dir" ]]; then

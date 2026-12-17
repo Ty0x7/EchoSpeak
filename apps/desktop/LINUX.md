@@ -43,8 +43,8 @@ Both halves are tied to the build machine's glibc:
   (`libglib-2.0`, `libstdc++`, `libX11`, and glibc's own `libmvec`). Built on Arch,
   these need `GLIBC_2.44`.
 
-So release packages must be built on the oldest distribution they should support,
-for example in a `debian:13` or `ubuntu:24.04` container (Python 3.12 from the
+So release packages must be built on the oldest distribution they should support:
+Ubuntu 22.04 (glibc 2.35, what the CI build uses), for example in an `ubuntu:22.04` container (Python 3.12 from the
 distribution or a standalone build, Rust via rustup, the `-dev` packages listed under
 Build). Check a build with `objdump -T <file> | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1`
 over `usr/bin/echospeak-desktop` and the backend's `.so` files.
