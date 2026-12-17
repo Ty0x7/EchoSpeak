@@ -48,7 +48,7 @@ export const CHAPTERS: LaunchChapter[] = [
     tag: "shipped",
     title: "Every command runs in a sandbox.",
     lede: "On Linux, Echo's terminal commands run inside a bubblewrap sandbox. If the sandbox can't start, a command is refused or asks first. It never runs unconfined silently.",
-    since: [note("11.14.0"), note("11.18.4"), note("11.18.6"), note("11.18.14")],
+    since: [note("11.14.0"), note("11.18.4"), note("11.18.5"), note("11.18.6"), note("11.18.14")],
     points: [
       { title: "Only your project can be written.", text: "The system is read-only. Credential folders, keyrings and browser profiles are hidden from every command." },
       { title: "No network unless you allow it.", text: "A dev server Echo starts can still be opened from your browser, through a forward each chat gets on your own machine. Your model servers stay unreachable from the sandbox." },
@@ -61,7 +61,7 @@ export const CHAPTERS: LaunchChapter[] = [
     short: "Honest outcomes",
     tag: "shipped",
     title: "It says what it did, and what it didn't.",
-    lede: "A reply is checked against what actually ran. A claim with nothing behind it goes back to the model, and if it returns it is removed and the answer is marked not verified.",
+    lede: "Claims in a reply are checked against what actually ran. A test result with no run behind it goes back to the model once. If it returns, it is removed and the answer is marked not verified.",
     since: [note("11.14.0"), note("11.18.2"), note("11.18.3"), note("11.18.5"), note("11.18.8")],
     points: [
       { title: "A test result must trace to a run.", text: "With the terminal off, three local models invented a result block in [1 of 18 runs](docs/releases/v11.18.2.md) before, and in [0 of 18](docs/releases/v11.18.2.md) after." },
@@ -82,7 +82,7 @@ export const CHAPTERS: LaunchChapter[] = [
       { title: "Echo edits a big file instead of re-reading it.", text: "On a file too big for the working space, Echo is told to search, read a few dozen lines and edit. A replay of the failure passed [2 of 5](docs/releases/v11.18.9.md) times before and [5 of 5](docs/releases/v11.18.9.md) after." },
       { title: "A restart no longer locks your project.", text: "A background command whose process is gone is marked \"ended, result not seen\". It never counts as success, and Echo is told to check its result." },
       { title: "You see when the context is trimmed.", text: "A plain line in chat says when earlier steps were summarized or shortened to fit the model's window." },
-      { title: "The work clock waits for you.", text: "Time an approval card waits for your answer no longer counts against the work budget." },
+      { title: "The work clock waits for you.", text: "The time an approval card waits for your answer no longer counts against the work budget, for the cards you answer." },
     ],
     limit: "Each of these passed its tests. None has yet been checked in live use.",
   },
@@ -111,7 +111,7 @@ export const CHAPTERS: LaunchChapter[] = [
     short: "EchoBench",
     tag: "coming",
     title: "EchoBench: a benchmark you can rerun.",
-    lede: "The design is in the source since " + note("11.18.9") + ": four difficulty tiers, from easy to very hard, across eight categories. Every judge is proven to pass its reference solution and to fail doing nothing and plausible near misses. The first [40 tasks](docs/echobench-v2.md) of a planned [160](docs/echobench-v2.md) are written.",
+    lede: "The design is in the source since " + note("11.18.9") + ": four difficulty tiers, from easy to very hard, across eight categories. Every judge is proven to pass its reference solution and to fail doing nothing and plausible near misses. The first tranche of [40 tasks](docs/echobench-v2.md) is described there, of a planned [160](docs/echobench-v2.md). Later batches are in the source, and the final count goes here.",
     since: [],
     points: [
       { title: "Model scores.", text: "No model has run the tasks yet, so there is no table to show. The numbers go here when the runs exist and can be rebuilt from kept raw runs." },
