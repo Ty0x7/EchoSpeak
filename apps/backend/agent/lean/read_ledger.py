@@ -18,6 +18,8 @@ import hashlib
 import os
 import re
 import shlex
+import stat as stat_module
+import subprocess
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -35,27 +37,56 @@ _CONTENT: dict[str, tuple[tuple, str]] = {}
 CONTENT_HASH_LIMIT = 32 * 1024 * 1024
 
 
+def _read_regular(path: str, limit: int) -> Optional[bytes]:
+    """The bytes of a regular file only. A pipe, a device or a socket is never opened for reading (a FIFO would
+    block the turn for good, /dev/zero would never end); None for those and for anything unreadable."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0))
+    except OSError:
+        return None
+    try:
+        if not stat_module.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks, total = [], 0
+        while total <= limit:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            total += len(chunk)
+        return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def content_stamp(path: str) -> Optional[tuple]:
     """Who a file's contents are, for the repeat guards: a hash of the bytes, so a touch, a copy over it or a rewrite
-    with the same text is not a change, and any edit (also one made through the terminal) is. The owner's rule
-    (the owner's rule): "changed" means the file's contents changed. Cached by the file's stat, which only saves
-    the hashing; a changed stat with the same bytes gives the same stamp."""
+    with the same text is not a change, and any edit (also one made through the terminal) is. "Changed" means the
+    file's contents changed (the owner's rule). Cached by the file's stat, which only saves the hashing. Only regular
+    files are read; anything else has a fixed stamp."""
     key = os.path.realpath(path)
     stat = stamp_of(key)
     if stat is None:
         _CONTENT.pop(key, None)
+        return None
+    try:
+        if not stat_module.S_ISREG(os.stat(key).st_mode):
+            return ("special",)
+    except OSError:
         return None
     if stat[2] > CONTENT_HASH_LIMIT:
         return ("stat", stat)   # too big to hash on every look: the file's stat stands for it
     cached = _CONTENT.get(key)
     if cached is not None and cached[0] == stat:
         return ("sha", cached[1])
-    try:
-        digest = hashlib.sha256(Path(key).read_bytes()).hexdigest()
-    except OSError:
-        return None
-    if len(_CONTENT) > 512:
-        _CONTENT.clear()
+    data = _read_regular(key, CONTENT_HASH_LIMIT)
+    if data is None:
+        return ("special",)
+    digest = hashlib.sha256(data).hexdigest()
+    if len(_CONTENT) >= 8192:
+        _CONTENT.pop(next(iter(_CONTENT)))
     _CONTENT[key] = (stat, digest)
     return ("sha", digest)
 
@@ -225,17 +256,75 @@ def read_terminal(command: str, output: str, cwd: str,
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target", ".cache",
               ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".idea", ".vscode", "coverage"}
 TREE_FILE_LIMIT = 4000
-TREE_HASH_LIMIT = 1024 * 1024
+TREE_BYTES_LIMIT = 16 * 1024 * 1024   # most bytes hashed in one call; past it a file's stat stands for it
+TREE_FILE_BYTES = 1024 * 1024
 
 
-def tree_state(root: str) -> Optional[str]:
-    """A digest of the contents of the project's files, however they were changed (file tools, `sed -i`, a
-    formatter, a script); None when the folder can't be read. A write that leaves the bytes as they were is no change.
-    Folders that tools and caches churn are left out, and so are files past the limit."""
-    base = Path(root)
-    if not base.is_dir():
+def _entry_stamp(path: str, budget: list) -> str:
+    """One project entry, by lstat: a symlink is its link text (never followed), a pipe, device or socket is
+    skipped, a regular file is its content hash (within the call's byte budget)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "gone"
+    if stat_module.S_ISLNK(st.st_mode):
+        try:
+            return "link:" + os.readlink(path)
+        except OSError:
+            return "link"
+    if not stat_module.S_ISREG(st.st_mode):
+        return "special"
+    if st.st_size > TREE_FILE_BYTES or st.st_size > budget[0]:
+        return f"stat:{st.st_size}:{st.st_mtime_ns}"
+    budget[0] -= st.st_size
+    data = _read_regular(path, TREE_FILE_BYTES)
+    return "sha:" + hashlib.sha256(data).hexdigest() if data is not None else "special"
+
+
+def _git_paths(base: str) -> Optional[tuple[bytes, list[str]]]:
+    """(porcelain output, changed and untracked paths) from git, or None when this is not a readable git work tree.
+    No repository hooks or fsmonitor commands are run."""
+    if not os.path.exists(os.path.join(base, ".git")):
         return None
-    digest, seen = hashlib.sha256(), 0
+    flags = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", base]
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        status = subprocess.run(["git", *flags, "status", "--porcelain", "-z", "--untracked-files=all"],
+                                capture_output=True, timeout=10, env=env, stdin=subprocess.DEVNULL)
+        head = subprocess.run(["git", *flags, "rev-parse", "HEAD"], capture_output=True, timeout=10, env=env,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if status.returncode != 0:
+        return None
+    paths = []
+    for token in status.stdout.split(b"\0"):
+        text = token.decode("utf-8", "replace")
+        if text:
+            paths.append(text[3:] if len(text) > 3 and text[2] == " " else text)
+    return status.stdout + head.stdout, paths
+
+
+def tree_state(root: str) -> tuple[Optional[str], bool]:
+    """(digest, truncated) of the contents of the project's files, however they were changed (file tools, `sed -i`,
+    a formatter, a script). A write that leaves the bytes as they were is no change. In a git work tree only what git
+    reports as changed or untracked is hashed (respecting .gitignore), so big projects are cheap; other folders are
+    walked up to a file limit, leaving out folders that tools and caches churn. Only regular files are read.
+    `truncated` says some files were not looked at; (None, True) when the folder can't be read."""
+    base = str(root)
+    if not os.path.isdir(base):
+        return None, True
+    digest, budget, truncated = hashlib.sha256(), [TREE_BYTES_LIMIT], False
+    found = _git_paths(base)
+    if found is not None:
+        raw, paths = found
+        digest.update(raw)
+        if len(paths) > 500:
+            paths, truncated = paths[:500], True
+        for rel in sorted(paths):
+            digest.update(f"{rel}\0{_entry_stamp(os.path.join(base, rel), budget)}\0".encode("utf-8", "replace"))
+        return digest.hexdigest(), truncated
+    seen = 0
     for folder, names, files in os.walk(base):
         names[:] = sorted(n for n in names if n not in _SKIP_DIRS)
         for name in sorted(files):
@@ -243,12 +332,7 @@ def tree_state(root: str) -> Optional[str]:
                 continue
             seen += 1
             if seen > TREE_FILE_LIMIT:
-                return digest.hexdigest()
+                return digest.hexdigest(), True
             path = os.path.join(folder, name)
-            try:
-                big = os.stat(path).st_size > TREE_HASH_LIMIT
-            except OSError:
-                continue
-            stamp = stamp_of(path) if big else content_stamp(path)   # big files: their stat stands for them
-            digest.update(f"{os.path.relpath(path, base)}\0{stamp}\0".encode("utf-8", "replace"))
-    return digest.hexdigest()
+            digest.update(f"{os.path.relpath(path, base)}\0{_entry_stamp(path, budget)}\0".encode("utf-8", "replace"))
+    return digest.hexdigest(), truncated

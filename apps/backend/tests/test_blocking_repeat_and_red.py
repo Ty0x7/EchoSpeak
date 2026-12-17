@@ -25,9 +25,11 @@ READ = '{"path": "index.html"}'
 REFUSED = "You already called"
 
 
-def _session(tmp_path: Path, calls, terminal=None, extra=None):
+def _session(tmp_path: Path, calls, terminal=None, extra=None, root=True):
     (tmp_path / "index.html").write_text(PAGE)
     box, ran = _project(tmp_path)
+    if not root:
+        box.project_root = ""
     if terminal is not None:
         box.native["terminal"] = NativeTool("terminal", "run", OBJ, terminal)
     for name, func in (extra or {}).items():
@@ -331,3 +333,184 @@ def test_a_refused_call_is_never_counted_as_a_red_run(_terminal_allowed):
     assert turn._red_streak("terminal", args, "Not run: this exact call was already denied", "skipped") == -1
     assert turn._red_streak("terminal", args, "Not run: this exact call was already denied", "refused") == -1
     assert turn._red_streak("terminal", args, RED, "failed") == 3
+
+
+# ── the project state: regular files only, cheap in big projects ──────────
+
+def _child_python(code: str, timeout: float = 15.0):
+    """Run code in a child process, so a hang fails the test (timeout) instead of hanging the suite."""
+    import subprocess
+    import sys
+    backend = Path(__file__).resolve().parents[1]
+    script = "import resource; resource.setrlimit(resource.RLIMIT_AS, (800*2**20, 800*2**20))\n" + code
+    return subprocess.run([sys.executable, "-c", script], cwd=backend, capture_output=True, text=True, timeout=timeout,
+                          env={**os.environ, "PYTHONPATH": str(backend)})
+
+
+def test_a_pipe_in_the_project_is_never_opened(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    done = _child_python(f"from agent.lean import read_ledger as r\n"
+                         f"print(r.tree_state({str(tmp_path)!r})[0] is not None, r.content_stamp({str(tmp_path / 'pipe')!r}))")
+    assert done.returncode == 0 and done.stdout.split()[0] == "True", done.stderr[-300:]
+
+
+def test_a_symlink_to_a_device_is_not_read_and_a_symlink_is_not_followed(tmp_path):
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "a.py").write_text("x = 1\n")
+    (tmp_path / "proj" / "zero").symlink_to("/dev/zero")
+    (tmp_path / "outside.txt").write_text("one")
+    (tmp_path / "proj" / "link.txt").symlink_to(tmp_path / "outside.txt")
+    code = (f"from agent.lean import read_ledger as r\n"
+            f"print(r.tree_state({str(tmp_path / 'proj')!r})[0], r.content_stamp({str(tmp_path / 'proj' / 'zero')!r}))")
+    first = _child_python(code)
+    assert first.returncode == 0, first.stderr[-300:]                      # before: MemoryError / hang
+    (tmp_path / "outside.txt").write_text("two")
+    assert _child_python(code).stdout == first.stdout                      # the target outside is not read
+
+
+def test_a_fix_behind_a_folder_past_the_file_cap_counts(_terminal_allowed, tmp_path, monkeypatch):
+    """4100 files in env/ come first in the walk; the fixes are file-tool edits of src/game.py (not a git folder)."""
+    (tmp_path / "env").mkdir()
+    for i in range(4100):
+        (tmp_path / "env" / f"f{i}.txt").write_text("x")
+    (tmp_path / "src").mkdir()
+    n = {"v": 0}
+
+    def edit(args):
+        n["v"] += 1
+        (tmp_path / "src" / "game.py").write_text(f"v{n['v']}\n")
+        return "Edited"
+    calls = []
+    for i, c in enumerate(["pytest -q", "pytest -q a", "pytest -q b", "pytest -q c"]):
+        calls += [_cmd(c), ("file_edit", json.dumps({"path": "src/game.py", "old_text": "a", "new_text": "b"}))]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls[:-1], edit=edit)
+    assert len(runs) == 4 and not any(NOTE in r for r in results)
+
+
+def _git_project(tmp_path, bulk=0):
+    import subprocess
+    git = ["git", "-c", "user.email=a@b.c", "-c", "user.name=t"]
+    (tmp_path / "game.py").write_text("version 0\n")
+    (tmp_path / ".gitignore").write_text("env/\n")
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "add", "game.py", ".gitignore"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], cwd=tmp_path, check=True)
+    if bulk:
+        (tmp_path / "env").mkdir()
+        for i in range(bulk):
+            (tmp_path / "env" / f"f{i}.txt").write_text("x")
+
+
+def test_in_a_git_project_a_terminal_fix_counts_and_a_same_bytes_rewrite_does_not(_terminal_allowed, tmp_path, monkeypatch):
+    _git_project(tmp_path, bulk=5000)                                      # big and ignored: past any file cap
+    n = {"v": 0}
+
+    def fix(command):
+        n["v"] += 1
+        (tmp_path / "game.py").write_text(f"version {n['v']}\n")
+        return "[ok · 0.1s · sandbox · /p]\n"
+    cmds = ["pytest -q", "pytest -q a", "pytest -q b", "pytest -q c"]
+    calls = []
+    for i, c in enumerate(cmds):
+        calls += [_cmd(c), _cmd(f"sed -i s/x/y/ game.py # {i}")]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls[:-1], terminal_extra=fix)
+    assert len(runs) == 4 and not any(NOTE in r for r in results)
+
+    def same(command):
+        (tmp_path / "game.py").write_text("version 0\n")
+        return "[ok · 0.1s · sandbox · /p]\n"
+    results, runs = _red_loop(tmp_path, monkeypatch, calls[:-1], terminal_extra=same)
+    assert any("times in a row in this request" in r for r in results)
+
+
+def test_a_test_command_that_writes_a_report_is_not_a_change(_terminal_allowed, tmp_path, monkeypatch):
+    """The command's own writes (a report with a timestamp) happen during the run, not between runs."""
+    from agent.lean import evidence
+    from tests.test_lean_runtime import ScriptedClient, _toolbox, _turn as lean_turn
+    monkeypatch.setattr(evidence, "_resolve", lambda raw: (tmp_path / str(raw)) if str(raw or "").strip() else None)
+    (tmp_path / "game.py").write_text("version 0\n")
+    n = {"v": 0}
+
+    def terminal(args):
+        n["v"] += 1
+        (tmp_path / "report.xml").write_text(f"<report time='{n['v']}'/>")
+        return RED
+    box = _toolbox({"terminal": terminal})
+    box.project_root = str(tmp_path)
+    cmds = ["pytest -q", "pytest -q a", "pytest -q b", "pytest -q c", "pytest -q d", "pytest -q e"]
+    client = ScriptedClient([ModelTurn(tool_calls=[ToolCall(f"c{i}", "terminal", json.dumps({"command": c}))])
+                             for i, c in enumerate(cmds)] + [ModelTurn(content="done")])
+    lean_turn(client, box, []).run("fix the tests")
+    results = [str(c[-1]["content"]) for c in client.calls[1:]]
+    assert [i for i, r in enumerate(results) if NOTE in r or "times in a row in this request" in r][:1] == [2]   # before: never
+
+
+def test_changes_inside_skipped_folders_are_not_changes(_terminal_allowed, tmp_path, monkeypatch):
+    (tmp_path / "node_modules").mkdir()
+    n = {"v": 0}
+
+    def churn(command):
+        n["v"] += 1
+        (tmp_path / "node_modules" / "x.js").write_text(str(n["v"]))
+        return "[ok · 0.1s · sandbox · /p]\n"
+    calls = [_cmd("pytest -q"), _cmd("touch node_modules/x.js"), _cmd("pytest -q a"), _cmd("touch node_modules/y.js"), _cmd("pytest -q b")]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls, terminal_extra=churn)
+    assert "times in a row in this request" in results[4]
+
+
+def test_a_pure_read_between_red_runs_is_not_a_change(_terminal_allowed, tmp_path, monkeypatch):
+    calls = [_cmd("pytest -q"), _cmd("sed -n '1,5p' game.py"), _cmd("pytest -q a"), _cmd("sed -n '1,4p' game.py"), _cmd("pytest -q b")]
+    results, runs = _red_loop(tmp_path, monkeypatch, calls, terminal_extra=lambda c: "[ok · 0.1s · sandbox · /p]\nversion 0",
+                              with_root=False)
+    assert "times in a row in this request" in results[4]
+
+
+@pytest.mark.parametrize("with_root", [True, False])
+def test_an_identical_command_cannot_refill_its_own_budget(tmp_path, with_root):
+    (tmp_path / "notes.txt").write_text("n")
+    ran = []
+    box_args = {}
+
+    def terminal(args):
+        ran.append(1)
+        return f"[ok · 0.1s · sandbox · /p]\n{100 + len(ran)}"
+
+    command = "sed -n '50,150p' index.html; wc -c < notes.txt"
+    if with_root:
+        results, _ = _session(tmp_path, [_cmd(command)] * 10, terminal=terminal)
+    else:
+        results, _ = _session(tmp_path, [_cmd(command)] * 10, terminal=terminal, root=False)
+    assert len(ran) == 5 and sum(REFUSED in r for r in results) == 5       # blind: was 10 of 10
+
+
+def test_the_budget_comes_back_after_a_real_change_between_calls(tmp_path):
+    ran = []
+
+    def terminal(args):
+        ran.append(args["command"])
+        if args["command"].startswith("make fix"):
+            (tmp_path / "index.html").write_text(PAGE + f"// fix {len(ran)}\n")
+        return f"[ok · 0.1s · sandbox · /p]\n{len(ran)}"
+    command = "sed -n '50,150p' index.html; wc -c < notes.txt"
+    results, _ = _session(tmp_path, [_cmd(command)] * 4 + [_cmd("make fix")] + [_cmd(command)] * 3, terminal=terminal)
+    assert sum(1 for c in ran if c == command) == 7                         # 4 before the fix (cap), 3 after it (refilled)
+
+
+def test_the_refusal_counts_the_calls_that_really_happened(tmp_path):
+    count = iter(range(100, 200))
+    results, _ = _session(tmp_path, [_cmd("sed -n '1,9p' index.html; wc -c < notes.txt")] * 8,
+                          terminal=lambda a: f"[ok · 0.1s · sandbox · /p]\n{next(count)}")
+    text = [r for r in results if REFUSED in r][0]
+    assert "5 times" in text and "offset and limit" not in text
+
+
+def test_a_symlink_that_points_somewhere_else_is_a_change(tmp_path):
+    from agent.lean import read_ledger
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.txt").write_text("b")
+    (tmp_path / "link").symlink_to("a.txt")
+    first = read_ledger.tree_state(str(tmp_path))[0]
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").symlink_to("b.txt")
+    assert read_ledger.tree_state(str(tmp_path))[0] != first

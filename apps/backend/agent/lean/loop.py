@@ -484,7 +484,9 @@ class LeanTurn:
         self._changes_made = 0
         self._shell_changes = 0
         self._edited_files: set[str] = set()
-        self._repeat_resets: dict[str, tuple] = {}
+        self._calls_total: dict[str, int] = {}
+        self._pre_states: dict[str, tuple] = {}   # the project state just before a call ran
+        self._post_states: dict[str, tuple] = {}  # and just after
         # Files read in this request, by path: how often in full while unchanged (file size and time), and their
         # outline for compaction. The third whole read says why re-reading can't fit (owner's GTA session,
         # 19 November 2026: 37 of 49 steps were re-reads).
@@ -946,7 +948,8 @@ class LeanTurn:
         self._repeat_seen = {}
         self._red_seen, self._changes_made, self._shell_changes = (None, {}), 0, 0
         self._edited_files = set()
-        self._repeat_resets = {}
+        self._pre_states, self._post_states = {}, {}
+        self._calls_total = {}
         self._forget_read_coverage()
         self._ledger = read_ledger.ReadLedger()
         for carried in self.carried_reads:
@@ -1927,6 +1930,7 @@ class LeanTurn:
             if name == "file_read" and self._file_changed_since_last(signature):
                 call_counts[signature] = 0   # its contents changed, however it was changed: not a repeat
             call_counts[signature] = call_counts.get(signature, 0) + 1
+            self._calls_total[signature] = self._calls_total.get(signature, 0) + 1
             problem = arg_error or ("" if call_counts[signature] < 3 or name in {"creation_status", "take_screenshot", "vision_qa", "computer_action"} | computer_names else "repeat")
             if not problem and signature in self._refused:
                 problem = "refused"
@@ -2116,10 +2120,12 @@ class LeanTurn:
                 self._tool_finished(call, name, args, step, False, output, 0, outcome="refused")
                 continue
             if problem == "repeat":
+                shortened = (" (if it was shortened to fit, ask for a smaller part with offset and limit)"
+                             if name == "file_read" else "")
                 output = (
-                    f"You already called {name} with exactly these arguments {call_counts.get(self._sig(name, args), 3) - 1} times "
-                    "and the result was shown earlier in this request (if it was shortened to fit, ask for a smaller part "
-                    "with offset and limit). Use that result, change the arguments, or answer the user."
+                    f"You already called {name} with exactly these arguments {self._calls_total.get(self._sig(name, args), 3) - 1} times "
+                    f"and the result was shown earlier in this request{shortened}. "
+                    "Use that result, change the arguments, or answer the user."
                 )
                 results[call.id] = (False, output)
                 self._tool_finished(call, name, args, step, False, output, 0, outcome="skipped")
@@ -2258,7 +2264,7 @@ class LeanTurn:
             elif ok:
                 self._refusal_streak = 0
             streak = 0 if ok else self._fail_streak.get(name, 0) + 1
-            red = self._red_streak(name, _args, output, outcome) if not ok else None
+            red = self._red_streak(name, _args, output, outcome, call.id) if not ok else None
             if red is not None:
                 streak = self._fail_streak.get(name, 0) if red == -1 else red   # red, a change, red again is the work; only the same failure with no change counts
             self._fail_streak[name] = streak
@@ -3040,7 +3046,7 @@ class LeanTurn:
             return True
         return False
 
-    def _red_streak(self, name: str, args: dict[str, Any], output: str, outcome: str) -> Optional[int]:
+    def _red_streak(self, name: str, args: dict[str, Any], output: str, outcome: str, call_id: str = "") -> Optional[int]:
         """For a failed test run: how many times this same failure has now happened with no file changed since the
         first of them (None for anything but a test run, which counts as before). "Three red runs" is no reason to
         stop (owner): red, fix, red is normal, and a refused repeat is not a run. Alternating
@@ -3053,22 +3059,27 @@ class LeanTurn:
             return -1   # a refusal: not a run, nothing counted and no note
         names, first = failing_names(output), repeat_guard.normalise(first_assertion(output))
         shown = (tuple(names), first) if names or first else (repeat_guard.output_digest(output),)
-        state = self._tree_state()
-        if self._red_seen[0] != state:
-            self._red_seen = (state, {})
-        counts = self._red_seen[1]
+        # A change counts only if the project differs between the end of the last red run and the start of this one:
+        # what the test command itself writes (a report, a cache) is not a change.
+        pre, post = self._pre_states.pop(call_id, None), self._post_states.pop(call_id, None) or self._tree_state()
+        last, counts = self._red_seen
+        if last is not None and (pre if pre is not None else post) != last:
+            counts = {}
+        self._red_seen = (post, counts)
         counts[shown] = counts.get(shown, 0) + 1
         return counts[shown]
 
     def _tree_state(self) -> tuple:
-        """What the project's files hold now (content hashes, any route of change). Without a readable project
-        folder nothing can be hashed: then every file-tool change and every successful non-read terminal command counts
-        as a possible change (fail open, as before). A file tool's write counts only if the file's bytes differ."""
+        """What the project's files hold now (content hashes, any route of change; agent/lean/read_ledger.py). The
+        stamps of the files the file tools wrote are always part of it. Where the folder can't be fully hashed (no
+        attached project, or more files than are looked at), every successful non-read terminal command also counts
+        as a possible change. A write that leaves a file's bytes as they were is never a change."""
         root = str(getattr(self.toolbox, "project_root", "") or "")   # only an attached project, never a general folder
-        state = read_ledger.tree_state(root) if root else None
-        if state:
-            return ("tree", state)
-        return ("blind", tuple(read_ledger.content_stamp(path) for path in sorted(self._edited_files)), self._shell_changes)
+        digest, truncated = read_ledger.tree_state(root) if root else (None, True)
+        edited = tuple(read_ledger.content_stamp(path) for path in sorted(self._edited_files))
+        if digest and not truncated:
+            return ("tree", digest, edited)
+        return ("loose", digest, edited, self._shell_changes)
 
     def _file_changed_since_last(self, signature: str) -> bool:
         """Whether the file an identical earlier file_read showed has other contents now."""
@@ -3077,9 +3088,11 @@ class LeanTurn:
             return False
         return read_ledger.content_stamp(seen[1]) != seen[2]
 
-    def _note_repeat_evidence(self, name: str, args: dict[str, Any], output: str) -> None:
+    def _note_repeat_evidence(self, name: str, args: dict[str, Any], output: str, call_id: str = "") -> None:
         """After a call ran: remember what it saw. A terminal command or process poll whose output (times, durations,
-        ids, ports and temp paths masked) differs from the last identical call's starts its count again."""
+        ids, ports and temp paths masked) differs from the last identical call's starts its count again; with no
+        file's contents changed between the two calls (the state before this run against the state after the last
+        one, so the command's own writes don't count), that happens at most twice."""
         signature = self._sig(name, args)
         if name == "file_read":
             target = self._read_target(args)
@@ -3090,16 +3103,16 @@ class LeanTurn:
             digest = repeat_guard.output_digest(output)
             before = self._repeat_seen.get(signature)
             command = str(args.get("command") or args.get("cmd") or "")
-            if before and before[0] == "out" and before[1] != digest and not repeat_guard.volatile_command(command):
-                # A different output restarts the count, but with no file's contents changed since, only twice per
-                # command: no list of changing tokens is complete (a counter, a load average, a clock).
-                state = self._tree_state()
-                resets, at = self._repeat_resets.get(signature, (0, None))
-                resets = resets if at == state else 0
-                if resets < MAX_OUTPUT_RESETS:
+            resets, post = 0, self._post_states.setdefault(call_id, self._tree_state())
+            if before and before[0] == "out":
+                resets = before[3]
+                if self._pre_states.get(call_id) not in (None, before[2]):
+                    resets = 0   # something changed between the two calls: the budget is back
+                if before[1] != digest and not repeat_guard.volatile_command(command) and resets < MAX_OUTPUT_RESETS:
+                    # no list of changing tokens is complete (a counter, a load average, a clock)
                     self._call_counts[signature] = 0
-                    self._repeat_resets[signature] = (resets + 1, state)
-            self._repeat_seen[signature] = ("out", digest)
+                    resets += 1
+            self._repeat_seen[signature] = ("out", digest, post, resets)
 
     def _forget_reads(self, unchanged_files_stay: bool = False) -> None:
         """Let reads repeat again: after a change, or after compaction summarised their results away, "the result is
@@ -3766,6 +3779,8 @@ class LeanTurn:
             previous = context.coordinator.previous_effect(context, name, args) if context and not self.toolbox.is_parallel_safe(name) else None
             if previous:
                 return ToolResult(False, f"Not run: this exact action already completed in attempt {previous['attempt_id']}. Inspect its current result; do not repeat the effect. Recorded evidence: {previous.get('effects', [])}", 0, outcome="refused")
+            if name in OUTPUT_REPEAT_TOOLS and (self._sig(name, args) in self._repeat_seen or self._red_seen[0] is not None):
+                self._pre_states[call.id] = self._tree_state()   # for "changed between the calls" (_note_repeat_evidence)
             action_id = ""
             try:
                 if context:
@@ -3847,8 +3862,11 @@ class LeanTurn:
 
         # Execution evidence (agent/lean/evidence.py): the outcome is set where it's known, not read back from text.
         outcome = outcome or ("ok" if ok else "failed")
+        if ok and name in OUTPUT_REPEAT_TOOLS and not read_commands.parse(str(args.get("command") or args.get("cmd") or "")):
+            # A command that ran fine may have changed files. Only used where the folder can't be hashed (_tree_state).
+            self._shell_changes += 1
         if evidence.ran(outcome) and name in OUTPUT_REPEAT_TOOLS | {"file_read"}:
-            self._note_repeat_evidence(name, args, output or "")
+            self._note_repeat_evidence(name, args, output or "", call.id)
         if output and evidence.ran(outcome):
             found = evidence.test_results(output)
             if found:
@@ -3877,9 +3895,6 @@ class LeanTurn:
             self._changes_made += 1
             if (target := evidence._resolve(args.get("path") or args.get("file_path"))) is not None:
                 self._edited_files.add(str(target))
-        elif ok and name in {"terminal", "terminal_run", "process_start"} and not read_commands.parse(
-                str(args.get("command") or args.get("cmd") or "")):
-            self._shell_changes += 1   # may have changed files; only used where the folder can't be hashed   # a file changed: a failing check after it is not "the same run again"
         if (ok or name in CHECK_TOOLS) and name not in READ_ONLY_TOOLS:
             # What was read may have changed: reading it again isn't a repeat. A file whose contents are the same is
             # no change, whatever else ran (owner's rule): its count stays.
