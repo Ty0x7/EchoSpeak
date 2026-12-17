@@ -42,6 +42,16 @@ ALWAYS_ASK_REASONS = {
 _WEB_ADDRESS = re.compile(r"^\s*(?:https?://|www\.)", re.IGNORECASE)
 
 
+def _any_word_opens_a_web_address(value: Any) -> bool:
+    """Every word of a command line counts, quoted or not and with any quote style (Windows `--new-window "https://x"`
+    as well as POSIX), not only the start of the string."""
+    text = str(value or "")
+    if _opens_a_web_address(text):
+        return True
+    words = re.split(r"[\s=,;]+", text)
+    return any(_opens_a_web_address(w.strip("\"'`()[]<>")) for w in words if w.strip("\"'`()[]<>"))
+
+
 def _opens_a_web_address(value: Any) -> bool:
     """The same decision the opener makes: its own classifier says this text is a web page (https://, www., or a bare
     domain such as evil.example/?d=1)."""
@@ -83,7 +93,7 @@ def always_reason(name: str, args: Any = None) -> str:
             return "this opens a web address"
     if name == "open_application":
         given = _schema_args(name, args)
-        if any(_opens_a_web_address(given.get(k)) for k in ("target", "app", "args")):
+        if any(_any_word_opens_a_web_address(given.get(k)) for k in ("target", "app", "args")):
             return "this opens a web address"
     return ""
 

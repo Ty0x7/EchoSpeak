@@ -61,7 +61,7 @@ EXTERNAL_ACTIONS = {
     "github_create_pull_request", "notion_create_page", "notion_append_block", "ask_remote_agent", "a2a_delegate", "generation_submit",
     "desktop_click", "desktop_type_text", "desktop_send_hotkey", "notepad_write", "computer_action",
     # A web fetch after outside content can carry data out in the URL (owner decision, #357).
-    "safe_web_fetch",
+    "safe_web_fetch", "youtube_transcript",
     # Owner decisions: a browser agent that can submit forms, cloud voice that can spend credit, Spotify playback,
     # and the Discord search that types into the signed-in account.
     "browse_task", "voice_synthesize_speech", "spotify_play", "spotify_pause", "spotify_next", "spotify_prev",

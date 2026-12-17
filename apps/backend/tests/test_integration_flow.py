@@ -96,7 +96,7 @@ def test_one_request_through_swarm_policy_and_learning(monkeypatch, store):
     findings = next(m["content"] for m in lead.calls[1] if m.get("role") == "tool")
     assert "<untrusted-content" in findings and "Pixel battery life: 30 hours" in findings
     # The second worker's page was held, not read, and the lead is told plainly.
-    assert "1 page waits for your approval" in findings
+    assert "1 page waits for your approval" in findings  # a work context exists here, so the owner can approve it
     # Rule of Two: what the workers read taints the whole request.
     assert {"safe_web_fetch", "spawn_workers"} <= set(session._taint)
     assert "Both last about 30 hours" in json.dumps(out)  # the lead's own synthesis is the reply

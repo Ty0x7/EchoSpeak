@@ -222,8 +222,8 @@ def test_workers_research_in_parallel_and_report_structured_findings(monkeypatch
     assert "Pixel 10: 30h video." in result.output and "iPhone 18: 27h video." in result.output
     assert "Sources it opened:\n- https://a.example/pixel" in result.output
     # The second worker's page was held, not read, and the result says so plainly.
-    assert "## Worker 2: iPhone 18 battery\nStatus: partial · confidence high · 1 page waits for your approval" in result.output
-    assert "1 page waits for your approval (held, not read)" in result.output
+    assert "## Worker 2: iPhone 18 battery\nStatus: partial · confidence high · 1 page was not read (nobody was there to approve it)" in result.output
+    assert "1 page was not read (nobody was there to approve it) (held, not read)" in result.output
     assert "Cited but not opened by this worker (treat as unverified): https://b.example/iphone" in result.output
     final = states[-1]
     assert final["kind"] == "workers" and [w["status"] for w in final["workers"]] == ["done", "partial"]
@@ -265,7 +265,41 @@ def test_a_second_worker_asking_for_the_same_page_waits_for_the_owner(monkeypatc
     assert "Sources more than one worker used" not in result.output  # only the first worker read the page
     assert [w.status for w in swarm.workers] == ["done", "partial"]
     assert swarm.workers[1].held and swarm.workers[1].held[0]["tool"] == "safe_web_fetch"
-    assert "1 page waits for your approval" in result.output
+    assert "1 page was not read (nobody was there to approve it)" in result.output
+
+
+def test_with_outside_content_already_read_no_worker_fetch_runs_unasked_at_the_default_parallelism(monkeypatch):
+    # The default path runs several workers at once. When the request has already read outside content (injected
+    # here), no worker's fetch may run, whichever worker gets there first.
+    monkeypatch.setattr(settings, "swarm_parallel", lambda local: 3)
+    session = _session(local=False)
+    session._taint.append("web_search")
+    ran: list[str] = []
+    box = _lead_toolbox()
+    box.native["safe_web_fetch"].fn = lambda a: ran.append(a.get("url")) or "page"
+    monkeypatch.setattr(swarm.Swarm, "worker_toolbox", lambda self: box)
+    Scripted.scripts = {f"Question number {i} here": _research(f"Question number {i} here", f"https://p{i}.example/x", f"a{i}")
+                        for i in range(3)}
+    s = swarm.Swarm(session=session, persona=AgentPersona(id="echo", name="Echo"), lead_toolbox=box,
+                    cancel=threading.Event(), state=None)
+    result = s.run([{"goal": f"Question number {i} here"} for i in range(3)])
+    assert ran == [], f"fetched unasked: {ran}"
+    assert all(w.held for w in s.workers) and all(w.status != "done" for w in s.workers)
+    assert "3 pages were not read" in result.output
+
+
+def test_a_retried_held_page_counts_once(monkeypatch):
+    monkeypatch.setattr(settings, "swarm_parallel", lambda local: 1)
+    session = _session(local=False)
+    session._taint.append("web_search")
+    url = "https://p.example/x"
+    again = ModelTurn(tool_calls=[ToolCall("f-again", "safe_web_fetch", json.dumps({"url": url}))], usage={"prompt": 10, "completion": 5})
+    Scripted.scripts = {"Question number 0 here": [again, again, ModelTurn(content=_findings("a", url))],
+                        "Question number 1 here": _research("Question number 1 here", "https://q.example/y", "b")}
+    s = swarm.Swarm(session=session, persona=AgentPersona(id="echo", name="Echo"), lead_toolbox=_lead_toolbox(),
+                    cancel=threading.Event(), state=None)
+    s.run([{"goal": "Question number 0 here"}, {"goal": "Question number 1 here"}])
+    assert len(s.workers[0].held) == 1
 
 
 def test_a_failing_model_is_retried_once_then_reported_without_stopping_the_others():

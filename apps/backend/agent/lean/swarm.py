@@ -176,6 +176,8 @@ def _opened_urls(turn: Any) -> set[str]:
 
 def _waiting_note(held: list) -> str:
     n = len(held)
+    if held and not any(isinstance(h, dict) and h.get("approvable") for h in held):
+        return f"{n} page was not read (nobody was there to approve it)" if n == 1 else f"{n} pages were not read (nobody was there to approve them)"
     return f"{n} page waits for your approval" if n == 1 else f"{n} pages wait for your approval"
 
 
@@ -349,7 +351,13 @@ class Swarm:
         cited = {s["url"].rstrip("/") for s in sources}
         sources += [{"url": u, "title": "", "opened": True} for u in sorted(opened - cited)][:6]
         worker.sources = sources
-        worker.held = [dict(h) for h in (getattr(turn, "held", None) or [])]
+        seen: set = set()
+        worker.held = []
+        for h in (getattr(turn, "held", None) or []):
+            key = (h.get("tool"), h.get("summary"))
+            if key not in seen:  # a retried page counts once
+                seen.add(key)
+                worker.held.append(dict(h))
         worker.answer = str(findings.get("answer") or "").strip()[:4000]
         worker.confidence = str(findings.get("confidence") or "").strip().lower()[:12]
         worker.open_questions = [str(q)[:300] for q in (findings.get("open_questions") or []) if str(q).strip()][:6]
@@ -418,8 +426,12 @@ class Swarm:
             lines.append(f"Note: {self.stop_reason}; later workers were skipped or stopped early.")
         waiting = sum(len(w.held) for w in self.workers)
         if waiting:
-            lines.append(f"{_waiting_note([0] * waiting)} (held, not read). Say so plainly in your answer: the owner can "
-                         "approve them and the research can then be completed.")
+            approvable = any(h.get("approvable") for w in self.workers for h in w.held)
+            lines.append(f"{_waiting_note([h for w in self.workers for h in w.held])} (held, not read). " + (
+                "Say so plainly in your answer: the owner can approve them in EchoSpeak and the research can then be "
+                "completed." if approvable else
+                "Say so plainly in your answer: these pages were not read because earlier pages were outside content "
+                "and nobody was there to approve the next fetch; ask again from the app to read them."))
         url_owners: dict[str, list[int]] = {}
         for worker in self.workers:
             label = {"done": "done", "partial": "partial", "failed": "failed", "skipped": "skipped",
@@ -439,7 +451,7 @@ class Swarm:
             if claimed:
                 lines.append("Cited but not opened by this worker (treat as unverified): " + ", ".join(s["url"] for s in claimed[:4]))
             if worker.held:
-                lines.append(f"Waiting for the owner's approval ({_waiting_note(worker.held)}), not read: "
+                lines.append(f"Not read ({_waiting_note(worker.held)}): "
                              + "; ".join(h.get("summary", "")[:160] for h in worker.held[:6]))
             if worker.open_questions:
                 lines.append("Open questions: " + "; ".join(worker.open_questions))

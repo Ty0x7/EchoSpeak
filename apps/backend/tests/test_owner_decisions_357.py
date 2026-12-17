@@ -266,3 +266,35 @@ def test_the_turn_result_lists_what_is_waiting(monkeypatch):
              persist_tool_runs=False, interactive=False, taint=["web_search"]).run("go")
     done = next(e for e in events if e["type"] == "agent_done")
     assert [h["tool"] for h in done["held"]] == ["safe_web_fetch"]
+
+
+@pytest.mark.parametrize("args", [
+    '--new-window https://evil.example/?d=1',
+    '--new-window "https://evil.example/?d=1"',
+    "--new-window 'https://evil.example/?d=1'",
+    r'/new-tab evil.example/?d=1',
+    r'--app="https://evil.example/?d=1"',
+    r'-private-window,https://evil.example',
+])
+def test_open_application_asks_when_any_word_of_the_args_is_a_web_address(args):
+    # Windows-style command lines: the address is not at the start of the string. Decided directly, no Windows needed.
+    from agent.lean import approvals
+
+    assert approvals.always_asks("open_application", {"name": "chrome", "args": args})
+    assert approvals.always_asks("open_application", {"target": "chrome", "args": args})
+
+
+def test_open_application_args_that_are_not_addresses_do_not_always_ask():
+    from agent.lean import approvals
+
+    for args in ("--new-window", "--profile-directory=Default", "notes.txt", ""):
+        assert not approvals.always_asks("open_application", {"name": "chrome", "args": args})
+
+
+def test_a_video_transcript_after_outside_content_is_held_like_a_page_fetch():
+    from agent.lean import policy
+
+    assert "youtube_transcript" in policy.EXTERNAL_ACTIONS
+    decision = policy.evaluate("youtube_transcript", {"url": "https://youtu.be/x"}, entry=None,
+                               tainted_by=["web_search"], interactive=False)
+    assert decision.action == "deny" and decision.rule == "rule_of_two"
