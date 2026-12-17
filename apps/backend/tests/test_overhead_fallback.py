@@ -40,6 +40,14 @@ TOOL_CHARS_PER_TOKEN = 3.85
 REQUESTS = {"project": "In game/main.js, make step3 return x * 3 instead. Keep everything else.",
             "chat": "Fix the bug in my game so the screen is not black."}
 
+# The prompt names the computer's kernel and home folder (agent/lean/prompt.py _environment, agent/lean/app_facts.py),
+# and the file roots are under the home folder. They differ between machines (a CI runner's are longer), so the
+# measurement pins them. The estimate counts characters only, and these have the lengths main 973d0c8 was measured
+# with (MAIN_973D0C8): a 16-character kernel release and a 9-character home folder. The bar itself is unchanged.
+PINNED_KERNEL = "6.8.0-10-generic"
+PINNED_HOME = "/srv/user"
+
+
 def estimate(system_prompt: str, tools: list[dict]) -> tuple[int, int]:
     return (round(len(system_prompt) / SYS_CHARS_PER_TOKEN),
             round(len(json.dumps(tools, ensure_ascii=False)) / TOOL_CHARS_PER_TOKEN))
@@ -47,6 +55,13 @@ def estimate(system_prompt: str, tools: list[dict]) -> tuple[int, int]:
 
 @pytest.fixture
 def owner_setup(tmp_path, monkeypatch, request):
+    # The same computer on every machine (see PINNED_KERNEL): kernel, home folder and the default file roots under it.
+    import platform
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "release", lambda: PINNED_KERNEL)
+    monkeypatch.setenv("HOME", PINNED_HOME)
+    monkeypatch.setattr(config, "file_tool_root", f"{PINNED_HOME}/Documents", raising=False)
+    monkeypatch.setattr(config, "file_tool_extra_roots", [f"{PINNED_HOME}/Desktop"], raising=False)
     chats = threads.ThreadManager(tmp_path / "threads.json")
     monkeypatch.setattr(threads, "get_thread_manager", lambda: chats)
     room_store = rooms.RoomStore(tmp_path / "rooms.json")
