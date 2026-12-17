@@ -1,0 +1,442 @@
+{
+ "groups": [
+  {
+   "id": "permissions",
+   "label": "Permissions",
+   "order": 10
+  },
+  {
+   "id": "approvals",
+   "label": "Approvals",
+   "order": 20
+  },
+  {
+   "id": "privacy",
+   "label": "Privacy",
+   "order": 30
+  },
+  {
+   "id": "models",
+   "label": "Models",
+   "order": 40
+  },
+  {
+   "id": "chat",
+   "label": "Chat",
+   "order": 50
+  },
+  {
+   "id": "voice",
+   "label": "Voice",
+   "order": 60
+  },
+  {
+   "id": "search",
+   "label": "Search",
+   "order": 70
+  },
+  {
+   "id": "assistant",
+   "label": "Assistant",
+   "order": 80
+  },
+  {
+   "id": "companion",
+   "label": "Echo Companion",
+   "order": 90
+  }
+ ],
+ "settings": [
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Master switch. When off, agents can still chat, search the web, and read files.",
+   "key": "enable_system_actions",
+   "label": "Allow actions on this computer",
+   "order": 10,
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Inside the folders agents can use. Every overwrite is checkpointed so it can be undone.",
+   "key": "allow_file_write",
+   "label": "Create and edit files",
+   "order": 20,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Uses the Terminal settings. Dangerous commands still ask first.",
+   "key": "allow_terminal_commands",
+   "label": "Run terminal commands",
+   "order": 30,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "For pages that need clicking or logging in.",
+   "key": "allow_playwright",
+   "label": "Browse the web in a real browser",
+   "order": 40,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Launch installed apps and shortcuts, except the ones in Blocked apps.",
+   "key": "allow_open_application",
+   "label": "Open apps",
+   "order": 50,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Open links in your browser.",
+   "key": "allow_open_chrome",
+   "label": "Open Chrome",
+   "order": 60,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Click, type, and switch windows. Always asks first.",
+   "key": "allow_desktop_automation",
+   "label": "Control the desktop",
+   "order": 70,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Read and send email with the account in Channels.",
+   "key": "allow_email",
+   "label": "Email",
+   "order": 80,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "permissions",
+   "help": "Let agents change EchoSpeak's own code. For development only.",
+   "key": "allow_self_modification",
+   "label": "Edit EchoSpeak itself",
+   "order": 90,
+   "requires": "enable_system_actions",
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": "smart",
+   "group": "approvals",
+   "help": "When agents stop and ask you. Approval modes only decide what waits for you: they never override privacy settings, folder access, the sandbox, or capabilities switched off in Permissions.",
+   "key": "lean_approval_mode",
+   "label": "Approval mode",
+   "options": [
+    {
+     "description": "Ask first: every action waits for your OK.",
+     "label": "Ask first",
+     "value": "always"
+    },
+    {
+     "description": "Ask for risky actions: deleting files, sending messages, controlling the desktop and dangerous commands wait for you.",
+     "hint": "Recommended",
+     "label": "Ask for risky actions",
+     "value": "smart"
+    },
+    {
+     "description": "Work independently: desktop control and ordinary commands outside the sandbox run without asking, so long tasks keep going while you're away. Deleting, dangerous commands, sending messages, cloud costs and tasks for other agents are never approved for you: they're held and listed for you at the end.",
+     "hint": "Walk away",
+     "label": "Work independently",
+     "value": "autonomous"
+    },
+    {
+     "description": "Don't ask: actions run without approval. Commands that could wipe the system, pull requests and tasks for remote agents still ask.",
+     "label": "Don't ask",
+     "value": "never"
+    }
+   ],
+   "order": 100,
+   "scope": "global",
+   "short_label": "approval",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "select"
+  },
+  {
+   "apply": "privacy_reconcile",
+   "default": "standard",
+   "group": "privacy",
+   "key": "privacy_mode",
+   "label": "Privacy mode",
+   "options": [
+    {
+     "description": "Everything works as you set it up. Echo shows what talks to the internet.",
+     "label": "Standard",
+     "value": "standard"
+    },
+    {
+     "description": "Your messages, files, memories and searches never go to a service outside your machines. Local models and your own SearXNG keep working.",
+     "hint": "Your content stays home",
+     "label": "Private",
+     "value": "private"
+    },
+    {
+     "description": "Only this PC and your own network. Nothing reaches the internet: no web pages, downloads or update checks.",
+     "label": "Offline",
+     "value": "offline"
+    }
+   ],
+   "order": 110,
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "select"
+  },
+  {
+   "apply": "context_window",
+   "default": 32768,
+   "group": "models",
+   "help": "How much of the conversation the model can see at once. For a model served from an EchoSpeak preset (Qwen4, Bonsai) the size is the preset's, and changing it restarts that model's service. The choices come from GET /settings/context-windows.",
+   "key": "local.context_length",
+   "label": "Context length",
+   "order": 120,
+   "scope": "global",
+   "short_label": "context",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "int"
+  },
+  {
+   "apply": "plain",
+   "default": "medium",
+   "group": "chat",
+   "help": "How hard the model thinks before it answers, for every chat in the app and the terminal. Models without effort controls ignore it.",
+   "key": "chat_reasoning_effort",
+   "label": "Reasoning effort",
+   "options": [
+    {
+     "label": "Minimal",
+     "value": "minimal"
+    },
+    {
+     "label": "Low",
+     "value": "low"
+    },
+    {
+     "hint": "Default",
+     "label": "Medium",
+     "value": "medium"
+    },
+    {
+     "label": "High",
+     "value": "high"
+    },
+    {
+     "label": "Extra high",
+     "value": "extra_high"
+    },
+    {
+     "label": "Max",
+     "value": "max"
+    },
+    {
+     "label": "Ultra",
+     "value": "ultra"
+    }
+   ],
+   "order": 130,
+   "scope": "global",
+   "short_label": "effort",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "select"
+  },
+  {
+   "apply": "plain",
+   "default": true,
+   "group": "chat",
+   "help": "Ask the model to think before it answers, when it can.",
+   "key": "chat_thinking_enabled",
+   "label": "Thinking",
+   "order": 140,
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": false,
+   "group": "voice",
+   "help": "Speak each finished reply with the voice from Settings, Voice. One switch for the app and the terminal.",
+   "key": "voice_read_aloud",
+   "label": "Read replies aloud",
+   "order": 150,
+   "scope": "global",
+   "short_label": "read aloud",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  },
+  {
+   "apply": "plain",
+   "default": "auto",
+   "group": "search",
+   "help": "Auto tries the best one that's configured, then falls back to DuckDuckGo.",
+   "key": "web_search_provider",
+   "label": "Search engine",
+   "options": [
+    {
+     "label": "Automatic",
+     "value": "auto"
+    },
+    {
+     "label": "DuckDuckGo",
+     "value": "duckduckgo"
+    },
+    {
+     "description": "Needs its address (Settings, Search).",
+     "label": "SearXNG (self-hosted)",
+     "value": "searxng"
+    },
+    {
+     "description": "Needs an API key (Settings, Search).",
+     "label": "Brave Search",
+     "value": "brave"
+    },
+    {
+     "description": "Needs an API key (Settings, Search).",
+     "label": "Tavily",
+     "value": "tavily"
+    }
+   ],
+   "order": 160,
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "select"
+  },
+  {
+   "apply": "plain",
+   "default": "unified",
+   "group": "assistant",
+   "help": "Unified: one Echo for chat and code; attaching a trusted project to a conversation gives Echo file and terminal tools there. Environments: the classic separate Chat, Code and Agents areas (legacy).",
+   "key": "assistant_mode",
+   "label": "Assistant mode",
+   "options": [
+    {
+     "hint": "Recommended",
+     "label": "Unified",
+     "value": "unified"
+    },
+    {
+     "label": "Environments (legacy)",
+     "value": "environments"
+    }
+   ],
+   "order": 170,
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "select"
+  },
+  {
+   "apply": "companion",
+   "default": false,
+   "group": "companion",
+   "help": "The small avatar that tells you what your coding agents did.",
+   "key": "companion_enabled",
+   "label": "Echo Companion",
+   "order": 180,
+   "scope": "global",
+   "surfaces": [
+    "app",
+    "tui"
+   ],
+   "type": "bool"
+  }
+ ],
+ "version": 1
+}

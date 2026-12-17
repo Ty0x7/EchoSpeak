@@ -135,3 +135,20 @@ def test_events_stream_sends_the_change(temp_settings):
     _put({"privacy_mode": "private"})
     items = events_after(start)
     assert items and items[-1]["changed"] == ["privacy_mode"] and items[-1]["revision"] > start
+
+
+def test_the_offline_copies_in_the_terminal_and_the_app_match_the_backend_list():
+    """A change to settings_schema.py needs ``python scripts/sync_settings_schema.py``; without it both looks keep
+    the old words offline."""
+    from pathlib import Path
+
+    apps = Path(__file__).resolve().parents[2]
+    for copy in (apps / "terminal" / "echospeak_cli" / "settings_schema.json",
+                 apps / "web" / "src" / "settings" / "settingsSchema.json"):
+        assert json.loads(copy.read_text(encoding="utf-8")) == json.loads(json.dumps(settings_schema.schema_payload())), copy
+
+
+def test_revision_route_is_cheap_and_matches():
+    from settings_events import current
+
+    assert asyncio.run(settings_routes.settings_revision_route()) == current()

@@ -777,6 +777,14 @@ async def settings_schema_route(req: Request):
     return JSONResponse(settings_schema.schema_payload(), headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
+@router.get("/settings/revision")
+async def settings_revision_route():
+    """The current settings revision and the keys of the last change: a cheap poll for looks that can't stream."""
+    from settings_events import current
+
+    return current()
+
+
 @router.get("/settings/events")
 async def settings_events_route(req: Request, after: int = Query(default=-1)):
     """Server-sent events ``{revision, changed}``, one for every saved settings change.
