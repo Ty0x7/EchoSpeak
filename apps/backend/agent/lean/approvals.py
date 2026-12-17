@@ -32,6 +32,114 @@ EXTERNAL_TOOLS = {
 # Published under the owner's GitHub identity: asked in every approval mode, like A2A.
 ALWAYS_ASK_TOOLS = {"github_create_pull_request"}
 
+# Owner decisions (#357): asked in every approval mode, never granted for a chat or "always", never run unattended.
+ALWAYS_ASK_REASONS = {
+    "github_create_pull_request": "this opens a pull request under your GitHub account",
+    "self_edit": "this edits EchoSpeak's own code",
+    "self_rollback": "this changes EchoSpeak's own code",
+    "generation_submit": "this sends a paid image or video generation job",
+}
+_WEB_ADDRESS = re.compile(r"^\s*(?:https?://|www\.)", re.IGNORECASE)
+
+
+def _any_word_opens_a_web_address(value: Any) -> bool:
+    """Every word of a command line counts, quoted or not and with any quote style (Windows `--new-window "https://x"`
+    as well as POSIX), not only the start of the string."""
+    text = str(value or "")
+    if _opens_a_web_address(text):
+        return True
+    words = re.split(r"[\s=,;]+", text)
+    return any(_opens_a_web_address(w.strip("\"'`()[]<>")) for w in words if w.strip("\"'`()[]<>"))
+
+
+_ABS_PATH = re.compile(r"^(?:/(?!/)[^\s]*|[A-Za-z]:[\\/][^\s]*)$")
+_NUMBER = re.compile(r"^\d+(?:\.\d+)?$")
+_BARE_FLAG = re.compile(r"^--?[A-Za-z][A-Za-z0-9_-]*$")
+_LITERAL = re.compile(r"^(?:\[[0-9A-Fa-f:.]+\](?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:/\S*)?|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.?:\d{1,5}(?:/\S*)?)$")
+
+
+def _words(value: Any) -> list[str]:
+    return [w.strip("\"'`") for w in re.findall(r"\"[^\"]*\"|'[^']*'|\S+", str(value or "")) if w.strip("\"'`")]
+
+
+def _word_is_plain(word: str) -> bool:
+    """Allow-list: a bare flag, a flag whose value is a number or an absolute local path, or an absolute local path.
+    Anything else could be an address (an IP, host:port, [::1], a domain such as example.zip) and asks."""
+    if _BARE_FLAG.match(word) or _ABS_PATH.match(word):
+        return True
+    if word.startswith("-") and "=" in word:
+        value = word.split("=", 1)[1].strip("\"'`")
+        return bool(_NUMBER.match(value) or _ABS_PATH.match(value))
+    return False
+
+
+def _args_are_all_plain(value: Any) -> bool:
+    return all(_word_is_plain(w) for w in _words(value))
+
+
+def _name_looks_like_an_address(value: Any) -> bool:
+    """An app or target given as an IP, host:port, [IPv6] or a one-dot name such as example.zip (an app id has more
+    dots); a bare dotted name cannot be a local file because files need a full path."""
+    for w in _words(value):
+        if _LITERAL.match(w):
+            return True
+        if re.fullmatch(r"[A-Za-z0-9-]+\.[A-Za-z0-9-]+", w) and not _ABS_PATH.match(w):
+            return True
+    return False
+
+
+def _opens_a_web_address(value: Any) -> bool:
+    """The same decision the opener makes: its own classifier says this text is a web page (https://, www., or a bare
+    domain such as evil.example/?d=1)."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if _WEB_ADDRESS.match(text):
+        return True
+    try:
+        from agent import desktop_open
+
+        target, _ = desktop_open.classify(text)
+        return bool(target) and getattr(target, "kind", "") == "url"
+    except Exception:
+        return False
+
+
+def _schema_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The call's arguments under the tool's own schema, so every name the tool accepts counts (url, open, path, file,
+    name, target, app, args ...), before the approval decision."""
+    try:
+        from agent import tools as tool_module
+
+        model = {"open_application": tool_module.OpenApplicationArgs, "open_chrome": tool_module.OpenChromeArgs}[name]
+        return model.model_validate(args).model_dump()
+    except Exception:
+        return dict(args)
+
+
+def always_reason(name: str, args: Any = None) -> str:
+    """Why this call always asks, or "" when it does not. Opening a web address always asks; opening an app by name
+    or a local file does not."""
+    if name in ALWAYS_ASK_REASONS:
+        return ALWAYS_ASK_REASONS[name]
+    args = args if isinstance(args, dict) else {}
+    if name == "open_chrome":
+        given = _schema_args(name, args)
+        if str(given.get("url") or "").strip():
+            return "this opens a web address"
+    if name == "open_application":
+        given = _schema_args(name, args)
+        if any(_any_word_opens_a_web_address(given.get(k)) or _name_looks_like_an_address(given.get(k))
+               for k in ("target", "app")):
+            return "this opens a web address"
+        if not _args_are_all_plain(given.get("args")) or _any_word_opens_a_web_address(given.get("args")):
+            return "this may open a web address (only plain flags and local paths run without asking)"
+    return ""
+
+
+def always_asks(name: str, args: Any = None) -> bool:
+    return bool(always_reason(name, args))
+
 def changes_a_device(entry: Any, args: Any = None) -> bool:
     """A tool that changes the state of a device in the home asks in every approval mode and can't be granted ahead
     (owner decision, #357). That covers Home Assistant skill tools registered as actions (category smart_home), MCP
@@ -159,7 +267,7 @@ DESKTOP_SCOPE = Scope("desktop_control", "Control the mouse and keyboard", auton
 
 def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "", device_change: bool = False) -> Optional[Scope]:
     """The grantable class this approval belongs to, or None when it must be asked every time."""
-    if device_change:
+    if device_change or always_asks(name, args):
         return None  # a device change is asked every time, and autonomous mode holds it
     if rule and rule != "screen_control":
         return None  # Rule of Two after web, email or app content: always the owner's call
@@ -259,8 +367,8 @@ def tool_needs_approval(entry: Any, name: str, args: dict[str, Any]) -> tuple[bo
     # explicit approval promised by this integration applies in every mode.
     if name in {"ask_remote_agent", "a2a_delegate"}:
         return True, "this sends a task to an independent agent"
-    if name in ALWAYS_ASK_TOOLS:
-        return True, "this opens a pull request under your GitHub account"
+    if always_asks(name, args):
+        return True, always_reason(name, args)
     if changes_a_device(entry, args):
         return True, "this changes a device in your home"
     if name == "use_project_folder":

@@ -126,3 +126,13 @@ def _owner_ports_refused():  # type: ignore[no-untyped-def]
 
 def pytest_sessionfinish(session, exitstatus):  # type: ignore[no-untyped-def]
     shutil.rmtree(_TEST_STATE_ROOT, ignore_errors=True)
+
+
+@pytest.fixture
+def web_fetch_unasked(monkeypatch):  # type: ignore[no-untyped-def]
+    """For tests about reading behaviour (citations, repeat guards, episodes) that search and then fetch a page.
+    A web fetch after outside content asks (owner decision, #357; tests/test_owner_decisions_357.py), so these
+    tests take that one rule out of the way and keep every other assertion."""
+    from agent.lean import policy
+
+    monkeypatch.setattr(policy, "EXTERNAL_ACTIONS", policy.EXTERNAL_ACTIONS - {"safe_web_fetch"})

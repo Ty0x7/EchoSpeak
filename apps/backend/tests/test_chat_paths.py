@@ -105,6 +105,7 @@ def test_simple_question_is_one_model_call_and_no_tools():
     assert trace["path"] == "direct" and trace["calls"] == [] and trace["stop_reason"] == "answered"
 
 
+@pytest.mark.usefixtures("web_fetch_unasked")
 def test_current_information_searches_reads_and_cites_what_it_read():
     script = Script([
         _call("web_search", query="product X release date 2026"),
@@ -120,6 +121,7 @@ def test_current_information_searches_reads_and_cites_what_it_read():
     assert trace["corrections"] == []
 
 
+@pytest.mark.usefixtures("web_fetch_unasked")
 def test_research_with_a_made_up_link_gets_one_correction_then_a_grounded_answer():
     invented = "https://made-up.example/report"
     script = Script([

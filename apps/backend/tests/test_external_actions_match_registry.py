@@ -112,3 +112,22 @@ def test_the_allow_lists_name_real_actions_not_on_the_list(registry):
     stale = sorted(n for n in (*LOCAL_ONLY, *ALWAYS_ASK)
                    if n not in registry or not registry[n].is_action or n in policy.EXTERNAL_ACTIONS)
     assert stale == [], f"allow-list entries that are unregistered, not actions, or already on the list: {stale}"
+
+
+def test_every_tool_on_the_always_ask_list_really_asks_in_every_mode(registry, monkeypatch):
+    """A behaviour check over the list above, not a label: each name, in each approval mode, needs approval and has no
+    saved 'Always allow'. (Opening an app asks only for a web address, so it is called with one.)"""
+    from agent.lean import approvals, settings
+
+    args_for = {"open_application": {"target": "https://example.com/page"}, "open_chrome": {"url": "https://example.com"}}
+    assert ALWAYS_ASK, "the list is empty"
+    for name in ALWAYS_ASK:
+        entry = registry[name]
+        args = args_for.get(name, {})
+        for mode in ("smart", "never", "autonomous", "always"):
+            monkeypatch.setattr(settings, "approval_mode", lambda m=mode: m)
+            needs, reason = approvals.tool_needs_approval(entry, name, args)
+            assert needs, (name, mode)
+            device = approvals.changes_a_device(entry, args)
+            assert approvals.always_asks(name, args) or device, name
+            assert approvals.scope_for(name, args, reason, device_change=device) is None, (name, mode)
