@@ -32,6 +32,7 @@ _UNFINISHED = {
     "stopped": "it was stopped",
     "context": "the conversation outgrew the model's context window",
     "repeat_reads": "it kept re-reading the same unchanged lines instead of making progress",
+    "held": "the project was held by an earlier action whose outcome nobody had recorded",
 }
 
 # A request that only asks to carry on, possibly asking why it stopped. Short, and nothing else in it.

@@ -31,7 +31,7 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from agent.coordination import WorkBudgetExhausted
+from agent.coordination import HOLD_MARK, WorkBudgetExhausted
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
@@ -325,6 +325,9 @@ _CLAIMS_DONE = re.compile(
     r"works\s+(?:now|correctly|as\s+expected)|looks\s+good)")
 
 REFUSAL_STOP = 10
+# Hold refusals in one request before the run stops and says what holds the project. The first is shown to the
+# model (a write in flight can clear in a moment); a second means the hold won't clear without the owner.
+HOLD_STOP = 2
 # A2.0 (owner's 11.18.4 zombie game, 14 December 2026): 546 lines written, then about 25 reads of the same unchanged
 # file over 24 minutes, each followed by "Earlier steps summarized to fit the context window", ending in "Work
 # budget exhausted". Compaction forgot the earlier reads each time, so no guard counted them. A read whose every line
@@ -531,6 +534,7 @@ class LeanTurn:
         self._list_lines: list[str] = []
         self._free_steps = 0
         self._reread_stop = ""
+        self._holds: list[str] = []   # hold refusals from the work ledger this request (_tool_run)
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
         # What this request has displayed, so an unchanged re-read isn't displayed again (#248, append-only).
@@ -1031,6 +1035,7 @@ class LeanTurn:
             self._ledger.attach("carried", request_message, "the current contents carried at the start of this request")
         self._read_shapes, self._rereads = {}, 0
         self._since_write, self._reread_stop = {}, ""
+        self._holds = []
         self._crowded = set()
         self._terminal_reads = {}
         self._paged = {}
@@ -1608,6 +1613,15 @@ class LeanTurn:
                 self._append_text("text", step, note)
                 self.emit({"type": "agent_token", "step": step, "data": note})
                 break
+            if len(self._holds) >= HOLD_STOP:
+                # Held twice: the hold doesn't clear by itself, and reading on would only spend the work budget
+                # and end on "work budget exhausted", hiding the cause (19 December 2026).
+                stop_reason = "held"
+                note = ("I stopped here: the project is held by an earlier action, so I can't make changes until "
+                        "it's cleared. " + self._holds[-1].removeprefix("Not run: "))
+                self._append_text("text", step, note)
+                self.emit({"type": "agent_token", "step": step, "data": note})
+                break
             if self._refusals >= REFUSAL_STOP:
                 # Circuit breaker: hand back to the user instead of probing for a way around "no".
                 stop_reason = "refusals"
@@ -1733,6 +1747,7 @@ class LeanTurn:
                 self.task_list.on_answer()
             reason = ("stopped by you" if self.cancel.is_set() else
                       {"max_steps": "step limit", "repeat_reads": "the same reads again", "refusals": "refused actions",
+                       "held": "held by an earlier action",
                        "output_limit": "output limit"}.get(stop_reason, "") or ("error" if error else "replied"))
             self.task_list.stop(reason)
         if self.cancel.is_set():
@@ -4086,6 +4101,8 @@ class LeanTurn:
             except PermissionError as exc:
                 # The work ledger refused this action (a held resource, the work's grant or budget). That is
                 # a result the agent can read and explain, not a crash of the whole turn (review R2).
+                if HOLD_MARK in str(exc):
+                    self._holds.append(f"Not run: {exc}")
                 return ToolResult(False, f"Not run: {exc}", 0, outcome="refused")
             if name in file_access.READ_TOOLS:
                 # Folders the owner allowed for reading reach the tool boundary (agent.tools._safe_file_path).
@@ -4232,7 +4249,8 @@ class LeanTurn:
         if name == "task_list":
             # Bookkeeping: never a success or a new action in the progress counts (SPEC §3.6).
             self._list_sigs.add(self._sig(name, args))
-        else:
+        elif ok or HOLD_MARK not in str(output or ""):
+            # A hold refusal is the ledger's, not the agent's: it doesn't count against renewing the work budget.
             self._outcomes.append(bool(ok))
         if ok and name != "task_list" and self.task_list is not None:
             self.task_list.work_calls += 1      # the evidence a tick needs (task_list.py)
