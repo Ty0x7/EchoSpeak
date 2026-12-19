@@ -229,6 +229,45 @@ def test_claude_effort_uses_output_config_and_catalog_retains_reported_limits():
     assert entry["context_limit"] == 1048576 and entry["output_limit"] == 65536 and entry["validated"] is False
 
 
+def test_claude_unbound_thinking_block_retries_once_with_drop_block():
+    seen = []
+    error = {"type": "error", "error": {"type": "invalid_request_error", "message":
+             "messages.25.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."}}
+    def respond(request):
+        seen.append((json.loads(request.content), request.headers.get("anthropic-beta", "")))
+        if len(seen) == 1:
+            return httpx.Response(400, json=error)
+        return httpx.Response(200, text="data: " + json.dumps({"type": "message_stop"}) + "\n")
+    client = _http_client("anthropic", [])
+    client._http = httpx.Client(base_url=client.endpoint.base_url, transport=httpx.MockTransport(respond))
+    client.endpoint.model = "claude-opus-5-5"
+    try:
+        client.stream_turn([{"role": "user", "content": "fixture"}])
+        assert len(seen) == 2 and "thinking" not in seen[0][0]
+        assert seen[1][0]["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
+        assert "thinking-binding-controls-2026-08-01" in seen[1][1]
+        # The setting isn't stored server-side, so later requests on this client keep sending it.
+        client.stream_turn([{"role": "user", "content": "again"}])
+        assert len(seen) == 3 and "block_binding" in seen[2][0]["thinking"]
+    finally:
+        client.close()
+
+
+def test_claude_other_400s_are_not_retried():
+    calls = []
+    def respond(request):
+        calls.append(1)
+        return httpx.Response(400, json={"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens too large"}})
+    client = _http_client("anthropic", [])
+    client._http = httpx.Client(base_url=client.endpoint.base_url, transport=httpx.MockTransport(respond))
+    try:
+        with pytest.raises(Exception):
+            client.stream_turn([{"role": "user", "content": "fixture"}])
+        assert len(calls) == 1
+    finally:
+        client.close()
+
+
 def test_gemini_tool_signature():
     client = _http_client("gemini", [{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "search", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "sig"}}}]}, "finish_reason": "tool_calls"}]}])
     try:
@@ -466,3 +505,54 @@ def test_model_lists_report_the_saved_model_so_pickers_restore_it(monkeypatch):
     assert asyncio.run(routes.list_provider_models(provider="lmstudio"))["saved_model"] == "google/gemma-4-e4b"
     # Another local app than the configured one has no saved model of its own.
     assert asyncio.run(routes.list_provider_models(provider="ollama"))["saved_model"] == ""
+
+
+def test_anthropic_catalog_limits_are_mapped():
+    entry = cloud._model_entry("anthropic", {"id": "claude-x", "display_name": "Claude X", "max_input_tokens": 1000000, "max_tokens": 128000})
+    assert entry["context_limit"] == 1000000 and entry["output_limit"] == 128000
+    nulls = cloud._model_entry("anthropic", {"id": "claude-y", "max_input_tokens": None, "max_tokens": None})
+    assert "context_limit" not in nulls and "output_limit" not in nulls
+    gemini = cloud._model_entry("gemini", {"name": "models/g", "inputTokenLimit": 2000, "outputTokenLimit": 100, "supportedGenerationMethods": ["generateContent"]})
+    assert gemini["context_limit"] == 2000 and gemini["output_limit"] == 100
+
+
+def test_cloud_context_budget_uses_catalog_window_not_64k_fallback(monkeypatch):
+    from agent.lean import settings
+    monkeypatch.setattr(cloud, "_DISCOVERED_LIMITS", {})
+    monkeypatch.setattr(cloud, "_CATALOG_TRIED", set())
+    calls = []
+    def fake_list(provider, api_key=None):
+        calls.append(provider)
+        cloud._remember_limits(provider, [{"id": "claude-x", "context_limit": 1000000, "output_limit": 128000}])
+        return {}
+    monkeypatch.setattr(cloud, "list_cloud_models", fake_list)
+    monkeypatch.setattr(config, "model_capability_profiles", {}, raising=False)
+    monkeypatch.setattr(settings, "_setting", lambda name, default=None: 0 if name == "lean_context_tokens" else default)
+    endpoint = Endpoint("https://api.anthropic.com/v1", "k", "claude-x", "anthropic", False)
+    assert settings.context_tokens(endpoint) == 1000000
+    assert settings.context_tokens(endpoint) == 1000000
+    assert calls == ["anthropic"]  # catalog fetched once, then cached
+    unknown = Endpoint("https://api.anthropic.com/v1", "k", "claude-unknown", "anthropic", False)
+    assert settings.context_tokens(unknown) >= 64000  # unknown model keeps the old fallback, no refetch
+    assert calls == ["anthropic"]
+
+
+def test_anthropic_messages_replays_thinking_only_for_current_turn():
+    from agent.lean.cloud_streams import anthropic_messages
+    thinking = {"type": "thinking", "thinking": "plan", "signature": "sig"}
+    call = {"type": "tool_use", "id": "t1", "name": "file_read", "input": {}}
+    messages = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "", "provider_blocks": [thinking, call]},
+        {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+        {"role": "assistant", "content": "done", "provider_blocks": [{"type": "redacted_thinking", "data": "x"}, {"type": "text", "text": "done"}]},
+        {"role": "user", "content": "continue"},
+        {"role": "assistant", "content": "", "provider_blocks": [dict(thinking, signature="sig2"), dict(call, id="t2")]},
+        {"role": "tool", "tool_call_id": "t2", "content": "ok"},
+    ]
+    _, turns = anthropic_messages(messages)
+    types = [[b["type"] for b in t["content"]] for t in turns]
+    assert types[1] == ["tool_use"]  # finished turn: thinking stripped
+    assert types[3] == ["text"]  # redacted thinking stripped too
+    assert types[5] == ["thinking", "tool_use"]  # turn in progress: untouched
+    assert turns[5]["content"][0]["signature"] == "sig2"

@@ -142,7 +142,13 @@ def capability_profile(provider: str, model: str) -> dict[str, Any]:
     found = registry.get(f"{provider}:{model}") or registry.get(model)
     if isinstance(found, dict):
         return found
-    return dict(BUILTIN_LOCAL_PROFILES.get(f"{provider}:{model}") or {})
+    builtin = BUILTIN_LOCAL_PROFILES.get(f"{provider}:{model}")
+    if builtin:
+        return dict(builtin)
+    # Cloud models: the limits their own catalog reported (Anthropic max_input_tokens,
+    # Gemini inputTokenLimit), so the trim budget is the real window, not the 64000 fallback.
+    from agent.cloud_providers import discovered_limits
+    return discovered_limits(provider, model)
 
 
 def _loopback_url(url: Any) -> str:

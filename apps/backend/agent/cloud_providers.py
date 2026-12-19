@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 import re
+import threading
 import httpx
 from config import config
 
@@ -111,8 +112,14 @@ def _model_entry(provider: str, item: dict) -> dict:
         chat = not any(s in low for s in ("image", "video", "imagine", "embed", "voice"))
     if not chat:
         reason = "Specialized model; unavailable in the chat picker"
-    limits = {target: item[source] for source, target in (("inputTokenLimit", "context_limit"), ("outputTokenLimit", "output_limit"))
-              if isinstance(item.get(source), int) and item[source] > 0}
+    # Gemini names its limits inputTokenLimit/outputTokenLimit; Anthropic's Models API uses
+    # max_input_tokens/max_tokens (either may be null). First present value wins.
+    limits: dict[str, int] = {}
+    for source, target in (("inputTokenLimit", "context_limit"), ("max_input_tokens", "context_limit"),
+                           ("outputTokenLimit", "output_limit"), ("max_tokens", "output_limit")):
+        value = item.get(source)
+        if target not in limits and isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            limits[target] = value
     return {"id": model, "name": item.get("displayName") or item.get("display_name") or model, "chat": chat, "live": live,
             "transport": "gemini_live" if live else chat_transport(provider, model),
             "validated": False, "reason": reason, **limits}
@@ -122,6 +129,44 @@ def chat_transport(provider: str, model: str) -> str:
     if provider == "openai" and str(model).lower().startswith("gpt-6"):
         return "responses"
     return "anthropic_messages" if provider == "anthropic" else "chat_completions"
+
+
+_DISCOVERED_LIMITS: dict[str, dict[str, int]] = {}
+_CATALOG_TRIED: set[str] = set()
+_LIMITS_LOCK = threading.Lock()
+
+
+def _remember_limits(provider: str, entries: Any) -> None:
+    with _LIMITS_LOCK:
+        for entry in entries:
+            limits = {k: entry[k] for k in ("context_limit", "output_limit") if entry.get(k)}
+            if entry.get("id") and limits:
+                _DISCOVERED_LIMITS[f"{provider}:{entry['id']}"] = limits
+
+
+def discovered_limits(provider: str, model: str, fetch: bool = True) -> dict[str, int]:
+    """Token limits the provider's own model catalog reported for this model, else {}.
+
+    Without this, cloud models fell through to settings.context_tokens' 64000 fallback
+    (shown as "62K") and the trimmer rewrote history a 1M-window model never needed trimmed.
+    The catalog is fetched at most once per provider per process; failures are not retried.
+    """
+    if provider not in CLOUD_PROVIDERS or not model:
+        return {}
+    key = f"{provider}:{model}"
+    with _LIMITS_LOCK:
+        found = _DISCOVERED_LIMITS.get(key)
+        tried = provider in _CATALOG_TRIED
+        if found is None and fetch and not tried:
+            _CATALOG_TRIED.add(provider)
+    if found is None and fetch and not tried:
+        try:
+            list_cloud_models(provider)
+        except Exception:  # never let a catalog problem break a turn
+            pass
+        with _LIMITS_LOCK:
+            found = _DISCOVERED_LIMITS.get(key)
+    return dict(found or {})
 
 
 def list_cloud_models(provider: str, api_key: str | None = None) -> dict:
@@ -158,6 +203,7 @@ def list_cloud_models(provider: str, api_key: str | None = None) -> dict:
                 params["pageToken" if provider == "gemini" else "after_id"] = token
             else:
                 raise ValueError("Model catalog exceeded pagination limit")
+        _remember_limits(provider, entries.values())
         result.update(catalog=sorted(entries.values(), key=lambda m: m["id"]), models=sorted(m["id"] for m in entries.values() if m["chat"]), reachable=True)
         result["message"] = f"Catalog reachable · {len(entries)} models listed · {len(result['models'])} chat candidates. Selected-model response not tested."
     except (httpx.HTTPError, ValueError, TypeError):
