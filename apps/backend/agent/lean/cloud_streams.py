@@ -2,11 +2,33 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
+from contextlib import closing
 from typing import Any
 from agent.lean import settings
 from agent.lean.provider import ModelTurn, ToolCall, ProviderError
+
+log = logging.getLogger(__name__)
+
+# Claude docs, "Fix a thinking block bound to a different conversation": the exact 400 the API returns when
+# content before a replayed thinking block changed. drop_block needs this beta header on every request.
+_THINKING_BINDING_ERROR = "bound to a different conversation"
+_THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+
+
+def _drop_unbound_thinking(body: dict, headers: dict) -> None:
+    """Ask the API to drop thinking blocks whose earlier history changed, instead of rejecting the request."""
+    body["thinking"] = {**body.get("thinking", {"type": "adaptive"}),
+                        "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+    betas = [b.strip() for b in headers.get("anthropic-beta", "").split(",") if b.strip()]
+    if _THINKING_BINDING_BETA not in betas:
+        headers["anthropic-beta"] = ",".join(betas + [_THINKING_BINDING_BETA])
+
+
+def _anthropic_open(client, body: dict, headers: dict):
+    return client._http.send(client._http.build_request("POST", "/messages", json=body, headers=headers), stream=True)
 
 
 def _content_parts(content: Any, *, google: bool = False) -> list[dict]:
@@ -30,10 +52,16 @@ def _content_parts(content: Any, *, google: bool = False) -> list[dict]:
     return parts
 
 
+_THINKING_TYPES = ("thinking", "redacted_thinking")
+
+
 def anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
     system, turns = [], []
     toolset_calls: dict[str, str] = {}  # tool_use id -> toolset name, for the matching results
-    for message in messages:
+    # Signed thinking is bound to the exact history before it. Finished turns get compacted and
+    # summarised later, so replay thinking only for the turn in progress (after the last user message).
+    current_turn = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+    for index, message in enumerate(messages):
         role = message.get("role")
         if role in ("system", "developer"):
             system.extend(p["text"] for p in _content_parts(message.get("content")) if p.get("type") == "text")
@@ -49,9 +77,12 @@ def anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
             parts = [result]
         else:
             role = "assistant" if role == "assistant" else "user"
-            parts = message.get("provider_blocks") or _content_parts(message.get("content"))
+            blocks = message.get("provider_blocks") or []
+            if blocks and index < current_turn:
+                blocks = [b for b in blocks if b.get("type") not in _THINKING_TYPES]
+            parts = list(blocks) or _content_parts(message.get("content"))
             toolset_calls.update({b["id"]: b["toolset_name"] for b in parts if b.get("type") == "tool_use" and b.get("toolset_name")})
-            if not message.get("provider_blocks"):
+            if not blocks:
                 for call in message.get("tool_calls") or []:
                     function = call["function"]
                     parts.append({"type": "tool_use", "id": call["id"], "name": function["name"], "input": json.loads(function.get("arguments") or "{}")})
@@ -106,9 +137,26 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
     prompt_tokens = 0
     from agent.cloud_providers import cloud_headers
     headers = cloud_headers("anthropic", client.endpoint.api_key)
-    with client._http.stream("POST", "/messages", json=body, headers=headers) as response:
+    if getattr(client, "_anthropic_drop_unbound_thinking", False):
+        _drop_unbound_thinking(body, headers)
+    response = _anthropic_open(client, body, headers)
+    if response.status_code >= 400:
+        detail = response.read().decode(errors="replace").replace(client.endpoint.api_key, "[redacted]")
+        response.close()
+        if response.status_code != 400 or _THINKING_BINDING_ERROR not in detail or "block_binding" in body.get("thinking", {}):
+            raise ProviderError(response.status_code, detail, "anthropic")
+        # History before a signed thinking block changed (trimming, compaction, an edited turn), so the API
+        # can't verify it. Let it drop such blocks instead of failing every later request in this chat.
+        # The setting isn't stored server-side, so the client keeps sending it from now on.
+        log.warning("Anthropic rejected a replayed thinking block (bound to a different conversation); retrying with drop_block")
+        client._anthropic_drop_unbound_thinking = True
+        _drop_unbound_thinking(body, headers)
+        response = _anthropic_open(client, body, headers)
         if response.status_code >= 400:
-            raise ProviderError(response.status_code, response.read().decode(errors="replace").replace(client.endpoint.api_key, "[redacted]"), "anthropic")
+            detail = response.read().decode(errors="replace").replace(client.endpoint.api_key, "[redacted]")
+            response.close()
+            raise ProviderError(response.status_code, detail, "anthropic")
+    with closing(response):
         for line in response.iter_lines():
             if cancel is not None and cancel.is_set():
                 turn.finish_reason = "cancelled"
