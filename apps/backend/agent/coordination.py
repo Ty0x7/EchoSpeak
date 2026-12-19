@@ -105,7 +105,10 @@ def _resource(tool: str, work: dict) -> str:
 
 # Bookkeeping that never touches the project: a hold refuses none of it, so a held run can still keep its list,
 # record what success means and ask the owner (19 December 2026: a stale unknown action refused even task_list).
-HOLD_FREE_TOOLS = frozenset({"task_list", "set_objective", "ask_user"})
+HOLD_FREE_TOOLS = frozenset({"task_list", "set_objective", "ask_user",
+                             # Artifacts live in EchoSpeak's data folder (agent/lean/artifacts.py), never the project:
+                             # a held run's patch or report should still reach the owner's side panel.
+                             "create_artifact", "update_artifact"})
 # Every hold refusal contains this, so the run (agent/lean/loop.py) can tell a hold from the agent's own failure.
 HOLD_MARK = " is held: "
 

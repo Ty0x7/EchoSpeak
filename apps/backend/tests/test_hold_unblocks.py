@@ -72,7 +72,7 @@ def test_the_safety_rule_still_holds_writes(tmp_path):
             _next(ledger, tool)
 
 
-@pytest.mark.parametrize("tool", ["task_list", "set_objective", "ask_user"])
+@pytest.mark.parametrize("tool", ["task_list", "set_objective", "ask_user", "create_artifact", "update_artifact"])
 def test_bookkeeping_is_never_held(tmp_path, tool):
     ledger, _ = _held(tmp_path)
     assert _next(ledger, tool)
