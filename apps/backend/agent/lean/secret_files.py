@@ -27,8 +27,13 @@ _NAMED = re.compile(r"(?i)(secret|credential|password|passwd|token|apikey|api_ke
 _DATA_SUFFIXES = {"", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".txt", ".properties", ".env"}
 # KEY=value, KEY: value, "key": "value", export KEY=value, with or without a line number before it: file_read's
 # "  12| ", self_read's "   2: ", rg's "2:" and its context lines' "2-" (#325).
-_ASSIGNMENT = re.compile(r"^(?P<prefix>\s*(?:\d+[|:-]\s?)?[{\[,\s]*(?:export\s+)?[\"']?[A-Za-z_][\w.\-]*[\"']?\s*[=:]\s*)"
-                         r"(?P<value>[^\s{\[].*?)(?P<tail>\s*,?\s*)$")
+# A ":" followed by "//" is a URL's scheme, not a setting: "https://github.com/…" read as `https: <value>` hid every
+# link a command printed, such as the PR address `gh pr create` returns (19 December 2026).
+_ASSIGNMENT = re.compile(r"^(?P<prefix>\s*(?:\d+[|:-]\s?)?[{\[,\s]*(?:export\s+)?[\"']?[A-Za-z_][\w.\-]*[\"']?\s*"
+                         r"(?:=|:(?!//))\s*)(?P<value>[^\s{\[].*?)(?P<tail>\s*,?\s*)$")
+# The credential in a link: `https://user:TOKEN@github.com` (a .git-credentials line) or `https://TOKEN@github.com`.
+# Only it is hidden; the rest of the link stays readable.
+_URL_PASSWORD = re.compile(r"(?P<head>\b[A-Za-z][\w+.\-]*://(?:[^\s/:@]*:)?)[^\s/:@]+(?=@)")
 # Settings that aren't secrets: flags, empty markers, small numbers.
 _NOT_SECRET = re.compile(r"(?i)true|false|null|none|yes|no|on|off|\d{1,6}")
 _PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*(PRIVATE KEY|CERTIFICATE)-----")
@@ -243,7 +248,7 @@ def mask(text: str) -> str:
         if match and len(value) >= 4 and not _NOT_SECRET.fullmatch(value):
             lines.append(f"{match.group('prefix')}{HIDDEN}{match.group('tail')}")
         else:
-            lines.append(line)
+            lines.append(_URL_PASSWORD.sub(lambda m: m.group("head") + HIDDEN, line))
     return "\n".join(lines)
 
 

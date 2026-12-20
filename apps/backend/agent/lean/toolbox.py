@@ -1179,7 +1179,17 @@ class Toolbox:
 
 
 def describe_call(name: str, args: dict[str, Any]) -> str:
-    """One readable line for the chat timeline and approval cards."""
+    """One readable line for the chat timeline and approval cards. It never raises: the line is only a label, and
+    the run calls it before and after every tool and on every approval, so a model's odd arguments failing here
+    failed the whole turn (a malformed URL, as "Invalid IPv6 URL", five turns in a row on 19 December 2026)."""
+    try:
+        return _describe_call(name, args if isinstance(args, dict) else {})
+    except Exception:
+        logger.debug("Tool label failed for {}", name, exc_info=True)
+        return str(name)
+
+
+def _describe_call(name: str, args: dict[str, Any]) -> str:
     pick = lambda *keys: next((str(args[k]) for k in keys if args.get(k)), "")  # noqa: E731
     if name == "ask_user":
         return f"Asking you: {pick('question')[:90]}"
