@@ -101,6 +101,14 @@ def profile_for(model: str, *, local: bool) -> str:
     return "compact" if local and size is not None and size <= SMALL_MODEL_BILLIONS else "full"
 
 
+def _host(url: str) -> str:
+    """The link's host for a note; a malformed link (an unbalanced "[" raises "Invalid IPv6 URL") is shown as written."""
+    try:
+        return urlsplit(url).netloc or url
+    except ValueError:
+        return url[:60]
+
+
 def normalize_url(url: str) -> str:
     """Comparable form: no fragment, no tracking parameters, no trailing slash, lower-case host."""
     try:
@@ -411,7 +419,7 @@ class ChatRun:
         bad = (audit["unknown"] + audit["unsupported"]) if self.researched else []
         if bad:
             replacement = unlink(text, set(bad))
-            hosts = ", ".join(dict.fromkeys(urlsplit(u).netloc for u in bad))
+            hosts = ", ".join(dict.fromkeys(_host(u) for u in bad))
             notes.append(f"Unverified links removed ({hosts}): they pointed to pages that weren't retrieved "
                          "or couldn't support the answer.")
         figures = unsupported_figures(replacement or text, self.corpus, self.user_message) if self.researched and self.corpus else []

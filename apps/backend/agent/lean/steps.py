@@ -52,7 +52,12 @@ def done_label(label: str) -> str:
 
 def short_url(url: str, limit: int = 48) -> str:
     """'https://www.rtings.com/microphone/reviews/best' -> 'rtings.com/microphone/reviews/best'."""
-    parsed = urlparse(str(url or "").strip())
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        # "http://{host}:{int(ep[" (a model's half-written f-string) raised "Invalid IPv6 URL" here, inside the
+        # progress label, and failed the whole turn before the tool ran (19 December 2026, five times in a row).
+        return str(url or "")[:limit]
     host = (parsed.netloc or "").removeprefix("www.")
     if not host:
         return str(url or "")[:limit]
