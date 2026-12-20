@@ -103,6 +103,35 @@ def _resource(tool: str, work: dict) -> str:
     return "session:" + (work.get("session_id") or "unscoped")
 
 
+# Bookkeeping that never touches the project: a hold refuses none of it, so a held run can still keep its list,
+# record what success means and ask the owner (19 December 2026: a stale unknown action refused even task_list).
+HOLD_FREE_TOOLS = frozenset({"task_list", "set_objective", "ask_user",
+                             # Artifacts live in EchoSpeak's data folder (agent/lean/artifacts.py), never the project:
+                             # a held run's patch or report should still reach the owner's side panel.
+                             "create_artifact", "update_artifact"})
+# Every hold refusal contains this, so the run (agent/lean/loop.py) can tell a hold from the agent's own failure.
+HOLD_MARK = " is held: "
+
+
+def hold_message(resource: str, held: dict, why: str, *, same_chat: bool) -> str:
+    """The refusal for a held resource: what holds it, from which chat, and the steps that actually clear it.
+    The old text pointed at "Activity › Agent work" only, which the terminal client doesn't have and which hides
+    another chat's work unless "All conversations" is ticked."""
+    from agent.lean.policy import redact_secrets
+    launched = held.get("launched") or [{}]
+    command = " ".join(str(launched[0].get("command") or "").split())
+    what = f"{held['tool']} {json.dumps(redact_secrets(command)[:120])}" if command else held["tool"]
+    where = "this chat" if same_chat else "another chat"
+    if held["status"] == "unknown":
+        steps = ("To clear it, record what happened: in the desktop app open the right side panel › Activity › "
+                 "Agent work" + ("" if same_chat else " (tick \"All conversations\")") + ", write what you checked "
+                 "in the item's box and click Resume after reconciliation. Without the desktop app, POST "
+                 f"/lean/work/{held['work_id']} with action \"ready\", its current revision and a reconciliation note.")
+    else:
+        steps = "Wait for it to finish, or stop it from Activity › Agent work in the desktop app."
+    return f"Resource {resource}{HOLD_MARK}{why} (work {held['work_id']}, {what}, from {where}). {steps}"
+
+
 def _tracked_pid(effects):
     """The host pid of a background process this backend started (None for a sandbox process)."""
     try:
@@ -662,7 +691,10 @@ class Coordinator:
             work = self._work(data, context.work_id, context.principal)
             # Cooperative resource exclusion, not an OS sandbox. Unknown writes
             # retain their reservation until the owner records reconciliation.
-            bookkeeping = tool in {"delegate_to_agent", "spawn_workers", "complete_task", "assign_tasks", "work_status", "agent_notes", "propose_agent_change"}
+            # A checklist tick, an objective or a question to the owner touches nothing in the project, so a
+            # hold never refuses it (a stale unknown action used to refuse even task_list, 19 December 2026).
+            bookkeeping = tool in {"delegate_to_agent", "spawn_workers", "complete_task", "assign_tasks", "work_status",
+                                   "agent_notes", "propose_agent_change", *HOLD_FREE_TOOLS}
             own_process = tool == "process_stop" and any(any(e.get("running") == args.get("process_id") for e in a.get("effects", [])) for a in data["actions"].values())
             resource = "" if read_only or bookkeeping or own_process else _resource(tool, work)
             if resource:
@@ -694,8 +726,9 @@ class Coordinator:
                     why = {"intent": "another action is writing to it right now",
                            "unknown": "an earlier action's outcome is unknown and needs checking",
                            "background": "a process another chat started is still running"}[held["status"]]
-                    raise PermissionError(f"Resource {resource} is held: {why} (work {held['work_id']}, {held['tool']}). "
-                                          "Wait for it, or inspect and reconcile it in Activity › Agent work.")
+                    mine = data["attempts"].get(context.attempt_id, {}).get("session_id")
+                    theirs = data["attempts"].get(held.get("attempt_id"), {}).get("session_id")
+                    raise PermissionError(hold_message(resource, held, why, same_chat=bool(mine) and mine == theirs))
             data["actions"][action_id] = {"id": action_id, "work_id": context.work_id, "attempt_id": context.attempt_id,
                 "principal": context.principal, "agent_id": context.agent_id, "tool": tool, "snapshot": snapshot,
                 "read_only": read_only or bookkeeping, "resource": resource, "status": "intent", "created_at": time.time()}
