@@ -117,6 +117,12 @@ def test_a_password_inside_a_link_is_still_hidden(line, secret):
     assert "github.com" in out or "db.internal" in out  # the rest of the link stays readable
 
 
+def test_a_key_colon_link_line_is_hidden_whole():
+    # "remote: postgres://app:pw@…" reads as the setting `remote`, so its whole value goes, not just the password.
+    out = mask("remote: postgres://app:s3cretpw@db.internal/app")
+    assert "s3cretpw" not in out and "postgres://" not in out and out == "remote: " + HIDDEN
+
+
 def test_settings_that_hold_links_are_still_hidden():
     out = mask("DATABASE_URL=postgres://app:pw@db/app\nhomepage: https://example.com/private-token")
     assert "postgres://" not in out and "private-token" not in out
