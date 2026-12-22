@@ -69,7 +69,7 @@ export function AgentWalkthrough() {
     <section id="watch" className="shell h-agents" aria-labelledby="agents-title" tabIndex={-1}>
       <div className="h-agents-copy">
         <h2 id="agents-title">Give an agent a job to finish.</h2>
-        <p>Follow an agent as it reads your project, makes a change and checks the result.</p>
+        <p>Follow one small job. The agent reads the project, makes the change and runs the tests, then tells you how it went.</p>
       </div>
       <div className="w-panel" ref={panel} data-stage={stage} data-running={running} style={{ ["--at" as string]: stage, ["--ms" as string]: `${STAGES[stage].ms}ms` }}>
         <Work />

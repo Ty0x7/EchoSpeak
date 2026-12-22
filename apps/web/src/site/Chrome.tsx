@@ -174,7 +174,7 @@ export function SiteFooter() {
     <footer className="site-footer">
       <div className="site-footer-brand">
         <Link className="wordmark" to="/"><Face size={24} /><span>EchoSpeak</span></Link>
-        <p>An open-source AI workspace.</p>
+        <p>An open-source AI agent for your own computer.</p>
         <PixelToggle />
       </div>
       <nav aria-label="Footer">

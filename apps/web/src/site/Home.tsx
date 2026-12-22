@@ -7,6 +7,7 @@ import { MorphLink } from "./Morph";
 import { Scene } from "./scenes/Scenes";
 import { usePlay } from "./scenes/usePlay";
 import { AgentWalkthrough } from "./Showcases";
+import { TerminalShow } from "./Terminal";
 import { EvidenceText } from "./updates/EvidenceText";
 import { News } from "./updates/Updates";
 import "./site.css";
@@ -18,16 +19,37 @@ function Hero() {
       <EchoField />
       <div className="shell h-hero-copy">
         <h1 id="hero-title"><span>Ask Echo.</span> <span>See the work.</span></h1>
-        <p>Bring a question or attach a folder. EchoSpeak gives the model you choose a workspace on your computer, with tools and permissions you control.</p>
+        <p>EchoSpeak is an open-source AI agent for your own computer. It can edit code, run tests, research the web and remember your projects, with a local model or a cloud one you pick.</p>
         <PlatformActions />
       </div>
     </section>
   );
 }
 
+/** What Echo can do, in the words of the user guide (docs/GUIDE.md). */
+const ABILITIES = [
+  { title: "Works in your project", text: "Attach a folder you trust and switch on editing. Echo changes the code, runs the tests, and keeps a copy of a file before overwriting it." },
+  { title: "Says what was checked", text: "After project work, you see whether the result was verified, partly verified or not verified. “Done” needs a check behind it." },
+  { title: "Looks things up", text: "It searches the web, reads pages and PDFs, and shows the sources it used." },
+  { title: "Remembers", text: "Short facts about you and your projects, kept on your computer. You can read, change or delete each one." },
+  { title: "Works as a team", text: "Jarvis researches and Glados builds. Add your own agents, give each its own model, or put them in a group chat." },
+  { title: "Fits how you work", text: "Use the desktop app, the terminal or your voice, and connect other apps through MCP." },
+];
+
+function Abilities() {
+  return (
+    <section className="shell h-does" aria-labelledby="does-title">
+      <h2 id="does-title">What Echo does</h2>
+      <dl>
+        {ABILITIES.map(({ title, text }) => <div key={title}><dt>{title}</dt><dd>{text}</dd></div>)}
+      </dl>
+    </section>
+  );
+}
+
 const CONTROLS = [
-  { scene: "sandbox", title: "Commands stay in the sandbox.", text: "On Linux, Echo’s commands can write to your project and nowhere else. Credential folders, keyrings and browser profiles are hidden, and the network is off unless you allow it." },
-  { scene: "deny", title: "A no stays a no.", text: "Risky actions wait for your answer. After you decline, Echo says so and moves on." },
+  { scene: "sandbox", title: "Commands stay in the sandbox.", text: "On Linux, Echo’s commands can change your project and package caches, and none of your other files. Credential folders, keyrings and browser profiles are hidden. The internet is off, and a command only leaves the sandbox if you allow it." },
+  { scene: "deny", title: "A no stays a no.", text: "By default, risky actions wait for your answer. After you decline, Echo says so and moves on." },
   { scene: "checklist", title: "Follow the plan.", text: "On longer work, Echo can keep a checklist that ticks off as it goes." },
 ] as const;
 
@@ -35,8 +57,8 @@ function LocalWork() {
   return (
     <section className="shell h-local" aria-labelledby="local-title">
       <div className="h-local-copy">
-        <h2 id="local-title">On your computer. At your discretion.</h2>
-        <p>Chats, project context and memory are stored locally. Run a model on your own machine, or connect a cloud model you choose. <Link to="/docs/privacy">Read about privacy</Link></p>
+        <h2 id="local-title">On your computer. On your terms.</h2>
+        <p>Chats, project notes and memory are stored on your computer. With a local model, your conversation stays there too. A cloud model gets what each request needs, and web searches and connected apps go online. <Link to="/docs/privacy">Read about privacy</Link></p>
       </div>
       <div className="h-controls">
         {CONTROLS.map(({ scene, title, text }) => (
@@ -130,7 +152,7 @@ function DownloadSection() {
     <section className="h-download" aria-labelledby="download-title">
       <div className="shell h-download-panel">
         <h2 id="download-title">Give Echo a&nbsp;project.</h2>
-        <p>Install EchoSpeak, choose your model and open a folder. Your first conversation starts there.</p>
+        <p>Set up EchoSpeak, choose a model and open a folder. Then tell Echo what you want done.</p>
         <PlatformActions />
         <EchoPeek />
       </div>
@@ -144,8 +166,10 @@ export function Home() {
       <SiteHeader />
       <main id="main-content" tabIndex={-1}>
         <Hero />
+        <Abilities />
         <News />
         <AgentWalkthrough />
+        <TerminalShow />
         <LocalWork />
         <ResearchTeaser />
         <DownloadSection />

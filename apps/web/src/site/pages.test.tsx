@@ -56,7 +56,7 @@ describe("front page", () => {
     const order = ['id="hero-title"', 'id="news-title"', 'id="agents-title"', 'id="local-title"', 'id="research-title"', 'id="download-title"']
       .map((mark) => position(html, mark));
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    for (const kept of ["Give an agent a job to finish.", "On your computer. At your discretion.", "Give Echo a"]) expect(html).toContain(kept);
+    for (const kept of ["Give an agent a job to finish.", "On your computer. On your terms.", "Give Echo a"]) expect(html).toContain(kept);
   });
 
   it("shows the quoted words of the file on a number's link", () => {

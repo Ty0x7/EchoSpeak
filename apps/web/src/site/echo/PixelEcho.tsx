@@ -63,6 +63,15 @@ export function PixelToggle() {
   );
 }
 
+let visiting = false;
+/** The terminal section calls pixel Echo over while it is on screen. */
+export function setVisiting(value: boolean) {
+  if (visiting === value) return;
+  visiting = value;
+  listeners.forEach((tell) => tell());
+}
+const useVisiting = () => useSyncExternalStore(subscribe, () => visiting, () => false);
+
 const WIDTH = 56; // 14 pixels of 4
 const STEP = 4; // it moves in whole pixels of its own size
 const TICK = 55;
@@ -158,7 +167,7 @@ function Walker() {
   };
 
   return (
-    <div ref={ref} className="px-echo" data-mood="stand" aria-hidden="true" onClick={hop}>
+    <div ref={ref} className="px px-echo" data-gone={useVisiting() ? "" : undefined} data-mood="stand" aria-hidden="true" onClick={hop}>
       <i className="px-ring" /><i className="px-ring" />
       <span className="px-jump"><PixelSprite /></span>
       <span className="px-zzz"><b>z</b><b>z</b></span>
