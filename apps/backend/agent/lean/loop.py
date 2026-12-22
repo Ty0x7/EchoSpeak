@@ -1018,13 +1018,13 @@ class LeanTurn:
         # A research worker gets its own, smaller step budget (agent/lean/swarm.py).
         max_steps = int(getattr(self, "max_steps_override", 0) or 0) or settings.max_iterations()
         self._extended, self._segment = 0, (0, len(self._outcomes))
-        self._light_fit = -LIGHT_FIT_GAP - 1
         self._budget_segment = len(self._outcomes)
         self._budget_successes.clear()
         self._budget_seen = 0
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs, self._command_sigs = call_counts, set(), set(), set()
         self._repeat_seen = {}
+        self._light_fit = -LIGHT_FIT_GAP - 1
         self._red_seen, self._changes_made, self._shell_changes = (None, {}), 0, 0
         self._edited_files = set()
         self._pre_states, self._post_states = {}, {}
