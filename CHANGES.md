@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+Deletes now ask first however they are spelled. `/bin/rm`, `\rm`, `"rm"`, an alias, `sh -c 'rm …'`, `python -c "shutil.rmtree(…)"`, `npx rimraf`, `git -C dir clean` and `rsync --delete` could run with no approval card, both in the sandbox and with commands set to run on this PC. A plain `rm` given by its full path is now also held to what you asked to remove (#452). A script file that deletes (`python cleanup.py`) is still not seen.
+
 ## v11.18.15 — Safer actions after outside content, one place to see where commands run, a Tasks checklist, and backup and restore
 
 Web fetches, generation submits and Home Assistant changes now ask after outside content; MCP tools ask unless their server has a read policy (#435, #447, #448, #462). Project git reads run in a read-only sandbox (#456) and the reader withholds items that try to instruct the AI (#457). Memory search defaults to the local model and never sends your OpenAI key to a local URL (#437, #460, #459). Both clients say where commands run (#429, #433) and Echo clears its own sandbox locks (#430, #428, #431). The terminal and app share one settings list (#438). Echo searches then reads about 40 lines, keeps a Tasks checklist, shown in both clients, and a cut file read shows whole lines (#440, #441, #442, #454). New `echospeak backup`, `verify` and `restore` (#461). The AppImage is built on Ubuntu 22.04 (#458). Front page shows the latest update (#451). Linux only for now; not yet checked live. [Local milestone notes](docs/releases/v11.18.15.md)

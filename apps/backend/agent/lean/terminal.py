@@ -168,6 +168,7 @@ _WORKSPACE_DESTRUCTIVE = re.compile(
 
 def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
     """When a terminal command needs the user's OK. Called by approvals.py."""
+    from agent.lean import delete_check
     from agent.lean.approvals import dangerous_command
 
     command = str(args.get("command") or args.get("cmd") or "")
@@ -184,7 +185,7 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
         return True, "this runs directly on your PC, outside the sandbox"
     if args.get("network") and network_policy() == "ask":
         return True, "this command needs internet access"
-    if _WORKSPACE_DESTRUCTIVE.search(command):
+    if _WORKSPACE_DESTRUCTIVE.search(command) or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE):
         return True, "this can delete or overwrite files in your project"
     return False, ""
 
