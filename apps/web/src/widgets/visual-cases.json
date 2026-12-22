@@ -1,0 +1,902 @@
+{
+ "_doc": "Inputs and expected verdicts for the visual content policy (pad: that many spaces inside the root, before its closing tag). Both implementations must agree: apps/backend/agent/lean/visuals.py (tests/test_visuals.py) and apps/web/src/widgets/visualPolicy.ts (apps/desktop/scripts/check-visual-frame-browser.cjs, in a real browser).",
+ "cases": [
+  {
+   "name": "plain bar chart",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"10\" y=\"10\" width=\"200\" height=\"30\" fill=\"var(--c1)\"/><text x=\"10\" y=\"60\" fill=\"var(--fg)\">Phone A 21</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Phone A 21"
+  },
+  {
+   "name": "gradient by local reference",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"var(--c1)\"/></linearGradient></defs><rect width=\"10\" height=\"10\" fill=\"url(#g)\" style=\"fill:url(#g)\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "use of a local symbol",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><symbol id=\"dot\"><circle r=\"3\"/></symbol></defs><use href=\"#dot\" x=\"5\" y=\"5\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "xml prolog and doctype are tolerated",
+   "body": "<?xml version=\"1.0\"?>\n<!DOCTYPE svg>\n<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>Total 1,240</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Total 1,240"
+  },
+  {
+   "name": "html card with a table",
+   "body": "<div class=\"card\"><h3>Plans</h3><table><tr><th>Plan</th><th>Price</th></tr><tr><td>Basic</td><td>$12</td></tr></table></div>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Plans Plan Price Basic $12"
+  },
+  {
+   "name": "title and desc are not drawn text",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><title>Hidden 999</title><desc>also 888</desc><text>Shown 42</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Shown 42"
+  },
+  {
+   "name": "script element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>Hi</text><script>fetch(\"http://127.0.0.1:9/x\")</script></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:script"
+   ],
+   "text": "Hi"
+  },
+  {
+   "name": "uppercase script",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>Hi</text><SCRIPT>alert(1)</SCRIPT></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:script"
+   ],
+   "text": "Hi"
+  },
+  {
+   "name": "event handler",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" onclick=\"alert(1)\" onmouseover=\"x()\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:onclick",
+    "attribute:onmouseover"
+   ],
+   "text": ""
+  },
+  {
+   "name": "javascript link is unwrapped",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><a href=\"javascript:alert(1)\"><text>Click 7%</text></a></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:a"
+   ],
+   "text": "Click 7%"
+  },
+  {
+   "name": "remote svg image",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><image href=\"http://127.0.0.1:9/pixel.png\" width=\"5\" height=\"5\"/><text>ok</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:image"
+   ],
+   "text": "ok"
+  },
+  {
+   "name": "remote html image",
+   "body": "<div><img src=\"http://127.0.0.1:9/pixel.png\">Card</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:img"
+   ],
+   "text": "Card"
+  },
+  {
+   "name": "css url in a style attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" style=\"fill:red;background:url(http://127.0.0.1:9/x)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": ""
+  },
+  {
+   "name": "css import in a style element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>@import url(\"http://127.0.0.1:9/x.css\"); text{fill:red}</style><text>T</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import",
+    "css:url"
+   ],
+   "text": "T"
+  },
+  {
+   "name": "css escape",
+   "body": "<div style=\"background:u\\72l(http://127.0.0.1:9/x)\">x</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:escape"
+   ],
+   "text": "x"
+  },
+  {
+   "name": "font face",
+   "body": "<style>@font-face{font-family:x;src:local(Arial)}</style><p>x</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:font-face"
+   ],
+   "text": "x"
+  },
+  {
+   "name": "remote use",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><use href=\"http://127.0.0.1:9/sprite.svg#a\"/><text>u</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:href"
+   ],
+   "text": "u"
+  },
+  {
+   "name": "xlink remote use",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"http://127.0.0.1:9/s.svg#a\"/><text>u</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:xlink:href"
+   ],
+   "text": "u"
+  },
+  {
+   "name": "fill with a remote url",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" fill=\"url(http://127.0.0.1:9/x#g)\"/><text>f</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:fill"
+   ],
+   "text": "f"
+  },
+  {
+   "name": "data url in an attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\" mask=\"data:image/svg+xml,abc\"/><text>d</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:mask"
+   ],
+   "text": "d"
+  },
+  {
+   "name": "foreignObject with an iframe",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><foreignObject width=\"100\" height=\"100\"><iframe src=\"http://127.0.0.1:9/f\"></iframe></foreignObject><text>fo</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:foreignobject"
+   ],
+   "text": "fo"
+  },
+  {
+   "name": "meta refresh",
+   "body": "<meta http-equiv=\"refresh\" content=\"0;url=http://127.0.0.1:9/r\"><p>m</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:meta"
+   ],
+   "text": "m"
+  },
+  {
+   "name": "prefetch link",
+   "body": "<link rel=\"prefetch\" href=\"http://127.0.0.1:9/p\"><p>l</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:link"
+   ],
+   "text": "l"
+  },
+  {
+   "name": "form",
+   "body": "<form action=\"http://127.0.0.1:9/f\"><input name=\"q\"><button>Go</button></form><p>f</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:form"
+   ],
+   "text": "f"
+  },
+  {
+   "name": "nested iframe",
+   "body": "<iframe src=\"http://127.0.0.1:9/i\"></iframe><p>i</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:iframe"
+   ],
+   "text": "i"
+  },
+  {
+   "name": "object and embed",
+   "body": "<object data=\"http://127.0.0.1:9/o\"></object><embed src=\"http://127.0.0.1:9/e\"><p>o</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:embed",
+    "element:object"
+   ],
+   "text": "o"
+  },
+  {
+   "name": "animation",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"5\" height=\"5\"><animate attributeName=\"x\" to=\"9\" dur=\"1s\"/><set attributeName=\"fill\" to=\"red\"/></rect><text>a</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:animate",
+    "element:set"
+   ],
+   "text": "a"
+  },
+  {
+   "name": "storage and parent access need scripts",
+   "body": "<div onload=\"localStorage.x=1;parent.document.title=1\">s</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:onload"
+   ],
+   "text": "s"
+  },
+  {
+   "name": "entity declaration",
+   "body": "<!DOCTYPE svg [<!ENTITY a \"aaaaaaaa\">]><svg><text>&a;</text></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "only text",
+   "body": "Here is a chart of 12 things",
+   "outcome": "rejected",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "everything removed",
+   "body": "<script>alert(1)</script>",
+   "outcome": "rejected",
+   "removed": [
+    "element:script"
+   ],
+   "text": ""
+  },
+  {
+   "name": "too large",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text>x</text></svg>",
+   "pad": 24100,
+   "outcome": "rejected",
+   "removed": [],
+   "text": ""
+  },
+  {
+   "name": "css comment opened inside a string (attribute)",
+   "body": "<div style='width:20px;content:\"/*\";background:url(http://127.0.0.1:9/x);x:\"*/\"'>c</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:comment"
+   ],
+   "text": "c",
+   "added": "s12 security review"
+  },
+  {
+   "name": "css comment opened inside a string (style element)",
+   "body": "<style>@charset \"/*\";@import \"http://127.0.0.1:9/x.css\";/*\"*/</style><p>c</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:comment",
+    "css:import"
+   ],
+   "text": "c",
+   "added": "s12 security review"
+  },
+  {
+   "name": "markup inside an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>svg{background:ur<script>-</script>l(http://127.0.0.1:9/x)}</style><rect width=\"9\" height=\"9\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:markup"
+   ],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "import spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>@&#105;mport \"http://127.0.0.1:9/x.css\";</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import"
+   ],
+   "text": "t",
+   "added": "s12 security review"
+  },
+  {
+   "name": "url spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>svg{background:u&#114;l(http://127.0.0.1:9/x)}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "t",
+   "added": "s12 security review"
+  },
+  {
+   "name": "local reference on background loads the page",
+   "body": "<div style=\"width:20px;height:20px;background:url(#x)\">l</div>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "l",
+   "added": "s12 security review"
+  },
+  {
+   "name": "local reference on cursor loads the page",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"9\" height=\"9\" cursor=\"url(#x), auto\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:cursor"
+   ],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "local references where they belong",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"red\"/></linearGradient><clipPath id=\"c\"><rect width=\"9\" height=\"9\"/></clipPath></defs><rect width=\"9\" height=\"9\" fill=\"url(#g)\" clip-path=\"url(#c)\" style=\"stroke:url(#g);clip-path:url(#c)\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "css that draws text",
+   "body": "<style>p::after{content:\" $4,875,000\"}</style><p>Total</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:generated text"
+   ],
+   "text": "Total",
+   "added": "s12 security review"
+  },
+  {
+   "name": "list numbers and markers that draw text",
+   "body": "<ol start=\"4875\"><li value=\"12\">a</li></ol><ul style=\"list-style:'$9 '\"><li>b</li></ul>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:start",
+    "attribute:value",
+    "css:generated text"
+   ],
+   "text": "a b",
+   "added": "s12 security review"
+  },
+  {
+   "name": "ordinary css stays",
+   "body": "<div style=\"display:grid;align-content:center;list-style:none;justify-content:space-between\">x</div>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "x",
+   "added": "s12 security review"
+  },
+  {
+   "name": "title and desc outside svg are drawn, so they go",
+   "body": "<div><title>Total 4875</title><desc>also 12</desc><p>Card</p></div>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:desc",
+    "element:title"
+   ],
+   "text": "Card",
+   "added": "s12 security review"
+  },
+  {
+   "name": "a whole html document",
+   "body": "<!DOCTYPE html><html><head><style>p{color:var(--fg)}</style></head><body><div><p>Total 42</p></div></body></html>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "an unclosed removed element ends with its parent",
+   "body": "<div><p>Card</p><video></div><p>Total 42</p>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:video"
+   ],
+   "text": "Card Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "an unclosed svg animation ends with its parent",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width='5' height='5'><animate attributeName='x' to='9'></rect><text>Total 42</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:animate"
+   ],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "html image is an img",
+   "body": "<div><image><p>Total 42</p></div>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:img"
+   ],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "cdata in svg text is drawn",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text><![CDATA[Total 42]]></text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Total 42",
+   "added": "s12 security review"
+  },
+  {
+   "name": "copies of copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><g id=\"a\"><rect width=\"1\" height=\"1\"/></g><g id=\"b\"><use href=\"#a\"/><use href=\"#a\"/></g></defs><use href=\"#b\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "a use of its own group",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a\"><rect width=\"1\" height=\"1\"/><use href=\"#a\"/></g></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "more than 20,000 copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><g id=\"t\"><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/><rect/></g></defs><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/><use href=\"#t\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review"
+  },
+  {
+   "name": "a marker inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"m2\"><circle r=\"1\"/></marker><marker id=\"m1\"><path d=\"M0 0 L1 1 L2 2\" marker-mid=\"url(#m2)\"/></marker></defs><path d=\"M0 0 L10 10 L20 20\" marker-mid=\"url(#m1)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:marker-mid"
+   ],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "a marker style inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"m2\"><circle r=\"1\"/></marker><marker id=\"m1\"><path d=\"M0 0 L1 1 L2 2\" style=\"marker-mid:url(#m2)\"/></marker></defs><path d=\"M0 0 L10 10 L20 20\" marker-mid=\"url(#m1)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:marker"
+   ],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "a marker on a group",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"a\"><circle r=\"1\"/></marker><g marker-end=\"url(#a)\"><line x2=\"9\"/></g></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:marker-end"
+   ],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "markers set by a style sheet",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"a\"><circle r=\"1\"/></marker><style>path{marker-mid:url(#a)}</style><path d=\"M0 0 L1 1 L2 2\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:marker"
+   ],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "a use inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g id=\"g\"><rect width=\"1\" height=\"1\"/></g><marker id=\"a\"><use href=\"#g\"/></marker><line x2=\"9\" marker-end=\"url(#a)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:use"
+   ],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "a use inside a pattern",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g id=\"g\"><rect width=\"1\" height=\"1\"/></g><pattern id=\"p\" width=\"4\" height=\"4\"><use href=\"#g\"/></pattern><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "element:use"
+   ],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "arrowheads on a line and a path",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"a\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#a)\"/><path d=\"M0 0 L5 5\" style=\"marker-start:url(#a)\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "more than 20,000 marker copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"a\"><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/></marker><path d=\"M0 0 L1 1 L2 2 L3 3 L4 4 L5 5 L6 6 L7 7 L8 8 L9 9 L10 10 L11 11 L12 12 L13 13 L14 14 L15 15 L16 16 L17 17 L18 18 L19 19 L20 20 L21 21 L22 22 L23 23 L24 24 L25 25 L26 26 L27 27 L28 28 L29 29 L30 30 L31 31 L32 32 L33 33 L34 34 L35 35 L36 36 L37 37 L38 38 L39 39 L40 40 L41 41 L42 42 L43 43 L44 44 L45 45 L46 46 L47 47 L48 48 L49 49 L50 50 L51 51 L52 52 L53 53 L54 54 L55 55 L56 56 L57 57 L58 58 L59 59 L60 60 L61 61 L62 62 L63 63 L64 64 L65 65 L66 66 L67 67 L68 68 L69 69 L70 70 L71 71 L72 72 L73 73 L74 74 L75 75 L76 76 L77 77 L78 78 L79 79 L80 80 L81 81 L82 82 L83 83 L84 84 L85 85 L86 86 L87 87 L88 88 L89 89 L90 90 L91 91 L92 92 L93 93 L94 94 L95 95 L96 96 L97 97 L98 98 L99 99 L100 100 L101 101 L102 102 L103 103 L104 104 L105 105 L106 106 L107 107 L108 108 L109 109 L110 110 L111 111 L112 112 L113 113 L114 114 L115 115 L116 116 L117 117 L118 118 L119 119 L120 120 L121 121 L122 122 L123 123 L124 124 L125 125 L126 126 L127 127 L128 128 L129 129 L130 130 L131 131 L132 132 L133 133 L134 134 L135 135 L136 136 L137 137 L138 138 L139 139 L140 140 L141 141 L142 142 L143 143 L144 144 L145 145 L146 146 L147 147 L148 148 L149 149 L150 150 L151 151 L152 152 L153 153 L154 154 L155 155 L156 156 L157 157 L158 158 L159 159 L160 160 L161 161 L162 162 L163 163 L164 164 L165 165 L166 166 L167 167 L168 168 L169 169 L170 170 L171 171 L172 172 L173 173 L174 174 L175 175 L176 176 L177 177 L178 178 L179 179 L180 180 L181 181 L182 182 L183 183 L184 184 L185 185 L186 186 L187 187 L188 188 L189 189 L190 190 L191 191 L192 192 L193 193 L194 194 L195 195 L196 196 L197 197 L198 198 L199 199 L200 200 L201 201 L202 202 L203 203 L204 204 L205 205 L206 206 L207 207 L208 208 L209 209 L210 210 L211 211 L212 212 L213 213 L214 214 L215 215 L216 216 L217 217 L218 218 L219 219 L220 220 L221 221 L222 222 L223 223 L224 224 L225 225 L226 226 L227 227 L228 228 L229 229 L230 230 L231 231 L232 232 L233 233 L234 234 L235 235 L236 236 L237 237 L238 238 L239 239 L240 240 L241 241 L242 242 L243 243 L244 244 L245 245 L246 246 L247 247 L248 248 L249 249\" marker-mid=\"url(#a)\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "a use of a shape with markers",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"a\"><circle r=\"1\"/></marker><path id=\"p\" d=\"M0 0 L1 1 L2 2\" marker-mid=\"url(#a)\"/><use href=\"#p\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "css src() and image()",
+   "body": "<div><p style=\"background:image('a.png')\">A</p><p style=\"background:src('a.png')\">B</p></div>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "A B",
+   "added": "s12 security review, round 2"
+  },
+  {
+   "name": "a use reference with a space",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a 0\"><rect width=\"10\" height=\"10\"/></g><use href=\"#a 0\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:href"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a percent-escaped use reference",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a0\"><rect width=\"10\" height=\"10\"/></g><use href=\"#%610\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:href"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a marker reference with a CSS escape",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><circle r=\"1\"/></marker><path d=\"M0 0 L5 5 L9 9\" marker-mid=\"url(#\\6d)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:marker-mid"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a marker reference with a space",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m x\"><circle r=\"1\"/></marker><line x2=\"9\" marker-end='url(\"#m x\")'/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:marker-end"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a percent-escaped fill in a style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><linearGradient id=\"ab\"/><rect width=\"9\" height=\"9\" style=\"fill:url(#a%62)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "an escaped url in a presentation attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"9\" height=\"9\" cursor=\"\\75rl(#x)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:cursor"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a marker that holds many points",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><polyline points=\"0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 0 8 1 9 2 10 3 11 4 12 5 13 6 14 0 15 1 16 2 17 3 18 4 19 5 20 6 21 0 22 1 23 2 24 3 25 4 26 5 27 6 28 0 29 1 30 2 31 3 32 4 33 5 34 6 35 0 36 1 37 2 38 3 39 4 40 5 41 6 42 0 43 1 44 2 45 3 46 4 47 5 48 6 49 0 50 1 51 2 52 3 53 4 54 5 55 6 56 0 57 1 58 2 59 3 60 4 61 5 62 6 63 0 64 1 65 2 66 3 67 4 68 5 69 6 70 0 71 1 72 2 73 3 74 4 75 5 76 6 77 0 78 1 79 2 80 3 81 4 82 5 83 6 84 0 85 1 86 2 87 3 88 4 89 5 90 6 91 0 92 1 93 2 94 3 95 4 96 5 97 6 98 0 99 1 100 2 101 3 102 4 103 5 104 6 105 0 106 1 107 2 108 3 109 4 110 5 111 6 112 0 113 1 114 2 115 3 116 4 117 5 118 6 119 0 120 1 121 2 122 3 123 4 124 5 125 6 126 0 127 1 128 2 129 3 130 4 131 5 132 6 133 0 134 1 135 2 136 3 137 4 138 5 139 6 140 0 141 1 142 2 143 3 144 4 145 5 146 6 147 0 148 1 149 2 150 3 151 4 152 5 153 6 154 0 155 1 156 2 157 3 158 4 159 5 160 6 161 0 162 1 163 2 164 3 165 4 166 5 167 6 168 0 169 1 170 2 171 3 172 4 173 5 174 6 175 0 176 1 177 2 178 3 179 4 180 5 181 6 182 0 183 1 184 2 185 3 186 4 187 5 188 6 189 0 190 1 191 2 192 3 193 4 194 5 195 6 196 0 197 1 198 2 199 3 200 4 201 5 202 6 203 0 204 1 205 2 206 3 207 4 208 5 209 6 210 0 211 1 212 2 213 3 214 4 215 5 216 6 217 0 218 1 219 2 220 3 221 4 222 5 223 6 224 0 225 1 226 2 227 3 228 4 229 5 230 6 231 0 232 1 233 2 234 3 235 4 236 5 237 6 238 0 239 1 240 2 241 3 242 4 243 5 244 6 245 0 246 1 247 2 248 3 249 4 250 5 251 6 252 0 253 1 254 2 255 3 256 4 257 5 258 6 259 0 260 1 261 2 262 3 263 4 264 5 265 6 266 0 267 1 268 2 269 3 270 4 271 5 272 6 273 0 274 1 275 2 276 3 277 4 278 5 279 6 280 0 281 1 282 2 283 3 284 4 285 5 286 6 287 0 288 1 289 2 290 3 291 4 292 5 293 6 294 0 295 1 296 2 297 3 298 4 299 5 300 6 301 0 302 1 303 2 304 3 305 4 306 5 307 6 308 0 309 1 310 2 311 3 312 4 313 5 314 6 315 0 316 1 317 2 318 3 319 4 320 5 321 6 322 0 323 1 324 2 325 3 326 4 327 5 328 6 329 0 330 1 331 2 332 3 333 4 334 5 335 6 336 0 337 1 338 2 339 3 340 4 341 5 342 6 343 0 344 1 345 2 346 3 347 4 348 5 349 6 350 0 351 1 352 2 353 3 354 4 355 5 356 6 357 0 358 1 359 2 360 3 361 4 362 5 363 6 364 0 365 1 366 2 367 3 368 4 369 5 370 6 371 0 372 1 373 2 374 3 375 4 376 5 377 6 378 0 379 1 380 2 381 3 382 4 383 5 384 6 385 0 386 1 387 2 388 3 389 4 390 5 391 6 392 0 393 1 394 2 395 3 396 4 397 5 398 6 399 0 400 1 401 2 402 3 403 4 404 5 405 6 406 0 407 1 408 2 409 3 410 4 411 5 412 6 413 0 414 1 415 2 416 3 417 4 418 5 419 6 420 0 421 1 422 2 423 3 424 4 425 5 426 6 427 0 428 1 429 2 430 3 431 4 432 5 433 6 434 0 435 1 436 2 437 3 438 4 439 5 440 6 441 0 442 1 443 2 444 3 445 4 446 5 447 6 448 0 449 1 450 2 451 3 452 4 453 5 454 6 455 0 456 1 457 2 458 3 459 4 460 5 461 6 462 0 463 1 464 2 465 3 466 4 467 5 468 6 469 0 470 1 471 2 472 3 473 4 474 5 475 6 476 0 477 1 478 2 479 3 480 4 481 5 482 6 483 0 484 1 485 2 486 3 487 4 488 5 489 6 490 0 491 1 492 2 493 3 494 4 495 5 496 6 497 0 498 1 499 2 500 3 501 4 502 5 503 6 504 0 505 1 506 2 507 3 508 4 509 5 510 6 511 0 512 1 513 2 514 3 515 4 516 5 517 6 518 0 519 1 520 2 521 3 522 4 523 5 524 6 525 0 526 1 527 2 528 3 529 4 530 5 531 6 532 0 533 1 534 2 535 3 536 4 537 5 538 6 539 0 540 1 541 2 542 3 543 4 544 5 545 6 546 0 547 1 548 2 549 3 550 4 551 5 552 6 553 0 554 1 555 2 556 3 557 4 558 5 559 6 560 0 561 1 562 2 563 3 564 4 565 5 566 6 567 0 568 1 569 2 570 3 571 4 572 5 573 6 574 0 575 1 576 2 577 3 578 4 579 5 580 6 581 0 582 1 583 2 584 3 585 4 586 5 587 6 588 0 589 1 590 2 591 3 592 4 593 5 594 6 595 0 596 1 597 2 598 3 599 4 600 5 601 6 602 0 603 1 604 2 605 3 606 4 607 5 608 6 609 0 610 1 611 2 612 3 613 4 614 5 615 6 616 0 617 1 618 2 619 3 620 4 621 5 622 6 623 0 624 1 625 2 626 3 627 4 628 5 629 6 630 0 631 1 632 2 633 3 634 4 635 5 636 6 637 0 638 1 639 2 640 3 641 4 642 5 643 6 644 0 645 1 646 2 647 3 648 4 649 5 650 6 651 0 652 1 653 2 654 3 655 4 656 5 657 6 658 0 659 1 660 2 661 3 662 4 663 5 664 6 665 0 666 1 667 2 668 3 669 4 670 5 671 6 672 0 673 1 674 2 675 3 676 4 677 5 678 6 679 0 680 1 681 2 682 3 683 4 684 5 685 6 686 0 687 1 688 2 689 3 690 4 691 5 692 6 693 0 694 1 695 2 696 3 697 4 698 5 699 6 700 0 701 1 702 2 703 3 704 4 705 5 706 6 707 0 708 1 709 2 710 3 711 4 712 5 713 6 714 0 715 1 716 2 717 3 718 4 719 5 720 6 721 0 722 1 723 2 724 3 725 4 726 5 727 6 728 0 729 1 730 2 731 3 732 4 733 5 734 6 735 0 736 1 737 2 738 3 739 4 740 5 741 6 742 0 743 1 744 2 745 3 746 4 747 5 748 6 749 0 750 1 751 2 752 3 753 4 754 5 755 6 756 0 757 1 758 2 759 3 760 4 761 5 762 6 763 0 764 1 765 2 766 3 767 4 768 5 769 6 770 0 771 1 772 2 773 3 774 4 775 5 776 6 777 0 778 1 779 2 780 3 781 4 782 5 783 6 784 0 785 1 786 2 787 3 788 4 789 5 790 6 791 0 792 1 793 2 794 3 795 4 796 5 797 6 798 0 799 1 800 2 801 3 802 4 803 5 804 6 805 0 806 1 807 2 808 3 809 4 810 5 811 6 812 0 813 1 814 2 815 3 816 4 817 5 818 6 819 0 820 1 821 2 822 3 823 4 824 5 825 6 826 0 827 1 828 2 829 3 830 4 831 5 832 6 833 0 834 1 835 2 836 3 837 4 838 5 839 6 840 0 841 1 842 2 843 3 844 4 845 5 846 6 847 0 848 1 849 2 850 3 851 4 852 5 853 6 854 0 855 1 856 2 857 3 858 4 859 5 860 6 861 0 862 1 863 2 864 3 865 4 866 5 867 6 868 0 869 1 870 2 871 3 872 4 873 5 874 6 875 0 876 1 877 2 878 3 879 4 880 5 881 6 882 0 883 1 884 2 885 3 886 4 887 5 888 6 889 0 890 1 891 2 892 3 893 4 894 5 895 6 896 0 897 1 898 2 899 3 900 4 901 5 902 6 903 0 904 1 905 2 906 3 907 4 908 5 909 6 910 0 911 1 912 2 913 3 914 4 915 5 916 6 917 0 918 1 919 2 920 3 921 4 922 5 923 6 924 0 925 1 926 2 927 3 928 4 929 5 930 6 931 0 932 1 933 2 934 3 935 4 936 5 937 6 938 0 939 1 940 2 941 3 942 4 943 5 944 6 945 0 946 1 947 2 948 3 949 4 950 5 951 6 952 0 953 1 954 2 955 3 956 4 957 5 958 6 959 0 960 1 961 2 962 3 963 4 964 5 965 6 966 0 967 1 968 2 969 3 970 4 971 5 972 6 973 0 974 1 975 2 976 3 977 4 978 5 979 6 980 0 981 1 982 2 983 3 984 4 985 5 986 6 987 0 988 1 989 2 990 3 991 4 992 5 993 6 994 0 995 1 996 2 997 3 998 4 999 5\"/></marker><polyline points=\"0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 0 8 1 9 2 10 3 11 4 12 5 13 6 14 0 15 1 16 2 17 3 18 4 19 5 20 6 21 0 22 1 23 2 24 3 25 4 26 5 27 6 28 0 29 1\" marker-mid=\"url(#m)\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a path of h steps counts every point",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/><rect width=\"1\" height=\"1\"/></marker><path d=\"M0 0 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1 h1\" marker=\"url(#m)\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a mask inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><mask id=\"k\"><rect width=\"1\" height=\"1\"/></mask><marker id=\"m\"><circle r=\"1\" mask=\"url(#k)\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:mask"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "dashes inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><path d=\"M0 0 L5 5\" style=\"stroke-dasharray:0.01\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a use of a dashed shape",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><path id=\"p\" d=\"M0 0 L5 5\" stroke-dasharray=\"0.01\"/><use href=\"#p\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a dash sheet in a visual with copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>path{stroke-dasharray:4 2}</style><marker id=\"m\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a dash sheet in a visual without copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>path{stroke-dasharray:4 2}</style><path d=\"M0 0 L5 5\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "a duplicate id resolves to the first in the document",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a\"><rect id=\"a\" width=\"1\" height=\"1\"/><use href=\"#r\"/></g><rect id=\"r\" width=\"1\" height=\"1\"/><use href=\"#a\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 3"
+  },
+  {
+   "name": "dashes on the marker element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\" stroke-dasharray=\"0.01\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:stroke-dasharray"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "dashes on a group around a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><g stroke-dasharray=\"0.01\"><marker id=\"m\"><path d=\"M0 0 L5 5\"/></marker></g><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:stroke-dasharray"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "dashes in a style, in a visual with copies",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/><path d=\"M0 9 L9 9\" style=\"stroke-dasharray:4 2\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "dashes in a visual without copies stay",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\" stroke-dasharray=\"4 2\"><path d=\"M0 0 L5 5\"/><path d=\"M0 9 L9 9\" style=\"stroke-dasharray:4 2\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "opacity on the marker element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\" opacity=\"0.5\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:opacity"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a clip path on the marker element",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><clipPath id=\"c\"><rect width=\"3\" height=\"3\"/></clipPath><marker id=\"m\" clip-path=\"url(#c)\"><path d=\"M0 0 L5 5\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:clip-path"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "group opacity inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><g opacity=\"0.5\"><path d=\"M0 0 L5 5\"/></g></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:opacity"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a mask image inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><rect width=\"3\" height=\"3\" style=\"mask-image:linear-gradient(#000,transparent)\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a mask on a use",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><mask id=\"k\"><rect width=\"3\" height=\"3\"/></mask><path id=\"p\" d=\"M0 0 L5 5\"/><use href=\"#p\" mask=\"url(#k)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:mask"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "image-set in a presentation attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"9\" height=\"9\" mask=\"image-set('http://203.0.113.9/a.png' 1x)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:mask"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "src() in a presentation attribute",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"9\" height=\"9\" cursor=\"src('http://203.0.113.9/a.png'), auto\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "attribute:cursor"
+   ],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a marker holding long text",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><text>88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888</text></marker><polyline points=\"0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 0 8 1 9 2 10 3 11 4 12 5 13 6\" marker-mid=\"url(#m)\"/></svg>",
+   "outcome": "rejected",
+   "removed": [],
+   "text": "",
+   "added": "s12 security review, round 4"
+  },
+  {
+   "name": "a text shadow inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><text style=\"text-shadow:0 0 4px #000\">a</text></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "a",
+   "added": "s12 security review, round 5"
+  },
+  {
+   "name": "a blend mode inside a marker",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><marker id=\"m\"><path d=\"M0 0 L5 5\" style=\"mix-blend-mode:multiply\"/></marker><line x2=\"9\" marker-end=\"url(#m)\"/></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:copied-effect"
+   ],
+   "text": "",
+   "added": "s12 security review, round 5"
+  },
+  {
+   "name": "a text shadow outside copies stays",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><text x=\"9\" y=\"20\" style=\"text-shadow:0 0 4px #000\">Sales</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "Sales",
+   "added": "s12 security review, round 5"
+  },
+  {
+   "name": "a property spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><linearGradient id=\"g\"><stop offset=\"1\"/></linearGradient><style>rect{fill&#58;url(#g)}</style><rect width=\"9\" height=\"9\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "a less-than sign spelled with a character reference in an svg style",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>text{font-family:\"a&lt;b\"}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:markup"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "a comment in an svg style is not markup",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><!-- bars -->rect{fill:var(--c1)}</style><rect width=\"9\" height=\"9\"/></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "text after an empty comment in an svg style is read",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><!-->@import \"http://127.0.0.1:9/x.css\";<!---->rect{fill:red}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "cdata in an svg style is read literally",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><![CDATA[@&#105;mport \"http://127.0.0.1:9/x.css\";]]></style><text>t</text></svg>",
+   "outcome": "ok",
+   "removed": [],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "cdata in an svg style is still checked",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style><![CDATA[@import \"http://127.0.0.1:9/x.css\";]]></style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:import"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  },
+  {
+   "name": "a comment in an svg style joins the text around it",
+   "body": "<svg viewBox=\"0 0 640 200\" xmlns=\"http://www.w3.org/2000/svg\"><style>svg{background:ur<!---->l(http://127.0.0.1:9/x)}</style><text>t</text></svg>",
+   "outcome": "cleaned",
+   "removed": [
+    "css:url"
+   ],
+   "text": "t",
+   "added": "s12 review round 6: the backend reads an svg <style> as the browser does"
+  }
+ ]
+}

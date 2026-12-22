@@ -1697,6 +1697,15 @@ class LeanTurn:
                     self.emit({"type": "answer_note", "step": step, "note": note, "check": "code"})
             except Exception:
                 logger.debug("Code check failed", exc_info=True)
+        if success and not error and "visual" in self._answer_text().lower():
+            # A visual's figures that nothing the user wrote or a tool returned contains: a note, never a rewrite.
+            try:
+                from agent.lean import visuals
+                for note in visuals.notes(self._answer_text(), messages):
+                    self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+                    self.emit({"type": "answer_note", "step": step, "note": note, "check": "visual"})
+            except Exception:
+                logger.debug("Visual check failed", exc_info=True)
         verification = self.verifier.completion() if self.verifier is not None and self.verifier.active() else {}
         if verification and error != "cancelled":
             note = self.verifier.summary_note()

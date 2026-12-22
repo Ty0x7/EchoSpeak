@@ -152,6 +152,12 @@ def group_merge() -> bool:
     return _as_bool(_setting("lean_group_merge", True))
 
 
+def chat_visuals() -> bool:
+    """Teach models the ```visual block (agent/lean/visuals.py GUIDE). Off until the owner decides from the measurement;
+    the desktop draws visual blocks in their sealed frame either way."""
+    return _as_bool(_setting("lean_chat_visuals", False))
+
+
 def research_swarm() -> bool:
     """Offer spawn_workers (agent/lean/swarm.py). Off until the bench shows a gain for your models."""
     return _as_bool(_setting("lean_research_swarm", False))
