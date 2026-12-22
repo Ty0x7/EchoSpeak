@@ -293,7 +293,7 @@ sequenceDiagram
     - Any sub-task still open means it isn't done; one marked done with no successful tool call, when it needed work, is reopened.
     - Otherwise a reviewer call (thinking off) compares the request with the task board and the tool log. If its answer can't be read, the evidence decides.
   - If the job isn't done, the agent the reviewer names continues with a `[System]` brief (`job_continue` event).
-  - It stops at `group_max_rounds` (8), at `group_token_budget` (200k), after two near-duplicate replies, or after two rounds without progress (no new successful tool call or finished task; for questions, no new answer).
+  - The owner's own group has no round or token ceiling while it acts; it stops when it is stuck (`lean/stuck.py`) or only talks past `group_max_rounds` (8). Automations and helpers also stop at `group_token_budget` (200k). Every group stops after two near-duplicate replies, or after two rounds without progress (no new successful tool call or finished task; for questions, no new answer).
   - The `run_outcome` event ("✓ Done: …" or "Stopped: …") is stored in the execution metadata.
   - In every turn, a promise guard in `LeanTurn` re-prompts replies like "I'll do it" that come with no tool call.
 - **Rooms** (`lean/rooms.py`) are ordinary Sessions with an agent list, `mode` and `max_messages` (`lean/rooms.json`), so history, reload and memory work the same as in a one-to-one chat.
