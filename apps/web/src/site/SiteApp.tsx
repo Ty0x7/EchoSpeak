@@ -1,9 +1,10 @@
-import React, { Suspense, useLayoutEffect, useState } from "react";
+import React, { Suspense, useLayoutEffect } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 import { Docs } from "./Docs";
 import { Home } from "./Home";
 import { DRAFT_PAGES } from "./launch/drafts";
 import { ResearchIndex, ResearchPost } from "./research/Research";
+import { UpdatePage, UpdatesIndex } from "./updates/Updates";
 
 function ScrollToRoute() {
   const { pathname, hash, key } = useLocation();
@@ -22,20 +23,15 @@ function ScrollToRoute() {
 }
 
 function SiteRoutes() {
-  const { pathname, hash } = useLocation();
-  const atHome = pathname === "/" && hash === "";
-  const [opening, setOpening] = useState(() => atHome && !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-  useLayoutEffect(() => {
-    if (!atHome) setOpening(false);
-  }, [atHome]);
-
   return (
     <>
       <ScrollToRoute />
       <Routes>
-        <Route path="/" element={<Home finishOpening={opening && atHome ? () => setOpening(false) : undefined} />} />
+        <Route path="/" element={<Home />} />
         <Route path="/docs" element={<Docs />} />
         <Route path="/docs/:section" element={<Docs />} />
+        <Route path="/updates" element={<UpdatesIndex />} />
+        <Route path="/updates/:slug" element={<UpdatePage />} />
         <Route path="/research" element={<ResearchIndex />} />
         <Route path="/research/:slug" element={<ResearchPost />} />
         {/* Unpublished launch pages: none unless the site is built with VITE_SITE_DRAFTS=1 (launch/drafts.ts). */}

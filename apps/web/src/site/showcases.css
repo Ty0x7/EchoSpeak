@@ -10,7 +10,7 @@
   grid-template-areas: "caption ." "window track";
   gap: 9px clamp(20px, 4.5vw, 52px);
   align-items: center;
-  margin: clamp(24px, 5vw, 52px) 0 0;
+  margin: clamp(30px, 4.4vw, 56px) 0 0;
 }
 .h-agent-workflow figcaption { grid-area: caption; }
 .h-agent-track { grid-area: track; min-width: 0; }
@@ -18,9 +18,8 @@
   grid-area: window;
   min-width: 0;
   border: 1px solid var(--line-2);
-  border-radius: clamp(12px, 1.5vw, 19px);
+  border-radius: var(--round);
   background: var(--es-bg);
-  box-shadow: 0 32px 64px -39px rgba(var(--es-shade-rgb), .55);
 }
 .h-agent-window-bar {
   display: flex;
@@ -72,6 +71,10 @@
 .site .h-step { color: var(--dim); font-size: .875rem; font-weight: 650; }
 .h-step:hover, .site .h-step[aria-pressed="true"] { color: var(--text); }
 .h-step[aria-pressed="true"] { border-color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .h-agent-response { animation: h-step-in .45s cubic-bezier(.2, .75, .2, 1); }
+}
+@keyframes h-step-in { from { opacity: 0; transform: translateY(12px); } }
 .h-stage-summary { min-height: 3em; margin: 11px 0 0; color: var(--dim); font-size: .8125rem; line-height: 1.5; }
 @media (max-width: 680px) {
   .h-agent-workflow { grid-template-columns: minmax(0, 1fr); grid-template-areas: "caption" "window" "track"; row-gap: 10px; }

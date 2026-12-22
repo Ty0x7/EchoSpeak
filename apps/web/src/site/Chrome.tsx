@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useTheme } from "../theme/theme";
-import { GITHUB_URL, RELEASES_URL } from "./release";
+import { GITHUB_URL } from "./release";
 
 export type IconName = "chat" | "team" | "research" | "code" | "memory" | "voice" | "model" | "shield" | "windows" | "github" | "arrow" | "spark" | "house" | "book" | "check" | "chart" | "sun" | "moon" | "image" | "file" | "terminal" | "down" | "learn" | "clock" | "branch";
 
@@ -65,24 +66,27 @@ export function WindowsLater() {
   return <span className="platform-soon"><Icon name="windows" size={16} /> Windows: coming later</span>;
 }
 
-/** The display face for headings, loaded once for the website only. */
-function useSiteFonts() {
-  useEffect(() => {
-    if (document.getElementById("es-site-fonts")) return;
-    const link = document.createElement("link");
-    link.id = "es-site-fonts";
-    link.rel = "stylesheet";
-    link.href = "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&display=swap";
-    document.head.appendChild(link);
-  }, []);
-}
-
 /** Light or dark, shared with the app (same setting, same colours). */
 export function ThemeToggle() {
   const { theme, setChoice } = useTheme();
   const next = theme === "dark" ? "light" : "dark";
+  // The new theme opens out of the button in Echo's shape.
+  const change = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (still || !document.startViewTransition) { setChoice(next); return; }
+    const { left, top, width, height } = event.currentTarget.getBoundingClientRect();
+    const x = left + width / 2, y = top + height / 2;
+    const reach = Math.max(x, y, window.innerWidth - x, window.innerHeight - y) * 1.25;
+    const square = (half: number) => `inset(${y - half}px ${window.innerWidth - x - half}px ${window.innerHeight - y - half}px ${x - half}px round ${half * 0.54}px)`;
+    const root = document.documentElement;
+    root.dataset.themeChange = "";
+    const change = document.startViewTransition(() => flushSync(() => setChoice(next)));
+    void change.ready.then(() => root.animate({ clipPath: [square(0), square(reach)] },
+      { duration: 620, easing: "cubic-bezier(.4, 0, .2, 1)", pseudoElement: "::view-transition-new(root)" })).catch(() => undefined);
+    void change.finished.finally(() => { delete root.dataset.themeChange; });
+  };
   return (
-    <button type="button" className="header-icon theme-toggle" onClick={() => setChoice(next)} aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`}>
+    <button type="button" className="header-icon theme-toggle" onClick={change} aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`}>
       <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
     </button>
   );
@@ -90,19 +94,27 @@ export function ThemeToggle() {
 
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false);
+  // Over a coloured opening (an element with data-field), the header takes its colours.
+  const [onField, setOnField] = useState(false);
   const [menu, setMenu] = useState(false);
   const menuToggle = useRef<HTMLButtonElement>(null);
   const { pathname, hash } = useLocation();
   useEffect(() => setMenu(false), [pathname, hash]);
-  useSiteFonts();
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 8);
+    const onScroll = () => {
+      setScrolled(window.scrollY > 8);
+      setOnField((document.querySelector("[data-field]")?.getBoundingClientRect().bottom ?? 0) > 60);
+    };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [pathname]);
   return (
-    <header className="site-header" data-scrolled={scrolled} onKeyDown={(event) => {
+    <header className="site-header" data-scrolled={scrolled} data-on-field={onField} onKeyDown={(event) => {
       if (menu && event.key === "Escape") {
         setMenu(false);
         menuToggle.current?.focus();
@@ -115,7 +127,7 @@ export function SiteHeader() {
       </Link>
       <nav aria-label="Main">
         <Link to={{ pathname: "/", hash: "#watch" }} aria-current={pathname === "/" && hash === "#watch" ? "location" : undefined}>See it work</Link>
-        <Link to="/docs/companion">Companion</Link>
+        <NavLink to="/updates">Updates</NavLink>
         <NavLink to="/research">Research</NavLink>
         <NavLink to="/docs">Docs</NavLink>
       </nav>
@@ -134,7 +146,7 @@ export function SiteHeader() {
       {menu ? (
         <nav id="site-menu" className="site-menu" aria-label="Menu">
           <Link to={{ pathname: "/", hash: "#watch" }} onClick={() => setMenu(false)}>See it work</Link>
-          <Link to="/docs/companion" onClick={() => setMenu(false)}>Companion</Link>
+          <NavLink to="/updates" onClick={() => setMenu(false)}>Updates</NavLink>
           <NavLink to="/research" onClick={() => setMenu(false)}>Research</NavLink>
           <NavLink to="/docs" onClick={() => setMenu(false)}>Docs</NavLink>
           <a href={GITHUB_URL} target="_blank" rel="noreferrer">GitHub</a>
@@ -147,17 +159,15 @@ export function SiteHeader() {
 export function SiteFooter() {
   return (
     <footer className="site-footer">
-      <Link className="wordmark" to="/">
-        <Face size={24} />
-        <span>EchoSpeak</span>
-      </Link>
-      <p>An open-source AI workspace.</p>
-      <div>
-        <Link to="/research">Research</Link>
-        <Link to="/docs">Docs</Link>
-        <a href={RELEASES_URL} target="_blank" rel="noreferrer">Releases</a>
-        <a href={GITHUB_URL} target="_blank" rel="noreferrer">GitHub</a>
+      <div className="site-footer-brand">
+        <Link className="wordmark" to="/"><Face size={24} /><span>EchoSpeak</span></Link>
+        <p>An open-source AI workspace.</p>
       </div>
+      <nav aria-label="Footer">
+        <div><b>Product</b><Link to={{ pathname: "/", hash: "#watch" }}>See it work</Link><Link to="/docs/companion">Companion</Link><Link to="/docs/getting-started">Set up on Linux</Link></div>
+        <div><b>News</b><Link to="/updates">Updates</Link><Link to="/research">Research</Link><Link to="/research/research-methodology">How we test</Link></div>
+        <div><b>Project</b><Link to="/docs">Docs</Link><Link to="/docs/privacy">Privacy</Link><a href={GITHUB_URL} target="_blank" rel="noreferrer">GitHub</a></div>
+      </nav>
     </footer>
   );
 }
