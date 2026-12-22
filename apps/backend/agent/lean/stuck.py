@@ -102,6 +102,7 @@ class Progress:
         self._why: deque[str] = deque(maxlen=STOP_AT)
         self._window: deque[bool] = deque(maxlen=WINDOW)
         self.idle = 0                   # steps in a row without progress
+        self.last = ""                  # the step just closed: "progress", "waiting", "idle" or "" (it ran nothing)
         self.steps = self.useful = 0
 
     # ── evidence ────────────────────────────────────────────────────────
@@ -215,6 +216,7 @@ class Progress:
         with self._lock:
             good, waiting, calls = self._step_good, self._step_waiting, self._step_calls
             self._step_good, self._step_waiting, self._step_calls = False, False, 0
+            self.last = "progress" if good else "waiting" if waiting else "idle" if calls else ""
             if not calls and not good:
                 return ""
             self.steps += 1

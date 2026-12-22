@@ -317,6 +317,51 @@ def test_without_a_limit_paid_work_runs_on_and_the_count_is_still_shown():
     assert any(e.get("note", "").startswith("Paid model: 20,000,400 tokens (") for e in events)
 
 
+def test_without_a_limit_resending_a_large_context_for_nothing_still_stops():
+    # Before: with the limit off (the default) only the 30-step stuck check ended this, 2.8 million tokens in.
+    model, turn, _ = paid_turn(CloudMeter(0), lambda a: "same result", {"prompt": 95_000, "completion": 100})
+    result = turn.run("Do the work")
+    assert result.stop_reason == "cloud_limit" and "brought no progress" in result.text
+    assert model.n <= 16 and any("Paid model: the last" in p for p in model.prompts[-6:])     # told first, then stopped
+
+
+def test_a_huge_context_is_stopped_sooner_and_a_small_one_is_left_to_the_stuck_check():
+    huge, turn, _ = paid_turn(CloudMeter(0), lambda a: "same result", {"prompt": 180_000, "completion": 100})
+    assert turn.run("Do the work").stop_reason == "cloud_limit" and huge.n <= 10
+    small, turn, _ = paid_turn(CloudMeter(0), lambda a: "same result", {"prompt": 5_000, "completion": 100})
+    assert turn.run("Do the work").stop_reason == "stuck" and small.n > 25
+
+
+def test_a_pause_in_progress_does_not_stop_paid_work():
+    # Twelve steps without anything new, then work again: the longest pause a healthy recorded turn had.
+    def output(a):
+        return f"new {word(a['n'])}" if a["n"] % 13 == 0 else "same result"
+    _, turn, _ = paid_turn(CloudMeter(0), output, {"prompt": 60_000, "completion": 100}, last=60)
+    assert turn.run("Do the work").text.startswith("Done.")
+
+
+def test_a_working_helper_on_a_paid_model_is_not_taken_for_waste():
+    # Before: helpers never reported progress, so with a limit set four large calls of good work stopped them.
+    meter = CloudMeter(2_000_000)
+    model = Model(lambda n: call(n, "work", n=n) if n < 12 else ModelTurn(content="Done."),
+                  usage={"prompt": 140_000, "completion": 100}, endpoint=CLOUD)
+    turn, _ = turn_for(model, [tool("work", lambda a: f"new {word(a['n'])}", n=0)], cloud=meter, open_ended=False,
+                       max_steps_override=20)
+    assert turn.run("Do the work").text.startswith("Done.")
+
+
+def test_each_agent_is_judged_on_its_own_calls_and_waiting_counts_neither_way():
+    meter = CloudMeter(0)
+    for _ in range(15):
+        meter.add(90_000, 0, "circling")
+        meter.judged("circling")
+        meter.add(90_000, 0, "working")
+        meter.judged("working", progress=True)
+        meter.add(90_000, 0, "building")
+        meter.judged("building", waiting=True)
+    assert meter.stop_before(1, "circling") and not meter.stop_before(1, "working") and not meter.stop_before(1, "building")
+
+
 def test_local_models_never_count():
     meter = CloudMeter(1_000)
     local = SimpleNamespace(provider="localai", model="Qwen4-35B-A3B", local=True, base_url="")

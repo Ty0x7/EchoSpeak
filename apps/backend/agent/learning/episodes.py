@@ -500,7 +500,7 @@ def build_episodes(
             outcome, summary = "stopped", "went in circles without progress"
         elif "cloud_limit" in stops:
             # The owner's spending limit: neither a win nor a loss.
-            outcome, summary = "answered", "stopped at the paid-model limit"
+            outcome, summary = "answered", "stopped to save paid-model tokens"
         elif "refusals" in stops:
             # Handed back after repeated refusals: the owner's decision, so neither a win nor a loss.
             outcome, summary = "answered", "stopped after its actions were refused or blocked"
