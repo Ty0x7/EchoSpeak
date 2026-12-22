@@ -6,6 +6,14 @@ Claude Code and Codex use this cycle for EchoSpeak development, each with its ow
 
 Start substantial work by checking the branch, worktree, Git status and acceptance criteria. Read the latest relevant Claude and Codex session records alongside the code, engineering reports and Obsidian notes. Check which findings still reproduce on the target revision and which fixes have already landed. Choose the loops that answer the open questions. For a small change, the objective and a direct check can fit in one sentence.
 
+## Standing owner decisions (22 December 2026)
+
+1. **Stuck detection, not budget ceilings.** No token, time or step limit may stop the owner's own chats. A turn stops when it has stopped making progress, and says why (`agent/lean/stuck.py`). Test both sides of any change here: a long legitimate task finishes, a stuck one stops. Helpers, automations and limits the owner sets on an agent keep theirs. The optional limit for paid models is separate (`agent/lean/cloud_spend.py`).
+2. **Never use the owner's paid cloud models.** Only the owner starts them. Test cloud features with a scripted client.
+3. **Test on the local main model only: Qwen4-35B-A3B**, on a lab server, unless the owner names another for that run.
+4. **Record research in Obsidian and in Echo Labs** (`docs/research/`): the question, what was measured, the result, its limits, and what was decided.
+5. **Context has three layers:** the conversation, which gets trimmed; the task's finished-work record, written by the harness from tool results (`agent/lean/work_log.py`); and past chats and saved outputs. A change to compaction must show that finished work is not done again.
+
 ## Start an engineering task
 
 Open the EchoSpeak repository in Codex or Claude Code. Give the desired outcome or the GitHub issue, one way to tell whether the work succeeded, and the stopping point. Here are three requests you can use as written.
@@ -179,7 +187,7 @@ The gate checks the named statements, audits allowed axioms, replays the compile
 
 Reuse the native harness, execution loop, permissions, sandbox, delegation, skills, memory and provider integrations. Start with existing regression tests, conversation evidence and architecture reviews. A change to the architecture or prompt needs a demonstrated cause and a measurable improvement.
 
-For a model evaluation, use Qwen 3.5 9B (`qwen3.5:9b`) as the reference unless the owner specifies otherwise. Use the existing campaign runner, model recorder and independent judge. Weight completion **30%**, tool execution **25%**, efficiency **20%**, recovery **15%** and security **10%**. Report failures, security findings and regressions alongside the score. Choose cases that exercise the behavior being changed. See the [model-harness-testing skill](../.agents/skills/model-harness-testing/SKILL.md).
+For a model evaluation, use Qwen4-35B-A3B as the reference unless the owner specifies otherwise. Use the existing campaign runner, model recorder and independent judge. Weight completion **30%**, tool execution **25%**, efficiency **20%**, recovery **15%** and security **10%**. Report failures, security findings and regressions alongside the score. Choose cases that exercise the behavior being changed. See the [model-harness-testing skill](../.agents/skills/model-harness-testing/SKILL.md).
 
 At handoff, name the change and its cause, record the baseline and final checks with their outcomes, and identify remaining limitations and the steps ready for owner testing. Preserve user data, conversations, credentials and existing work. Pushing, merging, publishing and destructive operations require authorization.
 
@@ -216,7 +224,7 @@ Adopted 14 December 2026 (session s13). Several are adapted from the Gauntlet Lo
 
 **Numbers**
 
-4. **Pulse and proof.** A pulse is one run of a fixed small set every session: the seven held-out tasks (H1–H7) and the two long tasks of the harness evaluation, on each default local model (today Qwen4-35B-A3B and Ternary Bonsai 2.5 27B), plus one sleep-and-restore timing per model, on lab servers only. A proof is five runs or more per side, alternating, with a control, run only when a decision depends on it. A one-run number is always labelled as one run.
+4. **Pulse and proof.** A pulse is one run of a fixed small set every session: the seven held-out tasks (H1–H7) and the two long tasks of the harness evaluation, on the local main model (today Qwen4-35B-A3B; another model only when the owner names it), plus one sleep-and-restore timing, on lab servers only. A proof is five runs or more per side, alternating, with a control, run only when a decision depends on it. A one-run number is always labelled as one run.
 5. **Three numbers lead every report:** finished on their own (no step-limit stop, no "continue"), time to first reply (after sleep, and the median awake), and pass rate.
 6. **Before trusting a number, answer:**
    - What limits it?

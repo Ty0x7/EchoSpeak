@@ -1501,6 +1501,15 @@ class LeanSession:
             self._carried_view = []
             continuing = self._continuation_note(allow_reads=can_carry_reads, access=turn.output_access,
                                                  authority=read_authority)
+            asked = request_text(self._user_message or message)
+            if self.caller_role == "owner" and not self.model_first:
+                from agent.lean import work_log
+                # What the task finished, checked against the files as they are now: a "continue" starts from it.
+                turn.work_log = work_log.for_request(self.session_id, self._active_project(),
+                                                     work_record.is_continuation(asked))
+                record = turn.work_log.render(str(self.project_root or ""))
+                if record:
+                    continuing = (continuing + "\n" if continuing else "") + record
             if continuing:
                 turn.request_note = continuing + "\n" + turn.request_note
                 turn.carried_reads = list(self._carried_view)

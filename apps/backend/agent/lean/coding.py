@@ -353,6 +353,11 @@ def file_edit(args: dict[str, Any]) -> str:
             old, new = old_crlf, new_crlf
     count = text.count(old)
     key = str(target).casefold()
+    # The same edit again, after the first was trimmed out of view. An insertion keeps its old_text, so it matched and
+    # went in twice. Only for text long enough to be this edit and not a coincidence.
+    if new in text and (count == 0 or (old in new and count == text.count(new) * new.count(old))) and len(new.strip()) >= 40:
+        return (f"Error: nothing changed in {target.name}: this edit is already in the file (its new_text is there and "
+                "its old_text is not left to replace). It is done; go on with the next step.")
     if count == 0:
         updated, how, places = _loose_match(text, old, new)
         if updated is not None and updated == text:

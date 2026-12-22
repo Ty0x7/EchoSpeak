@@ -186,9 +186,10 @@ Details that matter:
     that turn. After 3 failures in a row of one tool (any arguments), the result tells the agent to change
     approach (`fail_streak` event).
   - The loop ends when the model replies without calling a tool, when the user presses Stop (`POST /query/cancel`), or when it reaches `lean_max_iterations` (default 60). At that limit it stops honestly: `agent_done` carries `stop_reason: "max_steps"`, the message says what was done so far, and the UI shows **Continue**.
-- **Context.** Two layers, so nothing is silently lost:
+- **Context.** Three layers, so nothing is silently lost:
   - Across turns, `lean/summaries.py` keeps a rolling summary of each chat (the last 12 turns stay verbatim; older ones are folded in, 4 at a time, in the background). It goes into the system prompt as "Earlier in this chat".
-  - Within a long turn, `_fit_context` first shrinks old tool results, then summarizes older steps into a progress note on the user message (`context_compacted` event, shown as a note in the chat), and only then drops the oldest messages.
+  - Within a long turn, `_fit_context` first shrinks old tool results, then summarizes older steps into a progress note on the user message (`context_compacted` event, shown as a note in the chat), and only then drops the oldest messages. A fit goes down to a target below the line that started it (`settings.fit_target`: about half of a 32K window), so the next result doesn't start it again.
+  - What the task finished (files and what changed in them, check results, the owner's decisions) is recorded by the harness in `lean/work_log.py` and saved with the chat. A compacted turn and a "continue" are rebuilt from it, and files changed since are flagged.
 - **Approvals** (`lean/approvals.py`) are needed only for these:
   - Deleting files.
   - Dangerous terminal commands, matched by pattern.

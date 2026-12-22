@@ -432,6 +432,8 @@ class ThreadSessionState(BaseModel):
     source_metadata: dict[str, Any] = Field(default_factory=dict)
     # The agent's checklist for its current or last request (agent/lean/task_list.py), so "continue" picks it up.
     task_list: dict[str, Any] = Field(default_factory=dict)
+    # What the current or last task finished (agent/lean/work_log.py): files, checks, the owner's decisions.
+    work_log: dict[str, Any] = Field(default_factory=dict)
     semantic_schema_version: int = 0
     semantic_state_migrated_at: float = 0.0
     legacy_semantic_state: dict[str, Any] = Field(default_factory=dict)
