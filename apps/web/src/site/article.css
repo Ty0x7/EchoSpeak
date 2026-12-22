@@ -7,6 +7,8 @@
 .a-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 14px; color: var(--dim); }
 .a-meta > span:first-child:not(.r-badge) { color: var(--accent); font-weight: 650; }
 .a-head h1 { max-width: 17ch; margin: 0; font-size: clamp(2.5rem, 6.2vw, 5.25rem); font-weight: 750; line-height: 1; letter-spacing: -.048em; }
+/* A heading cut from the middle of a title still starts with a capital. */
+.a-head h1::first-letter, .n-copy :is(h2, h3)::first-letter, .u-row-copy strong::first-letter { text-transform: uppercase; }
 .a-deck { max-width: 56ch; margin: 24px 0 18px; color: var(--body); font-size: clamp(1.125rem, 1.8vw, 1.4rem); line-height: 1.5; text-wrap: pretty; }
 .a-hero { margin-top: clamp(28px, 4vw, 52px); }
 .a-hero .sc { aspect-ratio: 16 / 8.2; }

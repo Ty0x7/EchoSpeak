@@ -1,14 +1,18 @@
 /* Animated pictures (Scenes.tsx). Sizes are in cqw, so a scene keeps its proportions in a card and in an article.
    The plain style of every part is the still picture; the animations play over it. */
-.sc { position: relative; overflow: hidden; aspect-ratio: 16 / 10; border-radius: var(--round); }
+.sc {
+  /* A white card and its ink are the same on both grounds and in both themes. */
+  --paper: #fff; --ink: #10182b; --soft: #5a6580; --rule: #dbe2f0; --blue: #1b53d6; --tint: #cbd9fa;
+  position: relative; overflow: hidden; aspect-ratio: 16 / 10; border-radius: var(--round);
+}
 .sc-in { position: absolute; left: 0; right: 0; top: 50%; translate: 0 -50%; margin-inline: auto; aspect-ratio: 16 / 10; container-type: inline-size; }
 .sc-fit { position: absolute; inset: 0; font-size: 2.9cqw; line-height: 1.35; }
 .sc-tone-blue { background: var(--field); color: #fff; }
-.sc-tone-ink { background: #171d2c; color: #eef1f8; }
 .sc-tone-pale { background: var(--wash); color: var(--text); }
 .sc b { font-weight: 650; }
 .sc small { font-size: .86em; }
-.sc .face { box-shadow: none; background: #fff; }
+.sc .face { background: #fff; }
+.site .sc-fit .face.face { box-shadow: none; }
 .sc .face i { background: #0a1020; }
 .sc-ln { display: block; height: .55em; border-radius: 9px; background: #d4dbe8; }
 .sc-ln-mark { background: var(--amber); }
@@ -17,30 +21,30 @@
 .sc-page { position: absolute; left: 7%; top: 17%; width: 31%; display: grid; gap: .72em; padding: 1.2em 1.1em 1.5em; border-radius: .8em; background: #fff; color: #1b2233; font-size: .92em; }
 .sc-gate .sc-echo { --s: 15cqw; position: absolute; left: 44%; top: 38%; }
 .sc-dot { position: absolute; left: 38%; top: 49%; width: 1.1em; height: 1.1em; margin: -.55em; border-radius: 34%; background: var(--amber); opacity: 0; }
-.sc-ask { position: absolute; right: 6%; top: 28%; width: 33%; display: grid; gap: .55em; padding: 1.1em; border-radius: .9em; background: #0d1220; color: #fff; }
-.sc-ask small { color: #aeb8cf; }
+.sc-ask { position: absolute; right: 6%; top: 28%; width: 33%; display: grid; gap: .55em; padding: 1.1em; border-radius: .9em; background: var(--paper); color: var(--ink); }
+.sc-ask small { color: var(--soft); }
 .sc-buttons { display: flex; gap: .5em; margin-top: .35em; }
-.sc-buttons i { padding: .4em .85em; border-radius: .6em; background: rgba(255, 255, 255, .13); font-style: normal; font-weight: 600; font-size: .9em; }
-.sc-buttons .sc-press { background: #fff; color: #0d1220; }
+.sc-buttons i { padding: .4em .85em; border-radius: .6em; background: #e6ebf6; font-style: normal; font-weight: 600; font-size: .9em; }
+.sc-buttons .sc-press { background: var(--blue); color: #fff; }
 
 /* A restart, and a terminal that is free again. */
-.sc-term { position: absolute; inset: 14% 9%; display: grid; align-content: start; gap: .7em; padding: 0 1.4em; border: 1px solid #2b3347; border-radius: .9em; background: #0a0d15; font-family: var(--mono); overflow: hidden; }
-.sc-term header { display: flex; align-items: center; gap: .6em; margin: 0 -1.4em .3em; padding: .75em 1.2em; border-bottom: 1px solid #2b3347; color: #aeb8cf; font-family: var(--font); font-size: .88em; }
+.sc-term { position: absolute; inset: 14% 9%; display: grid; align-content: start; gap: .7em; padding: 0 1.4em; border-radius: .9em; background: var(--paper); color: var(--ink); font-family: var(--mono); overflow: hidden; }
+.sc-term header { display: flex; align-items: center; gap: .6em; margin: 0 -1.4em .3em; padding: .75em 1.2em; border-bottom: 1px solid var(--rule); color: var(--soft); font-family: var(--font); font-size: .88em; }
 .sc-term code { font: inherit; }
-.sc-term .sc-soft { color: #7f8ba6; }
+.sc-term .sc-soft { color: var(--soft); }
 .sc-term p { display: grid; margin: 0; font-family: var(--font); font-size: .92em; font-weight: 600; }
 .sc-term p span { grid-area: 1 / 1; width: max-content; padding: .32em .8em; border-radius: 9px; }
-.sc-was { background: #12402b; color: #7fe0a8; opacity: 0; }
-.sc-is { background: #3d2f10; color: #ffcf70; }
-.sc-again i { display: inline-block; width: .55em; height: 1.05em; margin-left: .3em; vertical-align: -.15em; background: #7ba4ff; }
-.sc-cut { position: absolute; inset: 0; background: #11151f; opacity: 0; }
+.sc-was { background: var(--tint); color: #16328a; opacity: 0; }
+.sc-is { background: var(--amber); color: #3b2600; }
+.sc-again i { display: inline-block; width: .55em; height: 1.05em; margin-left: .3em; vertical-align: -.15em; background: var(--blue); }
+.sc-cut { position: absolute; inset: 0; background: var(--tint); opacity: 0; }
 
 /* One model, split between the graphics card and memory. */
-.sc-tray { position: absolute; bottom: 12%; width: 36%; height: 58%; border: 1.5px solid var(--line-2); border-radius: 1em; background: var(--panel); }
+.sc-tray { position: absolute; bottom: 12%; width: 36%; height: 58%; border-radius: 1em; background: var(--paper); }
 .sc-tray b { position: absolute; top: -2em; left: 0; }
 .sc-tray-a { left: 9%; } .sc-tray-b { right: 9%; }
-.sc-slat { position: absolute; bottom: calc(15% + var(--row) * 6%); width: 30%; height: 4.4%; border-radius: 6px; background: var(--field); }
-.sc-slat[data-side="a"] { left: 12%; } .sc-slat[data-side="b"] { right: 12%; background: color-mix(in srgb, var(--field) 42%, var(--panel)); }
+.sc-slat { position: absolute; bottom: calc(15% + var(--row) * 6%); width: 30%; height: 4.4%; border-radius: 6px; background: var(--blue); }
+.sc-slat[data-side="a"] { left: 12%; } .sc-slat[data-side="b"] { right: 12%; background: #8fabf0; }
 
 /* The sandbox: the project inside, everything else outside. */
 .sc-wall { position: absolute; left: 50%; top: 50%; aspect-ratio: 1; translate: -50% -50%; border-radius: 27%; }
@@ -54,19 +58,21 @@
 .sc-try { position: absolute; left: 64%; top: 40%; width: .9em; height: .9em; border-radius: 34%; background: var(--amber); opacity: 0; }
 
 /* The checklist. */
-.sc-list { position: absolute; inset: 13% 12%; display: grid; align-content: center; gap: 1.05em; margin: 0; padding: 0 1.6em; list-style: none; border-radius: 1em; background: var(--panel); border: 1px solid var(--line); font-weight: 600; font-size: 1.08em; }
+.sc-list { position: absolute; inset: 13% 12%; display: grid; align-content: center; gap: 1.05em; margin: 0; padding: 0 1.6em; list-style: none; border-radius: 1em; background: var(--paper); color: var(--ink); font-weight: 600; font-size: 1.08em; }
 .sc-list li { display: flex; align-items: center; gap: .8em; }
-.sc-list li span { display: grid; place-items: center; width: 1.6em; height: 1.6em; border-radius: 30%; background: var(--field); color: #fff; }
+.sc-list li span { display: grid; place-items: center; width: 1.6em; height: 1.6em; border-radius: 30%; background: var(--blue); color: #fff; }
 
 /* A Deny that stays denied. */
-.sc-ask-solo { inset: 0; width: auto; right: 14%; left: 14%; top: 50%; bottom: auto; translate: 0 -50%; padding: 1.5em; background: #283148; font-size: 1.05em; }
-.sc-ask-solo p { margin: .5em 0 0; padding-top: .8em; border-top: 1px solid #434e6a; color: #c8d1e4; }
+.sc-ask-solo { inset: 0; width: auto; right: 14%; left: 14%; top: 50%; bottom: auto; translate: 0 -50%; padding: 1.5em; font-size: 1.05em; }
+.sc-ask-solo p { margin: .5em 0 0; padding-top: .8em; border-top: 1px solid var(--rule); color: var(--blue); font-weight: 600; }
 
-.sc-study .r-study-art { height: 100%; aspect-ratio: auto; border-radius: 0; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .sc *, .sc *::before { animation-play-state: paused !important; }
-  .sc[data-play="true"] * { animation-play-state: running !important; }
+  .sc *, .sc *::before, .sc *::after { animation-play-state: paused !important; }
+  .sc[data-play="true"] *, .sc[data-play="true"] *::before, .sc[data-play="true"] *::after { animation-play-state: running !important; }
+  /* A picture steps forward the first time it is reached. */
+  .sc { transition: scale .8s var(--glide), translate .8s var(--glide), opacity .6s, border-radius .5s var(--glide); }
+  :where(.site) :not(.a-hero, .h-run-plot) > .sc:not([data-seen]) { scale: .92; translate: 0 34px; opacity: 0; }
 
   .sc-gate :is(.sc-ln-mark, .sc-dot, .sc-ask, .sc-press) { animation: 7s infinite both cubic-bezier(.3, .7, .2, 1); }
   .sc-gate .sc-ln-mark { animation-name: sc-mark; }
@@ -92,10 +98,6 @@
   .sc-deny .sc-press { animation: sc-tap-early 6s infinite both; }
   .sc-deny p { animation: sc-reply 6s infinite both; }
 
-  .sc-study rect:not([class]), .sc-study .r-bar { transform-box: fill-box; }
-  .sc-study .r-bar { transform-origin: 0 50%; animation: sc-grow 1.3s cubic-bezier(.2, .8, .2, 1) both; }
-  .sc-study .r-draw { stroke-dasharray: 1; animation: sc-draw 1.6s ease-in-out both; }
-  .sc-study .r-lift { animation: sc-lift 5s calc(var(--i, 0) * .35s) ease-in-out infinite; }
 }
 @keyframes sc-mark { 0%, 6% { width: 0; } 20%, 100% { width: 64%; } }
 @keyframes sc-travel { 0%, 20% { opacity: 0; left: 30%; } 25% { opacity: 1; } 38%, 100% { opacity: 0; left: 50%; } 36% { opacity: 1; left: 48%; } }
@@ -112,8 +114,5 @@
 @keyframes sc-deal { 0% { opacity: 0; transform: translate(var(--from), -34cqw); } 9% { opacity: 1; } 18%, 78% { opacity: 1; transform: none; } 84%, 100% { opacity: 0; transform: none; } }
 @keyframes sc-bounce { 0% { opacity: 0; left: 56%; top: 46%; } 8% { opacity: 1; } 22% { opacity: 1; left: 65%; top: 37%; } 38%, 100% { opacity: 0; left: 58%; top: 50%; } }
 @keyframes sc-ripple { 0%, 20%, 62%, 100% { scale: 1; } 34% { scale: 1.09; } }
-@keyframes sc-tick { 0%, 6% { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line-2); } 10%, 100% { background: var(--field); } }
+@keyframes sc-tick { 0%, 6% { background: transparent; box-shadow: inset 0 0 0 1.5px var(--rule); } 10%, 100% { background: var(--blue); } }
 @keyframes sc-tick-in { 0%, 6% { opacity: 0; transform: scale(.3); } 12%, 100% { opacity: 1; transform: none; } }
-@keyframes sc-grow { from { transform: scaleX(0); } }
-@keyframes sc-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-@keyframes sc-lift { 50% { translate: 0 -5px; } }

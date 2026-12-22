@@ -26,7 +26,6 @@
 .n-summary { max-width: 58ch; margin: 8px 0 0; color: var(--dim); text-wrap: pretty; }
 .site .n-summary a { position: relative; z-index: 1; }
 .site .n-summary a[href^="#/"] { z-index: auto; }
-.n-card .sc, .u-rows .sc, .r-list .sc { transition: scale .5s var(--glide), border-radius .5s var(--glide); }
 :is(.n-card, .u-rows li, .r-list li):hover .sc { scale: .982; border-radius: calc(var(--round) * 1.7); }
 
 .n-news { padding-top: clamp(64px, 8vw, 116px); }
@@ -39,9 +38,12 @@
 .n-grid .n-card:not(.n-lead) .n-summary { display: none; }
 
 /* The Updates and Research pages. */
-.u-main { padding-top: calc(var(--header-h) + clamp(40px, 6vw, 84px)); padding-bottom: 56px; }
-.u-head h1 { margin: 0; font-size: clamp(3rem, 7.6vw, 6.5rem); font-weight: 750; line-height: .98; letter-spacing: -.05em; }
-.u-head p { max-width: 46ch; margin: 18px 0 clamp(28px, 4vw, 48px); color: var(--dim); font-size: clamp(1.0625rem, 1.6vw, 1.3rem); line-height: 1.5; text-wrap: pretty; }
+.u-main { padding-top: clamp(36px, 5vw, 68px); padding-bottom: 56px; }
+.p-head { position: relative; overflow: hidden; padding: calc(var(--header-h) + clamp(44px, 8vw, 108px)) 0 clamp(40px, 6vw, 84px); background: var(--field); color: #fff; }
+.p-head > .shell { position: relative; z-index: 1; }
+.site .p-head h1 { max-width: 9ch; margin: 0; color: #fff; font-size: clamp(3.4rem, 10vw, 8.75rem); font-weight: 750; line-height: .92; letter-spacing: -.055em; }
+.p-head p { max-width: 42ch; margin: 22px 0 0; font-size: clamp(1.0625rem, 1.6vw, 1.3rem); line-height: 1.5; text-wrap: pretty; }
+.p-head .ef-peek { --s: clamp(150px, 23vw, 330px); right: max(var(--site-gutter), calc((100% - 1180px) / 2)); }
 .u-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 28px; }
 .u-filter button { min-height: 42px; padding: 0 17px; border: 1px solid var(--line); border-radius: 14px; background: none; color: var(--dim); font-weight: 600; cursor: pointer; transition: background-color .2s, color .2s, border-color .2s; }
 .u-filter button:hover { border-color: var(--line-2); color: var(--text); }
@@ -73,6 +75,11 @@
   @supports not (animation-timeline: view()) { .u-rows li, .u-log li { animation: none; } }
 }
 @keyframes u-in { from { opacity: .15; transform: translateY(22px); } }
+/* A card's picture grows into its article's (Morph.tsx). */
+html[data-morph] .a-hero .sc { view-transition-name: picture; }
+html[data-morph] .site main { animation: none; }
+html[data-morph]::view-transition-group(picture) { animation-duration: .62s; border-radius: 26px; overflow: clip; }
+html[data-morph]::view-transition-old(picture), html[data-morph]::view-transition-new(picture) { width: 100%; height: 100%; object-fit: cover; }
 ::view-transition-group(*) { animation-duration: .42s; animation-timing-function: cubic-bezier(.2, .75, .2, 1); }
 
 @media (max-width: 760px) {
@@ -80,6 +87,8 @@
   .n-grid .n-lead { grid-row: auto; grid-template-rows: auto; }
   .n-grid .n-lead .sc { aspect-ratio: 16 / 10; }
   .u-main > .n-lead { gap: 18px; }
+  .p-head { padding-bottom: 150px; }
+  .p-head .ef-peek { --s: 136px; right: var(--site-gutter); margin: 0; }
   .u-rows a { grid-template-columns: minmax(0, 1fr) 96px; gap: 10px 16px; align-items: start; }
   .u-row-when { grid-column: 1; }
   .u-row-when b { display: inline; margin-right: 6px; }

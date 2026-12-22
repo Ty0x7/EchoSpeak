@@ -36,10 +36,3 @@ export function EchoField() {
     </div>
   );
 }
-
-/** Echo looking over the edge of a panel. */
-export function EchoPeek() {
-  const box = useRef<HTMLDivElement>(null);
-  useGaze(box);
-  return <div className="ef-peek" ref={box} aria-hidden="true"><span /><span /><span /><Face /></div>;
-}

@@ -2,7 +2,8 @@ import React, { useState } from "react";
 import { flushSync } from "react-dom";
 import { Link, useParams } from "react-router-dom";
 import { Article, useTitle } from "../Article";
-import { Icon, SiteFooter, SiteHeader } from "../Chrome";
+import { Icon, PageHead, SiteFooter, SiteHeader } from "../Chrome";
+import { MorphLink } from "../Morph";
 import { REPO_BLOB } from "../research/posts";
 import { Scene } from "../scenes/Scenes";
 import { EvidenceText } from "./EvidenceText";
@@ -22,7 +23,7 @@ function NewsCard({ item, lead = false, heading: Heading = "h3" }: { item: NewsI
       <Scene name={item.art} />
       <div className="n-copy">
         <p className="n-meta"><Link to={item.to} tabIndex={-1}>{item.label}</Link><When item={item} /></p>
-        <Heading><Link to={item.to}>{item.title}</Link></Heading>
+        <Heading><MorphLink to={item.to}>{item.title}</MorphLink></Heading>
         <p className="n-summary"><EvidenceText>{item.kind === "research" ? researchLink(item) : item.summary}</EvidenceText></p>
       </div>
     </article>
@@ -66,11 +67,9 @@ export function UpdatesIndex() {
   return (
     <div className="site">
       <SiteHeader />
-      <main id="main-content" className="shell u-main" tabIndex={-1}>
-        <header className="u-head">
-          <h1>Updates</h1>
-          <p>New versions of EchoSpeak, the local models it supports, and what we measured along the way.</p>
-        </header>
+      <main id="main-content" tabIndex={-1}>
+        <PageHead title="Updates">New versions of EchoSpeak, the local models it supports, and what we measured along the way.</PageHead>
+        <div className="shell u-main">
         <div className="u-filter" role="group" aria-label="Show">
           {FILTERS.map(([id, label]) => (
             <button key={id} type="button" aria-pressed={filter === id} onClick={() => choose(id)}>{label}</button>
@@ -80,11 +79,11 @@ export function UpdatesIndex() {
         <ol className="u-rows" aria-label="Earlier">
           {rest.map((item) => (
             <li key={item.to} style={{ viewTransitionName: `row-${item.to.replace(/[^a-z0-9]+/g, "-")}` }}>
-              <Link to={item.to}>
+              <MorphLink to={item.to}>
                 <span className="u-row-when"><b>{item.label}</b> <When item={item} /></span>
                 <span className="u-row-copy"><strong>{item.title}</strong><span>{item.summary.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")}</span></span>
                 <Scene name={item.art} />
-              </Link>
+              </MorphLink>
             </li>
           ))}
         </ol>
@@ -103,6 +102,7 @@ export function UpdatesIndex() {
             <a className="text-link" href={REPO_BLOB + "CHANGES.md"} target="_blank" rel="noreferrer">Earlier versions<Icon name="arrow" size={16} /></a>
           </section>
         ) : null}
+        </div>
       </main>
       <SiteFooter />
     </div>
@@ -115,7 +115,7 @@ export function UpdatePage() {
   useTitle(update ? `${update.name} · EchoSpeak` : "Updates · EchoSpeak");
   if (!update) {
     return (
-      <div className="site"><SiteHeader /><main id="main-content" className="shell u-main" tabIndex={-1}><header className="u-head"><h1>Update not found</h1></header><Link className="text-link" to="/updates">All updates</Link></main><SiteFooter /></div>
+      <div className="site"><SiteHeader /><main id="main-content" tabIndex={-1}><PageHead title="Update not found">It may have moved.</PageHead><div className="shell u-main"><Link className="text-link" to="/updates">All updates</Link></div></main><SiteFooter /></div>
     );
   }
   const at = UPDATES.indexOf(update);

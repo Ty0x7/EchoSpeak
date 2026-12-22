@@ -4,10 +4,13 @@
 .ef-ring {
   width: calc(var(--f) * (1 + .56 * var(--n)));
   background: rgba(84, 141, 255, .12);
+  /* Scrolling away, the echoes open outward. */
+  transform: scale(calc(1 + var(--away, 0) * (.16 + var(--n) * .11)));
   translate: calc(-50% + var(--gx) * (9 - var(--n)) * .55vw) calc(-50% + var(--gy) * (9 - var(--n)) * .55vw);
 }
 .ef-face {
   width: var(--f); padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto;
+  transform: scale(calc(1 + var(--away, 0) * .42));
   translate: calc(-50% + var(--gx) * 5.4vw) calc(-50% + var(--gy) * 5.4vw);
 }
 .site .ef-face:focus-visible { outline: 3px solid #fff; outline-offset: 8px; border-radius: 27%; }
@@ -16,7 +19,7 @@
 .ef-line {
   position: absolute; left: var(--ef-x, 72%); top: var(--ef-y, 52%); margin: 0; padding: 10px 16px;
   translate: calc(var(--f) * .36 + var(--gx) * 5.4vw) calc(var(--f) * -.5 - 118% + var(--gy) * 5.4vw);
-  border-radius: 16px 16px 16px 4px; background: #0a1020; color: #fff; font-size: 1rem; font-weight: 600; white-space: nowrap;
+  border-radius: 16px 16px 16px 4px; background: #fff; color: #10214f; font-size: 1rem; font-weight: 600; white-space: nowrap;
   transform-origin: 0 100%;
 }
 .ef-peek { --s: clamp(130px, 17vw, 230px); --gx: 0; --gy: 0; position: absolute; right: clamp(20px, 11vw, 150px); bottom: calc(var(--s) * -.3); width: var(--s); height: var(--s); }

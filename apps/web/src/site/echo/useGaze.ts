@@ -3,7 +3,7 @@ import { useEffect, type RefObject } from "react";
 /**
  * Lets an element look at the pointer. Sets --gx and --gy on it, from -1 to 1, easing toward the pointer; without a
  * pointer (touch) it looks around slowly by itself. It runs only while the element is on screen, and not at all with
- * reduced motion, where both stay 0.
+ * reduced motion, where both stay 0. --away goes from 0 to 1 as the element's top scrolls off the screen.
  */
 export function useGaze(ref: RefObject<HTMLElement>) {
   useEffect(() => {
@@ -36,12 +36,17 @@ export function useGaze(ref: RefObject<HTMLElement>) {
       goal.y = clamp((event.clientY - (box.top + box.height / 2)) / (window.innerHeight * 0.55));
       wake();
     };
+    const onScroll = () => {
+      if (visible) el.style.setProperty("--away", Math.max(0, Math.min(1, -el.getBoundingClientRect().top / (el.offsetHeight || 1))).toFixed(3));
+    };
     const seen = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; wake(); });
     seen.observe(el);
     window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       seen.disconnect();
       window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(frame);
     };
   }, [ref]);

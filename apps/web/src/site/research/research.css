@@ -1,7 +1,6 @@
 /* Research: the list, article text and figures. Uses the site tokens (site.css), so it follows light and dark themes. */
 .site { --r-deep: #1b49bd; --r-mid: #225a96; --r-slate: #3e597e; --r-bright: #1554b8; --r-bar-a: #8aa0c4; --r-bar-b: #1b53d6; }
 :root[data-es-theme="dark"] .site { --r-deep: #a9c0ff; --r-mid: #82bafa; --r-slate: #a4b9d4; --r-bright: #85b4ff; --r-bar-a: #607ca8; --r-bar-b: #86aaff; }
-.r-board-side { fill: color-mix(in srgb, var(--r-mid) 22%, var(--bg)); }
 .r-section { margin-top: clamp(64px, 9vw, 120px); }
 .r-section h2 { font-size: clamp(1.9rem, 3.6vw, 3rem); line-height: 1.08; margin: 0 0 24px; }
 
@@ -28,19 +27,15 @@
 .r-list li:first-child h2 { font-size: clamp(1.8rem, 3.4vw, 3rem); line-height: 1.08; }
 .r-list li:not(:first-child) .r-study-copy { padding-top: 20px; }
 .r-list h2 { margin: 0; font-size: clamp(1.4rem, 2.3vw, 1.95rem); line-height: 1.14; }
-.r-list p { max-width: 52ch; margin: 10px 0 14px; color: var(--dim); text-wrap: pretty; }
+.r-study-copy p { max-width: 52ch; margin: 10px 0 14px; color: var(--dim); text-wrap: pretty; }
 .r-list a:is(:hover, :focus-visible) h2 { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
 .r-list-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--dim); font-size: .9375rem; }
-.r-study-art { display: grid; place-items: center; overflow: hidden; background: var(--wash); color: var(--r-deep); aspect-ratio: 16 / 10; }
-.r-study-art svg { width: 98%; height: 96%; }
-.r-study-art .r-board-face { fill: color-mix(in srgb, var(--r-mid) 9%, var(--bg)); }
-.r-also { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px clamp(24px, 3.4vw, 44px); margin: 0; padding: 0; list-style: none; }
-.r-also li { padding-top: 18px; border-top: 3px solid var(--text); }
-.r-also h3 { margin: 0 0 8px; font-size: 1.25rem; line-height: 1.24; }
-.r-also p { margin: 0; color: var(--dim); text-wrap: pretty; }
+.r-also { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(32px, 4vw, 52px) clamp(24px, 3.4vw, 44px); margin: 0; padding: 0; list-style: none; }
+.r-also h3 { margin: 18px 0 8px; font-size: 1.25rem; line-height: 1.24; }
+.r-also li > p { margin: 0; color: var(--dim); text-wrap: pretty; }
 .r-method { display: grid; grid-template-columns: 1fr 1.1fr; align-items: center; gap: clamp(24px, 5vw, 72px); }
 .r-method h2 { margin: 0; }
-.r-method p { max-width: 44ch; margin: 14px 0 18px; color: var(--dim); font-size: 1.0625rem; }
+.r-method > div > p { max-width: 44ch; margin: 14px 0 18px; color: var(--dim); font-size: 1.0625rem; }
 
 /* Article */
 .r-prose { font-size: 1.0625rem; line-height: 1.78; color: var(--body); }
@@ -101,6 +96,14 @@
 .r-platform { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .r-platform dt { color: var(--text); font-weight: 700; }
 .r-platform dd { margin: 0; }
+/* Charts draw themselves the first time they are reached (scenes/usePlay.ts). */
+@media (prefers-reduced-motion: no-preference) {
+  .r-fig :is(dd i, .r-stacked-chart span, .r-ladder li, .r-pipeline li, .r-platform > div) { animation: r-grow .95s calc(var(--i, 0) * 90ms) cubic-bezier(.2, .8, .2, 1) both paused; transform-origin: 0 50%; }
+  .r-fig :is(.r-ladder li, .r-pipeline li, .r-platform > div) { animation-name: r-step; animation-duration: .6s; }
+  .r-fig[data-seen] * { animation-play-state: running !important; }
+}
+@keyframes r-grow { from { transform: scaleX(0); } }
+@keyframes r-step { from { opacity: 0; transform: translateY(18px); } }
 @container (max-width: 530px) {
   .r-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .r-ladder li { grid-template-columns: 3ch minmax(0, 1fr); gap: 2px 8px; }

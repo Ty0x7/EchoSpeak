@@ -46,5 +46,6 @@ function SiteRoutes() {
 
 /** The static website. Hash routes (#/docs) so GitHub Pages never 404s on a deep link. */
 export function SiteApp() {
-  return <HashRouter><SiteRoutes /></HashRouter>;
+  // useTransitions off: a page change is applied at once, so a card's picture can grow into the article (Morph.tsx).
+  return <HashRouter useTransitions={false}><SiteRoutes /></HashRouter>;
 }

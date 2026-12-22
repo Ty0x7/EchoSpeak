@@ -2,9 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useTheme } from "../theme/theme";
+import { EchoPeek } from "./echo/EchoPeek";
 import { GITHUB_URL } from "./release";
 
-export type IconName = "chat" | "team" | "research" | "code" | "memory" | "voice" | "model" | "shield" | "windows" | "github" | "arrow" | "spark" | "house" | "book" | "check" | "chart" | "sun" | "moon" | "image" | "file" | "terminal" | "down" | "learn" | "clock" | "branch";
+export type IconName = "chat" | "team" | "research" | "code" | "memory" | "voice" | "model" | "shield" | "windows" | "github" | "arrow" | "spark" | "house" | "book" | "check" | "chart" | "sun" | "moon" | "image" | "file" | "terminal" | "down" | "learn" | "clock" | "branch" | "x";
 
 export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const c = { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.65, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
@@ -29,6 +30,7 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     case "image": return <svg {...c}><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="9" cy="9" r="1.6" /><path d="m4 18 5.5-5.5 4 4 2.5-2.5L21 19" /></svg>;
     case "file": return <svg {...c}><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" /><path d="M14 3v5h5M9 13h6M9 17h4" /></svg>;
     case "terminal": return <svg {...c}><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="m7 9 3 3-3 3M12 15h5" /></svg>;
+    case "x": return <svg {...c}><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" /></svg>;
     case "down": return <svg {...c}><path d="M12 5v14M6 13l6 6 6-6" /></svg>;
     case "learn": return <svg {...c}><path d="M3 9l9-5 9 5-9 5z" /><path d="M7 11.2V16c0 1.5 2.2 3 5 3s5-1.5 5-3v-4.8M21 9v6" /></svg>;
     case "clock": return <svg {...c}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>;
@@ -89,6 +91,16 @@ export function ThemeToggle() {
     <button type="button" className="header-icon theme-toggle" onClick={change} aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`}>
       <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
     </button>
+  );
+}
+
+/** The blue opening of a list page, with Echo looking over its edge. */
+export function PageHead({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <header className="p-head" data-field>
+      <div className="shell"><h1>{title}</h1><p>{children}</p></div>
+      <EchoPeek />
+    </header>
   );
 }
 

@@ -1,116 +1,69 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import type { LeanMessageData, LeanSegment } from "../lean/types";
-import "../lean/lean.css";
-import { Icon } from "./Chrome";
+import { Face, Icon } from "./Chrome";
 import "./showcases.css";
 
-const AgentMessage = lazy(async () => {
-  const { LeanMessage } = await import("../lean/LeanMessage");
-  return { default: LeanMessage };
-});
-
-type Tool = Extract<LeanSegment, { kind: "tool" }>;
-
-const read: Tool = {
-  kind: "tool", step: 1, id: "read", name: "file_read", label: "Reading timer.py",
-  status: "done", doneLabel: "Read timer.py", summary: "Found the remaining-time calculation",
-  output: "def remaining(total, elapsed):\n    return total - elapsed", startedAt: 0,
-};
-const edit: Tool = {
-  kind: "tool", step: 2, id: "edit", name: "file_edit", label: "Editing timer.py",
-  status: "done", doneLabel: "Edited timer.py", summary: "Clamp remaining minutes at zero",
-  output: "-    return total - elapsed\n+    return max(0, total - elapsed)", startedAt: 0,
-};
-const test: Tool = {
-  kind: "tool", step: 3, id: "test", name: "terminal", label: "Running the test suite",
-  status: "done", doneLabel: "Ran python -m unittest", summary: "2 tests passed",
-  output: "$ python -m unittest\nRan 2 tests\nOK", startedAt: 0,
-};
-const reply = (step: number, text: string): LeanSegment => ({ kind: "text", step, text });
-
-const workflow = [
-  {
-    label: "Attach", context: "Lantern attached",
-    segments: [reply(0, "I’ll check how the timer handles an overrun, then run the project’s tests.")],
-  },
-  {
-    label: "Inspect", context: "Read the project file",
-    segments: [read, reply(1, "`remaining()` subtracts elapsed time directly. That’s why an overrun shows negative minutes.")],
-  },
-  {
-    label: "Run", context: "Edit and run the tests",
-    segments: [edit, test],
-  },
-  {
-    label: "Verify", context: "Tests pass after the edit",
-    segments: [test, reply(3, "The timer now stops at **0 minutes**. The tests cover a normal countdown and an overrun."),
-      { kind: "note", step: 3, text: "Verified · 2 tests passed after the edit" } as const],
-  },
+/**
+ * "Give an agent a job to finish": a drawn example of one small job. Glados finds why a timer shows negative minutes,
+ * fixes the line and runs the tests. It plays by itself while it is on screen, with a pause button; choosing a step
+ * stops it there. With reduced motion it opens on the finished job. The picture is hidden from screen readers, which
+ * get the sentence under it instead.
+ */
+const STAGES = [
+  { label: "Attach", ms: 3000, say: "", note: "You attach the project and ask. The timer shows negative minutes." },
+  { label: "Read", ms: 3400, say: "Found it. The time is subtracted with no floor.", note: "Glados reads the code and finds the line that goes below zero." },
+  { label: "Fix", ms: 3600, say: "I’ll stop it at zero.", note: "It changes that one line." },
+  { label: "Test", ms: 3400, say: "Running the project’s tests.", note: "It runs the project’s tests in the sandbox." },
+  { label: "Done", ms: 5200, say: "Fixed. Both tests pass.", note: "Both tests pass, and the timer stops at zero." },
 ];
+const LAST = STAGES.length - 1;
 
-function MessageLoaded({ onLoad }: { onLoad: (loaded: boolean) => void }) {
-  useEffect(() => onLoad(true), [onLoad]);
-  return null;
+function Work() {
+  return (
+    <div className="w-window" aria-hidden="true">
+      <div className="w-chat">
+        <p className="w-ask">The focus timer shows negative minutes. Fix it and run the tests.</p>
+        {STAGES.map(({ say }, i) => say ? <p key={say} className="w-say" data-at={i}><Face tone="dark" size={30} /><span>{say}</span></p> : null)}
+      </div>
+      <div className="w-desk">
+        <div className="w-code">
+          <header><Icon name="file" size={15} /><b>timer.py</b><em>Lantern</em></header>
+          <code><i>def</i> remaining(total, elapsed):</code>
+          <code className="w-old"><span>return total - elapsed</span></code>
+          <code className="w-new"><span>return <b>max(0, </b>total - elapsed<b>)</b></span></code>
+          <span className="w-scan" />
+        </div>
+        <div className="w-tests">
+          <header><Icon name="terminal" size={15} /><b>python -m unittest</b><em>Sandbox</em></header>
+          {["A normal countdown", "Running over time"].map((name, i) => <p key={name} style={{ ["--i" as string]: i }}><span><Icon name="check" size={14} /></span>{name}</p>)}
+        </div>
+        <div className="w-timer"><small>Focus timer</small><strong><span>−3 min</span><span>0 min</span></strong><i /></div>
+      </div>
+    </div>
+  );
 }
 
 export function AgentWalkthrough() {
-  const [stage, setStage] = useState({ index: 0, startedAt: 0 });
-  const [manual, setManual] = useState(false);
-  const [showMessage, setShowMessage] = useState(false);
-  const [messageLoaded, setMessageLoaded] = useState(false);
-  const [inView, setInView] = useState(false);
-  const [allowMotion, setAllowMotion] = useState(false);
-  const preview = useRef<HTMLDivElement>(null);
-  const step = workflow[stage.index];
-  const playing = messageLoaded && inView && allowMotion && !manual && stage.index < workflow.length - 1;
+  const [stage, setStage] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [visible, setVisible] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const panel = preview.current;
-    if (!panel) return;
-    const preloader = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
-      setShowMessage(true);
-      preloader.disconnect();
-    }, { rootMargin: "220px" });
-    const visibility = new IntersectionObserver(([entry]) => {
-      setInView(entry.isIntersecting && entry.intersectionRatio >= 0.35);
-    }, { threshold: 0.35, rootMargin: "-55px 0px 0px" });
-    preloader.observe(panel);
-    visibility.observe(panel);
-    return () => {
-      preloader.disconnect();
-      visibility.disconnect();
-    };
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { setPlaying(false); setStage(LAST); }
+    const el = panel.current;
+    if (!el) return;
+    const watch = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { threshold: 0.3 });
+    watch.observe(el);
+    return () => watch.disconnect();
   }, []);
 
+  const running = playing && visible;
   useEffect(() => {
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const refresh = () => setAllowMotion(!reducedMotion.matches && !document.hidden);
-    refresh();
-    reducedMotion.addEventListener("change", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      reducedMotion.removeEventListener("change", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!playing) return;
-    const timer = window.setTimeout(() => {
-      setStage({ index: stage.index + 1, startedAt: Date.now() });
-    }, 1550);
+    if (!running) return;
+    const timer = window.setTimeout(() => setStage((n) => (n + 1) % STAGES.length), STAGES[stage].ms);
     return () => window.clearTimeout(timer);
-  }, [playing, stage]);
-
-  const running = playing && step.label === "Run";
-  const data: LeanMessageData = {
-    messageId: "site-agent-example", agent: { id: "glados", name: "Glados", title: "Builder" },
-    status: running ? "streaming" : "done",
-    segments: running ? [edit, { ...test, status: "running", output: "", detail: "python -m unittest", startedAt: stage.startedAt }] : step.segments,
-    text: "", startedAt: stage.startedAt,
-  };
+  }, [running, stage]);
 
   return (
     <section id="watch" className="shell h-agents" aria-labelledby="agents-title" tabIndex={-1}>
@@ -118,37 +71,20 @@ export function AgentWalkthrough() {
         <h2 id="agents-title">Give an agent a job to finish.</h2>
         <p>Follow an agent as it reads your project, makes a change and checks the result.</p>
       </div>
-      <figure className="h-agent-workflow">
-        <figcaption>Illustrative workflow</figcaption>
-        <div className="h-agent-window" id="agent-example" ref={preview}>
-          <div className="h-agent-window-bar">
-            <span><Icon name="file" size={15} /> Lantern</span>
-            <span><Icon name="shield" size={15} /> Ask for risky actions</span>
-          </div>
-          <div className="h-agent-window-body" onFocus={() => setManual(true)}>
-            <p className="h-agent-request">Fix the focus timer so it never shows negative minutes. Run the tests.</p>
-            <div className="h-agent-response" key={stage.index}>
-              {showMessage && <Suspense fallback={null}>
-                <AgentMessage data={data} live={running} />
-                <MessageLoaded onLoad={setMessageLoaded} />
-              </Suspense>}
-            </div>
-          </div>
-        </div>
-        <div className="h-agent-track">
-          <div className="h-agent-steps" role="group" aria-label="Walkthrough steps" onFocus={() => setManual(true)}>
-            {workflow.map(({ label, context }, index) => (
-              <button className="h-step" key={label} type="button" aria-pressed={stage.index === index}
-                aria-label={`${label} · ${context}`} aria-controls="agent-example"
-                onClick={() => { setShowMessage(true); setManual(true); setStage({ index, startedAt: Date.now() }); }}>
-                {label}
-              </button>
+      <div className="w-panel" ref={panel} data-stage={stage} data-running={running} style={{ ["--at" as string]: stage, ["--ms" as string]: `${STAGES[stage].ms}ms` }}>
+        <Work />
+        <div className="w-steps">
+          <button type="button" className="w-play" onClick={() => setPlaying((on) => !on)} aria-label={playing ? "Pause the example" : "Play the example"}><i data-on={playing} /></button>
+          <div role="group" aria-label="Steps of the example">
+            <span className="w-walker" aria-hidden="true"><Face tone="dark" size={34} /></span>
+            {STAGES.map(({ label }, i) => (
+              <button key={label} type="button" aria-pressed={stage === i} data-done={i < stage} onClick={() => { setPlaying(false); setStage(i); }}><i />{label}</button>
             ))}
           </div>
-          <p className="h-stage-summary" aria-live={manual ? "polite" : "off"}>{step.context}</p>
         </div>
-      </figure>
-      <Link className="text-link h-agents-link" to="/docs/agents">Meet the agents</Link>
+        <p className="w-note" aria-live={playing ? "off" : "polite"}>{STAGES[stage].note}</p>
+      </div>
+      <Link className="text-link h-agents-link" to="/docs/agents">Meet the agents<Icon name="arrow" size={16} /></Link>
     </section>
   );
 }

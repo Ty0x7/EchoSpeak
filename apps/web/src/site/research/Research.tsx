@@ -1,7 +1,8 @@
 import React from "react";
 import { Link, useParams } from "react-router-dom";
 import { Article, useTitle } from "../Article";
-import { Icon, SiteFooter, SiteHeader } from "../Chrome";
+import { Icon, PageHead, SiteFooter, SiteHeader } from "../Chrome";
+import { MorphLink } from "../Morph";
 import { Scene } from "../scenes/Scenes";
 import { EvidenceText } from "../updates/EvidenceText";
 import { formatUpdateDate } from "../updates/updates";
@@ -19,10 +20,14 @@ function Badge({ status }: { status: Post["status"] }) {
 const SKILL = "#/research/same-model-better-harness";
 const SPEED = "#/research/bonsai-27b-on-8gb";
 const CHECKS = "#/research/evidence-based-execution";
+const PROOFS = "docs/research/formal-verification.md";
 export const ALSO_LEARNED = [
-  { title: "A stronger model can feel slower.", text: `It writes faster but thinks about [four times as much](${SPEED} "four times as much hidden reasoning per task") per task, so its typical task takes longer.` },
-  { title: "Writing a skill down doesn’t mean it gets used.", text: `Across [182 requests](${SKILL} "Across 182 requests it never opened it"), a small model never opened the procedure we gave it. We kept nothing from that experiment.` },
-  { title: "The scorer needs checking too.", text: `We had [44 runs](${CHECKS} "We had two reviewers label 44 runs blind") labelled blind and compared the labels with our own scorer. It had passed runs it shouldn’t have.` },
+  { scene: "slower", title: "A stronger model can feel slower.", text: `In our tests, the larger Bonsai model wrote faster than the smaller Qwen but did about [four times as much](${SPEED} "four times as much hidden reasoning per task") hidden reasoning per task, so its typical task took longer.` },
+  { scene: "unread", title: "Writing a skill down doesn’t mean it gets used.", text: `Across [182 requests](${SKILL} "Across 182 requests it never opened it"), a small model never opened the procedure we gave it. We kept nothing from that experiment.` },
+  { scene: "scorer", title: "The scorer needs checking too.", text: `We had [44 runs](${CHECKS} "We had two reviewers label 44 runs blind") labelled blind and compared the labels with our own scorer. It had passed runs it shouldn’t have.` },
+  { scene: "sleep", title: "A model can sleep without losing its place.", text: `In a test with thinking off, saving the conversation to disk and restoring it brought Bonsai’s first word after a pause in [4.5 s instead of 16.5 s](docs/releases/v11.18.4.md "Bonsai 16.5 s → 4.5 s (thinking off, 5 pauses each)"). It needs a model server set up for it.` },
+  { scene: "proof", title: "Some safety rules can be proved.", text: `“After reading outside content, an outward action asks” is a machine-checked proof about one decision, and all [1,344 cases](${PROOFS} "Compares all 1,344 Lean decisions with production") match the code. Some routes are outside it, and the report lists them.` },
+  { scene: "less-thinking", title: "Less thinking, the same passes.", text: `On its Low setting, one local model used half the tokens and passed [19/21](docs/local-models/qwen4.md "half the tokens, 19/21 passes as with High") lab runs, the same as on High. The judge’s average score was slightly lower.` },
 ];
 
 const FINDINGS = POSTS.filter((p) => p.status !== "method");
@@ -33,22 +38,20 @@ export function ResearchIndex() {
   return (
     <div className="site">
       <SiteHeader />
-      <main id="main-content" className="shell u-main" tabIndex={-1}>
-        <header className="u-head">
-          <h1>Research</h1>
-          <p>What we measure when local models do real work on one ordinary computer, including what didn’t work.</p>
-        </header>
+      <main id="main-content" tabIndex={-1}>
+        <PageHead title="Research">What we measure when local models do real work on one ordinary computer, including what didn’t work.</PageHead>
+        <div className="shell u-main">
         <ol className="r-list" aria-label="Findings">
           {FINDINGS.map((p) => (
             <li key={p.slug}>
-              <Link to={`/research/${p.slug}`}>
+              <MorphLink to={`/research/${p.slug}`}>
                 <Scene name={p.slug} />
                 <div className="r-study-copy">
                   <h2>{p.title}</h2>
                   <p>{p.summary}</p>
                   <span className="r-list-meta"><Badge status={p.status} /><time dateTime={p.date}>{formatUpdateDate(p.date)}</time></span>
                 </div>
-              </Link>
+              </MorphLink>
             </li>
           ))}
         </ol>
@@ -56,7 +59,7 @@ export function ResearchIndex() {
         <section className="r-section" aria-labelledby="also-title">
           <h2 id="also-title">Also learned</h2>
           <ul className="r-also">
-            {ALSO_LEARNED.map(({ title, text }) => <li key={title}><h3>{title}</h3><p><EvidenceText>{text}</EvidenceText></p></li>)}
+            {ALSO_LEARNED.map(({ scene, title, text }) => <li key={title}><Scene name={scene} /><h3>{title}</h3><p><EvidenceText>{text}</EvidenceText></p></li>)}
           </ul>
         </section>
 
@@ -70,6 +73,7 @@ export function ResearchIndex() {
             <Scene name={METHOD.slug} />
           </section>
         ) : null}
+        </div>
       </main>
       <SiteFooter />
     </div>
@@ -82,7 +86,7 @@ export function ResearchPost() {
   useTitle(post ? `${post.title} · EchoSpeak research` : "Research · EchoSpeak");
   if (!post) {
     return (
-      <div className="site"><SiteHeader /><main id="main-content" className="shell u-main" tabIndex={-1}><header className="u-head"><h1>Article unavailable</h1></header><Link className="text-link" to="/research">All research</Link></main><SiteFooter /></div>
+      <div className="site"><SiteHeader /><main id="main-content" tabIndex={-1}><PageHead title="Article unavailable">It may have moved.</PageHead><div className="shell u-main"><Link className="text-link" to="/research">All research</Link></div></main><SiteFooter /></div>
     );
   }
   const index = POSTS.findIndex((p) => p.slug === post.slug);

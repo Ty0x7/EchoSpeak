@@ -22,8 +22,19 @@ const section = (html: string, mark: string) => {
   const from = html.lastIndexOf("<section", position(html, mark));
   return html.slice(from, html.indexOf("</section>", from));
 };
+/** The page without its animated pictures, which are hidden from screen readers and nest deeper than a pattern can match. */
+const withoutScenes = (html: string): string => {
+  const from = html.indexOf('<div class="sc ');
+  if (from < 0) return html;
+  let depth = 0;
+  for (const tag of html.slice(from).matchAll(/<(\/?)div\b/g)) {
+    depth += tag[1] ? -1 : 1;
+    if (!depth) return html.slice(0, from) + withoutScenes(html.slice(from + tag.index + "</div>".length));
+  }
+  throw new Error("a picture is not closed");
+};
 /** The words of a piece of HTML that are not inside a link, a date or a decoration. */
-const outsideLinks = (html: string) => html
+const outsideLinks = (html: string) => withoutScenes(html)
   .replace(/<(a|time)\b[^>]*>[\s\S]*?<\/\1>/g, " ")
   .replace(/<([a-z]+)\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/\1>/g, " ")
   .replace(/<[^>]+>/g, " ")

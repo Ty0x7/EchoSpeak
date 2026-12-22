@@ -1,12 +1,16 @@
-import React, { useEffect, useRef } from "react";
+import React, { useRef } from "react";
 import { Face, Icon } from "../Chrome";
-import { StudyArt } from "../research/StudyArt";
+import * as R from "./ResearchScenes";
+import { usePlay } from "./usePlay";
 import "./scenes.css";
+import "./research-scenes.css";
 
 /**
  * Small animated pictures of what an update or a feature does. They are drawings, not recordings: decoration for the
  * text beside them, hidden from screen readers. Each one also reads as a still picture (reduced motion), and moves
  * only while it is on screen.
+ *
+ * Two grounds only, Echo's blue and its pale tint, with white cards on both. Amber marks what needs a look.
  */
 function Lines({ widths, mark }: { widths: number[]; mark?: number }) {
   return <>{widths.map((w, i) => <i key={i} className={i === mark ? "sc-ln sc-ln-mark" : "sc-ln"} style={{ width: `${w}%`, ["--i" as string]: i }} />)}</>;
@@ -82,28 +86,42 @@ function Deny() {
   );
 }
 
-const SCENES = {
+const SCENES: Record<string, { tone: "blue" | "pale" | "none"; draw: React.ComponentType }> = {
   gate: { tone: "blue", draw: Gate },
-  restart: { tone: "ink", draw: Restart },
+  restart: { tone: "blue", draw: Restart },
   split: { tone: "pale", draw: Split },
   sandbox: { tone: "blue", draw: Sandbox },
   checklist: { tone: "pale", draw: Checklist },
-  deny: { tone: "ink", draw: Deny },
-} as const;
-export type SceneName = keyof typeof SCENES;
-export const isScene = (name: string): name is SceneName => name in SCENES;
+  deny: { tone: "pale", draw: Deny },
+  ternary: { tone: "pale", draw: R.Ternary },
+  newest: { tone: "pale", draw: R.Newest },
+  sleep: { tone: "blue", draw: R.Sleep },
+  "big-model": { tone: "pale", draw: R.BigModel },
+  companion: { tone: "blue", draw: R.Companion },
+  // Research articles, by slug.
+  "same-model-better-harness": { tone: "blue", draw: R.HarnessLift },
+  "bonsai-27b-on-8gb": { tone: "pale", draw: R.BigModel },
+  "evidence-based-execution": { tone: "blue", draw: R.Claims },
+  "one-harness-five-models": { tone: "pale", draw: R.FiveModels },
+  "facts-that-look-alike": { tone: "blue", draw: R.LookAlike },
+  "research-methodology": { tone: "blue", draw: R.Method },
+  "accessible-hardware": { tone: "pale", draw: R.Hardware },
+  "reader-fails-open": { tone: "blue", draw: R.Reader },
+  // Short findings.
+  slower: { tone: "pale", draw: R.Slower },
+  unread: { tone: "pale", draw: R.Unread },
+  scorer: { tone: "pale", draw: R.Scorer },
+  proof: { tone: "pale", draw: R.Proof },
+  "less-thinking": { tone: "pale", draw: R.LessThinking },
+  hundred: { tone: "none", draw: R.Hundred },
+};
+export const isScene = (name: string) => SCENES[name] !== undefined;
 
-/** A scene by name, or the drawing of a research article by its slug. */
+/** A scene by name; a research article's scene has its slug. */
 export function Scene({ name, className = "" }: { name: string; className?: string }) {
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const seen = new IntersectionObserver(([entry]) => { el.dataset.play = String(entry.isIntersecting); }, { threshold: 0.25 });
-    seen.observe(el);
-    return () => seen.disconnect();
-  }, [name]);
-  if (!isScene(name)) return <div ref={box} className={`sc sc-study ${className}`} aria-hidden="true"><StudyArt slug={name} /></div>;
+  usePlay(box, name);
+  if (!isScene(name)) return null;
   const { tone, draw: Draw } = SCENES[name];
   return <div ref={box} className={`sc sc-${name} sc-tone-${tone} ${className}`} aria-hidden="true"><div className="sc-in"><div className="sc-fit"><Draw /></div></div></div>;
 }
