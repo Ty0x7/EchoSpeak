@@ -261,6 +261,19 @@ def test_a_new_instruction_from_the_owner_starts_the_count_again():
     assert progress.idle == 0 and step(progress, "file_read", {"path": "a"}, True, "same line") == ""
 
 
+def test_steering_during_a_turn_resets_the_count_there():
+    from agent.lean import steering
+
+    turn, _events = turn_for(Model(lambda n: ModelTurn(content="Done.")), [])
+    turn.progress = Progress()
+    for _ in range(20):
+        step(turn.progress, "file_read", {"path": "a"}, True, "same line")
+    assert turn.progress.idle
+    steering.add("t", "Look at the server instead")
+    assert turn._absorb_steering([{"role": "user", "content": "Do the work"}], 21)
+    assert turn.progress.idle == 0
+
+
 # ── group chats ─────────────────────────────────────────────────────────
 def test_a_group_has_no_round_ceiling_while_it_acts_and_stops_when_it_only_talks():
     job = Job(goal="build a zombie shooter game in index.html with waves", max_rounds=2, open_ended=True)

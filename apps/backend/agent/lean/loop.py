@@ -3714,6 +3714,8 @@ class LeanTurn:
         if not rows:
             return False
         self._steering_rows.extend(rows)
+        if getattr(self, "progress", None) is not None:
+            self.progress.fresh_start()   # new direction from the owner: earlier idle steps don't count against it
         text = steering.as_user_text(rows)
         last = messages[-1] if messages else {}
         if last.get("role") in {"tool", "user"}:
