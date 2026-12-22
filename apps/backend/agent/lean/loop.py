@@ -36,7 +36,7 @@ from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
 from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
-from agent.lean import cloud_spend
+from agent.lean import cloud_spend, drift
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -687,6 +687,8 @@ class LeanTurn:
         # says it is going in circles (agent/lean/stuck.py). Helpers and unattended runs keep their limits.
         self.open_ended = False
         self.progress: Optional[stuck.Progress] = None
+        # Record only: what a check for busywork would have said (agent/lean/drift.py). Nothing reads it in a turn.
+        self.drift: Optional[drift.Recorder] = None
         self._ticks_seen = 0
         self._tree_seen: Optional[tuple] = None
         # What this request spends on paid cloud models, shared with its helpers (agent/lean/cloud_spend.py).
@@ -967,6 +969,9 @@ class LeanTurn:
             self._keep_slot(result)
             return result
         finally:
+            if self.drift is not None:
+                drift.save(self.drift, session_id=self.session_id, request_id=self.request_id,
+                           ended=str(getattr(result, "stop_reason", "") or ("error" if result is None else "")))
             self.trace.finish(self.message_id, ok=bool(result and result.success),
                               stop=str(getattr(result, "stop_reason", "") or ("error" if result is None else "")),
                               prompt_tokens=int(self.usage.get("prompt", 0)), completion_tokens=int(self.usage.get("completion", 0)))
@@ -1027,6 +1032,7 @@ class LeanTurn:
         self._paid_as = uuid.uuid4().hex
         self.progress = stuck.Progress() if self.open_ended or (
             self.cloud is not None and cloud_spend.paid(getattr(self.client, "endpoint", None))) else None
+        self.drift = drift.start(user_message) if self.open_ended else None
         self._ticks_seen = self.task_list.accepted if self.task_list is not None else 0
         self._tree_seen: Optional[tuple] = None
         call_counts: dict[str, int] = {}
@@ -3653,6 +3659,9 @@ class LeanTurn:
             self.progress.moved()
         looking = self._only_looking()
         verdict = self.progress.end_step(lookup=looking)
+        if self.drift is not None:
+            counts = self.task_list
+            self.drift.end_step(counts.created_total if counts else 0, counts.accepted if counts else 0)
         note = ""
         if self.cloud is not None and self.progress.last:
             self.cloud.judged(self._paid_as, progress=self.progress.last == "progress",
@@ -3696,9 +3705,13 @@ class LeanTurn:
         changed = bool(tree and self._tree_seen and not _shell_read(command) and self._state_changed(self._tree_seen, tree))
         if tree or files:
             self._tree_seen = tree      # after a file tool the state is unknown until the next command
-        self.progress.call(name, args, ok, output, files=files, check=name in CHECK_TOOLS,
-                           refused=outcome in evidence.NOT_RUN, tree_changed=changed,
-                           waiting=name == "process_output" and "still running" in output[:400])
+        new = self.progress.call(name, args, ok, output, files=files, check=name in CHECK_TOOLS,
+                                 refused=outcome in evidence.NOT_RUN, tree_changed=changed,
+                                 waiting=name == "process_output" and "still running" in output[:400])
+        if self.drift is not None and outcome not in evidence.NOT_RUN:
+            made = getattr(self, "_provenance", None)
+            self.drift.call(args, ok, output, files, new=new, check=name in CHECK_TOOLS and not _shell_read(command),
+                            created=[path for path in files if made is not None and made.created(Path(path))])
 
     def _paid_stop(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
         """Why the next paid call must not be made; '' for a local model, or with no limit set."""
@@ -3726,6 +3739,8 @@ class LeanTurn:
         self._steering_rows.extend(rows)
         if getattr(self, "progress", None) is not None:
             self.progress.fresh_start()   # new direction from the owner: earlier idle steps don't count against it
+        if getattr(self, "drift", None) is not None:
+            self.drift.owner_spoke()
         text = steering.as_user_text(rows)
         last = messages[-1] if messages else {}
         if last.get("role") in {"tool", "user"}:
