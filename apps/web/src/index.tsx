@@ -40,7 +40,7 @@ import { WidgetEnvProvider, type WidgetEnv } from "./widgets/env";
 import { AGENTS_CHANGED } from "./settings/DesktopControlOffer";
 import { COMPOSE_EVENT } from "./widgets/McpAppView";
 import type { ObservationRef } from "./widgets/types";
-import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, TERMINAL_TOOLS, clampPanelWidth, collectActivity, lastReplyId, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
+import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, clampPanelWidth, collectActivity, lastReplyId, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
 import { liveAudioPlayback, type LiveAudioPacket } from "./liveVoiceTransport";
 import { ArtifactsPage, GroupChatsPage, PageCloseContext, ProjectsPage, RoutinesPage, type ArtifactSummary } from "./lean/Pages";
 import { ProjectWorkspace } from "./projects/ProjectWorkspace";
@@ -131,11 +131,10 @@ export const Dashboard: React.FC<{
   const [codeQuery, setCodeQuery] = useState("");
   const workbench = useWorkbench();
   /** The artifact shown in the side panel. */
-  const [openArtifact, setOpenArtifact] = useState<{ id: string; version?: number } | null>(null);
+  const [openArtifact, setOpenArtifact] = useState<{ id: string; version?: number; auto?: boolean } | null>(null);
   const [openObservation, setOpenObservation] = useState<ObservationRef | null>(null);
   /** Shared right side panel: selected tab, open state and remembered width. */
   const [rightTab, setRightTab] = useState<RightTab>("artifact");
-  const [activityOpen, setActivityOpen] = useState(false);
   // The research & activity button stays out of the way until the pointer nears the chat's top-right corner.
   const [rpPeek, setRpPeek] = useState(false);
   const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
@@ -1642,10 +1641,8 @@ export const Dashboard: React.FC<{
     const project_id = mainPage === "code" && !codeConversationOpen ? codeProjectId : mainPage === "projects" ? workspaceProjectId : activeProjectId;
     workbench.setContext({ project_id, external_session_id: "" });
   }, [mainPage, codeConversationOpen, codeProjectId, workspaceProjectId, activeProjectId]);
-  useEffect(() => {
-    if (activityOpen) workbench.open(rightTab === "research" ? "research" : "activity");
-  }, [activityOpen, rightTab]);
-  useEffect(() => { if (openArtifact) workbench.open("artifact"); }, [openArtifact?.id]);
+  // A click opens the panel; an artifact that just arrived is only presented (store.present respects a closed panel).
+  useEffect(() => { if (openArtifact) { if (openArtifact.auto) workbench.present("artifact"); else workbench.open("artifact"); } }, [openArtifact]);
   useEffect(() => { if (currentObservation) workbench.open("screen"); }, [currentObservation?.id]);
   useEffect(() => {
     const folder = () => { void attachFolder(); };
@@ -1795,17 +1792,16 @@ export const Dashboard: React.FC<{
     return collectActivity([...messages.map((m) => m.lean), ...live]);
   }, [messages, lean.live]);
   const replyId = useMemo(() => lastReplyId(messages.map((m) => m.lean)), [messages]);
-  const seenTerminalRef = useRef<Set<string>>(new Set());
+  const seenToolRef = useRef<Set<string>>(new Set());
   const seenArtifactsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const live = lean.live;
     if (!live) return;
     for (const id of live.order) {
       for (const seg of live.messages[id]?.segments || []) {
-        if (seg.kind === "tool" && TERMINAL_TOOLS.has(seg.name) && seg.status === "running" && !seenTerminalRef.current.has(seg.id)) {
-          seenTerminalRef.current.add(seg.id);
-          setActivityOpen(true);
-          if (!openArtifact && !activityOpen) setRightTab("activity");
+        if (seg.kind === "tool" && !seenToolRef.current.has(seg.id)) {
+          seenToolRef.current.add(seg.id);
+          workbench.notice(); // tracked in Activity, with a dot on the panel's button; it never opens the panel
         }
         if (seg.kind !== "tool" || !seg.widgets) continue;
         for (const widget of seg.widgets as { type?: string; data?: { id?: string; version?: number } }[]) {
@@ -1813,8 +1809,8 @@ export const Dashboard: React.FC<{
           const key = `${widget.data.id}@${widget.data.version}`;
           if (seenArtifactsRef.current.has(key)) continue;
           seenArtifactsRef.current.add(key);
-          setOpenArtifact({ id: widget.data.id });
-          if (!openArtifact && !activityOpen) setRightTab("artifact");
+          setOpenArtifact({ id: widget.data.id, auto: true });
+          if (!workbench.rightOpen) setRightTab("artifact");
         }
       }
     }
@@ -1833,7 +1829,7 @@ export const Dashboard: React.FC<{
       const source = book.sources?.find((item: any) => normalize(item.url) === normalize(url));
       if (!source || activeThreadIdRef.current !== session) return false;
       sessionStorage.setItem(`echospeak:research-source:${session}`, source.id);
-      setActivityOpen(true); setRightTab("research");
+      setRightTab("research"); useWorkbench.getState().open("research");
       window.dispatchEvent(new CustomEvent("echospeak:research-source", { detail: { session, sourceId: source.id } }));
       return true;
     } }),
@@ -2132,10 +2128,9 @@ export const Dashboard: React.FC<{
             measureRoom={measurePanelRoom}
             overlay={rightOverlay}
             onClose={() => {
-              useWorkbench.setState({ rightOpen: false });
+              useWorkbench.getState().closeRight();
               setOpenArtifact(null);
               setOpenObservation(null);
-              setActivityOpen(false);
             }}
           />
         ) : null}
