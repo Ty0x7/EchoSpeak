@@ -1022,7 +1022,11 @@ class LeanTurn:
         # A research worker gets its own, smaller step budget (agent/lean/swarm.py).
         max_steps = int(getattr(self, "max_steps_override", 0) or 0) or settings.max_iterations()
         self._extended, self._segment = 0, (0, len(self._outcomes))
-        self.progress = stuck.Progress() if self.open_ended else None
+        # Evidence of progress: it ends the owner's open turns when they are stuck, and tells work from waste on a paid
+        # model for any agent, helpers included.
+        self._paid_as = uuid.uuid4().hex
+        self.progress = stuck.Progress() if self.open_ended or (
+            self.cloud is not None and cloud_spend.paid(getattr(self.client, "endpoint", None))) else None
         self._ticks_seen = self.task_list.accepted if self.task_list is not None else 0
         self._tree_seen: Optional[tuple] = None
         call_counts: dict[str, int] = {}
@@ -1781,7 +1785,7 @@ class LeanTurn:
                 self.task_list.on_answer()
             reason = ("stopped by you" if self.cancel.is_set() else
                       {"max_steps": "step limit", "repeat_reads": "the same reads again", "stuck": "going in circles",
-                       "cloud_limit": "paid-model limit", "refusals": "refused actions",
+                       "cloud_limit": "saving paid-model tokens", "refusals": "refused actions",
                        "held": "held by an earlier action",
                        "output_limit": "output limit"}.get(stop_reason, "") or ("error" if error else "replied"))
             self.task_list.stop(reason)
@@ -3647,17 +3651,20 @@ class LeanTurn:
         if self.task_list is not None and self.task_list.accepted > self._ticks_seen:
             self._ticks_seen = self.task_list.accepted
             self.progress.moved()
-        useful = self.progress.useful
         looking = self._only_looking()
         verdict = self.progress.end_step(lookup=looking)
-        if self.cloud is not None and self.progress.useful > useful:
-            self.cloud.progressed()
         note = ""
-        if verdict == "note":
+        if self.cloud is not None and self.progress.last:
+            self.cloud.judged(self._paid_as, progress=self.progress.last == "progress",
+                              waiting=self.progress.last == "waiting")
+            note = self.cloud.warn(self._paid_as)
+        if not self.open_ended:
+            verdict = ""                # a helper or an automation keeps its own limits
+        elif verdict == "note":
             note = (f"Progress check: {stuck.summary(self.progress)}. Don't try another variation. Use what you already "
                     "know to take a different kind of step (make the change, run the check that would tell), or tell "
                     "the user what is blocking you.")
-        elif looking and step and step % max(1, int(self.step_limit() if self.step_limit else 10)) == 0:
+        elif not note and looking and step and step % max(1, int(self.step_limit() if self.step_limit else 10)) == 0:
             note = (f"You have looked things up for {step} steps. If you can answer, answer now; otherwise look only "
                     "for what is still missing.")
         if note and messages[-1].get("role") == "tool":
@@ -3697,12 +3704,15 @@ class LeanTurn:
         """Why the next paid call must not be made; '' for a local model, or with no limit set."""
         if not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return ""
-        return self.cloud.stop_before(int(_estimate_tokens(messages, tools) * getattr(self, "_token_scale", 1.0)))
+        if getattr(self, "steerable", True) and steering.pending(self.session_id):
+            self.cloud.judged(self._paid_as, progress=True)      # the owner just gave a new direction
+        return self.cloud.stop_before(int(_estimate_tokens(messages, tools) * getattr(self, "_token_scale", 1.0)),
+                                      self._paid_as)
 
     def _count_paid(self, prompt: int, completion: int) -> None:
         if getattr(self, "cloud", None) is None or not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return
-        near = self.cloud.add(prompt, completion)
+        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", ""))
         self.emit({"type": "cloud_usage", "sent": self.cloud.sent, "received": self.cloud.received,
                    "limit": self.cloud.limit, "near_limit": near})
 
