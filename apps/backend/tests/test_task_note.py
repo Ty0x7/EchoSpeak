@@ -149,6 +149,7 @@ def test_one_note_after_the_first_trim(tmp_path, monkeypatch):
         (tmp_path / "game.js").write_text(GAME)
         monkeypatch.setattr(settings, "context_tokens", lambda endpoint=None, w=window: w)
         monkeypatch.setattr(settings, "context_fill", lambda w=0: 0.9)
+        monkeypatch.setattr(settings, "TIGHT_ROOM", 0)       # these windows would trim without a summary
         monkeypatch.setattr(settings, "max_output_tokens", lambda endpoint=None: 8192)
         box, _ = _project(tmp_path)
         tl = TaskList("Fix part1 in game.js")

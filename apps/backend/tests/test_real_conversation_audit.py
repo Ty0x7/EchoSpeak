@@ -493,8 +493,8 @@ def test_proactive_clearing_keeps_every_result_of_the_batch_the_model_has_not_se
 def test_proactive_clearing_still_clears_results_the_model_already_acted_on(monkeypatch):
     turn = _turn_at_32k(monkeypatch)
     system = {"role": "system", "content": "s" * 20000}
-    messages = ([system, {"role": "user", "content": "get GTA_CLONE running"}] + _parallel_reads(8, "old")
-                + _parallel_reads(4, "new"))
+    messages = ([system, {"role": "user", "content": "get GTA_CLONE running"}] + _parallel_reads(8, "older")
+                + _parallel_reads(8, "old") + _parallel_reads(4, "new"))
     turn._fit_context(messages, [])
     tools = [m for m in messages if m["role"] == "tool"]
     assert all("Outline: L1 class Game" in m["content"] for m in tools[:2])  # seen last step and older than six

@@ -156,22 +156,18 @@ def test_at_32k_and_below_clearing_still_starts_at_half_full(monkeypatch):
     assert all("older tool output cleared" in str(messages[i].get("content")) for i in tools[:-6])
 
 
-def test_a_small_trim_is_not_said_every_step(monkeypatch):
-    # At 16K, step 0 clears one more old result most steps: a few points of the meter. The 16K steady probe turn
-    # would have shown 26 lines in 31 calls; a drop under TRIM_NOTE_MIN_POINTS stays quiet.
-    from agent.lean.loop import TRIM_NOTE_MIN_POINTS
-
+def test_one_old_result_is_not_cleared_every_step(monkeypatch):
+    # Step 0 used to clear one more old result most steps for a few points of the meter, rewriting the middle of the
+    # prompt each time. It waits until a batch is worth it (CLEAR_BATCH), then clears them together.
     events: list[dict[str, Any]] = []
     turn = _turn(16384, events, monkeypatch)
     # Just over half full with seven small results: step 0 clears the one older than the newest six (~2 points).
     request = "find X " + "context " * int((_budget(16384) // 2 - 5400) * 3.4 / 8)
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": request}] + _steps(7, 2600)
     messages.append({"role": "assistant", "content": "next", "tool_calls": []})
-    before = _estimate_tokens(messages, [])
+    before = [m.get("content") for m in messages]
     turn._fit_context(messages, [])
-    after = _estimate_tokens(messages, [])
-    assert after < before and (before - after) * 100 < TRIM_NOTE_MIN_POINTS * 16384   # it did trim, a little
-    assert not _trimmed(events)
+    assert [m.get("content") for m in messages] == before and not _trimmed(events)
 
 
 def test_later_trims_in_a_turn_update_one_line_instead_of_adding_lines(monkeypatch):
@@ -181,7 +177,7 @@ def test_later_trims_in_a_turn_update_one_line_instead_of_adding_lines(monkeypat
     turn = _turn(16384, events, monkeypatch)
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "find X"}] + _steps(10, 4400)
     turn._fit_context(messages, [])
-    for n in range(11, 14):
+    for n in range(11, 20):
         messages += _steps(1, 4400, start=n)
         turn._fit_context(messages, [])
     trims = _trimmed(events)
@@ -208,3 +204,49 @@ def test_a_summary_keeps_its_own_line_between_trims(monkeypatch):
     summary = _trimmed(events)[-1]
     assert summary["kind"] == "summary" and not summary.get("replaces")
     assert [t["text"] for t in turn.timeline if t.get("kind") == "note"][-1] == summary["text"]
+
+
+def _long_turn(window, monkeypatch, fixed=32000, chars=6000, steps=40):
+    """A turn of `steps` terminal results with the fixed prompt as measured (~9.4K tokens); its events and fit steps."""
+    events: list[dict[str, Any]] = []
+    client = ScriptedClient([ModelTurn(content="Summary of the work so far. " * 20) for _ in range(steps)])
+    turn = _turn(window, events, monkeypatch, client)
+    messages = [{"role": "system", "content": "s" * fixed}, {"role": "user", "content": "Build the game"}]
+    fits = []
+    for n in range(1, steps + 1):
+        messages += _steps(1, chars, start=n)
+        turn._step_now, seen = n, len(events)
+        newest = messages[-1]["content"]
+        turn._fit_context(messages, [])
+        assert messages[-1]["content"] == newest                      # a result the model hasn't seen is never cut here
+        if len(events) > seen:
+            fits.append(n)
+        assert _estimate_tokens(messages, []) <= _budget(window)
+    return _trimmed(events), fits
+
+
+def test_at_32k_a_fit_makes_real_room_instead_of_trimming_again_and_again(monkeypatch):
+    trims, fits = _long_turn(32768, monkeypatch)
+    after = [100 * e["after"] / 32768 for e in trims]
+    gaps = [b - a for a, b in zip(fits, fits[1:])]
+    # Before: a trim on 26 of these 40 steps, stopping at a median of 77% of the window. Now 6, at 53%.
+    assert len(fits) <= 12 and sorted(after)[len(after) // 2] <= 62
+    assert sum(gaps) / len(gaps) >= 3
+
+
+def test_at_32k_a_summary_lands_near_half_even_when_the_kept_steps_hold_large_results(monkeypatch):
+    trims, _ = _long_turn(32768, monkeypatch, chars=11000)
+    after = [100 * e["after"] / 32768 for e in trims if e["kind"] == "summary"]
+    assert after and max(after) <= 52                                 # before: 59%; now 42%
+
+
+def test_the_target_follows_the_window_and_the_measured_overhead():
+    target = lambda window, fixed: settings.fit_target(window, _budget_of(window), fixed)
+    assert 0.44 <= target(32768, 9400) / 32768 <= 0.52
+    assert target(32768, 7000) < target(32768, 9400)                  # less overhead leaves more to free
+    assert target(16384, 9400) == _budget_of(16384)                   # most of 16K is fixed: only what is needed
+    assert target(131072, 9400) > 0.4 * 131072
+
+
+def _budget_of(window: int) -> int:
+    return int(window * settings.context_fill(window)) - min(4096, max(2048, window // 8))
