@@ -29,7 +29,7 @@ EchoSpeak is an open-source AI agent for coding, research and everyday work. It 
 
 | | |
 |---|---|
-| **Works in your project** | Attach a folder. Echo reads, edits and tests your code, keeps a checklist you can follow, and saves a copy of a file before overwriting it, so a change can be undone. |
+| **Works in your project** | Attach a folder you trust and switch on editing and commands in **Settings › Permissions**. Echo reads, edits and tests your code, keeps a checklist you can follow, and saves a copy of a file before overwriting it, so a change can be undone. |
 | **Asks first** | Deletes, messages, desktop control and commands outside the sandbox wait for your OK. You choose how much it may do alone. |
 | **Runs commands in a sandbox** | On Linux, commands run in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox with the internet off until you allow it. Without bubblewrap or Docker, they run directly on your PC and each one asks first. |
 | **Uses local or cloud models** | Ollama, LM Studio, llama.cpp, vLLM and LocalAI on your PC, or a cloud provider with your own key. Each agent can use a different model. |
