@@ -22,6 +22,7 @@ from agent.lean.job import (ASSIGN_TASKS_DESCRIPTION, COMPLETE_TASK_DESCRIPTION,
 from agent.lean.loop import LeanTurn, TurnResult, _friendly_error
 from agent.lean.personas import CHAT_AGENT_ID, CODE_AGENT_ID, AgentPersona, chat_persona, code_persona, get_persona_store
 from agent.lean import chat_mode
+from agent.lean import cloud_spend
 from agent.lean import chat_run as chat_run_mod
 from agent.lean import session_logs
 from agent.lean.prompt import build_system_prompt, request_context, request_note
@@ -146,6 +147,7 @@ class LeanSession:
 
     # Chat's model-first mode (set per session in __init__); off unless the conversation is Chat.
     model_first = False
+    _cloud_meter = None     # what this request spends on paid models (agent/lean/cloud_spend.py)
     code_first = False
     environment = "agents"
     _chat: Optional[AgentPersona] = None
@@ -409,6 +411,11 @@ class LeanSession:
             self.emit({"type": "work_state", "work": work})
         return result
 
+    def _owner_chat(self) -> bool:
+        """The owner's own chat (not an automation, a helper's assigned work or someone else's message): it has no
+        token, time or step ceiling (agent/lean/stuck.py)."""
+        return self.caller_role == "owner" and self.source in INTERACTIVE_SOURCES and not self.work_id
+
     def _ensure_work(self, persona, objective: str = "", tools=None):
         if self.work_context:
             return self.work_context
@@ -420,7 +427,7 @@ class LeanSession:
         row = store.coordination.create(objective=objective or self._user_message or "Native tool task", agent_id=persona.id,
             principal=self.principal_id, session_id=self.session_id, project_id=str(state.active_project_id or ""),
             key=f"request:{self.request_id}", tools=tools, taint=self._taint, budget=persona.budget,
-            renewable_budget=self.caller_role == "owner" and self.source in INTERACTIVE_SOURCES and not self.model_first)
+            open_budget=self._owner_chat())
         self.work_context = store.coordination.claim(row["id"], principal=self.principal_id, session_id=self.session_id, agent_id=persona.id)
         return self.work_context
 
@@ -505,7 +512,7 @@ class LeanSession:
                    "autonomous": settings.approval_mode() == "autonomous" and self.source in INTERACTIVE_SOURCES})
 
         self._user_message = message
-        self.job = Job(goal=message, max_rounds=settings.group_max_rounds(), token_budget=settings.group_token_budget())
+        self.job = Job(goal=message, max_rounds=settings.group_max_rounds(), token_budget=settings.group_token_budget(), open_ended=self._owner_chat())
         history = self._history(exclude_execution=execution.id)
         responders = self._route(message, default_persona)
         success = True
@@ -986,7 +993,8 @@ class LeanSession:
             return result
 
         def out_of_budget() -> str:
-            if turns >= budget:
+            # A turn limit the owner set on this room still holds; the default one is not a ceiling for their chats.
+            if turns >= budget and (not job.open_ended or budget != DEFAULT_WORK_TURNS):
                 return f"it used its budget of {budget} agent turns"
             return job.backstop() if job.rounds >= 1 else ""
 
@@ -1037,6 +1045,10 @@ class LeanSession:
                     "complete_task with what you delivered. If you're blocked, say exactly what is blocking you."
                 )
                 result = spend(owner, brief, meta={"task": item.id}, allow_complete=True, task=item)
+                if result.stop_reason == "stuck":
+                    job.close_subtask(item, done=False, summary="went in circles: " + _first_sentence(result.text, 160))
+                    job.stop(f"{owner.name} was going in circles")
+                    break
                 if result.completed:
                     job.close_subtask(item, done=True, summary=result.completed)
                 elif not result.success:
@@ -1513,6 +1525,10 @@ class LeanSession:
         # owner talks to (memory ×4 run: LS6, LSH2, LSH3). Chat also repairs an untrue "I saved it" this way.
         turn.memory_repair = depth == 0 and not guest
         turn.auto_continue_limit = settings.auto_continue_stretches()
+        turn.open_ended = depth == 0 and self._owner_chat()
+        if self._cloud_meter is None:
+            self._cloud_meter = cloud_spend.CloudMeter(settings.cloud_task_tokens())
+        turn.cloud = self._cloud_meter          # one count for the request: helpers add to it
         if self.model_first:
             turn.call_guard = chat_mode.call_problem
         if chat_run is not None:

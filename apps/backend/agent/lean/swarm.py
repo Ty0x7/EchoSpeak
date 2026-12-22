@@ -309,6 +309,7 @@ class Swarm:
                     turn.bind_output_access(authority)
                 turn.meta = {"swarm_worker": worker.index}
                 turn.max_steps_override = settings.swarm_worker_steps()
+                turn.cloud = getattr(self.session, "_cloud_meter", None)  # paid calls count toward the request's limit
                 turn.steerable = False  # the user's steer is for the lead, not one worker's subtask
                 turn.final_grace = True  # out of steps: one last tool-less call to report its findings
                 worker.turn = turn

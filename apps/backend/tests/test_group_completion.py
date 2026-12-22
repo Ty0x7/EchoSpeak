@@ -199,7 +199,7 @@ def test_round_limit_stops_a_job_that_never_finishes(monkeypatch):
     session.run("@Jarvis pick a name")
 
     outcome = _outcome(events)
-    assert outcome["status"] == "stopped" and "limit of 3 rounds" in outcome["reason"]
+    assert outcome["status"] == "stopped" and "kept talking" in outcome["reason"]     # the owner's chat: talk alone, past 3 rounds
     assert len(scripts["scout"].calls) == 3
 
 

@@ -189,6 +189,12 @@ def swarm_parallel(local: bool) -> int:
     return _int("lean_swarm_local_parallel", 6, 1, 6) if local else _int("lean_swarm_cloud_parallel", 6, 1, 6)
 
 
+def cloud_task_tokens() -> int:
+    """The most tokens one request may use on paid cloud models, helpers and re-sent context included. 0 (the
+    default) is no limit. Not a work budget: local models never count (agent/lean/cloud_spend.py)."""
+    return _int("lean_cloud_task_tokens", 0, 0, 1_000_000_000)
+
+
 def group_max_rounds() -> int:
     """Backstop: rounds of work per message in a group chat or handed-off job."""
     try:

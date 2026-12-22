@@ -32,6 +32,8 @@ _UNFINISHED = {
     "stopped": "it was stopped",
     "context": "the conversation outgrew the model's context window",
     "repeat_reads": "it kept re-reading the same unchanged lines instead of making progress",
+    "stuck": "it was going in circles: its last steps repeated what was already known",
+    "cloud_limit": "it reached the owner's limit for paid models",
     "held": "the project was held by an earlier action whose outcome nobody had recorded",
 }
 

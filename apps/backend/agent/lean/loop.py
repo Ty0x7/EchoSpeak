@@ -31,11 +31,12 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from agent.coordination import HOLD_MARK, WorkBudgetExhausted
+from agent.coordination import HOLD_MARK
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger, repeat_guard, task_note
+from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
+from agent.lean import cloud_spend
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -674,7 +675,6 @@ class LeanTurn:
         self._list_sigs: set[str] = set()
         self._work_sigs: set[str] = set()
         self._tick_mark = 0
-        self._budget_ticks = 0
         self._unticked_stretches = 0
         self.grace_prompt = ""
         # The agent the user talks to carries on past its step limit while it is still getting somewhere, instead of
@@ -683,9 +683,14 @@ class LeanTurn:
         self.auto_continue_limit = AUTO_CONTINUE_LIMIT
         self._extended = 0
         self._segment = (0, 0)
-        self._budget_segment = 0
-        self._budget_successes: set[str] = set()
-        self._budget_seen = 0
+        # The owner's own chats: no step, token or time ceiling. The turn ends when it is done, or when its evidence
+        # says it is going in circles (agent/lean/stuck.py). Helpers and unattended runs keep their limits.
+        self.open_ended = False
+        self.progress: Optional[stuck.Progress] = None
+        self._ticks_seen = 0
+        self._tree_seen: Optional[tuple] = None
+        # What this request spends on paid cloud models, shared with its helpers (agent/lean/cloud_spend.py).
+        self.cloud: Optional[cloud_spend.CloudMeter] = None
         self._turn_request: str | None = None
         self._steering_rows: list[dict[str, Any]] = []
         self._compact_summary = ""
@@ -1017,9 +1022,9 @@ class LeanTurn:
         # A research worker gets its own, smaller step budget (agent/lean/swarm.py).
         max_steps = int(getattr(self, "max_steps_override", 0) or 0) or settings.max_iterations()
         self._extended, self._segment = 0, (0, len(self._outcomes))
-        self._budget_segment = len(self._outcomes)
-        self._budget_successes.clear()
-        self._budget_seen = 0
+        self.progress = stuck.Progress() if self.open_ended else None
+        self._ticks_seen = self.task_list.accepted if self.task_list is not None else 0
+        self._tree_seen: Optional[tuple] = None
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs, self._command_sigs = call_counts, set(), set(), set()
         self._repeat_seen = {}
@@ -1043,7 +1048,7 @@ class LeanTurn:
         self._note_on, self._note_step, self._list_lines, self._free_steps = False, 0, [], 0
         self._note_at = (None, "")
         self._list_sigs, self._unticked_stretches, self._work_sigs = set(), 0, set()
-        self._tick_mark = self._budget_ticks = self.task_list.accepted if self.task_list is not None else 0
+        self._tick_mark = self.task_list.accepted if self.task_list is not None else 0
         open_nudged = False
         list_nudged = False
         self._repair_read_signatures.clear()
@@ -1106,7 +1111,13 @@ class LeanTurn:
                 self.emit({"type": "agent_token", "step": step, "data": final_text})
                 stop_reason = "deterministic_reply"
                 break
-            if not (step < self._steps_allowed(max_steps + self._extended + self._free_steps)
+            if self.cloud is not None and (paid_stop := self._paid_stop(messages, tools)):
+                stop_reason, success = "cloud_limit", False
+                note = f"{paid_stop} The work so far is saved. Say “continue” to give it the same allowance again."
+                self._append_text("text", step, note)
+                self.emit({"type": "agent_token", "step": step, "data": note})
+                break
+            if not (self.open_ended or step < self._steps_allowed(max_steps + self._extended + self._free_steps)
                     or self._continue_past(messages, step - self._free_steps, max_steps, call_counts)):
                 stop_reason = "max_steps"
                 break
@@ -1114,7 +1125,7 @@ class LeanTurn:
             self._step_now = step
             if self.task_list is not None:
                 self.task_list.step = step
-            has_next_step = step < self._steps_allowed(max_steps + self._extended + self._free_steps)
+            has_next_step = self.open_ended or step < self._steps_allowed(max_steps + self._extended + self._free_steps)
             # Safe checkpoint: tool results are in, the next model call hasn't started.
             self._absorb_steering(messages, step)
             if getattr(self.toolbox, "schema_version", 0) != tools_version:
@@ -1630,6 +1641,9 @@ class LeanTurn:
                 self._append_text("text", step, note)
                 self.emit({"type": "agent_token", "step": step, "data": note})
                 break
+            if self.progress is not None and self._stuck(messages, step):
+                stop_reason = "stuck"
+                break
             list_only = bool(calls) and all(call.name == "task_list" for call in calls)
             if (list_only and self.task_list is not None
                     and self._free_steps < 2 * self.task_list.created_total + 4):
@@ -1668,6 +1682,22 @@ class LeanTurn:
                 self.completed_summary = completed
                 final_text = content.strip()
                 break
+        if stop_reason == "stuck":
+            # Going in circles. A turn that only looked things up still answers from what it found; the reason is
+            # always said, by the harness and not the model.
+            why = stuck.summary(self.progress)
+            answer = self._grace_answer(messages, step + 1) if self._only_looking() else ""
+            success = bool(answer)
+            text = (f"I stopped looking because {why}." if answer else
+                    f"I stopped because I was going in circles: {why}. What I did so far is saved. Tell me what to try "
+                    "differently, or say “continue” to have me go on.")
+            if answer:
+                final_text = answer
+                self.timeline.append({"kind": "note", "step": step, "text": text, "at": time.time()})
+                self.emit({"type": "answer_note", "step": step, "note": text})
+            else:
+                self._append_text("text", step, text)
+                self.emit({"type": "agent_token", "step": step, "data": text})
         if stop_reason == "max_steps":
             # Out of steps: stop honestly instead of forcing a rushed answer.
             # The note lists what was done so a "Continue" turn has context.
@@ -1697,6 +1727,10 @@ class LeanTurn:
                     self.emit({"type": "answer_note", "step": step, "note": note, "check": "code"})
             except Exception:
                 logger.debug("Code check failed", exc_info=True)
+        if self.cloud is not None and getattr(self, "steerable", True) and (line := self.cloud.line()):
+            # The paid-model count, always visible under the reply (helpers' calls included).
+            self.timeline.append({"kind": "note", "step": step, "text": line, "at": time.time()})
+            self.emit({"type": "answer_note", "step": step, "note": line})
         verification = self.verifier.completion() if self.verifier is not None and self.verifier.active() else {}
         if verification and error != "cancelled":
             note = self.verifier.summary_note()
@@ -1746,7 +1780,8 @@ class LeanTurn:
             if success and not error and not self.cancel.is_set() and not stop_reason:
                 self.task_list.on_answer()
             reason = ("stopped by you" if self.cancel.is_set() else
-                      {"max_steps": "step limit", "repeat_reads": "the same reads again", "refusals": "refused actions",
+                      {"max_steps": "step limit", "repeat_reads": "the same reads again", "stuck": "going in circles",
+                       "cloud_limit": "paid-model limit", "refusals": "refused actions",
                        "held": "held by an earlier action",
                        "output_limit": "output limit"}.get(stop_reason, "") or ("error" if error else "replied"))
             self.task_list.stop(reason)
@@ -1911,11 +1946,7 @@ class LeanTurn:
         if tools and not answer_only:
             self._tools_sent = tools              # what the wrap-up call sends again (_wrap_up_tools)
         if self.work_context:
-            try:
-                self.work_context.coordinator.check(self.work_context)
-            except WorkBudgetExhausted as exc:
-                self._renew_work_budget(exc, step)
-                self.work_context.coordinator.check(self.work_context)
+            self.work_context.coordinator.check(self.work_context)
         from agent.coordination import work_scope
         from agent.admission import inference, loop_accounted
         with work_scope(self.work_context), loop_accounted(), inference(endpoint, cancel=self.cancel), self._span("model.call", step=step, model=str(getattr(endpoint, "model", "") or ""),
@@ -2009,6 +2040,7 @@ class LeanTurn:
         self.usage["completion"] += completion
         self.usage["total"] += int(usage.get("total") or prompt + completion)
         self.usage["fresh"] = self.usage.get("fresh", 0) + prompt + completion
+        self._count_paid(prompt, completion)
         self.emit({"type": "side_usage", "kind": kind, "prompt": prompt, "completion": completion})
 
     def _added_since_last_call(self, messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]]) -> int:
@@ -2055,6 +2087,7 @@ class LeanTurn:
         else:  # a provider that reports only a total
             fresh = int(usage.get("total") or 0)
         self.usage["fresh"] = self.usage.get("fresh", 0) + fresh
+        self._count_paid(int(usage.get("prompt") or 0) or int(usage.get("total") or 0), int(usage.get("completion") or 0))
         return fresh
 
     # ── tools ───────────────────────────────────────────────────────────
@@ -3599,23 +3632,79 @@ class LeanTurn:
                            "what is done; finish and answer as soon as the work is complete.")
         return True
 
-    def _renew_work_budget(self, exhausted: WorkBudgetExhausted, step: int) -> None:
-        """Use only distinct successful actions since the last renewal to judge forward progress."""
-        if not (self.interactive and self.auto_continue and self.auto_continue_limit > 1 and not self.cancel.is_set()):
+    def _only_looking(self) -> bool:
+        """The turn answers a question and has done no work in the project (its environment still sets a look-up limit)."""
+        if self.step_limit is None:
+            return bool(getattr(self, "final_grace", False))
+        try:
+            return int(self.step_limit() or 0) > 0
+        except Exception:
+            logger.debug("Step limit hook failed", exc_info=True)
+            return False
+
+    def _stuck(self, messages: list[dict[str, Any]], step: int) -> bool:
+        """Close the step for the stuck check: True to stop. Before that, the agent is told what it is repeating."""
+        if self.task_list is not None and self.task_list.accepted > self._ticks_seen:
+            self._ticks_seen = self.task_list.accepted
+            self.progress.moved()
+        useful = self.progress.useful
+        looking = self._only_looking()
+        verdict = self.progress.end_step(lookup=looking)
+        if self.cloud is not None and self.progress.useful > useful:
+            self.cloud.progressed()
+        note = ""
+        if verdict == "note":
+            note = (f"Progress check: {stuck.summary(self.progress)}. Don't try another variation. Use what you already "
+                    "know to take a different kind of step (make the change, run the check that would tell), or tell "
+                    "the user what is blocking you.")
+        elif looking and step and step % max(1, int(self.step_limit() if self.step_limit else 10)) == 0:
+            note = (f"You have looked things up for {step} steps. If you can answer, answer now; otherwise look only "
+                    "for what is still missing.")
+        if note and messages[-1].get("role") == "tool":
+            messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + app_note(note)
+        if verdict:
+            self.emit({"type": "progress_check", "step": step, "verdict": verdict, "idle": self.progress.idle,
+                       "reason": self.progress.reason()})
+        return verdict == "stuck"
+
+    def _judge_progress(self, call: Any, name: str, args: dict[str, Any], ok: bool, output: str, outcome: str,
+                        effects: list[dict[str, Any]]) -> None:
+        """One finished call, as evidence for the stuck check: what it changed on disk and what it showed."""
+        if self.progress is None or name == "task_list" or outcome == "skipped":
             return
-        recent = self._outcomes[self._budget_segment:]
-        # An accepted checklist tick counts as one of the two distinct actions (SPEC §3.6).
-        ticks = (self.task_list.accepted - self._budget_ticks) if self.task_list is not None else 0
-        if len(self._budget_successes) - self._budget_seen + min(ticks, 1) < 2 or sum(recent) * 3 < len(recent):
+        files: dict[str, str] = {}
+        paths = [str(e["path"]) for e in effects if e.get("kind") == "file" and e.get("exists")
+                 and e.get("action") in {"wrote", "made"}]
+        if ok and not paths and name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS:
+            target = evidence._resolve(args.get("path") or args.get("file_path"))
+            paths = [str(target)] if target is not None else []
+        for path in paths[:8]:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    files[path] = handle.read(stuck.MAX_TEXT)
+            except OSError:
+                continue
+        tree = self._post_states.get(call.id) if name in OUTPUT_REPEAT_TOOLS else None
+        command = str(args.get("command") or args.get("cmd") or "")
+        changed = bool(tree and self._tree_seen and not _shell_read(command) and self._state_changed(self._tree_seen, tree))
+        if tree or files:
+            self._tree_seen = tree      # after a file tool the state is unknown until the next command
+        self.progress.call(name, args, ok, output, files=files, check=name in CHECK_TOOLS,
+                           refused=outcome in evidence.NOT_RUN, tree_changed=changed,
+                           waiting=name == "process_output" and "still running" in output[:400])
+
+    def _paid_stop(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
+        """Why the next paid call must not be made; '' for a local model, or with no limit set."""
+        if not cloud_spend.paid(getattr(self.client, "endpoint", None)):
+            return ""
+        return self.cloud.stop_before(int(_estimate_tokens(messages, tools) * getattr(self, "_token_scale", 1.0)))
+
+    def _count_paid(self, prompt: int, completion: int) -> None:
+        if getattr(self, "cloud", None) is None or not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return
-        context = self.work_context
-        limit = context.coordinator.extend_budget(context, exhausted)
-        if limit is None:
-            return
-        self._budget_segment = len(self._outcomes)
-        self._budget_seen = len(self._budget_successes)
-        self._budget_ticks = self.task_list.accepted if self.task_list is not None else 0
-        self.emit({"type": "work_budget_extended", "step": step, "resource": exhausted.resource, "limit": limit})
+        near = self.cloud.add(prompt, completion)
+        self.emit({"type": "cloud_usage", "sent": self.cloud.sent, "received": self.cloud.received,
+                   "limit": self.cloud.limit, "near_limit": near})
 
     def _absorb_steering(self, messages: list[dict[str, Any]], step: int) -> bool:
         """Add instructions the user sent during this run (agent/lean/steering.py). True when any arrived."""
@@ -3625,6 +3714,8 @@ class LeanTurn:
         if not rows:
             return False
         self._steering_rows.extend(rows)
+        if getattr(self, "progress", None) is not None:
+            self.progress.fresh_start()   # new direction from the owner: earlier idle steps don't count against it
         text = steering.as_user_text(rows)
         last = messages[-1] if messages else {}
         if last.get("role") in {"tool", "user"}:
@@ -4091,13 +4182,7 @@ class LeanTurn:
             try:
                 if context:
                     read_only = self.toolbox.is_parallel_safe(name)
-                    try:
-                        action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
-                    except WorkBudgetExhausted as exc:
-                        # Recheck once: a sibling call can renew the same budget in parallel.
-                        # The first admission stopped before recording intent or executing.
-                        self._renew_work_budget(exc, step)
-                        action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
+                    action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
             except PermissionError as exc:
                 # The work ledger refused this action (a held resource, the work's grant or budget). That is
                 # a result the agent can read and explain, not a crash of the whole turn (review R2).
@@ -4264,10 +4349,7 @@ class LeanTurn:
             first = next((line.strip() for line in str(output or "").splitlines() if line.strip()), "")
             quoted = "" if tainted or not first else ': "' + task_note.neutralize(first[:200]).replace('"', "'") + '"'
             self._last_error = f"{label} (step {step}) failed" + quoted
-        # Only actions count toward renewing the work deadline. A read with a new offset counted as progress, and
-        # 8 of 8 owner budget stops (27-29 November) would have renewed, 3 of them with no edit at all.
-        if self.auto_continue and self.interactive and outcome == "ok" and advances_work(name, args):
-            self._budget_successes.add(self._sig(name, args))
+        self._judge_progress(call, name, args, bool(ok), output or "", outcome, effects)
         if outcome == "ok" and advances_work(name, args):
             self._work_sigs.add(self._sig(name, args))    # distinct edits and runs, for the make-a-list nudge
         for effect in effects:

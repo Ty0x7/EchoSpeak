@@ -107,7 +107,7 @@ def _held_turn(tmp_path, model):
     turn.auto_continue = True
     turn.interactive = True
     row = ledger.create(objective="Fix the bug", agent_id="echo", project_id="proj", session_id="chat-b",
-                        tools=["work"], renewable_budget=True)
+                        tools=["work"], open_budget=True)
     turn.work_context = ledger.claim(row["id"], session_id="chat-b")
     return turn, performed
 

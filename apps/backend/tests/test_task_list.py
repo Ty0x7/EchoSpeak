@@ -466,22 +466,20 @@ def test_ticked_stretches_do_not_use_up_the_limit(monkeypatch):
     assert tl3.state == "stopped" and tl3.reason == "step limit"
 
 
-def test_tick_renews_the_work_budget():
-    renewed: list = []
+def test_an_accepted_tick_is_progress():
+    from agent.lean.stuck import Progress
+
     turn, _, events, tl = _work_turn([_answer()])
-    turn.interactive, turn.auto_continue, turn.auto_continue_limit = True, True, 5
-    turn.work_context = SimpleNamespace(coordinator=SimpleNamespace(
-        extend_budget=lambda context, exhausted: renewed.append(exhausted) or 1800))
-    exhausted = SimpleNamespace(resource="time")
-    turn._outcomes = [True]
-    turn._budget_successes = {"one-edit"}                       # one distinct action: not enough by itself
-    turn._renew_work_budget(exhausted, 5)
-    assert renewed == []
+    turn.progress, messages = Progress(), [{"role": "tool", "content": "same"}]
+    for step in range(3):
+        turn.progress.call("file_read", {"path": "a"}, True, "same line")
+        turn._stuck(messages, step)
+    assert turn.progress.idle == 2                              # the first read was new
     tl.run({"tasks": ["Read game.js", "Fix game.js", "Run it"]})
     tl.work_calls = 1
     tl.run({"done": 1})                                         # an investigation step, finished and ticked
-    turn._renew_work_budget(exhausted, 6)
-    assert renewed == [exhausted]
+    turn._stuck(messages, 6)
+    assert turn.progress.idle == 0
 
 
 def test_bookkeeping_steps_are_free_up_to_a_cap():

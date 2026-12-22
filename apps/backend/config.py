@@ -1074,6 +1074,8 @@ class Config:
         # Lean runtime controls (Settings > Agent).
         self.lean_approval_mode = os.getenv("LEAN_APPROVAL_MODE", "smart").strip().lower() or "smart"
         self.lean_max_iterations = int(os.getenv("LEAN_MAX_ITERATIONS", "60") or 60)
+        # Paid cloud models: the most tokens one request may use (0 = no limit; agent/lean/cloud_spend.py).
+        self.lean_cloud_task_tokens = int(os.getenv("LEAN_CLOUD_TASK_TOKENS", "0") or 0)
         # Research swarm (agent/lean/swarm.py): off until measured to help with your models.
         self.lean_research_swarm = os.getenv("LEAN_RESEARCH_SWARM", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.lean_swarm_token_budget = int(os.getenv("LEAN_SWARM_TOKEN_BUDGET", "120000") or 120000)
@@ -1699,6 +1701,7 @@ class Config:
             "terminal_docker_network",
             "lean_approval_mode",
             "lean_max_iterations",
+            "lean_cloud_task_tokens",
             "lean_research_swarm",
             "lean_swarm_token_budget",
             "lean_swarm_local_parallel",
