@@ -1,6 +1,7 @@
 import React, { Suspense, useLayoutEffect } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 import { Docs } from "./Docs";
+import { PixelEcho } from "./echo/PixelEcho";
 import { Home } from "./Home";
 import { DRAFT_PAGES } from "./launch/drafts";
 import { ResearchIndex, ResearchPost } from "./research/Research";
@@ -47,5 +48,5 @@ function SiteRoutes() {
 /** The static website. Hash routes (#/docs) so GitHub Pages never 404s on a deep link. */
 export function SiteApp() {
   // useTransitions off: a page change is applied at once, so a card's picture can grow into the article (Morph.tsx).
-  return <HashRouter useTransitions={false}><SiteRoutes /></HashRouter>;
+  return <HashRouter useTransitions={false}><SiteRoutes /><PixelEcho /></HashRouter>;
 }

@@ -1,0 +1,48 @@
+/* Pixel Echo (PixelEcho.tsx). One of its pixels is 4 screen pixels; everything moves in whole steps of that. */
+:root { --px-line: #10286e; --px-shade: #c7d7fa; --px-eye: #0a1020; }
+:root[data-es-theme="dark"] { --px-line: #7ea4ff; --px-shade: #c3d3f8; }
+.px-sprite { display: block; width: 56px; height: 52px; overflow: visible; }
+.px-w { fill: #fff; } .px-s { fill: var(--px-shade); } .px-o, .px-feet { fill: var(--px-line); } .px-eyes, .px-shut { fill: var(--px-eye); }
+.px-shut { visibility: hidden; }
+
+.px-echo { position: fixed; left: 0; bottom: 0; z-index: 90; width: 56px; height: 52px; cursor: pointer; will-change: transform; }
+.px-jump { display: block; }
+.px-eyes, .px-shut { transform: translate(calc(var(--lx, 0) * 1px), calc(var(--ly, 0) * 1px)); }
+.px-echo[data-step="0"] .px-feet rect:first-child, .px-echo[data-step="1"] .px-feet rect:last-child { transform: translateY(-1px); }
+.px-echo[data-step="1"] .px-body { transform: translateY(-1px); }
+
+/* Asleep: it sits down, closes its eyes and snores a few times. */
+.px-echo[data-mood="sleep"] .px-body { transform: translateY(2px); }
+.px-echo[data-mood="sleep"] .px-eyes { visibility: hidden; }
+.px-echo[data-mood="sleep"] .px-shut { visibility: visible; transform: none; }
+.px-zzz { position: absolute; left: 46px; bottom: 44px; display: none; color: var(--accent, #1b53d6); font: 700 16px/1 ui-monospace, monospace; }
+.px-zzz b { position: absolute; padding: 0 4px 2px; background: #fff; color: #1b53d6; opacity: 0; }
+.px-echo[data-mood="sleep"] .px-zzz { display: block; }
+
+/* Pressed: a hop, and two square echoes. */
+.px-ring { position: absolute; inset: 0 2px 8px; border: 4px solid #6f9bff; opacity: 0; pointer-events: none; }
+
+.px-toggle { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 10px; padding: 0; border: 0; background: none; color: var(--dim); cursor: pointer; }
+.px-toggle:hover { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
+.px-toggle .px-sprite { width: 28px; height: 26px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .px-echo:not([data-mood="sleep"]) .px-eyes { animation: px-blink 4.6s steps(1) infinite; }
+  .px-echo:not([data-mood="sleep"]) .px-shut { animation: px-shut 4.6s steps(1) infinite; }
+  .px-echo[data-hop] .px-jump { animation: px-hop .72s steps(9) both; }
+  .px-echo[data-hop] .px-ring { animation: px-ring .8s steps(8) both; }
+  .px-echo[data-hop] .px-ring + .px-ring { animation-delay: .1s; }
+  .px-zzz b { animation: px-snore 2.4s steps(8) 4 both; }
+  .px-zzz b + b { animation-delay: 1.2s; }
+}
+@keyframes px-blink { 0%, 100% { visibility: visible; } 97% { visibility: hidden; } }
+@keyframes px-shut { 0%, 100% { visibility: hidden; } 97% { visibility: visible; } }
+@keyframes px-hop { 0%, 100% { transform: none; } 45% { transform: translateY(-44px); } }
+@keyframes px-ring { 0% { opacity: .9; transform: none; } 100% { opacity: 0; transform: scale(2.6); } }
+@keyframes px-snore { 0% { opacity: 0; transform: none; } 25%, 60% { opacity: 1; } 100% { opacity: 0; transform: translate(12px, -32px); } }
+
+/* A walking character starts off screen; one that stands still waits in the corner. */
+@media (prefers-reduced-motion: no-preference) { .px-echo { transform: translateX(-56px); } }
+@media (prefers-reduced-motion: reduce) { .px-echo { left: auto; right: 16px; cursor: auto; } }
+@media (max-width: 520px) { .px-echo { transform-origin: 0 100%; scale: .75; } }
+@media print { .px-echo { display: none; } }

@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useTheme } from "../theme/theme";
 import { EchoPeek } from "./echo/EchoPeek";
+import { PixelToggle } from "./echo/PixelEcho";
 import { GITHUB_URL } from "./release";
 
 export type IconName = "chat" | "team" | "research" | "code" | "memory" | "voice" | "model" | "shield" | "windows" | "github" | "arrow" | "spark" | "house" | "book" | "check" | "chart" | "sun" | "moon" | "image" | "file" | "terminal" | "down" | "learn" | "clock" | "branch" | "x";
@@ -174,6 +175,7 @@ export function SiteFooter() {
       <div className="site-footer-brand">
         <Link className="wordmark" to="/"><Face size={24} /><span>EchoSpeak</span></Link>
         <p>An open-source AI workspace.</p>
+        <PixelToggle />
       </div>
       <nav aria-label="Footer">
         <div><b>Product</b><Link to={{ pathname: "/", hash: "#watch" }}>See it work</Link><Link to="/docs/companion">Companion</Link><Link to="/docs/getting-started">Set up on Linux</Link></div>
