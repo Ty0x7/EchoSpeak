@@ -993,7 +993,8 @@ class LeanSession:
             return result
 
         def out_of_budget() -> str:
-            if turns >= budget and not job.open_ended:
+            # A turn limit the owner set on this room still holds; the default one is not a ceiling for their chats.
+            if turns >= budget and (not job.open_ended or budget != DEFAULT_WORK_TURNS):
                 return f"it used its budget of {budget} agent turns"
             return job.backstop() if job.rounds >= 1 else ""
 
