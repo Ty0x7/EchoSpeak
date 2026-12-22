@@ -374,6 +374,9 @@ class Job:
     token_budget: int = 200_000
     # Stop when this many verification rounds in a row brought nothing new.
     max_stalls: int = 2
+    # The owner's own chat: no round or turn ceiling. It ends when done, repeating, or no longer getting anything done.
+    open_ended: bool = False
+    acted: bool = True          # the last round had a tool succeed or a task finished (not only new words)
     subtasks: list[Subtask] = field(default_factory=list)
     claim: Optional[dict[str, str]] = None  # {"by": name, "summary": ...} from complete_task
     outcome: Optional[dict[str, str]] = None  # {"status": "done"|"stopped", "summary"|"reason"}
@@ -445,6 +448,7 @@ class Job:
                 0 if needs_action(self.goal) else len(self.texts) - self.repeats,
             )
             moved = mark != self._progress_mark
+            self.acted = mark[:2] != self._progress_mark[:2]
             self._progress_mark = mark
             if not baseline:
                 self.stalls = 0 if moved else self.stalls + 1
@@ -459,6 +463,11 @@ class Job:
                     "Press Continue to keep going from where it stopped")
         if self.max_stalls and self.stalls >= self.max_stalls:
             return f"{self.stalls} rounds in a row made no progress (no tool succeeded and no task was finished)"
+        if self.open_ended:
+            # Talk alone can go on forever with new words, so past the round limit a round has to do something.
+            if self.rounds >= self.max_rounds and not self.acted:
+                return "the agents kept talking without finding or doing anything new"
+            return ""
         if self.rounds >= ROUND_CEILING:
             return f"it reached {ROUND_CEILING} rounds, the most one message may run"
         # Work (files, commands, builds) keeps going while every round gets something done:

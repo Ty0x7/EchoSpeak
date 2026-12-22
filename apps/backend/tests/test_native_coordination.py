@@ -90,27 +90,13 @@ def test_read_interruption_and_budget_revocation(tmp_path):
         restarted.check(ctx)
 
 
-def test_default_budget_is_renewed_only_at_the_boundary_up_to_the_cap(tmp_path):
-    ledger, row = setup_work(tmp_path, renewable_budget=True)
-    ctx = ledger.claim(row["id"])
-    assert ledger.extend_budget(ctx, WorkBudgetExhausted("tokens", 64000)) is None
-    for limit in (64000, 128000, 192000, 256000):
-        ledger.account(ctx, 64000)
-        with pytest.raises(WorkBudgetExhausted, match="tokens") as caught:
-            ledger.check(ctx)
-        assert ledger.extend_budget(ctx, caught.value) == (limit + 64000 if limit < 256000 else None)
-        assert ledger.extend_budget(ctx, caught.value) is None
-        assert ledger.get(row["id"])["budget"]["seconds"] == 900
-
-
-@pytest.mark.parametrize("opts", [{"budget": {"tokens": 64000}, "renewable_budget": True}, {}])
+@pytest.mark.parametrize("opts", [{"budget": {"tokens": 64000}, "open_budget": True}, {}])
 def test_explicit_or_unattended_budget_is_hard(tmp_path, opts):
     ledger, row = setup_work(tmp_path, **opts)
     ctx = ledger.claim(row["id"])
     ledger.account(ctx, 64000)
-    with pytest.raises(WorkBudgetExhausted) as caught:
+    with pytest.raises(WorkBudgetExhausted):
         ledger.check(ctx)
-    assert ledger.extend_budget(ctx, caught.value) is None
 
 
 def test_exact_approval_revalidates_files_policy_and_consumes_once(tmp_path, monkeypatch):

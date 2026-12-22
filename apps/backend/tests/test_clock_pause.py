@@ -37,10 +37,9 @@ def clock(monkeypatch):
     return now
 
 
-def _work(tmp_path, renewable=True):
+def _work(tmp_path):
     ledger = StateStore(tmp_path).coordination
-    row = ledger.create(objective="Do the work", agent_id="echo", tools=["work", ask.ASK_USER],
-                        renewable_budget=renewable)
+    row = ledger.create(objective="Do the work", agent_id="echo", tools=["work", ask.ASK_USER])
     return ledger, row, ledger.claim(row["id"])
 
 
@@ -96,13 +95,13 @@ def test_answered_approval_cards_do_not_use_up_the_budget(tmp_path, clock, monke
     result = _turn(context, _work_calls(3), ran).run("Do the work")
     # Before: the time budget ran out while the cards waited, and the job stopped after its first action.
     assert ran == [0, 1, 2] and result.text == "Done."
-    assert ledger.get(row["id"])["budget"]["seconds"] == 900              # no renewal was needed
+    assert ledger.get(row["id"])["budget"]["seconds"] == 900              # the waits were credited, not the limit raised
     attempt = _attempt(ledger, context)
     assert attempt.get("paused_s") == 3 * 590 and not attempt.get("paused_since")
 
 
 def test_answered_question_cards_do_not_use_up_the_budget(tmp_path, clock, monkeypatch):
-    ledger, row, context = _work(tmp_path, renewable=False)
+    ledger, row, context = _work(tmp_path)
     _owner(clock, get_approval_broker(), monkeypatch, 590, "answered", ledger)
     calls = [ToolCall(f"q{n}", ask.ASK_USER, json.dumps({"question": f"Which way, {n}?", "options": ["Left", "Right"]}))
              for n in (1, 2)]
@@ -133,7 +132,7 @@ def work_after(ledger, context, clock):
 
 @pytest.mark.parametrize("decision", ["timeout", "cancelled"])
 def test_a_card_nobody_answered_is_charged_as_work(tmp_path, clock, monkeypatch, decision):
-    ledger, row, context = _work(tmp_path, renewable=False)
+    ledger, row, context = _work(tmp_path)
     _owner(clock, get_approval_broker(), monkeypatch, 600, decision)
     ran: list[int] = []
     _turn(context, _work_calls(3), ran).run("Do the work")
@@ -144,7 +143,7 @@ def test_a_card_nobody_answered_is_charged_as_work(tmp_path, clock, monkeypatch,
 
 
 def test_answers_credit_at_most_an_hour_in_all(tmp_path, clock, monkeypatch):
-    ledger, row, context = _work(tmp_path, renewable=False)
+    ledger, row, context = _work(tmp_path)
     _owner(clock, get_approval_broker(), monkeypatch, 590, "allow")    # 8 answers: 4,720 s of waiting
     ran: list[int] = []
     _turn(context, _work_calls(8), ran).run("Do the work")
@@ -156,7 +155,7 @@ def test_answers_credit_at_most_an_hour_in_all(tmp_path, clock, monkeypatch):
 
 def test_a_pause_the_backend_never_closed_is_charged(tmp_path, clock, monkeypatch):
     """The backend died during a card: resume_clock never ran. Nothing was answered, so nothing is credited."""
-    ledger, row, context = _work(tmp_path, renewable=False)
+    ledger, row, context = _work(tmp_path)
     _owner(clock, get_approval_broker(), monkeypatch, 590, "allow")
     monkeypatch.setattr(type(ledger), "resume_clock", lambda self, *a, **k: None, raising=False)
     ran: list[int] = []

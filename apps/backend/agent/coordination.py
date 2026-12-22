@@ -27,6 +27,8 @@ WAITING = {"waiting_input", "waiting_approval", "waiting_dependency", "retry_wai
 STATES = TERMINAL | WAITING | {"ready", "running", "verifying"}
 _CURRENT = contextvars.ContextVar("echo_work_context", default=None)
 WORK_BUDGET_DEFAULTS = {"tokens": 64000, "seconds": 900, "children": 6}
+# Helpers, automations and budgets the owner set on an agent. The owner's own chats have no token or time budget
+# (`open_budget`, owner decision 22 December 2026): agent/lean/stuck.py stops them when they go in circles.
 WORK_BUDGET_CAPS = {"tokens": 256000, "seconds": 3600, "children": 6}
 
 
@@ -49,6 +51,11 @@ def _credit(attempt: dict, now: float) -> float:
     waited = max(0.0, now - float(attempt["paused_since"]))
     room = max(0.0, PAUSE_CAP_S - float(attempt.get("paused_s") or 0.0))
     return min(waited, float(attempt["pause_at_most"]), room)
+
+
+def _open(row: dict) -> list:
+    """The resources with no limit on this work. Rows from before 11.19 name them `renewable_budget`."""
+    return row.get("open_budget", row.get("renewable_budget", []))
 
 
 class WorkBudgetExhausted(PermissionError):
@@ -435,7 +442,7 @@ class Coordinator:
 
     def create(self, *, objective: str, agent_id: str, principal: str = "owner", session_id: str = "", project_id: str = "",
                key: str = "", parent_id: str = "", tools: Optional[list[str]] = None, acceptance: str = "", dependencies=(),
-               budget: Optional[dict] = None, renewable_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
+               budget: Optional[dict] = None, open_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
         if not objective.strip() or not agent_id or not principal:
             raise ValueError("Work requires an objective, agent and principal")
         work_id = "work_" + (digest([principal, key])[:24] if key else uuid.uuid4().hex[:24])
@@ -465,12 +472,12 @@ class Coordinator:
                     raise ValueError("Circular work dependency")
             limits = dict(WORK_BUDGET_DEFAULTS)
             limits.update({k: max(0, min(int(v), WORK_BUDGET_CAPS[k])) for k, v in (budget or {}).items() if k in limits})
-            renewable = [k for k in ("tokens", "seconds") if k not in (budget or {})] if renewable_budget and not parent_id else []
+            unlimited = [k for k in ("tokens", "seconds") if k not in (budget or {})] if open_budget and not parent_id else []
             row = {"id": work_id, "principal": principal, "agent_id": agent_id, "objective": objective[:16000],
                    "acceptance": (acceptance or objective)[:4000], "plan": [], "wake": {}, "session_id": session_id, "sessions": [session_id] if session_id else [],
                    "project_id": project_id, "parent_id": parent_id, "dependencies": list(dependencies), "status": "ready",
                    "revision": 1, "tools": sorted(set(tools_bound)) if tools_bound is not None else None, "taint": tainted,
-                   "budget": limits, "renewable_budget": renewable, "tokens": 0, "evidence": [], "result": "", "verification": "unverified",
+                   "budget": limits, "open_budget": unlimited, "tokens": 0, "evidence": [], "result": "", "verification": "unverified",
                    "created_at": time.time(), "updated_at": time.time(), "provenance": provenance or {}, "next_wake": None}
             data["works"][work_id] = row
             return row
@@ -534,27 +541,6 @@ class Coordinator:
                 row = data["works"].get(row.get("parent_id"))
         self._tx(change)
 
-    def extend_budget(self, context: WorkContext, exhausted: WorkBudgetExhausted) -> int | None:
-        """Renew an opted-in default at its boundary, on the same running attempt."""
-        resource = exhausted.resource
-        def change(data):
-            row = self._work(data, context.work_id, context.principal)
-            attempt = data["attempts"].get(context.attempt_id)
-            if (resource not in row.get("renewable_budget", []) or row["parent_id"] or row["status"] != "running"
-                    or not attempt or attempt["work_id"] != row["id"] or attempt["status"] != "running"):
-                return None
-            limit = row["budget"][resource]
-            if limit != exhausted.limit or limit >= WORK_BUDGET_CAPS[resource]:
-                return None
-            used = row["tokens"] if resource == "tokens" else work_seconds(attempt)
-            new_limit = min(WORK_BUDGET_CAPS[resource], limit + WORK_BUDGET_DEFAULTS[resource])
-            if used < limit or used >= new_limit:
-                return None
-            row["budget"][resource] = new_limit
-            row["updated_at"] = time.time()
-            return new_limit
-        return self._tx(change)
-
     def pause_clock(self, context: WorkContext, at_most: float) -> None:
         """An approval or question card is waiting for the owner. `at_most` is how long the card can wait (its
         timeout): an answer never credits more."""
@@ -588,7 +574,7 @@ class Coordinator:
         if row["status"] not in {"running", "waiting_approval"} or attempt["status"] != "running":
             raise PermissionError(f"Work is {row['status']}")
         for resource, used in (("tokens", row["tokens"]), ("seconds", work_seconds(attempt))):
-            if used >= row["budget"][resource]:
+            if resource not in _open(row) and used >= row["budget"][resource]:
                 raise WorkBudgetExhausted(resource, row["budget"][resource])
         if tool and (tool not in (row["tools"] or []) or (context.tools is not None and tool not in context.tools)):
             raise PermissionError("Tool is outside the original work grant")
@@ -597,7 +583,7 @@ class Coordinator:
             parent_row = self.get(parent, principal=context.principal)
             if parent_row["status"] in TERMINAL | {"paused", "unknown", "blocked"}:
                 raise PermissionError("Parent work is no longer active")
-            if parent_row["tokens"] >= parent_row["budget"]["tokens"]:
+            if "tokens" not in _open(parent_row) and parent_row["tokens"] >= parent_row["budget"]["tokens"]:
                 raise PermissionError("Parent work budget exhausted")
         return row
 

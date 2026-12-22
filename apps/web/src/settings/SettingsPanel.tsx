@@ -96,7 +96,7 @@ const NAV: { group: string; items: { id: SectionId; label: string; icon: IconNam
 const SEARCH_WORDS: Partial<Record<SectionId, string>> = {
   general: "appearance theme light dark mode white black colours colors name your name setup tray",
   models: "provider model api key openai gemini claude anthropic grok xai lm studio ollama localai vllm local cloud context temperature creativity custom model id smart model choice routing router suggest auto pick best model coding agents echo code codex claude code chatgpt plan subscription sign in login harness",
-  agents: "persona jarvis glados toolsets research workers swarm step budget iterations steps",
+  agents: "persona jarvis glados toolsets research workers swarm step limit budget iterations steps paid cloud tokens spending",
   personality: "soul personality tone",
   permissions: "permissions approvals approval mode autonomous risky ask before outside content reader quarantine prompt injection files desktop applications system actions apps allowlist allowed apps launch minecraft",
   terminal: "terminal shell commands powershell allowlist",
@@ -555,11 +555,18 @@ function AgentBehavior({ s, save }: { s: SettingsMap; save: Save }) {
           <Toggle checked={asBool(s.lean_swarm_one_at_a_time)} onChange={(v) => save({ lean_swarm_one_at_a_time: v })} label="Workers one at a time" />
         </Row>
       ) : null}
-      <Row label="Step budget" help="Most model steps an agent may take on one message before it wraps up. Higher lets it finish bigger jobs.">
+      <Row label="Step limit for automations and helpers" help="Your own chats have no step, token or time limit: Echo stops only when it is done or going in circles. This limits runs you aren't watching, and agents that help another agent.">
         <Select
           value={String(s.lean_max_iterations || 60)}
           onChange={(v) => save({ lean_max_iterations: Number(v) })}
           options={[20, 40, 60, 100, 150, 250].map((n) => ({ value: String(n), label: `${n} steps` }))}
+        />
+      </Row>
+      <Row label="Paid model limit per task" help="The most tokens one task may use on paid cloud models, counting context that is sent again on every step and any helpers. It also stops early when a quarter of the limit goes out without progress. Local models never count. The count is always shown under the reply.">
+        <Select
+          value={String(s.lean_cloud_task_tokens || 0)}
+          onChange={(v) => save({ lean_cloud_task_tokens: Number(v) })}
+          options={[0, 250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000].map((n) => ({ value: String(n), label: n ? `${n.toLocaleString("en-US")} tokens` : "No limit" }))}
         />
       </Row>
     </Group>
