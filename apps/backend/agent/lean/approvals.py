@@ -222,8 +222,12 @@ _DANGEROUS_COMMAND = re.compile(
 
 def dangerous_command(command: str) -> bool:
     """A shell command that can change or delete things on this PC."""
-    # The pattern list grew from PowerShell; the floor below also covers Linux disk and system wipes.
-    return bool(_DANGEROUS_COMMAND.search(command or "")) or catastrophic_command(command)
+    from agent.lean import delete_check
+
+    # The pattern list grew from PowerShell; the floor below also covers Linux disk and system wipes, and
+    # delete_check reads the spellings a word pattern misses (/bin/rm, r''m, an alias, rsync --delete; #452).
+    return (bool(_DANGEROUS_COMMAND.search(command or "")) or catastrophic_command(command)
+            or delete_check.deletes(command, _DANGEROUS_COMMAND))
 
 
 # ── the floor: commands that always ask, even with approvals set to "never" ──
@@ -255,7 +259,13 @@ _PRECIOUS = re.compile(
 
 def catastrophic_command(command: str) -> bool:
     """A command on the floor: destroys the system, a disk or the home folder in one step."""
-    text = command or ""
+    from agent.lean import delete_check
+
+    # As written, and with quoting and program folders removed (`"rm" -rf ~`).
+    return _on_the_floor(command or "") or _on_the_floor(delete_check.normalized(command or ""))
+
+
+def _on_the_floor(text: str) -> bool:
     if _CATASTROPHIC.search(text):
         return True
     for segment in re.split(r"&&|\|\||[;|&\n]", text):
