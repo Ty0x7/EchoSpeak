@@ -14,6 +14,9 @@ Start substantial work by checking the branch, worktree, Git status and acceptan
 4. **Record research in Obsidian and in Echo Labs** (`docs/research/`): the question, what was measured, the result, its limits, and what was decided.
 5. **Finished work is not done again.** A change to compaction must show that work done before it is not repeated after it.
 6. **GPU work is batched.** Work that needs a live model or the GPU goes on the owner's one test-session list and waits for a time from the owner.
+7. **Local chat models: 12B parameters and up, and only ones that fit the owner's machine** (8 GB graphics card, 16 GB memory). Before any model file is deleted, show the owner every file with its size and wait for a yes. Voice, speech, embedding and other helper models are not part of this.
+8. **EchoBench runs three models:** Qwen4-35B-A3B, Bonsai 27B and Gemma 4 12B. It does not run until the owner gives a time.
+9. **The busywork check starts by recording only.** For its first week in the installed version it must not warn or stop anything. Its records decide whether it ever may.
 
 ## Start an engineering task
 
