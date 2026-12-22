@@ -28,7 +28,7 @@ Remove keys, private messages and personal file names from logs and screenshots 
 | Terminal | `cd apps/terminal`, then `python -m pytest -q tests` |
 | Web and website | `cd apps/web`, then `npm run check` |
 
-GitHub runs all of them on every pull request. The backend tests need Python 3.12, the packages in `apps/backend/requirements.txt` and `pytest`. The [user guide](docs/GUIDE.md#from-source) covers setting up from source.
+GitHub runs the backend and terminal tests on every pull request to `main`, and the website's tests when website or docs files change. It doesn't run `npm run check`, so run that yourself. The backend tests need Python 3.12, the packages in `apps/backend/requirements.txt` and `pytest`. The [user guide](docs/GUIDE.md#from-source) covers setting up from source.
 
 ## Things to know
 

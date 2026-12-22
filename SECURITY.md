@@ -14,7 +14,7 @@ Include your version, what an attacker could do, and the steps that show it. Rem
 ## What we especially want to hear about
 
 - An action that should ask for approval and doesn't.
-- A command that reaches outside the sandbox, or a file read or changed outside the attached project.
+- A sandboxed command that changes files outside the attached project, reads your credentials, or reaches the network without approval.
 - Text on a web page, in an email or in a file that makes Echo act against you.
 - Keys, tokens or private messages that leave your computer or show up in logs.
 

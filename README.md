@@ -31,16 +31,16 @@ EchoSpeak is an open-source AI agent for coding, research and everyday work. It 
 |---|---|
 | **Works in your project** | Attach a folder. Echo reads, edits and tests your code, keeps a checklist you can follow, and saves a copy of a file before overwriting it, so a change can be undone. |
 | **Asks first** | Deletes, messages, desktop control and commands outside the sandbox wait for your OK. You choose how much it may do alone. |
-| **Runs commands in a sandbox** | On Linux, commands run in a bubblewrap sandbox with the internet off until you allow it. |
+| **Runs commands in a sandbox** | On Linux, commands run in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox with the internet off until you allow it. Without bubblewrap or Docker, they run directly on your PC and each one asks first. |
 | **Uses local or cloud models** | Ollama, LM Studio, llama.cpp, vLLM and LocalAI on your PC, or a cloud provider with your own key. Each agent can use a different model. |
 | **Keeps what matters** | Chats, projects, memory and research notes stay in one data folder on your computer. You can read, edit and back them up. |
 | **Works as a team** | Echo, a researcher and a builder come built in. Add your own, or put several in a group chat. |
-| **Speaks and listens** | Talk to Echo with speech recognition that runs on your PC. |
+| **Speaks and listens** | Talk to Echo. After you download a speech model in **Settings › Voice**, recognition runs on your PC. |
 | **Connects to your tools** | Add apps through MCP, the open standard for connecting tools to AI. |
 
 ## Get started
 
-EchoSpeak runs on **Linux** today and is built from source. Windows is coming later.
+Current versions of EchoSpeak run on **Linux** and are built from source. An older Windows installer exists; a current one is coming later. Install `bubblewrap` from your distribution so commands can run in the sandbox.
 
 **1. Get a model.** Install [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai) and download a model that fits your computer. The [local model notes](docs/local-models/README.md) show what we measured on an 8 GB graphics card.
 
@@ -64,12 +64,12 @@ The script prints where each package is.
 <details>
 <summary><b>Terminal</b></summary>
 
-The terminal client shares its chats, agents and settings with the desktop app.
+You need Python 3.12, and `~/.local/bin` on your PATH. The terminal client shares its chats, agents and settings with the desktop app.
 
 ```bash
 git clone https://github.com/Ty0x7/EchoSpeak.git
 cd EchoSpeak
-apps/terminal/install.sh
+apps/terminal/install.sh --with-backend --link
 echospeak
 ```
 
@@ -97,7 +97,7 @@ npm run dev        # http://localhost:5174/app
 
 ## Privacy
 
-With a local model, your conversation stays on your computer. If you choose a cloud model, EchoSpeak sends it what the request needs, under your own key. Web search and connected apps also use the internet when you turn them on.
+With a local model, your conversation stays on your computer. If you choose a cloud model, EchoSpeak sends it what the request needs, under your own key. Echo can also search the web and read pages, which uses the internet, and so do the apps you connect.
 
 ## How it works
 
