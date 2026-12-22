@@ -35,9 +35,9 @@ from agent.coordination import HOLD_MARK, WorkBudgetExhausted
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger, repeat_guard, task_note, work_log
+from agent.lean import file_access, read_ledger, repeat_guard, task_note
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
-from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
+from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope, work_log
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
                             beyond_memory, is_promise_without_action, memory_repair_after_claim,
                             missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
