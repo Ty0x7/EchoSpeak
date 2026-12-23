@@ -46,7 +46,7 @@
 .es-sidebar-refined .es-agent-main { min-height:64px; padding:10px 8px; gap:10px; }
 .es-sidebar-refined .es-agent-text { display:grid; flex:1; min-width:0; gap:5px; }
 .es-sidebar-refined .es-agent-name { font-size:13px; font-weight:550; }
-.echo-root .es-sidebar-refined .lm-face[data-tone="dark"] { background:#242426; border-color:#39393d; }
+:root:not([data-es-theme="light"]) .echo-root .es-sidebar-refined .lm-face[data-tone="dark"] { background:#242426; border-color:#39393d; }
 .es-sidebar-refined .es-agent-preview { font-size:11px; color:var(--es-text-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .echo-root .es-sidebar-refined .echo-sidebar-footer { padding:8px 0 0 !important; border-top:1px solid var(--es-border-soft); }
 .echo-root.echo-root .es-sidebar-refined .echo-footer-action { border:0; font-size:12px !important; }
