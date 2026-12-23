@@ -358,8 +358,9 @@ def test_enter_after_a_pause_does_not_choose_the_model_at_start_up(monkeypatch, 
         for _ in range(2):
             await desk.key(Keys.Enter, after=2)                 # to send the message
         assert tui.dialog is not None and saved == [] and tui.buffer.text == "hello"
-        desk.clock += 2
-        press(tui, *keys)                                       # on purpose
+        for key in keys:                                        # on purpose, one key at a time
+            if tui.dialog is not None:
+                await desk.key(key, after=2)
         await A.asyncio.wait([asking], timeout=2)
         assert saved == [f"model {count}" if chosen == "last" else chosen]
     session(go)
