@@ -145,6 +145,12 @@ Options: `--plain` (line REPL, no colours) · `--no-anim` · `--ascii` · `--no-
 The composer and dialogs get space first when a terminal shrinks. The conversation rewraps to fit
 the new width. Answers wrap at 100 columns on wide terminals (`ECHO_TUI_MEASURE=0` for full width).
 
+**Pixel Echo.** Echo bounces into the start banner; any key finishes that at once. When a conversation starts he moves to
+a column of his own at the bottom right, beside the input, and shows what is going on: eyes scanning (reading or
+searching), busy bouncing (editing or running), a `!` (he needs your OK or an answer), a happy hop (finished; with sparks
+when a check passed), drooping (failed or stopped), and asleep after 45 quiet seconds. Under 100 columns he is smaller; under 72
+columns or 16 rows he steps out and the text gets the whole width. `ECHO_TUI_PET=0` leaves him out, `--no-anim` keeps him still.
+
 Pastes over 1,000 characters or 12 lines become a chip (`[Pasted 2,431 chars · 58 lines #1]`), expanded when
 sent. Never auto-submitted. History: `~/.local/state/echospeak/history`.
 
@@ -191,7 +197,8 @@ Plain `http://` to a non-loopback host is refused unless `--insecure-remote` (us
 | `ECHOSPEAK_BACKEND_DIR`, `ECHOSPEAK_BACKEND_PYTHON` | where the backend and its interpreter are |
 | `NO_COLOR` | no colours; bold, dim and glyphs remain |
 | `ECHO_TUI_ASCII=1` | ASCII glyphs (also when the locale is not UTF-8) |
-| `ECHO_REDUCED_MOTION=1` | static `●`, no shimmer, no typewriter (`--no-anim`) |
+| `ECHO_REDUCED_MOTION=1` | static `●`, no shimmer, no typewriter, pixel Echo holds still (`--no-anim`) |
+| `ECHO_TUI_PET=0` | no pixel Echo beside the input |
 | `ECHO_TUI_VERBS=plain` | no "Listening…/Tuning in…" flavour while nothing specific is known |
 | `ECHO_TUI_ACCENT=#4c72df\|echo\|auto` | truecolor accent (`auto` reads Omarchy's theme); default is the ANSI palette |
 | `ECHO_TUI_BG`, `ECHO_TUI_FG` | theme colours for truecolor diff tints (default: Omarchy's `colors.toml`) |
