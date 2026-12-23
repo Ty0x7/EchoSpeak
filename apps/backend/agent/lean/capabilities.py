@@ -59,7 +59,7 @@ ABILITIES: tuple[Ability, ...] = (
     Ability("Live data cards (weather, sports, stocks, products, videos, images)",
             ("weather_live", "sports_live", "stock_history", "product_search", "video_search", "image_search"), "live"),
     Ability("Reading files", ("file_read", "file_list", "file_find", "file_search"), "core"),
-    Ability("Reading the real session logs of Claude Code and Codex on this computer", ("agent_sessions",), "core",
+    Ability("Claude Code and Codex session logs on this computer", ("agent_sessions",), "core",
             only_if_requested=True),
     Ability("Creating and editing files", ("file_edit", "file_write"), "core"),
     Ability("Terminal commands", ("terminal",), "terminal"),
@@ -75,7 +75,7 @@ ABILITIES: tuple[Ability, ...] = (
     Ability("Reminders (one-time or repeating, in this chat and as Windows notifications)",
             ("set_reminder", "list_reminders", "cancel_reminder"), "core"),
     Ability("Reading approved workflow instructions (read_skill)", ("read_skill",), "skills", only_if_requested=True),
-    Ability("Drafting skills from work that worked (the user approves them in Settings › Skills)",
+    Ability("Drafting skills (the user approves them in Settings › Skills)",
             ("propose_skill",), "skills"),
     Ability("Editing EchoSpeak's own code", ("self_edit", "self_read"), "self", only_if_requested=True),
 )

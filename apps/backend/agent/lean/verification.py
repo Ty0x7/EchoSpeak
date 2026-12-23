@@ -899,11 +899,11 @@ def resume_brief(ledger: VerificationLedger, *, in_turn: bool = False) -> str:
 OBJECTIVE_SCHEMA = {
     "type": "object",
     "properties": {
-        "objective": {"type": "string", "description": "The outcome the user wants, in one or two sentences."},
-        "criteria": {"type": "array", "items": {"type": "string"}, "description": "Acceptance criteria you can check (2-6)."},
-        "check": {"type": "string", "description": "The command that checks them, e.g. `pytest -q tests/test_parser.py`."},
+        "objective": {"type": "string", "description": "The outcome the user wants, in a sentence or two."},
+        "criteria": {"type": "array", "items": {"type": "string"}, "description": "2-6 checkable acceptance criteria."},
+        "check": {"type": "string", "description": "The command that checks them, e.g. `pytest -q tests/test_x.py`."},
         "metric": {"type": "object", "description": "Only for measurable improvement work.", "properties": {
-            "name": {"type": "string", "description": "As the check prints it, e.g. 'mean' or 'p50'."},
+            "name": {"type": "string", "description": "As the check prints it, e.g. 'mean'."},
             "direction": {"type": "string", "enum": ["lower", "higher"]},
             "target": {"type": "number"}}},
     },
@@ -917,11 +917,10 @@ def objective_tool(ledger: VerificationLedger):
 
     return NativeTool(
         name="set_objective",
-        description=("For substantial engineering work (a bug fix, a feature, a refactor, an optimisation), record what "
-                     "success means before you start: verifiable acceptance criteria, the command that checks them, and "
-                     "optionally a metric to improve with a direction and target. EchoSpeak then measures every check "
-                     "against it and tells you about progress, regressions and blockers. Skip it for questions and "
-                     "one-line changes."),
+        # When to call it, and with what, is in the rules (prompt.WORKING_RULES, code_mode.RULES); the criteria, the
+        # check and the metric are its own arguments, each described there (card H1, after the live A/B).
+        description=("Records what success means. EchoSpeak measures every check against it. Skip it for questions "
+                     "and one-line changes."),
         parameters=OBJECTIVE_SCHEMA,
         func=ledger.declare,
         parallel_safe=True,

@@ -339,18 +339,17 @@ def artifact_tools() -> list[NativeTool]:
         NativeTool(
             name="create_artifact",
             description=(
-                "Show substantial output in a side panel the user can run, copy, download and iterate on: an interactive app or "
-                "calculator (type html: one self-contained file with inline CSS/JS, no external scripts or network), an SVG image, "
-                "a mermaid diagram, a markdown document, or a code file. Use it for anything over ~15 lines the user will use or keep; "
-                "short answers stay in chat."
+                "Show substantial output (over ~15 lines the user will use or keep) in a side panel they can run, copy and "
+                "iterate on: an interactive app (type html: one self-contained file with inline CSS/JS, no external scripts or "
+                "network), an SVG, a mermaid diagram, a markdown document or a code file. Short answers stay in chat."
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "description": "Short name, e.g. 'Tip calculator'"},
+                    "title": {"type": "string", "description": "Short name"},
                     "type": {"type": "string", "enum": list(KINDS)},
-                    "content": {"type": "string", "description": "The full content (for html: a complete page)"},
-                    "language": {"type": "string", "description": "For type code: the language, e.g. python"},
+                    "content": {"type": "string", "description": "The full content (html: a complete page)"},
+                    "language": {"type": "string", "description": "For type code, e.g. python"},
                 },
                 "required": ["title", "type", "content"],
             },
