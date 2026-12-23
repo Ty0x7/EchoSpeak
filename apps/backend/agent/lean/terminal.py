@@ -39,6 +39,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -47,6 +48,7 @@ from loguru import logger
 
 from agent.child_env import child_env
 from config import DATA_DIR, config
+from agent.lean import stop
 from agent.lean.toolbox import NativeTool
 
 CONTAINER_NAME = "echospeak-sandbox"
@@ -152,6 +154,23 @@ def network_policy() -> str:
     return "ask"
 
 
+def _outside_text_read() -> bool:
+    """Whether the running request already holds text from outside (the Rule-of-Two taint, Toolbox.tool_context)."""
+    from agent.tools import _tool_execution_context
+
+    return bool((_tool_execution_context.get() or {}).get("outside_text"))
+
+
+OFFLINE_NOTE = ("Note: this command had no internet. This request already holds text from outside (a web page, an email, "
+                "or what a download or another internet command printed), and from then on a command gets internet only when "
+                "the call asks for it. If this one needs it, run it again with network=true: the user is asked first. "
+                "Don't guess what it would have returned.")
+_ON_UNTIL_OUTSIDE = ("internet on, until this request holds text from outside such as a web page, an email or a command's "
+                     "download; after that set network=true for commands that need the internet, and the user is asked")
+_NO_INTERNET = ("could not resolve host", "temporary failure in name resolution", "name or service not known",
+                "network is unreachable", "getaddrinfo enotfound", "eai_again")
+
+
 def docker_network() -> str:
     """Default network for a command without an explicit network request."""
     return "bridge" if network_policy() == "on" else "none"
@@ -187,7 +206,7 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
 
     command = str(args.get("command") or args.get("cmd") or "")
     if runs_on_this_pc(args) and resolved_mode() == "host":
-        if dangerous_command(command):
+        if dangerous_command(command, args):
             return True, "this command can change or delete things"
         if execution_mode() == "auto":
             # Auto fell back because Docker isn't running. Running on this PC was never the owner's choice,
@@ -199,6 +218,8 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
         return True, "this runs directly on your PC, outside the sandbox"
     if args.get("network") and network_policy() == "ask":
         return True, "this command needs internet access"
+    if delete_check.only_text(command, args):
+        return False, ""  # words in a search, a message or a dry run delete nothing
     if _WORKSPACE_DESTRUCTIVE.search(command) or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE):
         return True, "this can delete or overwrite files in your project"
     return False, ""
@@ -1571,6 +1592,11 @@ class BackgroundProcess:
     server: bool = False
     # Runs in the chat's loopback-only sandbox network: later sandbox commands reach it, this PC's browser doesn't.
     chat_network: bool = False
+    # It had internet through "Always on"; what it prints is outside text (it is known to fetch, or the call asked for
+    # the internet); or it was kept offline because the request already held outside text (_outside_text_read).
+    online: bool = False
+    outside: bool = False
+    kept_offline: bool = False
 
 
 _PROCESSES: dict[str, BackgroundProcess] = {}
@@ -1583,9 +1609,15 @@ def process_command(process_id: str) -> str:
     return proc.command if proc is not None else ""
 
 
+CLOSING_GRACE_SECONDS = 1.0
+
+
 def _kill_group(popen: subprocess.Popen, grace: float = 3.0) -> None:
     """Stop a process and everything it started. POSIX: SIGTERM to the group, then after the grace period
-    SIGKILL to the group, not just the leader: a child that ignores SIGTERM used to outlive its leader."""
+    SIGKILL to the group, not just the leader: a child that ignores SIGTERM used to outlive its leader.
+    While EchoSpeak closes, the grace is short: the turn's reply still has to be saved (api/server.py)."""
+    if stop.closing():
+        grace = min(grace, CLOSING_GRACE_SECONDS)
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(popen.pid), "/T", "/F"], capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1627,32 +1659,21 @@ def stop_cancelled_processes() -> dict[str, Any]:
     Called by the cancel routes, Stop everything and the loop when a turn ends stopped. Processes of turns
     that weren't stopped are untouched.
     """
-    stopped, servers = [], []
+    own, servers = [], []
     for proc in list(_PROCESSES.values()):
         if proc.owner is None or not proc.owner.is_set() or not _process_alive(proc):
             continue
         if proc.server:
             servers.append({"id": proc.id, "command": proc.command, "cwd": proc.cwd, "started_at": proc.started_at})
             continue
-        try:
-            _stop(proc)
-            stopped.append(proc.id)
-        except Exception:
-            logger.debug("Stopping process {} failed", proc.id, exc_info=True)
-    return {"stopped": stopped, "servers_running": servers}
+        own.append(proc)
+    return {"stopped": _stop_each(own), "servers_running": servers}
 
 
 def stop_servers(session_id: str = "") -> list[str]:
     """The explicit way to end servers that Stop left running: those of one chat, or all of them."""
-    stopped = []
-    for proc in list(_PROCESSES.values()):
-        if proc.server and (not session_id or proc.session_id == session_id) and _process_alive(proc):
-            try:
-                _stop(proc)
-                stopped.append(proc.id)
-            except Exception:
-                logger.debug("Stopping server {} failed", proc.id, exc_info=True)
-    return stopped
+    return _stop_each([proc for proc in list(_PROCESSES.values())
+                       if proc.server and (not session_id or proc.session_id == session_id) and _process_alive(proc)])
 _PROC_DIR = Path(DATA_DIR) / "lean" / "processes"
 
 
@@ -1731,12 +1752,24 @@ def _release_network(proc: BackgroundProcess) -> None:
 
 
 def stop_all_processes() -> None:
-    for proc in list(_PROCESSES.values()):
+    _stop_each(list(_PROCESSES.values()))
+    end_session_networks()
+
+
+def _stop_each(procs: list[BackgroundProcess]) -> list[str]:
+    """Stop these side by side, so one that ignores SIGTERM doesn't hold up the rest. The ids that were stopped."""
+    def one(proc: BackgroundProcess) -> str:
         try:
             _stop(proc)
+            return proc.id
         except Exception:
-            pass
-    end_session_networks()
+            logger.debug("Stopping process {} failed", proc.id, exc_info=True)
+            return ""
+
+    if not procs:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(procs))) as pool:
+        return [stopped for stopped in pool.map(one, procs) if stopped]
 
 
 def _stop(proc: BackgroundProcess) -> None:
@@ -1754,9 +1787,36 @@ class Launch:
     out: str = ""
     err: str = ""
     proc: Optional[BackgroundProcess] = None
+    kept_offline: bool = False  # "Always on", but the request holds outside text and the call didn't ask
 
 
 # ── tool surface ────────────────────────────────────────────────────────
+def working_folder(project_root: str, raw: Any) -> tuple[Optional[Path], str]:
+    """The folder a command runs in, or None and why not."""
+    from agent.tools import _format_file_tool_roots, _safe_file_path
+
+    value = str(raw or "").strip()
+    if project_root and not workspace_roots(project_root):
+        return None, "Error: the attached project is not an available workspace folder."
+    if not value or value == ".":
+        base = project_root or str(getattr(config, "file_tool_root", "") or "")
+        path = Path(base) if base else None
+        if path is None or not path.exists():
+            roots = workspace_roots(project_root)
+            path = roots[0] if roots else None
+        if path is None:
+            return None, "Error: no workspace folder is configured. Attach a project folder or set a workspace root in Settings."
+        return path, ""
+    target = _safe_file_path(value)
+    if target is None:
+        return None, f"Error: folder not allowed: {value}. Allowed: {_format_file_tool_roots()}"
+    if project_root and not target.resolve().is_relative_to(Path(project_root).resolve()):
+        return None, "Error: choose a working directory inside the attached project."
+    if not target.exists() or not target.is_dir():
+        return None, f"Error: folder not found: {target}"
+    return target, ""
+
+
 class Terminal:
     """Bound to one session's project folder."""
 
@@ -1764,36 +1824,16 @@ class Terminal:
         self.project_root = project_root
         # "docker" (sandbox) or "host"; "auto" resolves to one of them here.
         self.mode = resolved_mode()
+        self._said_offline = False  # the reason a command is offline was given in this request (_offline_note)
 
     def _cwd(self, raw: Any) -> tuple[Optional[Path], str]:
-        from agent.tools import _format_file_tool_roots, _safe_file_path
-
-        value = str(raw or "").strip()
-        if self.project_root and not workspace_roots(self.project_root):
-            return None, "Error: the attached project is not an available workspace folder."
-        if not value or value == ".":
-            base = self.project_root or str(getattr(config, "file_tool_root", "") or "")
-            path = Path(base) if base else None
-            if path is None or not path.exists():
-                roots = workspace_roots(self.project_root)
-                path = roots[0] if roots else None
-            if path is None:
-                return None, "Error: no workspace folder is configured. Attach a project folder or set a workspace root in Settings."
-            return path, ""
-        target = _safe_file_path(value)
-        if target is None:
-            return None, f"Error: folder not allowed: {value}. Allowed: {_format_file_tool_roots()}"
-        if self.project_root and not target.resolve().is_relative_to(Path(self.project_root).resolve()):
-            return None, "Error: choose a working directory inside the attached project."
-        if not target.exists() or not target.is_dir():
-            return None, f"Error: folder not found: {target}"
-        return target, ""
+        return working_folder(self.project_root, raw)
 
     def describe(self) -> str:
         if self.mode == "bwrap":
             roots = ", ".join(str(r) for r in workspace_roots(self.project_root)) or "the project folder"
             network = {
-                "on": "internet on",
+                "on": _ON_UNTIL_OUTSIDE,
                 "off": "no internet",
                 "ask": "offline by default; set network=true for commands that need the internet (npm/pip install, git clone)",
             }[network_policy()]
@@ -1816,7 +1856,7 @@ class Terminal:
         mounts = ", ".join(f"{root} -> {target}" for root, target in plan) or "none"
         policy = network_policy()
         network = {
-            "on": "internet on",
+            "on": _ON_UNTIL_OUTSIDE,
             "off": "no internet",
             "ask": "offline by default; set network=true for commands that need the internet (npm/pip install, git clone)",
         }[policy]
@@ -1862,7 +1902,7 @@ class Terminal:
         from agent.checkpoints import create_checkpoint
 
         for raw in targets[:6]:
-            path = Path(raw).expanduser()
+            path = Path(os.path.expanduser(raw))
             path = path if path.is_absolute() else cwd / path
             if path.is_file() and any(_is_within(path.resolve(), root) for root in workspace_roots(self.project_root) or [cwd]):
                 create_checkpoint(str(path), reason="before_terminal_write")
@@ -1918,7 +1958,8 @@ class Terminal:
                 except OSError:
                     pass
             if stopped:
-                error = (error + "\n" if error else "") + "Stopped by the user: the command and everything it started were ended."
+                error = (error + "\n" if error else "") + (
+                    "EchoSpeak closed" if stop.closing() else "Stopped by the user") + ": the command and everything it started were ended."
             return Launch(True, code, out, error)
         plan = mount_plan(self.project_root)
         workdir = to_container_path(cwd, plan) or "/work"
@@ -1962,7 +2003,13 @@ class Terminal:
         if where == "host" and str(args.get("shell") or "").lower() == "bash" and os.name == "nt" and not git_bash():
             return None, ("Error: not run. Git Bash isn't installed on this PC, so bash commands can't run here. Write "
                           "it for PowerShell instead. " + POWERSHELL_EQUIVALENTS), cwd, where
-        want_net = False
+        from agent.lean import web_commands
+
+        want_net = kept_offline = False
+        setting = network_policy() if where != "host" else ""
+        if setting == "on" and _outside_text_read():
+            # "Always on" also respects outside text: from here it works like "Ask first" (the card is the Rule of Two's).
+            setting, kept_offline = "ask", not args.get("network")
         if where == "bwrap":
             from agent.lean import linux_sandbox
 
@@ -1972,18 +2019,41 @@ class Terminal:
                 return None, (f"Error: not run, because the Linux sandbox can't start: {detail}. Tell the user; they can "
                               "install bubblewrap, or switch Terminal to This PC in Settings > Terminal (each command "
                               "then asks first)."), cwd, where
-            policy = network_policy()
-            if args.get("network") and policy == "off":
+            if args.get("network") and setting == "off":
                 return None, "Error: internet access is turned off for the sandbox in Settings > Terminal.", cwd, where
-            want_net = policy == "on" or (bool(args.get("network")) and policy == "ask")
+            want_net = setting == "on" or (bool(args.get("network")) and setting == "ask")
         if where == "docker":
-            policy = network_policy()
-            if args.get("network") and policy == "off":
+            if args.get("network") and setting == "off":
                 return None, "Error: internet access is turned off for the sandbox in Settings > Terminal.", cwd, where
-            want_net = policy == "on" or (policy == "ask" and bool(args.get("network")))
+            want_net = setting == "on" or (setting == "ask" and bool(args.get("network")))
         self._checkpoint_redirects(command, cwd)
         launch = self._launch(command, cwd, wait, where, network=want_net, shell=self.shell_for(args, where))
+        launch.kept_offline = kept_offline
+        online = want_net and setting == "on"
+        outside = online and (bool(args.get("network")) or web_commands.fetches(command))
+        if outside:
+            self._brought_outside_text()
+        if launch.proc is not None:
+            launch.proc.online, launch.proc.outside, launch.proc.kept_offline = online, outside, kept_offline
         return launch, "", cwd, where
+
+    @staticmethod
+    def _brought_outside_text() -> None:
+        """Tell the toolbox that this result can hold text from the internet (ToolResult.outside)."""
+        from agent.tools import _tool_execution_context
+
+        context = _tool_execution_context.get()
+        if context is not None:
+            context["brought_outside_text"] = True
+
+    def _offline_note(self, kept_offline: bool, failed: bool, text: str) -> str:
+        """Why a command had no internet: the first time, and whenever one fails or its output says so."""
+        if not kept_offline or not (failed or not self._said_offline or any(p in text.lower() for p in _NO_INTERNET)):
+            return ""
+        self._said_offline = True
+        servers = [p.id for p in _running() if p.online and p.server and p.session_id == _owner()[1]]
+        return OFFLINE_NOTE + (f" It can't reach a server started with internet either ({', '.join(servers)}): stop it and "
+                               "start it again, or ask with network=true." if servers else "")
 
     def _background(self, launch: Launch, wait: int, label: str, cwd: Path, *, server: bool) -> str:
         """A command still running after its wait: keep it as a background process (or stop it if too many)."""
@@ -2008,9 +2078,10 @@ class Terminal:
             reach = (" It answers on 127.0.0.1 to your later sandbox terminal commands in this chat (check it with curl)."
                      + (f" Your browser can open it at {'; '.join(urls)}. Give the user that address."
                         if urls else " It isn't listening on a port yet; process_output shows the browser address once it is."))
+        note = self._offline_note(launch.kept_offline, False, so_far)
         return (f"[{headline} · process {proc.id} · {label} · {cwd}]\nOutput so far:\n{so_far}\n"
                 f"Check on it with process_output (process_id={proc.id}); stop it with process_stop. "
-                "Don't start it again." + reach)
+                "Don't start it again." + reach + (f"\n{note}" if note else ""))
 
     def run(self, args: dict[str, Any]) -> str:
         command = str(args.get("command") or args.get("cmd") or "").strip()
@@ -2039,6 +2110,8 @@ class Terminal:
                 if launch.code != 0 else (launcher_note(command, launch.code, launch.out, launch.err, where)
                                           or (tmp_note(command, where, workspace_roots(self.project_root))
                                               if where == "bwrap" else "")))
+        if note := self._offline_note(launch.kept_offline, launch.code != 0, body):
+            hint = note if not hint or hint.startswith("Hint: no internet") else f"{hint}\n{note}"
         return f"[{status} · {elapsed:.1f}s · {label} · {cwd}]\n{body}" + (f"\n{hint}" if hint else "")
 
     def process_start(self, args: dict[str, Any]) -> str:
@@ -2058,6 +2131,8 @@ class Terminal:
         output = (launch.out.strip() + (f"\n[stderr]\n{launch.err.strip()}" if launch.err.strip() else "")).strip()
         ending = (launcher_note(command, launch.code, launch.out, launch.err, where)
                   or "It already finished, so there is nothing running to check on.")
+        if note := self._offline_note(launch.kept_offline, launch.code != 0, output):
+            ending += f"\n{note}"
         return (f"[exited with code {launch.code} within {wait}s · {label} · {cwd}]\n{_clip(output, 6000) or '(no output)'}\n"
                 + ending)
 
@@ -2073,8 +2148,12 @@ class Terminal:
             _release_network(proc)
         urls = browser_urls(proc.session_id) if proc.chat_network and proc.server and _process_alive(proc) else []
         reach = f"\nYour browser can open it at {'; '.join(urls)}." if urls else ""
+        if proc.outside:
+            self._brought_outside_text()
+        shown = _clip(_tail(proc), 6000)
+        note = self._offline_note(proc.kept_offline, not _process_alive(proc) and bool(_exit_code(proc)), shown)
         return (f"Process {proc.id} is {state}: {proc.command}\nRecent output:\n"
-                f"{_clip(_tail(proc), 6000) or '(no output)'}{reach}")
+                f"{shown or '(no output)'}{reach}" + (f"\n{note}" if note else ""))
 
     def process_stop(self, args: dict[str, Any]) -> str:
         proc = _PROCESSES.get(str(args.get("process_id") or args.get("id") or ""))

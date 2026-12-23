@@ -20,6 +20,8 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,12 +29,17 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from agent.lean.secret_files import is_secret_path, mask_content, names_secrets
+
 TRACKED = frozenset({"file_edit", "file_write", "file_delete", "file_move"})
+# Tools that replace or remove the whole file: approved for the content the card showed (loop._approve compares).
+WHOLE_FILE = frozenset({"file_write", "file_delete"})
 CONTEXT = 3
 MAX_DIFF_LINES = 400          # rows across all hunks (Claude Code's MAX_LINES_PER_FILE)
 MAX_LINE_CHARS = 200
 MAX_RECORD_BYTES = 64 * 1024
 MAX_READ_BYTES = 2_000_000    # coding.MAX_FILE_BYTES: larger files are not read for a preview
+MAX_HASH_BYTES = 64_000_000   # content_mark: larger files (a model, a video) are told apart by size and save time
 MAX_DIFF_BYTES = 512 * 1024   # either side larger than this: too_large (difflib is quadratic at worst)
 
 LANGUAGES = {
@@ -129,6 +136,42 @@ def _item_side(path: Optional[Path]) -> Side:
     return read_side(path)
 
 
+def file_digest(path: Path) -> str:
+    """The file's sha256, read in pieces."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def content_mark(path: Path) -> str:
+    """What tells whether a file changed while its card was open: "" when it isn't there, "folder", its sha256, where
+    a link leads (only deleting one acts on the link itself), or for a very large or unreadable file its identity,
+    size and times. The change time (ctime) also shows an edit whose save time was put back."""
+    try:
+        if path.is_symlink():
+            return f"link: {os.readlink(path)}"
+        if path.is_dir():
+            return "folder"
+        stat = path.stat()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"unreadable: {exc.errno}"
+    if stat.st_size <= MAX_HASH_BYTES and path.is_file():
+        try:
+            return file_digest(path)
+        except OSError:
+            pass
+    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+
+
+def still_as_shown(record: Optional[dict[str, Any]]) -> bool:
+    """Whether the file still holds exactly what this proposed change was computed from (saving it unchanged is fine)."""
+    if not record or record.get("op") == "move":  # a move's hash is of the file at its old place
+        return False
+    shown = str(record.get("base_sha256") or "")
+    return bool(shown) and content_mark(Path(str(record["path"]))) == shown
+
+
 # ── the record ───────────────────────────────────────────────────────
 def _clip(line: str) -> tuple[str, bool]:
     line = line.rstrip("\r\n")
@@ -184,7 +227,7 @@ def hunks_of(before: str, after: str, context: int = CONTEXT) -> tuple[list[dict
 
 
 def build(*, path: Path, op: str, before: Side, after: Side, root: str = "", status: str = "applied",
-          move_from: Optional[Path] = None, withheld_reason: str = "") -> dict[str, Any]:
+          move_from: Optional[Path] = None, withheld_reason: str = "", secret: bool = False) -> dict[str, Any]:
     record: dict[str, Any] = {
         "change_id": "chg_" + uuid.uuid4().hex[:12],
         "op": op,
@@ -218,6 +261,10 @@ def build(*, path: Path, op: str, before: Side, after: Side, root: str = "", sta
             reason = "too large to show"
         else:
             hunks, added, removed, truncated = hunks_of(old, new)
+            if secret or is_secret_path(str(path)) or (move_from is not None and is_secret_path(str(move_from))):
+                # The record goes on the event stream, which is saved: a secrets file's lines as a read shows them.
+                for hunk in hunks:
+                    hunk["lines"] = [[sign, mask_content(line)] for sign, line in hunk["lines"]]
             record.update(hunks=hunks, added=added, removed=removed, truncated=truncated,
                           total_lines=len(new.splitlines()) if op != "delete" else len(old.splitlines()))
     if reason:
@@ -250,6 +297,7 @@ class Snapshot:
     before: Side = field(default_factory=Side)
     source: Optional[Path] = None          # file_move
     source_before: Side = field(default_factory=Side)
+    secret: bool = False                   # the call names a secrets file, or a link to one
 
 
 def _resolve(raw: Any) -> Optional[Path]:
@@ -289,22 +337,30 @@ def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
         return src, None
 
 
+def call_path(name: str, args: dict[str, Any]) -> Optional[Path]:
+    """The path a proposed change records for this call, as it resolves now. Call inside the tool context."""
+    if name == "file_move":
+        return _move_ends(args)[1]
+    return (_resolve_item if name == "file_delete" else _resolve)(args.get("path") or args.get("file_path"))
+
+
 def snapshot(name: str, args: dict[str, Any]) -> Optional[Snapshot]:
     """The file(s) a tracked call touches, read before it runs. Call inside the tool context."""
     if name not in TRACKED or not isinstance(args, dict):
         return None
+    secret = names_secrets(args)
     if name == "file_move":
         src, dst = _move_ends(args)
         if dst is None:
             return None
-        return Snapshot(name, dst, _item_side(dst), src, _item_side(src))
+        return Snapshot(name, dst, _item_side(dst), src, _item_side(src), secret=secret)
     if name == "file_delete":
         path = _resolve_item(args.get("path") or args.get("file_path"))
-        return Snapshot(name, path, _item_side(path)) if path is not None else None
+        return Snapshot(name, path, _item_side(path), secret=secret) if path is not None else None
     path = _resolve(args.get("path") or args.get("file_path"))
     if path is None:
         return None
-    return Snapshot(name, path, read_side(path))
+    return Snapshot(name, path, read_side(path), secret=secret)
 
 
 def applied(snap: Optional[Snapshot], root: str = "") -> Optional[dict[str, Any]]:
@@ -314,18 +370,18 @@ def applied(snap: Optional[Snapshot], root: str = "") -> Optional[dict[str, Any]
     try:
         after = read_side(snap.path)
         if snap.name == "file_move":
-            return build(path=snap.path, op="move", before=snap.source_before, after=after, root=root,
+            return build(path=snap.path, op="move", before=snap.source_before, after=after, root=root, secret=snap.secret,
                          move_from=snap.source)
         if snap.name == "file_delete":
             if after.exists:
                 return None
-            return build(path=snap.path, op="delete", before=snap.before, after=Side(), root=root)
+            return build(path=snap.path, op="delete", before=snap.before, after=Side(), root=root, secret=snap.secret)
         if not after.exists:
             return None
         if snap.before.exists and snap.before.sha256 and snap.before.sha256 == after.sha256:
             return None   # nothing changed
         op = "edit" if snap.name == "file_edit" else ("write" if snap.before.exists else "create")
-        return build(path=snap.path, op=op, before=snap.before, after=after, root=root)
+        return build(path=snap.path, op=op, before=snap.before, after=after, root=root, secret=snap.secret)
     except Exception:
         logger.debug("file_change for {} failed", snap.name, exc_info=True)
         return None
@@ -401,18 +457,19 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
     if name not in TRACKED or not isinstance(args, dict):
         return None
     try:
+        secret = names_secrets(args)
         if name == "file_move":
             src, dst = _move_ends(args)
             if dst is None:
                 return None
             side = _item_side(src)
-            return build(path=dst, op="move", before=side, after=side, root=root, status="proposed", move_from=src)
-        path = (_resolve_item if name == "file_delete" else _resolve)(args.get("path") or args.get("file_path"))
+            return build(path=dst, op="move", before=side, after=side, root=root, secret=secret, status="proposed", move_from=src)
+        path = call_path(name, args)
         if path is None:
             return None
         before = _item_side(path) if name == "file_delete" else read_side(path)
         if name == "file_delete":
-            return build(path=path, op="delete", before=before, after=Side(), root=root, status="proposed")
+            return build(path=path, op="delete", before=before, after=Side(), root=root, secret=secret, status="proposed")
         if name == "file_write":
             try:
                 from agent.tools import strip_echo_file_wrapper
@@ -429,14 +486,14 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
                 new_text = body
             op = "write" if before.exists else "create"
             if before.exists and before.text is None:
-                return build(path=path, op=op, before=before, after=Side(), root=root, status="proposed")
-            return build(path=path, op=op, before=before, after=Side(True, new_text), root=root, status="proposed")
+                return build(path=path, op=op, before=before, after=Side(), root=root, secret=secret, status="proposed")
+            return build(path=path, op=op, before=before, after=Side(True, new_text), root=root, secret=secret, status="proposed")
         # file_edit
         if not before.exists:
-            return build(path=path, op="edit", before=before, after=Side(), root=root, status="proposed",
+            return build(path=path, op="edit", before=before, after=Side(), root=root, secret=secret, status="proposed",
                          withheld_reason="the file doesn't exist, so the edit will fail")
         if before.text is None:
-            return build(path=path, op="edit", before=before, after=Side(), root=root, status="proposed",
+            return build(path=path, op="edit", before=before, after=Side(), root=root, secret=secret, status="proposed",
                          withheld_reason="the file is larger than 2 MB or can't be read, so the edit will fail without "
                                          "changing it" if before.too_large else "")
         from agent.lean.coding import _UNKNOWN, _read_encoded
@@ -445,9 +502,9 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
         updated, problem = ((None, "the file can't be read as text, so the edit will fail without changing it") if unreadable
                             else _proposed_edit(before.text, args, encoding == _UNKNOWN))
         if updated is None:
-            return build(path=path, op="edit", before=before, after=before, root=root, status="proposed",
+            return build(path=path, op="edit", before=before, after=before, root=root, secret=secret, status="proposed",
                          withheld_reason=problem)
-        return build(path=path, op="edit", before=before, after=Side(True, updated), root=root, status="proposed")
+        return build(path=path, op="edit", before=before, after=Side(True, updated), root=root, secret=secret, status="proposed")
     except Exception:
         logger.debug("Proposed file_change for {} failed", name, exc_info=True)
         return None

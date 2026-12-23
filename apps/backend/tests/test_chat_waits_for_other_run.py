@@ -354,3 +354,92 @@ def test_a_follow_up_for_a_message_that_is_over_is_refused_so_the_client_queues_
             await chat.steer_query(chat.QuerySteerRequest(thread_id=thread, message="shorter", request_id="request-gone"))
         assert over.value.status_code == 409
     assert two_clients(steer) == {"A": [], "B": []}
+
+
+@pytest.fixture
+def turns(monkeypatch):
+    """Turns that go on when told to: start(message), end(message), and what each one read."""
+    thread = get_thread_manager().create_thread(title="Echo", source="web").thread_id
+    read, running, go_on, workers = {}, {}, {}, {}
+
+    def run(self, message, *, persona_id):
+        running[message].set()
+        assert go_on[message].wait(20)
+        if message != "answers without reading":
+            read[message] = [row["text"] for row in steering.take(self.session_id)]
+        return {"response": "ok", "success": True, "messages": [], "execution_id": ""}
+
+    monkeypatch.setattr(runtime.LeanSession, "_run_locked", run)
+
+    class Turns:
+        chat, seen = thread, read
+
+        def open(self, message):
+            """The request is accepted; its turn has not started."""
+            cancel = threading.Event()
+            deps._register_query_cancellation(f"{thread}-{message}", thread, cancel)
+            return lambda: deps._release_query_cancellation(f"{thread}-{message}", cancel)
+
+        def start(self, message):
+            running[message], go_on[message] = threading.Event(), threading.Event()
+            session = runtime.LeanSession(agent=None, session_id=thread, request_id=f"{thread}-{message}",
+                                          emit=lambda _event: None, cancel=threading.Event())
+            workers[message] = threading.Thread(target=session.run, args=(message,), daemon=True)
+            workers[message].start()
+            assert running[message].wait(5)
+
+        def end(self, message):
+            go_on[message].set()
+            workers[message].join(5)
+
+        def steer(self, text):
+            assert asyncio.run(_steer(thread, text))["steered"]
+
+    yield Turns()
+    for event in go_on.values():
+        event.set()
+    steering.forget(thread)
+
+
+def test_a_follow_up_sent_as_the_turn_ends_is_queued(turns):
+    release = turns.open("mine")
+    turns.start("mine")
+    turns.end("mine")
+    turns.steer("one more thing")   # the turn is over, its stream has not closed yet
+    release()
+    assert _queued(turns.chat) == ["one more thing"] and steering.pending(turns.chat) == []
+
+
+def test_unread_and_late_follow_ups_are_queued_once_and_in_order(turns):
+    release = turns.open("answers without reading")
+    turns.start("answers without reading")
+    turns.steer("first")
+    turns.steer("second")
+    turns.end("answers without reading")
+    turns.steer("third")
+    turns.steer("fourth")
+    release()
+    release()
+    assert _queued(turns.chat) == ["first", "second", "third", "fourth"] and steering.pending(turns.chat) == []
+
+
+def test_a_routine_that_starts_next_does_not_take_a_late_follow_up(turns):
+    release = turns.open("mine")
+    turns.start("mine")
+    turns.end("mine")
+    turns.steer("one more thing")
+    turns.start("routine")
+    release()
+    turns.end("routine")
+    assert turns.seen == {"mine": [], "routine": []} and _queued(turns.chat) == ["one more thing"]
+
+
+def test_a_routine_that_starts_first_does_not_take_what_was_sent_for_a_message_about_to_start(turns):
+    release = turns.open("mine")
+    turns.steer("in French, please")
+    turns.start("routine")
+    turns.end("routine")
+    turns.start("mine")
+    turns.end("mine")
+    release()
+    assert turns.seen == {"routine": [], "mine": ["in French, please"]} and _queued(turns.chat) == []

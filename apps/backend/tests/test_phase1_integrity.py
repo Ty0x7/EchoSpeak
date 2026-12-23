@@ -237,6 +237,7 @@ def test_put_settings_persists_incomplete_draft_and_returns_issues(monkeypatch):
         return None
 
     patch_api(monkeypatch, "_read_runtime_settings", lambda: dict(saved["payload"]))
+    patch_api(monkeypatch, "settings_to_change", lambda: dict(saved["payload"]))
     monkeypatch.setattr(settings_routes, "write_runtime_override_payload", fake_write, raising=True)
     patch_api(monkeypatch, "_reconcile_discord_bot_runtime", fake_reconcile)
     monkeypatch.setattr(settings_routes, "_validate_settings_effective", lambda effective: [{"key": "discord_bot_token", "message": "missing", "severity": "error"}], raising=True)

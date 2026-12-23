@@ -34,17 +34,16 @@
 }
 
 /* ── agent faces keep their own colours in both themes ───────────────── */
-/* Teammates (Jarvis, Glados): black faces in dark, blue in light. Echo is the white one. */
-.lm-face[data-tone="dark"] {
-  background: #18181a;
-  border-color: #2c2c30;
-}
-:root[data-es-theme="light"] .lm-face[data-tone="dark"] {
+/* Teammates (Jarvis, Glados and every other agent) are blue in both themes. Echo is the white one. */
+.lm-face[data-tone="dark"],
+:root:not([data-es-theme="light"]) .echo-root.echo-root .echo-sidebar .lm-face[data-tone="dark"] {
   background: linear-gradient(180deg, #4f97ff 0%, #2c73e8 100%);
   border-color: #2c73e8;
+}
+:root[data-es-theme="light"] .lm-face[data-tone="dark"] {
   box-shadow: 0 0 0 1px rgba(64, 145, 255, 0.45), 0 0 6px rgba(64, 145, 255, 0.35);
 }
-:root[data-es-theme="light"] .lm-face[data-tone="dark"] i { background: #ffffff; }
+.lm-face[data-tone="dark"] i { background: #ffffff; }
 
 /* ── the Echo face: a blue outer ring and a soft glow ────────────────── */
 /* Dark: a white glow (the blue one is light mode's, below). */

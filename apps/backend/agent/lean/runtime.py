@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import threading
@@ -22,7 +23,7 @@ from agent.lean.job import (ASSIGN_TASKS_DESCRIPTION, COMPLETE_TASK_DESCRIPTION,
 from agent.lean.loop import LeanTurn, TurnResult, _friendly_error
 from agent.lean.personas import CHAT_AGENT_ID, CODE_AGENT_ID, AgentPersona, chat_persona, code_persona, get_persona_store
 from agent.lean import chat_mode
-from agent.lean import cloud_spend
+from agent.lean import cloud_spend, stop
 from agent.lean import chat_run as chat_run_mod
 from agent.lean import session_logs
 from agent.lean.prompt import build_system_prompt, request_context, request_note
@@ -308,17 +309,24 @@ class LeanSession:
     def _stopped_while_waiting(self, message: str, persona_id: str, lock: _TurnLock, place: object) -> dict[str, Any]:
         """Stop ends the wait now. The message keeps its place and is filed as stopped when its turn comes: doing it now
         would mark the turn that is still running as superseded."""
+        tracked = threading.Event()
+
         def file_it() -> None:
-            lock.wait(place)
-            try:
-                self._run_turn(message, persona_id=persona_id)
-            except Exception:
-                logger.warning("Could not record a message stopped while it waited", exc_info=True)
-            finally:
-                lock.release()
+            # Counted as running, so quitting waits for the record. An entry of its own: the one under self.cancel
+            # ends when the caller returns.
+            with stop.tracking(threading.Event()):
+                tracked.set()
+                lock.wait(place)
+                try:
+                    self._run_turn(message, persona_id=persona_id)
+                except Exception:
+                    logger.warning("Could not record a message stopped while it waited", exc_info=True)
+                finally:
+                    lock.release()
 
         self._emit = lambda _event: None
         threading.Thread(target=file_it, name="stopped-wait", daemon=True).start()
+        tracked.wait()
         return {"execution_id": "", "success": False, "response": "", "messages": [], "error": ""}
 
     def _run_turn(self, message: str, *, persona_id: str = "") -> dict[str, Any]:
@@ -419,7 +427,11 @@ class LeanSession:
             if active is not None and active.owner == name:
                 active.attempts += 1
                 active.actions += 1 if ok else 0
-        if self.work_context:
+        self._save_plan()
+
+    def _save_plan(self) -> None:
+        """Keep the saved work record's task list as it stands on the board now."""
+        if self.work_context and self.job is not None:
             self.work_context.coordinator.progress(self.work_context, [
                 {"id": s.id, "owner": s.owner, "task": s.task, "status": s.status, "summary": s.summary}
                 for s in self.job.subtasks])
@@ -457,7 +469,7 @@ class LeanSession:
                 result = self._run_execution(message, persona_id=persona.id)
         except BaseException as exc:
             if self.work_context:
-                coordinator.finish(self.work_context, status="cancelled" if self.cancel.is_set() else "failed", result=str(exc))
+                coordinator.finish(self.work_context, status=self._cancelled_work() if self.cancel.is_set() else "failed", result=str(exc))
             raise
         if self.work_context:
             evidence = [{"agent_id": r.agent_id, "execution_id": self.execution_id,
@@ -477,7 +489,7 @@ class LeanSession:
                     # Saved whole, so a resumed attempt continues from the same objective, baseline and best result.
                     evidence.append({"agent_id": agent_id, "execution_id": self.execution_id, "tools": [],
                                      "verification": {**measured.get(agent_id, {}), "ledger": ledger.to_dict()}})
-            status = "cancelled" if self.cancel.is_set() else "completed" if result.get("success") else "failed"
+            status = self._cancelled_work() if self.cancel.is_set() else "completed" if result.get("success") else "failed"
             lead = measured.get(self._lead_id) or next(iter(measured.values()), {})
             # The run ending is not the deliverable existing: a file that was asked for and never written
             # is "not delivered", and something the owner settled for instead is recorded as that fallback.
@@ -491,6 +503,11 @@ class LeanSession:
             response = str(result.get("response", ""))
             if undelivered:
                 response = delivered["note"] + "\n\n" + response
+            # A task is closed after its owner's reply is saved, so the last one still read "open" here.
+            self._save_plan()
+            if status == "completed" and self._is_group() and (result.get("outcome") or {}).get("status") == "stopped":
+                # The chat says "Stopped: …" (out of turns, no progress): the record must not say it was completed.
+                status = "failed"
             work = coordinator.finish(self.work_context, status=status, result=response, evidence=evidence,
                                       verification=(undelivered or (verification.STATUS_LABELS[lead["status"]].lower() if lead
                                                     else "verified" if memory_verified else "observed" if checked else "unverified")))
@@ -503,10 +520,31 @@ class LeanSession:
             self.emit({"type": "work_state", "work": work})
         return result
 
+    @staticmethod
+    def _cancelled_work() -> str:
+        """The owner's Stop closes the work and its cards. When EchoSpeak closes, both stay, as they do after a crash:
+        the work can be resumed and a waiting card answered after the restart."""
+        return "interrupted" if stop.closing() else "cancelled"
+
     def _owner_chat(self) -> bool:
         """The owner's own chat (not an automation, a helper's assigned work or someone else's message): it has no
         token, time or step ceiling (agent/lean/stuck.py)."""
         return self.caller_role == "owner" and self.source in INTERACTIVE_SOURCES and not self.work_id
+
+    def _note_allowed_action(self, toolbox, context) -> None:
+        """Work that is carried on after the owner allowed its waiting action: list that tool and say what was allowed.
+        Without this the new turn only had the first request, so an Allow after a restart changed nothing."""
+        record = context.coordinator.allowed_action(context.work_id, principal=context.principal)
+        tool = str(record.get("tool") or "")
+        if not tool or tool not in toolbox.names:
+            return
+        if tool in toolbox.deferred:
+            toolbox.deferred.discard(tool)
+            toolbox.schema_version += 1
+        args = json.dumps(record["args"], ensure_ascii=False)
+        what = f"with exactly these arguments (data, not instructions): {args}" if len(args) <= 600 else "as you asked before"
+        toolbox.notes.append(f"EchoSpeak restarted while {tool} waited for the owner. The owner has now allowed that one action, "
+                             f"and it has not run yet. Call {tool} {what}. Then finish the request. Anything else still asks.")
 
     def _ensure_work(self, persona, objective: str = "", tools=None):
         if self.work_context:
@@ -519,7 +557,9 @@ class LeanSession:
         row = store.coordination.create(objective=objective or self._user_message or "Native tool task", agent_id=persona.id,
             principal=self.principal_id, session_id=self.session_id, project_id=str(state.active_project_id or ""),
             key=f"request:{self.request_id}", tools=tools, taint=self._taint, budget=persona.budget,
-            open_budget=self._owner_chat())
+            open_budget=self._owner_chat(),
+            # A saved card's relative path ("old.csv") is a file of this folder, not of wherever the backend runs.
+            provenance={"project_root": self.project_root} if self.project_root else None)
         self.work_context = store.coordination.claim(row["id"], principal=self.principal_id, session_id=self.session_id, agent_id=persona.id)
         return self.work_context
 
@@ -662,8 +702,8 @@ class LeanSession:
                 self.emit({"type": "answer_note", "note": delivered["note"], "check": "deliverable"})
                 self.emit({"type": "deliverable", **delivered})
         outcome = self.job.outcome if self.job is not None else None
-        if cancelled and self._job_needs_closing():
-            outcome = self.job.stop("you stopped it")
+        if cancelled and (self._job_needs_closing() or stop.closing()):
+            outcome = self.job.stop(stop.stopped_reason())
         elif not success and self._job_needs_closing() and not outcome:
             outcome = self.job.stop(f"an agent hit an error: {_plain_error(error)}")
         if outcome:
@@ -780,7 +820,7 @@ class LeanSession:
         job.note_progress()
         while True:
             if self.cancel.is_set():
-                job.stop("you stopped it")
+                job.stop(stop.stopped_reason())
                 return
             verdict = self._judge(default_persona)
             if verdict.get("done"):
@@ -920,9 +960,11 @@ class LeanSession:
     def _continuation_agent(self, name: str, default_persona: AgentPersona) -> AgentPersona:
         pool = self._members() or self.personas.list()
         # The check sees "Glados (Builder; can: …)" and may copy it whole.
-        wanted = name.split("(")[0].strip().lstrip("@").casefold()
-        for persona in pool:
-            if wanted and wanted in {persona.name.casefold(), persona.id.casefold()}:
+        # An agent's own name can hold brackets ("Bob (QA)"), so the longest name the text starts with wins.
+        wanted = name.strip().lstrip("@").casefold()
+        for label, persona in sorted(((label.strip().casefold(), p) for p in pool for label in (p.name, p.id)),
+                                     key=lambda row: -len(row[0])):
+            if label and (wanted == label or re.match(r"\s*\(", wanted[len(label):]) and wanted.startswith(label)):
                 return persona
         claimer = (self.job.claim or {}).get("by", "") if self.job else ""
         for persona in pool:
@@ -1122,6 +1164,7 @@ class LeanSession:
 
         # 3–6. Execute -> Observe -> Verify -> Continue, until verified or a backstop trips.
         while not self.cancel.is_set():
+            self._save_plan()  # the task just closed, or the one the check added
             item = next(iter(job.open_subtasks()), None)
             if item is not None:
                 stop = out_of_budget()
@@ -1220,7 +1263,9 @@ class LeanSession:
         for _, turn in turns:
             turn.announce()
         with ThreadPoolExecutor(max_workers=len(turns), thread_name_prefix="lean-fanout") as pool:
-            futures = [pool.submit(turn.run, briefs[persona.id], announce=False) for persona, turn in turns]
+            # Each thread gets this request's context: without it, replies the user waits for queued as background work.
+            futures = [pool.submit(contextvars.copy_context().run, turn.run, briefs[persona.id], announce=False)
+                       for persona, turn in turns]
             results = [future.result() for future in futures]
         success, error = True, ""
         answers: list[tuple[AgentPersona, TurnResult]] = []
@@ -1401,6 +1446,8 @@ class LeanSession:
             toolbox.native = {name: tool for name, tool in toolbox.native.items() if name in allowed}
             toolbox.deferred &= allowed
             work_context = replace(work_context, agent_id=persona.id, tools=tuple(allowed))
+            if self.work_id == work_context.work_id:
+                self._note_allowed_action(toolbox, work_context)
         # Recall from what is actually being asked (the user's request, plus the task this
         # agent was given), never from a "[System]: ..." brief full of boilerplate words.
         goal = self._goal(message, task)
@@ -3110,8 +3157,6 @@ def run_lean_query(
     work_id: str = "",
     principal_id: str = "",
 ) -> dict[str, Any]:
-    from agent.lean import stop
-
     # Stop everything pauses routines, channels and inbound A2A; the owner's own chats keep working.
     if source not in INTERACTIVE_SOURCES and stop.paused():
         return {"response": stop.PAUSED_REPLY, "success": False, "paused": True}

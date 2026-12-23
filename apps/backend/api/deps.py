@@ -13,11 +13,14 @@ from typing import Optional, Dict, Any
 from fastapi import HTTPException
 from loguru import logger
 
-from config import config, ModelProvider, read_runtime_override_payload
+from agent.credential_broker import CredentialBrokerError
+from config import SettingsFileError, config, ModelProvider, look_up_keys, read_runtime_override_payload
 from agent.state import get_state_store
 
 
 _ENV_LM_STUDIO_ONLY = str(os.getenv("LM_STUDIO_ONLY", "")).strip().lower() in ("1", "true", "yes", "on")
+
+_saved_lm_studio_only: Optional[bool] = None
 
 
 def _is_lmstudio_only_enabled() -> bool:
@@ -27,13 +30,14 @@ def _is_lmstudio_only_enabled() -> bool:
     1) Runtime overrides from settings.json (GUI-controlled)
     2) Environment variable LM_STUDIO_ONLY (fallback default)
     """
+    global _saved_lm_studio_only
     try:
-        overrides = _read_runtime_settings()
-        if isinstance(overrides, dict) and "lm_studio_only" in overrides:
-            return bool(overrides.get("lm_studio_only"))
+        # Asked by almost every request, so without the secrets: those may wait for the keyring.
+        overrides = read_runtime_override_payload(include_secrets=False, migrate_legacy=False)
+        _saved_lm_studio_only = bool(overrides["lm_studio_only"]) if "lm_studio_only" in overrides else None
     except Exception:
-        pass
-    return bool(_ENV_LM_STUDIO_ONLY)
+        pass   # a file that can't be read now: as it was
+    return bool(_ENV_LM_STUDIO_ONLY) if _saved_lm_studio_only is None else _saved_lm_studio_only
 
 
 def _default_cloud_provider() -> "ModelProvider":
@@ -117,6 +121,22 @@ def _read_runtime_settings() -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def settings_to_change() -> dict:
+    """The saved settings, for a change that is written back. When they can't be read this raises: written back as "no
+    settings", the change would replace them all, and privacy by its default."""
+    try:
+        return read_runtime_override_payload(include_secrets=True, migrate_legacy=True)
+    except (OSError, CredentialBrokerError):
+        raise
+    except Exception as exc:   # its text may quote a saved key
+        raise SettingsFileError(f"the saved settings can't be read ({type(exc).__name__}), so the change isn't saved") from exc
+
+
+async def _look_up_keys(payload: Optional[dict] = None) -> None:
+    """Before an async route reads or saves settings: the keyring may take seconds, and the server goes on meanwhile."""
+    await asyncio.to_thread(look_up_keys, payload)
 
 
 def _normalize_thread_id(thread_id: Optional[str]) -> str:
@@ -599,16 +619,18 @@ def _register_query_cancellation(request_id: str, thread_id: str, event: threadi
 
 
 def _release_query_cancellation(request_id: str, event: threading.Event) -> None:
-    with _ACTIVE_QUERY_CANCEL_LOCK:
-        current = _ACTIVE_QUERY_CANCELLATIONS.get(str(request_id))
-        if current is None or current[1] is not event:
-            return
-        _ACTIVE_QUERY_CANCELLATIONS.pop(str(request_id), None)
-    try:
-        from agent.lean import steering
-        steering.request_over(current[0], str(request_id))
-    except Exception:
-        logger.warning("Could not queue the follow-ups of a message that never started", exc_info=True)
+    from agent.lean import steering, stop
+
+    with stop.tracking(threading.Event()):  # quitting waits until the follow-ups are saved
+        with _ACTIVE_QUERY_CANCEL_LOCK:
+            current = _ACTIVE_QUERY_CANCELLATIONS.get(str(request_id))
+            if current is None or current[1] is not event:
+                return
+            _ACTIVE_QUERY_CANCELLATIONS.pop(str(request_id), None)
+        try:
+            steering.request_over(current[0], str(request_id))
+        except Exception:
+            logger.warning("Could not queue the follow-ups of a message that never started", exc_info=True)
 
 
 # === Automation scope ===

@@ -29,7 +29,11 @@ type Project = { id: string; name: string; workspace_root?: string; archived?: b
 /** Closes the open page and brings the chat back. Provided by the app shell. */
 export const PageCloseContext = createContext<(() => void) | null>(null);
 
-export function PageShell({ title, lead, action, children }: { title: string; lead: string; action?: React.ReactNode; children: React.ReactNode }) {
+export function PageShell({ title, lead, action, children, back, face, note }: {
+  title: string; lead: string; action?: React.ReactNode; children: React.ReactNode;
+  /** A page about one thing: the way back, its face and a second line. */
+  back?: React.ReactNode; face?: React.ReactNode; note?: string;
+}) {
   const close = useContext(PageCloseContext);
   useEffect(() => {
     if (!close) return;
@@ -41,10 +45,13 @@ export function PageShell({ title, lead, action, children }: { title: string; le
   }, [close]);
   return (
     <section className="es-page" aria-label={title}>
+      {back ? <div className="es-page-backline">{back}</div> : null}
       <header className="es-page-head">
+        {face ? <span className="es-page-face">{face}</span> : null}
         <div>
           <h1>{title}</h1>
           <p>{lead}</p>
+          {note ? <p className="es-page-note">{note}</p> : null}
         </div>
         <div className="es-page-actions">
           {action}

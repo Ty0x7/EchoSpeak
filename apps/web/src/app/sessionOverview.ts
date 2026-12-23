@@ -35,7 +35,7 @@ export type OverviewRow = {
 export type Scope = "all" | "echo" | "agents" | "project";
 export type AssistantMode = "unified" | "environments";
 
-export const SCOPE_LABEL: Record<Scope, string> = { all: "All", echo: "Echo", agents: "Agents", project: "This project" };
+export const SCOPE_LABEL: Record<Scope, string> = { all: "Everyone", echo: "Only Echo", agents: "Other agents", project: "This project" };
 
 export const STATUS_LABEL: Record<string, string> = {
   running: "Running",

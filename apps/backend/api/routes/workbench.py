@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query, WebSocket
 from pydantic import BaseModel, Field
 
 from api.routes.echo_code import _call
-from api.auth import _api_auth_ok, _get_client_ip, _local_request_guard
+from api.auth import _get_client_ip, _local_request_guard, _socket_sign_in_ok
 
 router = APIRouter(prefix="/workbench", tags=["workbench"])
 
@@ -119,7 +119,7 @@ def terminal_action(terminal_id: str, request: TerminalAction):
 async def terminal_socket(websocket: WebSocket, project_id: str, terminal_id: str, external_session_id: str = ""):
     host = _get_client_ip(websocket)
     if (_local_request_guard("POST", websocket.headers.get("host", ""), websocket.headers.get("origin", ""), host)
-            or not _api_auth_ok(websocket.headers, host)):
+            or not _socket_sign_in_ok(websocket.headers, host)):
         await websocket.close(code=1008, reason="Owner authentication and allowed origin required")
         return
     protocols = str(websocket.headers.get("sec-websocket-protocol") or "").split(",")

@@ -148,6 +148,7 @@ export type LeanRoom = {
   kind: "group" | "direct";
   agent_ids: string[];
   thread_id: string;
+  created_at?: number;
   last_message_at: number;
   last_preview: string;
   updated_at: number;

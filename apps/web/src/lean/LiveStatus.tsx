@@ -77,7 +77,9 @@ export function LiveStatusPill({ live, onStop }: { live: LeanLiveState | null; o
       setLeaving(false);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Also when it is first shown: a run that starts and ends at once (an interrupted one, picked up after a restart)
+    // is over before it is shown, and the pill then stayed for good.
+  }, [live, Boolean(shown)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!live) return;

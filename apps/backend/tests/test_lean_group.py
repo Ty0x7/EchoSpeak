@@ -183,6 +183,25 @@ def test_named_agents_answer_in_parallel_then_the_lead_merges(monkeypatch):
     assert saved[2]["agent_role"] == "merge"
 
 
+def test_parallel_replies_keep_the_priority_of_the_chat(monkeypatch):
+    from agent import admission
+
+    seen: dict[str, int] = {}
+
+    class PriorityClient(ScriptedClient):
+        def stream_turn(self, messages, **kwargs):
+            seen[self.turns[0].content] = admission._PRIORITY.get()
+            return super().stream_turn(messages, **kwargs)
+
+    session_id = f"priority-{uuid.uuid4().hex[:6]}"
+    scripts = {a: PriorityClient([ModelTurn(content=f"{a} says")]) for a in ("scout", "forge", "echo")}
+    session, _ = _session(monkeypatch, scripts, room=_room(session_id, ["echo", "scout", "forge"]), session_id=session_id)
+    session.run("@Scout @Forge which option should I use?")
+
+    # 0 is the chat the user waits for; 10 is background work such as summaries and routines (agent/admission.py).
+    assert seen == {"scout says": 0, "forge says": 0, "echo says": 0}
+
+
 def test_agents_on_different_models_take_turns_and_converge(monkeypatch):
     session_id = f"mixed-{uuid.uuid4().hex[:6]}"
     room = _room(session_id, ["echo", "scout", "forge"])
@@ -203,6 +222,22 @@ def test_agents_on_different_models_take_turns_and_converge(monkeypatch):
     assert scripts["echo"].calls == []
     forge_context = " ".join(str(m.get("content")) for m in scripts["forge"].calls[0])
     assert "Option A." in forge_context and "If you agree" in forge_context
+
+
+@pytest.mark.parametrize("mode", ["reply", "discussion"])
+def test_agents_know_they_are_in_a_group_when_they_cannot_hand_work_over(monkeypatch, mode):
+    """Answering at the same time and Work together offer no hand-offs. They still read "[Name]: …" lines."""
+    session_id = f"told-{uuid.uuid4().hex[:6]}"
+    room = _room(session_id, ["echo", "scout", "forge"]).model_copy(update={"mode": mode})
+    scripts = {a: ScriptedClient([ModelTurn(content=f"{a} view {i}.") for i in range(4)]) for a in ("echo", "scout", "forge")}
+    session, _ = _session(monkeypatch, scripts, room=room, session_id=session_id)
+    session.run("@Scout @Forge which option should I use?")
+
+    for client in scripts.values():
+        for call in client.calls:
+            system = str(call[0]["content"])
+            assert 'group chat "Team"' in system and "Reply only as yourself" in system
+            assert "delegate_to_agent" not in system
 
 
 def test_parallel_agents_are_told_to_answer_only_for_themselves(monkeypatch):
@@ -326,6 +361,35 @@ def test_work_together_stops_at_its_turn_budget(monkeypatch):
     assert len(out["messages"]) == 15 and len(written) == 11  # 3 views + the decision + 11 task turns
 
 
+def test_everyone_in_an_ordinary_sentence_is_not_a_call_to_the_whole_group():
+    from agent.lean.rooms import mentioned_agents
+
+    team = [type("P", (), {"name": n, "id": n.lower()})() for n in ("Echo", "Jarvis", "Glados")]
+    for message in ("Write an email to everyone on the guest list", "Does everybody need a visa for Peru?",
+                    "Plan a dinner everyone will like.", "Everyone on the list needs a seat, make a plan",
+                    "Remind me to thank everybody.", "I want everyone to get a ticket", "Tell everyone, politely, that we moved",
+                    "Make it simple so everyone can read it", "Everyone who comes needs a seat, make a list",
+                    "Let everyone know we moved", "Say hello to everyone in the choir", "How is everyone on the team paid?"):
+        assert mentioned_agents(message, team) == [], message
+    for message in ("Hi everyone, what should we cook?", "Everybody: one tip", "What does everyone think?",
+                    "What should we cook, everyone?", "Pick a name. Everyone please vote.", "I'd like everybody to weigh in",
+                    "Everyone introduce yourself", "Hello everyone", "@everyone hello", "Hey everyone what do you think of pizza",
+                    "Can everyone introduce themselves?", "Everyone what do you think?", "what's everyone's opinion?",
+                    "how is everyone doing", "good afternoon everyone", "Everyone help", "ok everyone let's start"):
+        assert len(mentioned_agents(message, team)) == 3, message
+
+
+def test_a_message_of_empty_lines_is_read_quickly():
+    import time
+
+    from agent.lean.rooms import mentioned_agents
+
+    team = [type("P", (), {"name": n, "id": n.lower()})() for n in ("Echo", "Jarvis")]
+    began = time.perf_counter()
+    assert mentioned_agents("\n" * 30_000 + "x", team) == []
+    assert time.perf_counter() - began < 1
+
+
 def test_room_mode_and_cap_are_validated():
     from agent.lean import rooms
 
@@ -344,3 +408,36 @@ def test_plain_language_everyone_addresses_the_whole_group():
     assert mentioned_agents("What do you think?", team) == []
     assert [p.name for p in mentioned_agents("@Jarvis, and each of you", team)] == ["Jarvis"]  # explicit names win
     assert mentioned_agents("each of you", team[:1]) == []  # one-to-one chats are unaffected
+
+
+def test_agents_whose_names_are_not_one_word_can_be_mentioned():
+    from agent.lean.rooms import mentioned_agents
+
+    team = [type("P", (), {"name": n, "id": i})() for n, i in (
+        ("Echo", "echo"), ("Plant", "plant"), ("Plant Doctor", "plant-doctor"), ("Bob (QA)", "bob-qa"), ("Zoë", "zoe"),
+        ("Team Lead", "team-lead"))]
+
+    def called(message):
+        return [p.name for p in mentioned_agents(message, team)]
+
+    # The app's @ menu writes the agent's whole name into the message.
+    assert called("@Plant Doctor what is wrong with my basil?") == ["Plant Doctor"]
+    assert called("ask @plant doctor, then @Echo.") == ["Echo", "Plant Doctor"]
+    assert called("@Plant what is wrong with my basil?") == ["Plant"]
+    assert called("@Bob (QA) check this") == ["Bob (QA)"]
+    assert called("@Zoë, hello") == ["Zoë"]
+    assert called("@plant-doctor hello") == ["Plant Doctor"]
+    assert called("@Echoes are loud") == [] and called("mail me@echo") == []
+    assert len(called("@all hello")) == len(team)
+    assert called("@Team Lead hello") == ["Team Lead"] and len(called("@Team hello")) == len(team)
+    assert called("@Nobody, and each of you") == []
+
+
+def test_a_task_goes_to_an_owner_whose_name_has_brackets(monkeypatch):
+    session, _ = _session(monkeypatch, {})
+    people = [type("P", (), {"name": n, "id": i})() for n, i in (("Echo", "echo"), ("Bob (QA)", "bob-qa"))]
+    monkeypatch.setattr(session, "_members", lambda: people)
+
+    assert session._continuation_agent("Bob (QA)", people[0]).name == "Bob (QA)"
+    assert session._continuation_agent("Bob (QA) (Tester; can: search the web)", people[0]).name == "Bob (QA)"
+    assert session._continuation_agent("Echo (Personal agent; can: search the web)", people[1]).name == "Echo"

@@ -243,6 +243,46 @@ def test_rounds_without_progress_stop_with_a_visible_reason(monkeypatch):
     assert len(reviewer.prompts) <= 3  # stopped early, long before the 60-turn budget
 
 
+def _record(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """The saved work record as the run left it."""
+    return [e["work"] for e in events if e["type"] == "work_state"][-1]
+
+
+def test_the_work_record_shows_every_finished_task_as_done(monkeypatch):
+    scripts = {
+        "echo": ScriptedClient([
+            ModelTurn(content="Jarvis looks it up, I compare."),
+            _tools("e1", ("assign_tasks", {"tasks": [{"owner": "Jarvis", "task": "list two shade plants"},
+                                                     {"owner": "Echo", "task": "compare the two plants"}]})),
+            ModelTurn(content="Jarvis lists, I compare."),
+            _done("e2", "Compared fern and hosta."),
+            ModelTurn(content="Fern needs more water than hosta. Anything else?"),
+        ]),
+        "scout": ScriptedClient([ModelTurn(content="Fern and hosta come to mind."), _done("s1", "Fern and hosta.")]),
+        "forge": ScriptedClient([ModelTurn(content="Nothing to build here.")]),
+    }
+    session, events = _session(monkeypatch, scripts, Reviewer([{"done": True, "summary": "Compared."}]), Project())
+    out = session.run("@Echo compare two shade plants")
+
+    work = _record(events)
+    assert out["outcome"]["status"] == "done" and work["status"] == "completed"
+    assert [(step["owner"], step["status"]) for step in work["plan"]] == [("Jarvis", "done"), ("Echo", "done")]
+
+
+def test_a_group_that_stopped_is_not_recorded_as_completed(monkeypatch):
+    scripts = {
+        "echo": ScriptedClient([ModelTurn(content="Glados, look at it."), ModelTurn(content="Glados has it.")]),
+        "scout": ScriptedClient([ModelTurn(content="Fine.")]),
+        "forge": ScriptedClient([ModelTurn(content="OK.")] + [ModelTurn(content="It's a tricky one, still thinking.")] * 6),
+    }
+    reviewer = Reviewer([{"done": False, "reason": "the counter still fails", "next": "Glados", "instruction": "fix it"}] * 6)
+    session, events = _session(monkeypatch, scripts, reviewer, Project(), cap=60)
+    out = session.run("@Echo fix the counter")
+
+    assert out["outcome"]["status"] == "stopped"
+    assert _record(events)["status"] == "failed"
+
+
 def test_done_without_any_tool_call_is_reopened():
     job = Job(goal="write counter.py")
     item = job.open_subtask(owner="Glados", task="write counter.py", assigned_by="Echo")
