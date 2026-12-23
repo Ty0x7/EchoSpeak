@@ -857,7 +857,11 @@ class Toolbox:
             if terminal is not None and hasattr(terminal, "effective_where"):
                 # The policy sees the destination the Terminal instance will use,
                 # including Auto's host fallback when Docker is unavailable.
-                args["where"] = terminal.effective_where(args)
+                from agent.lean.terminal import BoundPlace
+
+                args["where"] = BoundPlace(terminal.effective_where(args))
+        if resolved == "terminal_run":
+            args.pop("where", None)  # it runs where the setting says and has no such argument: the checks and card neither
         if resolved == "create_media":
             from agent.generation_service import resolve_selection
             args["provider"], args["model"] = resolve_selection(str(args.get("kind") or "image"),
