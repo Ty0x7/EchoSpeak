@@ -48,6 +48,7 @@ from api.auth import (
     _is_local_client,
     _local_request_guard,
 )
+from api import stream_shutdown
 from api.deps import (
     forget_discord_runtime,
     _reconcile_discord_bot_runtime,
@@ -106,6 +107,11 @@ def _start_background_warmup() -> None:
 
 # (host, port) that start_server bound; None under TestClient or other ASGI launchers.
 _SERVE_ADDRESS: tuple[str, int] | None = None
+
+# The desktop app kills a backend that is still there 5 seconds after it was asked to stop. Running turns get
+# TURN_SAVE_SECONDS to save what they have, and open connections are dropped after GRACEFUL_SECONDS.
+TURN_SAVE_SECONDS = 2.0
+GRACEFUL_SECONDS = 3
 
 
 def _publish_endpoint() -> None:
@@ -190,6 +196,14 @@ async def lifespan(app: FastAPI):
     threading.Thread(target=_autoconfigure_local_provider, name="local-model-autoconfig", daemon=True).start()
     from agent.query_journal import get_query_journal
     get_query_journal()  # Mark interrupted transport logs before any new run can claim an ID.
+    try:
+        from agent.state import get_state_store
+
+        interrupted = get_state_store().interrupt_running_executions()  # nothing can be running yet
+        if interrupted:
+            logger.info("Closed {} turn(s) the last run left unfinished; none was started again", interrupted)
+    except Exception:
+        logger.warning("Could not close turns left unfinished by the last run", exc_info=True)
     try:
         from agent.lean.terminal import reap_orphans
 
@@ -356,18 +370,30 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(worker_tick)
             await asyncio.sleep(120)
 
+    async def close_turns():
+        # uvicorn waits for open streams before the shutdown code below, so the turns are ended from here.
+        from agent.lean import stop
+        while not stream_shutdown.SHUTTING_DOWN.is_set():
+            await asyncio.sleep(0.2)
+        if not await asyncio.to_thread(stop.close_turns, TURN_SAVE_SECONDS):
+            logger.warning("A turn was still running when the time to save it ran out")
+        stream_shutdown.TURNS_CLOSED.set()
+
     research_cleanup = asyncio.create_task(prune_research())
+    turn_closer = asyncio.create_task(close_turns())
     learning_task = asyncio.create_task(learning_worker())
     _publish_endpoint()
     threading.Thread(target=_endpoint_watch, args=(_ENDPOINT_WATCH_STOP,), name="endpoint-watch", daemon=True).start()
     try:
         yield
     finally:
+        if stream_shutdown.SHUTTING_DOWN.is_set():
+            await turn_closer
         _ENDPOINT_WATCH_STOP.set()
         _unpublish_endpoint()
         from agent.code_sessions import stop_all as stop_code_runtimes
         await asyncio.to_thread(stop_code_runtimes, "Backend shutdown")
-        for task in (research_cleanup, learning_task):
+        for task in (turn_closer, research_cleanup, learning_task):
             task.cancel()
             try:
                 await task
@@ -850,10 +876,8 @@ def start_server(host: str = None, port: int = None):
     global _SERVE_ADDRESS
     _SERVE_ADDRESS = (str(host), int(port))
     logger.info(f"Starting server on {host}:{port}")
-    from api.stream_shutdown import install as install_stream_shutdown
-
-    install_stream_shutdown()  # endless event streams must not keep a stopping server alive
-    uvicorn.run(app, host=host, port=port)
+    stream_shutdown.install()  # endless event streams must not keep a stopping server alive
+    uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=GRACEFUL_SECONDS)
 
 
 if __name__ == "__main__":

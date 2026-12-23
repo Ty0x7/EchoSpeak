@@ -39,6 +39,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -47,6 +48,7 @@ from loguru import logger
 
 from agent.child_env import child_env
 from config import DATA_DIR, config
+from agent.lean import stop
 from agent.lean.toolbox import NativeTool
 
 CONTAINER_NAME = "echospeak-sandbox"
@@ -1583,9 +1585,15 @@ def process_command(process_id: str) -> str:
     return proc.command if proc is not None else ""
 
 
+CLOSING_GRACE_SECONDS = 1.0
+
+
 def _kill_group(popen: subprocess.Popen, grace: float = 3.0) -> None:
     """Stop a process and everything it started. POSIX: SIGTERM to the group, then after the grace period
-    SIGKILL to the group, not just the leader: a child that ignores SIGTERM used to outlive its leader."""
+    SIGKILL to the group, not just the leader: a child that ignores SIGTERM used to outlive its leader.
+    While EchoSpeak closes, the grace is short: the turn's reply still has to be saved (api/server.py)."""
+    if stop.closing():
+        grace = min(grace, CLOSING_GRACE_SECONDS)
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(popen.pid), "/T", "/F"], capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1627,32 +1635,21 @@ def stop_cancelled_processes() -> dict[str, Any]:
     Called by the cancel routes, Stop everything and the loop when a turn ends stopped. Processes of turns
     that weren't stopped are untouched.
     """
-    stopped, servers = [], []
+    own, servers = [], []
     for proc in list(_PROCESSES.values()):
         if proc.owner is None or not proc.owner.is_set() or not _process_alive(proc):
             continue
         if proc.server:
             servers.append({"id": proc.id, "command": proc.command, "cwd": proc.cwd, "started_at": proc.started_at})
             continue
-        try:
-            _stop(proc)
-            stopped.append(proc.id)
-        except Exception:
-            logger.debug("Stopping process {} failed", proc.id, exc_info=True)
-    return {"stopped": stopped, "servers_running": servers}
+        own.append(proc)
+    return {"stopped": _stop_each(own), "servers_running": servers}
 
 
 def stop_servers(session_id: str = "") -> list[str]:
     """The explicit way to end servers that Stop left running: those of one chat, or all of them."""
-    stopped = []
-    for proc in list(_PROCESSES.values()):
-        if proc.server and (not session_id or proc.session_id == session_id) and _process_alive(proc):
-            try:
-                _stop(proc)
-                stopped.append(proc.id)
-            except Exception:
-                logger.debug("Stopping server {} failed", proc.id, exc_info=True)
-    return stopped
+    return _stop_each([proc for proc in list(_PROCESSES.values())
+                       if proc.server and (not session_id or proc.session_id == session_id) and _process_alive(proc)])
 _PROC_DIR = Path(DATA_DIR) / "lean" / "processes"
 
 
@@ -1731,12 +1728,24 @@ def _release_network(proc: BackgroundProcess) -> None:
 
 
 def stop_all_processes() -> None:
-    for proc in list(_PROCESSES.values()):
+    _stop_each(list(_PROCESSES.values()))
+    end_session_networks()
+
+
+def _stop_each(procs: list[BackgroundProcess]) -> list[str]:
+    """Stop these side by side, so one that ignores SIGTERM doesn't hold up the rest. The ids that were stopped."""
+    def one(proc: BackgroundProcess) -> str:
         try:
             _stop(proc)
+            return proc.id
         except Exception:
-            pass
-    end_session_networks()
+            logger.debug("Stopping process {} failed", proc.id, exc_info=True)
+            return ""
+
+    if not procs:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(procs))) as pool:
+        return [stopped for stopped in pool.map(one, procs) if stopped]
 
 
 def _stop(proc: BackgroundProcess) -> None:
@@ -1918,7 +1927,8 @@ class Terminal:
                 except OSError:
                     pass
             if stopped:
-                error = (error + "\n" if error else "") + "Stopped by the user: the command and everything it started were ended."
+                error = (error + "\n" if error else "") + (
+                    "EchoSpeak closed" if stop.closing() else "Stopped by the user") + ": the command and everything it started were ended."
             return Launch(True, code, out, error)
         plan = mount_plan(self.project_root)
         workdir = to_container_path(cwd, plan) or "/work"
