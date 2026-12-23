@@ -1,0 +1,24 @@
+/* The Board tab (Board.tsx). It sits on the Activity tab's cards; colours come from theme/tokens.css. */
+.bd-top { display:flex; align-items:center; gap:14px; margin:2px 0 4px; } .bd-top p { flex:1; margin:0; color:var(--es-text-2); font-size:13px; }
+.bd-row,.bd-answer { display:flex; align-items:center; gap:12px; width:100%; min-height:58px; padding:10px 0; }
+.bd-row { border:0; border-radius:8px; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; } .bd-row:hover strong { color:var(--es-text-strong); }
+.bd-answer { align-items:flex-start; box-sizing:border-box; } .bd-list { list-style:none; } .bd-list li + li { border-top:1px solid var(--es-border-soft); }
+.bd-words { flex:1; min-width:0; display:grid; gap:2px; } .bd-words strong { font-weight:600; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.av .bd-words small { margin:0; }
+.bd-tag { flex:none; padding:3px 9px; border-radius:999px; background:var(--es-accent-soft); color:var(--es-text-strong); font:600 12px/1.4 var(--es-font); }
+.bd-tag.is-waiting { background:color-mix(in srgb,var(--es-warn) 16%,transparent); color:var(--es-warn); } .bd-tag.is-seen { background:color-mix(in srgb,var(--es-ok) 14%,transparent); color:var(--es-ok); }
+.bd-you { flex:none; display:grid; place-items:center; border-radius:28%; background:var(--es-surface-3); color:var(--es-text-2); font:600 11px/1 var(--es-font); } .bd-by .bd-you { font-size:8.5px; }
+.bd-back { margin:0 0 10px; padding:4px; border:0; border-radius:6px; background:none; color:var(--es-text-2); font:600 13px var(--es-font); cursor:pointer; } .bd-back:hover { color:var(--es-text); }
+.bd-post { display:grid; gap:10px; padding:14px 16px; } .bd-post header { display:flex; align-items:center; justify-content:space-between; } .bd-post p { margin:0; }
+.bd-post h3 { margin:0; color:var(--es-text-strong); font:650 15.5px/1.35 var(--es-font); overflow-wrap:anywhere; outline:none; }
+.bd-by { display:flex; align-items:center; gap:9px; color:var(--es-text-2); font-size:13px; }
+.bd-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.55; }
+.bd-links { display:flex; align-items:center; gap:7px; flex-wrap:wrap; } .bd-links small { flex:1 1 100%; } .bd-links>:is(span,button) { max-width:100%; box-sizing:border-box; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bd-links span { padding:4px 10px; border:1px solid var(--es-border); border-radius:8px; font-size:12.5px; }
+.bd-note { color:var(--es-text-3); font-size:12.5px; }
+.bd-form { display:grid; gap:8px; margin-top:12px; } .native-work .bd-form textarea,.native-work .bd-write :is(input,textarea) { width:100%; min-height:44px; padding:10px 12px; border-radius:12px; font-size:13.5px; resize:vertical; }
+.bd-write { display:grid; gap:9px; padding:14px; } .bd-write input { box-sizing:border-box; border:1px solid var(--es-border); background:var(--es-bg); color:inherit; font:inherit; } .bd-picks { display:flex; gap:8px; flex-wrap:wrap; }
+.bd-end { margin-top:12px; } .bd-end small { margin-left:auto; } .bd-danger { color:var(--es-err-text); }
+.bd-off { display:grid; justify-items:start; gap:10px; padding:16px; } .bd-off h3 { margin:0; color:var(--es-text-strong); font:650 15px/1.35 var(--es-font); } .bd-off p { margin:0; color:var(--es-text-2); line-height:1.5; }
+.wb-count { color:var(--es-text-3); font-weight:500; font-size:12.5px; }
+.bd-row:focus-visible,.bd-back:focus-visible,.native-work :is(.bd-form,.bd-write) :is(input,textarea,select):focus-visible { outline:2px solid var(--es-focus); outline-offset:2px; }

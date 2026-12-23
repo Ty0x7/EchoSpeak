@@ -57,6 +57,7 @@ import {
 } from "./app/sessionOverview";
 import { WorkbenchContent, WorkbenchTabs } from "./workbench/Workbench";
 import { TerminalDock } from "./workbench/Terminal";
+import { useBoard } from "./widgets/Board";
 import { HOME_TABS, isNative, useWorkbench, type HomeTab } from "./workbench/store";
 import { WorkbenchIcon } from "./workbench/icons";
 import { AgentEditor, RoomDialog } from "./lean/Dialogs";
@@ -1678,7 +1679,12 @@ export const Dashboard: React.FC<{
   // The fixed tabs belong to a conversation. An outside coding agent reports its steps and its web pages, no results.
   const externalAgent = Boolean(workbench.context.external_session_id);
   const projectResult = mainPage === "projects" && Boolean(openArtifact) && workbench.active === "artifact";
-  const panelHomes: readonly HomeTab[] = conversationVisible ? HOME_TABS : externalAgent ? ["activity", "research"] : projectResult ? ["results"] : [];
+  const board = useBoard(apiBase, activeThreadId, conversationVisible && rightOpen);
+  // A project's or group's board. Switched off it is only offered under the +, and shows as a tab once opened there.
+  const boardShown = Boolean(board.board?.place && (board.board.on || workbench.active === "board"));
+  useEffect(() => { if (board.board && !board.board.place && workbench.active === "board") workbench.select("activity"); }, [board.board, workbench.active]);
+  const openPosts = board.board?.posts.filter(post => post.status === "open") || [];
+  const panelHomes: readonly HomeTab[] = conversationVisible ? HOME_TABS.filter(tab => tab !== "board" || boardShown) : externalAgent ? ["activity", "research"] : projectResult ? ["results"] : [];
   const panelNative = isNative(workbench.active) && (conversationVisible || projectResult);
   const sidebarWidthPx = showSidebar ? (sidebarCollapsed || narrowLayout ? 56 : SIDEBAR_WIDTH) : 0;
   const panelRoom = (shellWidth || window.innerWidth) - sidebarWidthPx;
@@ -1774,6 +1780,9 @@ export const Dashboard: React.FC<{
     const every = window.setInterval(load, 60_000);
     return () => { alive = false; window.clearInterval(every); };
   }, [leanClient, assistantMode, mainPage]);
+  // Answered on the board: Needs you follows at once.
+  const boardWaits = openPosts.some(post => post.waits);
+  useEffect(() => { setOverviewTick(tick => tick + 1); }, [boardWaits]);
   const failedCount = failedRoutines(routines);
   const conversationRows = useMemo(() => {
     if (!overviewRows) return [];
@@ -2136,6 +2145,11 @@ export const Dashboard: React.FC<{
           }}
           onAddFolder={() => void attachFolder()}
           onSelectSession={(id) => {
+            // It waits for an answer on the board: show the board, not just the chat.
+            if (overviewRows?.find((row) => row.thread_id === id)?.status === "needs_board") {
+              if (id === activeThreadId) workbench.open("board");
+              else useWorkbench.setState((state) => ({ tabOf: { ...state.tabOf, [id]: "board" }, rightOpen: true }));
+            }
             const room = rooms.find((row) => row.thread_id === id);
             if (room) { openRoom(room); return; }
             // A search hit can be in any environment: go where it lives.
@@ -2179,7 +2193,8 @@ export const Dashboard: React.FC<{
         ) : null}
         {rightOpen ? (
           <RightPanel
-            workbench={{ tabs: <WorkbenchTabs homes={panelHomes} running={conversationVisible ? activityItems.filter(item => item.status === "running").length : 0} />,
+            workbench={{ tabs: <WorkbenchTabs homes={panelHomes} running={conversationVisible ? activityItems.filter(item => item.status === "running").length : 0}
+              board={!conversationVisible || !board.board?.place ? null : board.board.on ? { open: openPosts.length, waits: openPosts.some(post => post.waits) } : "off"} />,
               content: <WorkbenchContent apiBase={apiBase} />, native: panelNative }}
             apiBase={apiBase}
             sessionId={activeThreadId}
@@ -2190,6 +2205,8 @@ export const Dashboard: React.FC<{
             artifact={openArtifact}
             observation={currentObservation}
             activity={activityItems}
+            board={boardShown ? board : undefined}
+            boardPeople={board.board?.shared ? agents : roomMembers}
             activityContext={{ live: lean.live, title: openRow ? chatTitle(openRow) : "", people: agents, onStop: stopActiveTurn,
               assistant: messages.reduce((name, message) => message.lean?.agent?.name || name, "Echo"),
               onChanged: () => { setOverviewTick(tick => tick + 1); void loadHistory(activeThreadId); },

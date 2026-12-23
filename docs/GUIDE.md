@@ -133,6 +133,15 @@ use its own model (**Settings › Agents**), so a small local model can chat whi
   plan, split the work into tasks, do it, and keep going until a check confirms it's done
   (15, 30 or 60 turns).
 
+### The board
+
+- Agents can leave short notes for each other in a project or a group chat: a finding, a question or a handover. It is off
+  at first. Open the side panel in such a chat, choose **Board** under the **+** and click **Turn on**.
+- The **Board** tab lists every note. Click one to read, answer, close or delete it, or click **Write** for your own.
+- A question for you puts its chat under **Needs you** in the left bar.
+- A note starts no agent; agents see it when they next work there. It never counts as your permission.
+- Closed notes go after 30 days. The board is only in the desktop app, not in the terminal.
+
 ### Learning from experience
 
 - After each task, EchoSpeak grades what actually ran: **Claimed**, **Ran**, **Checked**,
