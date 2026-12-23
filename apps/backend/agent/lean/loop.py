@@ -48,6 +48,7 @@ from agent.lean.recall import REMIND_EVERY, reminder
 from agent.lean.personas import AgentPersona
 from agent.lean.provider import ChatClient, ModelTurn, ProviderError, ToolCall, ToolCallCutOff, extract_text_tool_calls
 from agent.lean.toolbox import Toolbox, ToolResult, call_target, describe_call, safe_args_preview
+from agent.whole_text import whole_text
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -4222,6 +4223,8 @@ class LeanTurn:
             try:
                 with work_scope(context), launch_scope(launched):
                     result = self.toolbox.run(name, args)
+                # Before the result goes anywhere: the model's next request, the saved output, the stream and the record.
+                result.output = whole_text(result.output or "")
             except BaseException:
                 if action_id:
                     context.coordinator.action_result(action_id, ok=False, outcome="interrupted", launched=launched)
