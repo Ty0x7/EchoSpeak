@@ -359,7 +359,13 @@ you review and send it, and Echo is asked to preserve the original as an earlier
 During voice mode the right panel is tucked away so Echo fills the conversation area;
 returning to chat restores the panel you had open.
 
-Open **Research & activity** in a chat, then **Research**, to see that chat's sources,
+The **Activity** button at the top of a chat opens and closes the side panel. It has three
+fixed tabs: **Activity** (what is happening), **Sources** (what was read) and **Results**
+(what the chat made). The **+** opens your own tools next to the chat: browser, terminal,
+files, changes and pull requests. A dot means something is new; the panel remembers the tab
+you used in each chat.
+
+Open **Activity**, then **Sources**, to see that chat's sources,
 page passages and working notes. Search-result snippets are marked separately from
 pages Echo actually read. The notebook keeps working evidence for seven days, apart
 from permanent personal memory. Expired working evidence is cleaned up automatically.

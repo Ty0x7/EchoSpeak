@@ -154,7 +154,7 @@
 .ec-conversation-bar.is-unified .workspace-breadcrumb { display:block; flex:0 1 auto; max-width:26%; }
 .ec-conversation-bar.is-unified .es-identity { flex:1; justify-content:safe center; margin:0; }
 .ec-conversation-bar.is-unified .es-identity-agent { flex-shrink:0; }
-@container (max-width: 530px) {
+@container (max-width: 430px) {
  .workspace-header-actions .workspace-research-button > span { display:none; }
 }
 @container (max-width: 350px) {
@@ -162,7 +162,8 @@
 }
 .workspace-header-actions { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; }
 .workspace-breadcrumb { min-width:0; flex:1; }
-.workspace-header-actions .workspace-research-button { position:static; margin:0; opacity:1; pointer-events:auto; transform:none; font-size:10px; }
+.workspace-header-actions .workspace-research-button { position:static; margin:0; opacity:1; pointer-events:auto; transform:none; }
+.workspace-header-actions .workspace-research-button[aria-pressed=true] { color:var(--es-text); background:var(--es-surface-3); }
 .desktop-window .workspace-header-actions .workspace-research-button { margin:0; }
 .runtime-mark { display:inline-block; width:17px; height:17px; flex:0 0 17px; object-fit:contain; vertical-align:middle; }
 .runtime-mark-echo { border-radius:4px; }
@@ -200,6 +201,5 @@
 @media(max-width:650px) {
  .workspace-header-actions .workspace-research-button { font-size:0; padding-inline:7px; }
  .workspace-header-actions .workspace-research-button svg { width:14px; height:14px; }
- .workspace-header-actions .workspace-research-button small { font-size:9px; }
  .echo-root .ec-draft-card textarea { min-height:42px; padding:10px 14px; }
 }

@@ -56,7 +56,7 @@ import {
 } from "./app/sessionOverview";
 import { WorkbenchContent, WorkbenchTabs } from "./workbench/Workbench";
 import { TerminalDock } from "./workbench/Terminal";
-import { useWorkbench } from "./workbench/store";
+import { HOME_TABS, isNative, useWorkbench, type HomeTab } from "./workbench/store";
 import { WorkbenchIcon } from "./workbench/icons";
 import { AgentEditor, RoomDialog } from "./lean/Dialogs";
 import type { LeanEvent, LeanPersona, LeanRoom } from "./lean/types";
@@ -143,7 +143,6 @@ export const Dashboard: React.FC<{
   const [openArtifact, setOpenArtifact] = useState<OpenArtifact | null>(null);
   const [openObservation, setOpenObservation] = useState<ObservationRef | null>(null);
   /** Shared right side panel: selected tab, open state and remembered width. */
-  const [rightTab, setRightTab] = useState<RightTab>("artifact");
   // The research & activity button stays out of the way until the pointer nears the chat's top-right corner.
   const [rpPeek, setRpPeek] = useState(false);
   const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
@@ -1645,9 +1644,6 @@ export const Dashboard: React.FC<{
     const project_id = mainPage === "code" && !codeConversationOpen ? codeProjectId : mainPage === "projects" ? workspaceProjectId : activeProjectId;
     workbench.setContext({ project_id, external_session_id: "" });
   }, [mainPage, codeConversationOpen, codeProjectId, workspaceProjectId, activeProjectId]);
-  // A click opens the panel; an artifact that just arrived is only presented (store.present respects a closed panel).
-  useEffect(() => { if (openArtifact) { if (openArtifact.auto) workbench.present("artifact"); else workbench.open("artifact"); } }, [openArtifact]);
-  useEffect(() => { if (currentObservation) workbench.open("screen"); }, [currentObservation?.id]);
   useEffect(() => {
     const folder = () => { void attachFolder(); };
     const key = (event: KeyboardEvent) => {
@@ -1660,7 +1656,7 @@ export const Dashboard: React.FC<{
     // Workspace details › Outputs opens an artifact in the side panel.
     const artifact = (event: Event) => {
       const id = String((event as CustomEvent<{ id?: string }>).detail?.id || "");
-      if (id) { setOpenArtifact({ id }); setRightTab("artifact"); }
+      if (id) { setOpenArtifact({ id }); }
     };
     window.addEventListener("echospeak:workbench-add-folder", folder); window.addEventListener("keydown", key);
     window.addEventListener("echospeak:open-artifact", artifact);
@@ -1672,7 +1668,15 @@ export const Dashboard: React.FC<{
     const used = messages.reduce((sum, m) => sum + (m.usage?.tokens ?? estimateTokens(m.text)), 0);
     workbench.setMeter({ session_id: activeThreadId || "", used, window: window_, model: String(providerInfo?.model || "") });
   }, [messages, providerInfo?.context_window, providerInfo?.model, activeThreadId]);
+  // After the chat is known above: opening another chat's result must not be undone by that chat's own tab.
+  // A click opens the panel; an artifact that just arrived is only presented (store.present respects a closed panel).
+  useEffect(() => { if (openArtifact) { if (openArtifact.auto) workbench.present("artifact"); else workbench.open("artifact"); } }, [openArtifact]);
   const rightOpen = !voiceConversationMode && workbench.rightOpen;
+  // The fixed tabs belong to a conversation. An outside coding agent reports its steps and its web pages, no results.
+  const externalAgent = Boolean(workbench.context.external_session_id);
+  const projectResult = mainPage === "projects" && Boolean(openArtifact) && workbench.active === "artifact";
+  const panelHomes: readonly HomeTab[] = conversationVisible ? HOME_TABS : externalAgent ? ["activity", "research"] : projectResult ? ["results"] : [];
+  const panelNative = isNative(workbench.active) && (conversationVisible || projectResult);
   const sidebarWidthPx = showSidebar ? (sidebarCollapsed || narrowLayout ? 56 : SIDEBAR_WIDTH) : 0;
   const panelRoom = (shellWidth || window.innerWidth) - sidebarWidthPx;
   const rightOverlay = narrowLayout || panelRoom < CHAT_MIN + RIGHT_PANEL_MIN;
@@ -1838,15 +1842,14 @@ export const Dashboard: React.FC<{
           seenArtifactsRef.current.add(key);
           const { id: savedId, version: savedVersion } = widget.data;
           setOpenArtifact((open) => artifactSaved(open, savedId, savedVersion));
-          if (!workbench.rightOpen) setRightTab("artifact");
         }
       }
     }
   }, [lean.live]); // eslint-disable-line react-hooks/exhaustive-deps
   const widgetEnv = useMemo<WidgetEnv>(
-    () => ({ apiBase, openArtifact: (id, version) => { setOpenArtifact({ id, version }); setRightTab("artifact"); }, openObservation: data => {
+    () => ({ apiBase, openArtifact: (id, version) => { setOpenArtifact({ id, version }); }, openObservation: data => {
       if (data.session_id !== activeThreadIdRef.current) return;
-      setOpenObservation(data); setRightTab("screen");
+      setOpenObservation(data); useWorkbench.getState().open("screen");
     }, openResearch: async url => {
       const session = activeThreadIdRef.current;
       if (!session) return false;
@@ -1857,7 +1860,7 @@ export const Dashboard: React.FC<{
       const source = book.sources?.find((item: any) => normalize(item.url) === normalize(url));
       if (!source || activeThreadIdRef.current !== session) return false;
       sessionStorage.setItem(`echospeak:research-source:${session}`, source.id);
-      setRightTab("research"); useWorkbench.getState().open("research");
+      useWorkbench.getState().open("research");
       window.dispatchEvent(new CustomEvent("echospeak:research-source", { detail: { session, sourceId: source.id } }));
       return true;
     } }),
@@ -1982,7 +1985,6 @@ export const Dashboard: React.FC<{
     setMainPage("chat");
     if (item.session_id && item.session_id !== activeThreadId) switchThread(item.session_id);
     setOpenArtifact({ id: item.id, version: item.version });
-    setRightTab("artifact");
   };
 
   return (
@@ -2174,14 +2176,14 @@ export const Dashboard: React.FC<{
         ) : null}
         {rightOpen ? (
           <RightPanel
-            workbench={{ tabs: <WorkbenchTabs nativeAllowed={conversationVisible} onNativeTab={kind => { if (["research", "activity", "artifact", "screen"].includes(kind)) setRightTab(kind as RightTab); }} />,
-              content: <WorkbenchContent apiBase={apiBase} nativeAllowed={conversationVisible} />,
-              native: ["research", "activity", "artifact", "screen"].includes(workbench.tabs.find(tab => tab.id === workbench.active)?.kind || "") && (conversationVisible || Boolean(mainPage === "projects" && openArtifact && workbench.active === "artifact")) }}
+            workbench={{ tabs: <WorkbenchTabs homes={panelHomes} running={conversationVisible ? activityItems.filter(item => item.status === "running").length : 0} />,
+              content: <WorkbenchContent apiBase={apiBase} />, native: panelNative }}
             apiBase={apiBase}
             sessionId={activeThreadId}
-            tab={( ["research", "activity", "artifact", "screen"].includes(workbench.tabs.find(tab => tab.id === workbench.active)?.kind || "") ? workbench.tabs.find(tab => tab.id === workbench.active)!.kind : rightTab) as RightTab}
+            tab={(isNative(workbench.active) ? workbench.active : "activity") as RightTab}
             resourceOnly={!conversationVisible}
-            onTab={setRightTab}
+            onTab={workbench.select}
+            onOpenArtifact={id => setOpenArtifact({ id })}
             artifact={openArtifact}
             observation={currentObservation}
             activity={activityItems}
@@ -2256,7 +2258,7 @@ export const Dashboard: React.FC<{
                 onBack={() => setWorkspaceProjectId("")}
                 onNewChat={() => { setMainPage("chat"); void createNewThread(workspaceProjectId); }}
                 onChat={id => { setMainPage("chat"); switchThread(id); }}
-                onArtifact={id => { setOpenArtifact({ id }); setRightTab("artifact"); }}
+                onArtifact={id => { setOpenArtifact({ id }); }}
                 onCreations={() => setMainPage("creations")}
                 onRoutines={() => setMainPage("routines")}
               /> :
@@ -2378,17 +2380,18 @@ export const Dashboard: React.FC<{
                   <PausedNotice apiBase={apiBase} />
                   <SystemCheckNotice apiBase={apiBase} onOpen={() => openSettingsAt("system")} />
                   <ChatThread
-                    contextBar={<div className={`ec-conversation-bar${unifiedLayout ? " is-unified" : ""}`}>{unifiedLayout ? <><strong className="workspace-breadcrumb">{openRow ? chatTitle(openRow) : chatTitle({ title: threads.find(thread => thread.id === activeThreadId)?.name || "", kind: "echo", agents: [] })}</strong><span className="es-identity" aria-label="Who is answering, the model, the project and the approval mode">{conversationIdentity.map(part => <span key={part.key} className={`es-identity-${part.key}`} title={part.hint}>{part.text}</span>)}</span></> : <strong className="workspace-breadcrumb"><span>{mainPage === "code" ? "Code · Echo native" : environment === "agents" ? "Agents" : "Chat"}</span><i aria-hidden>/</i>{threads.find(thread => thread.id === activeThreadId)?.name || "New chat"}</strong>}<div className="workspace-header-actions">{mainPage === "code" ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setCodeConversationOpen(false)}>Workspace</button> : null}{environment === "agents" && activeRoom?.kind === "direct" && roomMembers[0] ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setAgentEditor({ open: true, agent: roomMembers[0] })}>{roomMembers[0].name}'s profile</button> : null}{!rightOpen && !voiceConversationMode && activeThreadId ? (
+                    contextBar={<div className={`ec-conversation-bar${unifiedLayout ? " is-unified" : ""}`}>{unifiedLayout ? <><strong className="workspace-breadcrumb">{openRow ? chatTitle(openRow) : chatTitle({ title: threads.find(thread => thread.id === activeThreadId)?.name || "", kind: "echo", agents: [] })}</strong><span className="es-identity" aria-label="Who is answering, the model, the project and the approval mode">{conversationIdentity.map(part => <span key={part.key} className={`es-identity-${part.key}`} title={part.hint}>{part.text}</span>)}</span></> : <strong className="workspace-breadcrumb"><span>{mainPage === "code" ? "Code · Echo native" : environment === "agents" ? "Agents" : "Chat"}</span><i aria-hidden>/</i>{threads.find(thread => thread.id === activeThreadId)?.name || "New chat"}</strong>}<div className="workspace-header-actions">{mainPage === "code" ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setCodeConversationOpen(false)}>Workspace</button> : null}{environment === "agents" && activeRoom?.kind === "direct" && roomMembers[0] ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setAgentEditor({ open: true, agent: roomMembers[0] })}>{roomMembers[0].name}'s profile</button> : null}{!voiceConversationMode && activeThreadId ? (
                     <button
                       type="button"
                       className="rp-toggle workspace-research-button"
-                      aria-label="Research & activity"
-                      onClick={() => workbench.open("surfaces")}
-                      title="Choose a surface for this conversation"
+                      aria-label={workbench.unseen && !rightOpen ? "Activity, something new" : "Activity"}
+                      aria-pressed={rightOpen}
+                      onClick={() => workbench.toggleActivity()}
+                      title={rightOpen ? "Close the side panel" : "See what is happening in this chat"}
                     >
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M4 12h3l2-6 4 12 2-6h5" /></svg>
-                      <span>Research &amp; activity</span>
-                      <small>{activityItems.length}</small>
+                      <span>Activity</span>
+                      {workbench.unseen && !rightOpen ? <i className="wb-new" aria-hidden /> : null}
                     </button>
                   ) : null}</div></div>}
                     activeThreadId={activeThreadId} streaming={streaming} scrollRef={attachChatScroll}
