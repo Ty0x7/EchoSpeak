@@ -204,6 +204,38 @@ def test_a_webhook_that_could_not_start_is_not_remembered(app):
     assert _post(app) == {"ok": True, "triggered": "Build report"} and app.runs == ["run"]
 
 
+def test_a_webhook_that_could_not_be_saved_is_not_remembered(app, monkeypatch):
+    def full(routine):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(app.manager, "_save_routine", full)
+        with pytest.raises(OSError):
+            _post(app)
+    assert app.runs == []
+    assert _post(app) == {"ok": True, "triggered": "Build report"} and len(app.runs) == 1
+
+
+def test_a_burst_is_refused_above_the_limit_and_can_be_sent_again(app):
+    gate, live = threading.Event(), []
+    app.manager.set_run_callback(lambda routine: live.append(1) or gate.wait(5) and {"success": True})
+
+    def bodies(count):
+        return [b'{"n": %d}' % n for n in range(count)]
+
+    async def burst():
+        async with _client(app) as client:
+            return [await client.post("/webhooks/build", **_signed(body)) for body in bodies(channels.MAX_WEBHOOK_RUNS + 4)]
+
+    answers = asyncio.run(burst())
+    assert [r.status_code for r in answers] == [200] * channels.MAX_WEBHOOK_RUNS + [503] * 4
+    assert answers[-1].headers["retry-after"] == "60"
+    gate.set()
+    _settle()
+    assert len(live) == channels.MAX_WEBHOOK_RUNS
+    assert _post(app, bodies(channels.MAX_WEBHOOK_RUNS + 4)[-1])["triggered"] == "Build report"  # refused, so not a repeat
+
+
 def test_the_work_ledger_treats_the_next_event_as_new_work(app, monkeypatch, tmp_path):
     """The whole path: the run's identity in the ledger is what kept an identical body from ever running again."""
     from agent import state

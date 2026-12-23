@@ -146,8 +146,12 @@ class RoutineManager:
         seen = {k: at for k, at in routine.webhook_seen.items() if now - datetime.fromisoformat(at) < SAME_EVENT}
         if event in seen:
             return ""
-        routine.webhook_seen = {**seen, event: now.isoformat()}
-        self._save_routine(routine)
+        before, routine.webhook_seen = routine.webhook_seen, {**seen, event: now.isoformat()}
+        try:
+            self._save_routine(routine)
+        except Exception:
+            routine.webhook_seen = before  # it won't run, so sending it again is not a repeat
+            raise
         # The time makes it a run of its own: the work ledger never repeats a run it already knows.
         return f"{event}@{now.isoformat()}"
 

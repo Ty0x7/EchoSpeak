@@ -17,6 +17,17 @@ from api.deps import _read_runtime_settings, _reconcile_heartbeat_runtime
 
 router = APIRouter()
 
+# Webhook runs working or waiting for their turn at once. Each holds a thread, so a burst needs a limit.
+MAX_WEBHOOK_RUNS = 16
+_webhook_slots = threading.BoundedSemaphore(MAX_WEBHOOK_RUNS)
+
+
+def _run_webhook(manager, routine_id: str, run_id: str, body: dict) -> None:
+    try:
+        manager.run_routine(routine_id, event_id=run_id, payload=body)
+    finally:
+        _webhook_slots.release()
+
 
 def _load_webhook_secret() -> str:
     secret = str(getattr(config, "webhook_secret", "") or "").strip()
@@ -94,13 +105,20 @@ async def webhook_trigger(path: str, request: Request):
     # delivery ID in a header could be changed by whoever replays the request, so it isn't used.
     from agent.coordination import digest
     event = "signed-webhook:" + digest([routine.id, body or raw_body.decode("utf-8", "replace")])
-    run_id = manager.accept_event(routine.id, event)
+    if not _webhook_slots.acquire(blocking=False):
+        # Not remembered as received, so the sender can send it again.
+        raise HTTPException(status_code=503, detail="Too many webhook runs are waiting. Send it again later.", headers={"Retry-After": "60"})
+    run_id = ""
+    try:
+        run_id = manager.accept_event(routine.id, event)
+    finally:
+        if not run_id:
+            _webhook_slots.release()
     if not run_id:
         return {"ok": True, "duplicate": True, "detail": f"This same webhook already started {routine.name} in the last hour, so it was not run again."}
     # In its own thread, like Run now: a whole agent turn here would stop every other request, and the
     # sender would give up waiting and send the webhook again.
-    threading.Thread(target=manager.run_routine, args=(routine.id,), kwargs={"event_id": run_id, "payload": body},
-                     name="webhook-run", daemon=True).start()
+    threading.Thread(target=_run_webhook, args=(manager, routine.id, run_id, body), name="webhook-run", daemon=True).start()
     
     return {"ok": True, "triggered": routine.name}
 
