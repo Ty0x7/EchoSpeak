@@ -97,15 +97,21 @@ def deliver_to_os(send: Callable[[str, str], bool] = notify_send, grace: float =
                 due.append(item)
     shown = 0
     for item in due:
-        ok = send(item["title"], item["body"])
         with _lock:
-            if item["shown"]:      # the app or a web page took it while we sent; at worst it appeared twice
+            if item["shown"]:      # the app or a web page took it while an earlier one was being sent
                 continue
+            item["shown"] = True   # taken before sending, so nobody else shows it meanwhile
+            item["shown_by"] = "os"
+        try:
+            ok = send(item["title"], item["body"])
+        except Exception:
+            ok = False
+        with _lock:
             if ok:
-                item["shown"] = True
-                item["shown_by"] = "os"
                 shown += 1
-            else:
+            else:                  # given back: the app or a page may take it, or this retries later
+                item["shown"] = False
+                item["shown_by"] = ""
                 item["tries"] = item.get("tries", 0) + 1
                 item["next_try"] = time.time() + min(RETRY_MAX, RETRY_FIRST * 2 ** (item["tries"] - 1))
     return shown

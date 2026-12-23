@@ -311,6 +311,38 @@ def test_tab_that_claims_first_owns_it_and_the_os_skips(feed):
     assert feed.web_claim([item["seq"]]) == []                                       # a second claim wins nothing
 
 
+@pytest.mark.parametrize("take", ["web", "app"])
+def test_a_claim_during_the_os_send_does_not_show_it_twice(feed, take):
+    first, second = feed.push("one", "x"), feed.push("two", "x")
+    won, sent = [], []
+
+    def claim():
+        return feed.web_claim([first["seq"], second["seq"]]) if take == "web" else [i["seq"] for i in feed.claim()]
+
+    def send(title, body):  # the page or the app asks while the first notification is on its way
+        sent.append(title)
+        won.extend(claim())
+        return True
+
+    feed.deliver_to_os(send, grace=0)
+    assert sent == ["one"] and won == [second["seq"]]  # each reminder has exactly one owner
+    assert [i["shown_by"] for i in feed.since(0)["items"]] == ["os", take]
+
+
+@pytest.mark.parametrize("fails", ["false", "raises"])
+def test_a_failed_send_gives_the_reminder_back(feed, fails):
+    item = feed.push("one", "x")
+
+    def send(title, body):
+        if fails == "raises":
+            raise OSError("no bus")
+        return False
+
+    assert feed.deliver_to_os(send, grace=0) == 0
+    assert feed.since(0)["items"][0]["shown_by"] == ""
+    assert feed.web_claim([item["seq"]]) == [item["seq"]]  # a page can still show it
+
+
 def test_no_permission_tab_never_claims_so_the_os_shows_it(feed):
     shown = []
     feed.push("Stand up", "x")
@@ -404,6 +436,20 @@ def _exec_argv(value):
         i += 1
     out.append(arg)
     return [a.replace("%%", "%") for a in out]
+
+
+@pytest.mark.parametrize("name, version", [("a\nHidden=true.AppImage", "1.2.3"), ("a.AppImage", "1.2.3\nExec=/bin/other"),
+                                           ("a\rb.AppImage", "1.2.3"), ("a.AppImage", "1.2\t3")])
+def test_desktop_entry_refuses_control_characters(tmp_path, name, version):
+    """A line break in the path or the version would add lines of its own to the menu entry."""
+    appimage = tmp_path / name
+    appimage.write_text("x")
+    apps = tmp_path / "apps"
+    r = subprocess.run(["bash", str(SCRIPT), "--appimage", str(appimage), "--version", version,
+                        "--applications-dir", str(apps), "--icons-dir", str(tmp_path / "i")],
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")}, capture_output=True, text=True)
+    assert r.returncode == 2 and "control characters" in r.stderr
+    assert not (apps / "echospeak.desktop").exists()
 
 
 def test_desktop_entry_script_refuses_the_real_folders_under_testing(tmp_path):

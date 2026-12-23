@@ -34,6 +34,10 @@ fi
 # Keep the path as given (made absolute, not resolved): if EchoSpeak.AppImage later becomes a symlink to a
 # versioned file, the entry keeps pointing at the name that install updates.
 case "$APPIMAGE" in /*) ;; *) APPIMAGE="$PWD/$APPIMAGE" ;; esac
+if [[ "$APPIMAGE$VERSION" =~ [[:cntrl:]] ]]; then
+  echo "the AppImage path and the version must not contain control characters (such as a line break)" >&2
+  exit 2
+fi
 shopt -u patsub_replacement 2>/dev/null || true   # bash 5.2: "&" in a replacement must stay literal
 
 # Exec value per the Desktop Entry spec: quote an argument that has reserved characters; inside quotes escape
