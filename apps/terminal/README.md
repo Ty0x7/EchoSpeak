@@ -217,6 +217,7 @@ commands marked *live* run at once; the others run when the turn ends.
 | `/permissions [smart\|autonomous\|always\|never]` · `/permissions <files\|terminal\|actions\|…> on\|off` | the switches and the approval mode; turning one on also turns on "Actions on this computer" when it needs it (asks once); `never` needs typing `never` |
 | `/tools [agent]` | an agent's tool groups (files, commands, web, desktop…) on/off: `PATCH /lean/agents/{id}`; says which global switch a group still needs |
 | `/approvals` *live* | `GET /lean/approvals`, `POST /lean/approvals/{id}`, `POST /lean/work/{id}` (resume) |
+| `/settle` | `GET /lean/work`, `POST /lean/work/{id}` (ready): did an action with an unknown outcome work? Until you say, later changes wait |
 | `/memory [query]` | `GET /memory` (filtered locally) |
 | `/status`, `/usage` *live* | `/health`, `/settings`, `/provider`, `/lean/stop-status`, token totals and context % |
 | `/diff [session\|git]` *live* | the project's `git diff` incl. untracked files in the pager; else this session's edits from `/query/runs/{id}/events` |

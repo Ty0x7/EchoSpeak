@@ -212,6 +212,9 @@ Dangerous commands ask first in every mode.
   script loads from another file, in tests or in installed programs. The answer does cover those, and a command that
   writes over a file (`> file`, `mv`). An action of
   a connected app (MCP) keeps its own answer, even when it deletes.
+- When Echo can't tell whether an action worked (it timed out, or was stopped part way), it says so in the chat, and
+  further changes in that project, or in that chat without a project, wait until you check. Write what you found in the
+  right side panel › **Activity** › **Agent work** and click **Save and continue**, or type `/settle` in the terminal.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.
 - The sandbox's internet setting (Settings › Terminal) also respects outside text. With **Always on**, commands have
