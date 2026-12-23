@@ -157,7 +157,9 @@ def test_a_damaged_index_is_kept_aside(folder, work, damaged):
     assert cp.undo_last_change("legacy").startswith("Successfully reverted") and path.read_bytes() == b"two"
 
 
-def test_backups_a_damaged_index_still_lists_are_kept(folder, work, monkeypatch):
+@pytest.mark.parametrize("leftovers", [True, False])
+def test_backups_a_damaged_index_still_lists_are_kept(folder, work, monkeypatch, leftovers):
+    monkeypatch.setattr(cp, "_REMOVE_OLD_LEFTOVERS", leftovers)
     now = iter(range(1_800_000_000, 1_800_001_000))
     monkeypatch.setattr(cp.time, "time", lambda: next(now))
     path = work / "a.txt"
@@ -174,8 +176,12 @@ def test_backups_a_damaged_index_still_lists_are_kept(folder, work, monkeypatch)
     assert len(_backups(folder)) <= 50 + 5 + 1  # later ones are still cleaned up
 
 
+def test_what_older_versions_left_behind_is_kept_unless_switched_on():
+    assert cp._REMOVE_OLD_LEFTOVERS is False
+
+
 @pytest.mark.parametrize("leftovers", [True, False])
-def test_removing_what_older_versions_left_behind_can_be_switched_off(folder, work, monkeypatch, leftovers):
+def test_removing_what_older_versions_left_behind_is_one_setting(folder, work, monkeypatch, leftovers):
     now = iter(range(1_800_000_000, 1_800_001_000))
     monkeypatch.setattr(cp.time, "time", lambda: next(now))
     monkeypatch.setattr(cp, "_REMOVE_OLD_LEFTOVERS", leftovers)
@@ -219,7 +225,9 @@ def test_undo_works_after_the_data_folder_was_moved(folder, work, tmp_path, monk
     assert path.read_bytes() == b"old"
 
 
-def test_backups_that_fell_out_of_the_index_are_removed(folder, work, monkeypatch):
+@pytest.mark.parametrize("leftovers", [True, False])
+def test_backups_that_fell_out_of_the_index_are_removed(folder, work, monkeypatch, leftovers):
+    monkeypatch.setattr(cp, "_REMOVE_OLD_LEFTOVERS", leftovers)
     now = iter(range(1_800_000_000, 1_800_001_000))
     monkeypatch.setattr(cp.time, "time", lambda: next(now))
     path = work / "a.txt"
@@ -236,7 +244,9 @@ def test_backups_that_fell_out_of_the_index_are_removed(folder, work, monkeypatc
         path.write_text(str(number))
         cp.create_checkpoint(str(path))
     entries = cp._load_index()
-    assert len(entries) == 50 and [str(item) for item in _backups(folder)] == [entry["backup_path"] for entry in entries]
+    kept = [] if leftovers else [str(item) for item in left_behind]
+    assert len(entries) == 50
+    assert [str(item) for item in _backups(folder)] == kept + [entry["backup_path"] for entry in entries]
     for number in range(119, 69, -1):
         assert cp.undo_last_change("legacy").startswith("Successfully reverted")
         assert path.read_text() == str(number)
@@ -244,7 +254,9 @@ def test_backups_that_fell_out_of_the_index_are_removed(folder, work, monkeypatc
 
 
 @pytest.mark.skipif(os.name == "nt", reason="making symlinks needs a privilege on Windows")
-def test_cleaning_up_touches_only_its_own_old_backups(folder, work, tmp_path):
+@pytest.mark.parametrize("leftovers", [True, False])
+def test_cleaning_up_touches_only_its_own_old_backups(folder, work, tmp_path, monkeypatch, leftovers):
+    monkeypatch.setattr(cp, "_REMOVE_OLD_LEFTOVERS", leftovers)
     outside = tmp_path / "1700000000000_mine.txt.bak"
     outside.write_text("mine")
     folder.mkdir(parents=True)

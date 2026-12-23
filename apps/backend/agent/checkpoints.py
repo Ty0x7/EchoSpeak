@@ -28,9 +28,9 @@ except Exception:  # pragma: no cover - import-safe fallback
     DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CHECKPOINTS_DIR = Path(DATA_DIR) / "checkpoints"
 _KEPT = 50
-# Also remove backups that versions before the clean-up left behind. False keeps them all: only the backups that a
-# save drops from the history are removed then.
-_REMOVE_OLD_LEFTOVERS = True
+# Backups that versions before the clean-up left behind are kept: only the backups that a save drops from the history
+# are removed. True removes the old ones too.
+_REMOVE_OLD_LEFTOVERS = False
 # Names this module gives its backups; older versions left out the random part.
 _BACKUP_NAME = re.compile(r"(\d{13})_.+\.bak", re.DOTALL)
 _DAMAGED_INDEX = re.compile(r"checkpoints_index\.damaged-(\d{13})-[0-9a-f]{8}\.json")
