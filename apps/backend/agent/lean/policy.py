@@ -120,11 +120,14 @@ def is_untrusted_source(name: str, entry: Any = None, args: Optional[dict[str, A
         # Third-party servers return third-party content, from actions as much as reads:
         # an action's result ("issue created: …") can carry injected text too.
         return True
-    if name in {"terminal", "terminal_run"} and ((args or {}).get("network") or _downloads_unflagged(args)):
-        return True  # curl, git clone, pip: downloaded text
+    if name in {"terminal", "terminal_run"}:
+        from agent.lean import downloads
+        # curl, git clone, pip: downloaded text; cat ~/Downloads/x: text downloaded earlier (owner decision, #357)
+        return bool((args or {}).get("network")) or _downloads_unflagged(args) or downloads.command(args)
     if name == "file_read":
-        from agent.lean import quarantine
-        return quarantine.covers_file(name, args)  # a document on disk, when the owner has the reader cover them
+        from agent.lean import downloads, quarantine
+        # A file in Downloads, always; a document elsewhere on disk only when the owner has the reader cover them.
+        return downloads.file_read(args) or quarantine.covers_file(name, args)
     return False
 
 
@@ -161,6 +164,17 @@ _FAILS_IN_OWN_WORDS = (SCREEN_SOURCES - {"analyze_screen"}) | {"read_output", "f
 _FETCH_FAILED = re.compile(r"execution_status=error\nresult_state=insufficient_evidence\nsafe_fetch_error=[a-z_]+: ")
 
 
+def _shows_downloads(name: str, args: Optional[dict[str, Any]], result: Any) -> bool:
+    """A search whose printed lines include a file in Downloads: only its output says so."""
+    from agent.lean import downloads
+
+    if not result.ok:
+        return False
+    if name == "file_search":
+        return downloads.file_search(args, str(result.output or ""))
+    return name in {"terminal", "terminal_run"} and downloads.command(args, str(result.output or ""))
+
+
 def holds_outside_text(name: str, entry: Any, args: Optional[dict[str, Any]], result: Any) -> bool:
     """Whether this result (a ToolResult) brought text from outside into the turn.
 
@@ -168,7 +182,7 @@ def holds_outside_text(name: str, entry: Any, args: Optional[dict[str, Any]], re
     "Error" is as much outside text as a success. It doesn't count when the call never ran, or when the failure is
     known to be in EchoSpeak's own words, so a dead link doesn't make the next page read ask.
     """
-    if not is_untrusted_source(name, entry, args):
+    if not is_untrusted_source(name, entry, args) and not _shows_downloads(name, args, result):
         return False
     if result.ok:
         return True
