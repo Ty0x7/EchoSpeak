@@ -92,6 +92,21 @@ def _existing(paths: Iterable[Path]) -> list[Path]:
     return out
 
 
+def _linked(home: Path) -> list[Path]:
+    """Where credentials reached through a link really are (a dotfile manager keeps ~/.ssh in its own folder). The
+    link can't be mounted over, and the files would stay readable at their real place. Never the home folder itself
+    or a folder that contains it."""
+    out: list[Path] = []
+    for rel in (*HIDDEN_DIRS, *HIDDEN_FILES):
+        try:
+            target = (home / rel).resolve()
+        except (OSError, RuntimeError):  # a link to itself
+            continue
+        if target != home / rel and not _inside(home, target) and target not in out:
+            out.append(target)
+    return out
+
+
 def _inside(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -153,11 +168,18 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
         args += ["--bind", str(root), str(root)]
     hide_dirs = [home / rel for rel in HIDDEN_DIRS] + [Path(p).resolve() for p in hidden if str(p)]
     hide_dirs.append(Path(f"/run/user/{os.getuid()}"))
-    masked = [path for path in _existing(hide_dirs) if path.is_dir()]
+    # At their real place: not every bubblewrap can mount below a linked folder (~/.config kept somewhere else).
+    masked = [path.resolve() for path in _existing(hide_dirs) if path.is_dir()]
     for path in masked:
         args += ["--tmpfs", str(path)]
     for path in _existing(home / rel for rel in HIDDEN_FILES):
         if path.is_file():
+            args += ["--ro-bind", "/dev/null", str(path.resolve())]
+    for path in _existing(_linked(home)):  # what you can't read, the sandbox can't either
+        if path.is_dir():
+            masked.append(path)
+            args += ["--tmpfs", str(path)]
+        elif path.is_file():
             args += ["--ro-bind", "/dev/null", str(path)]
     for root in roots:
         if any(_inside(root, path) for path in masked):

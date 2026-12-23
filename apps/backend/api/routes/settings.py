@@ -21,9 +21,11 @@ from config import (
     ModelProvider,
     SECRET_NESTED_SETTINGS,
     SECRET_TOP_LEVEL_SETTINGS,
+    _CREDENTIAL_REFS_KEY,
     _strip_mcp_secret_overrides,
     write_runtime_override_payload,
 )
+from agent.credential_broker import CredentialBrokerError
 from agent.state import get_state_store
 from api.deps import (
     _ACTIVE_QUERY_CANCELLATIONS,
@@ -224,6 +226,7 @@ def _redact_settings_payload(payload: dict) -> dict:
     if not isinstance(payload, dict):
         return {}
     out = _copy_jsonish(payload)
+    out.pop(_CREDENTIAL_REFS_KEY, None)
     for key in SECRET_TOP_LEVEL_SETTINGS:
         if key in out:
             out[key] = "" if str(out.get(key) or "").strip() == "" else "***"
@@ -413,6 +416,8 @@ def _sanitize_incoming_settings(patch: dict) -> dict:
     nested_sections = _sanitize_sections()
     known_top_level = set(config.to_public_dict().keys()) | {"lm_studio_only"}
     out: dict[str, Any] = {}
+    if _CREDENTIAL_REFS_KEY in patch:   # saved settings whose keys can't be read: the writer must still see that
+        out[_CREDENTIAL_REFS_KEY] = patch[_CREDENTIAL_REFS_KEY]
     for key, value in patch.items():
         if key in nested_sections:
             if not isinstance(value, dict):
@@ -676,7 +681,7 @@ _AUTOCONFIG_LAST = 0.0
 def _local_setup_chosen() -> bool:
     """The user (or a previous auto-setup) already picked where models run."""
     overrides = _read_runtime_settings() or {}
-    if "use_local_models" in overrides:
+    if "use_local_models" in overrides or _CREDENTIAL_REFS_KEY in overrides:   # saved keys that can't be read now
         return True
     local = overrides.get("local") if isinstance(overrides.get("local"), dict) else {}
     if str(local.get("model_name") or "").strip():
@@ -707,14 +712,20 @@ def _autoconfigure_local_provider(force: bool = False) -> Optional[dict]:
         found = next((row for row in detect_local_providers() if row.get("running")), None)
         if not found:
             return None
-        _apply_settings_patch({
-            "use_local_models": True,
-            "local": {
-                "provider": found["provider"],
-                "base_url": found["base_url"],
-                "model_name": found["models"][0],
-            },
-        })
+        try:
+            _apply_settings_patch({
+                "use_local_models": True,
+                "local": {
+                    "provider": found["provider"],
+                    "base_url": found["base_url"],
+                    "model_name": found["models"][0],
+                },
+            })
+        except (CredentialBrokerError, OSError) as exc:
+            if force:   # asked for by hand: say why
+                raise
+            logger.warning("Local models were found but could not be saved: {}", exc)
+            return None
         logger.info(f"Auto-configured local models: {found['provider']} at {found['base_url']} ({found['models'][0]})")
         return found
 

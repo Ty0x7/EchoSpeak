@@ -16,6 +16,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from agent.whole_text import whole_text
+
 RETENTION = 7 * 86400
 MAX_OUTPUT_CHARS = 4_000_000
 MAX_STORE_BYTES = 256_000_000
@@ -62,6 +64,7 @@ def cleanup() -> None:
 def save(session: str, tool: str, text: str, *, untrusted: bool,
          execution_id: str = "", project_root: str = "", authority: str = "", reusable: bool = False) -> str:
     """Keep the full text; returns its ID. Very long text keeps its first 4M characters."""
+    text = whole_text(text)
     item = {"id": "out-" + uuid.uuid4().hex[:24], "session_id": session, "tool": str(tool)[:80],
             "untrusted": bool(untrusted), "at": time.time(), "chars": len(text)}
     if execution_id:
