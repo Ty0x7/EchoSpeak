@@ -83,24 +83,31 @@ def run_automation(
         provenance={"source": source, "occurrence": occurrence, "responsibility_id": responsibility_id},
         taint=list(untrusted_sources or []))
     if work["status"] not in {"ready", "completed", "failed", "cancelled"}:
-        return {"deferred": True, "work_id": work["id"], "status": work["status"]}
+        return {"deferred": True, "work_id": work["id"], "status": work["status"], "started_earlier": True}
     if work["status"] in {"completed", "failed", "cancelled"}:
         delivered = queue_result(work["result"], channels or [], label=name, agent_id=owner.id,
             session_id=session_id, key=work["id"], work_id=work["id"])
         return {"success": work["status"] == "completed", "response": work["result"], "work_id": work["id"], "delivered": delivered}
     agent = agent_factory(session_id)
-    result = run_lean_query(
-        agent,
-        message=AUTOMATION_PREFIX.format(name=name) + prompt,
-        session_id=session_id,
-        request_id=f"auto-{uuid.uuid4().hex[:12]}",
-        emit=lambda _event: None,
-        cancel=threading.Event(),
-        source=source,
-        persona_id=agent_id,
-        work_id=work["id"],
-        untrusted_sources=list(untrusted_sources or []),
-    )
+    try:
+        result = run_lean_query(
+            agent,
+            message=AUTOMATION_PREFIX.format(name=name) + prompt,
+            session_id=session_id,
+            request_id=f"auto-{uuid.uuid4().hex[:12]}",
+            emit=lambda _event: None,
+            cancel=threading.Event(),
+            source=source,
+            persona_id=agent_id,
+            work_id=work["id"],
+            untrusted_sources=list(untrusted_sources or []),
+        )
+    except PermissionError:
+        status = store.coordination.get(work["id"])["status"]
+        if status in {"ready", "failed", "cancelled"}:
+            raise
+        # The owner pressed Resume at the same moment and that run has the work: this one didn't fail.
+        return {"deferred": True, "work_id": work["id"], "status": status, "started_earlier": True}
     text = str(result.get("response") or "").strip()
     state = result.get("work", {}).get("status", "failed")
     if state in {"waiting_approval", "waiting_input", "blocked", "unknown", "interrupted", "paused"}:
@@ -148,6 +155,9 @@ def routine_runner(agent_factory: AgentFactory) -> Callable[[Any], dict[str, Any
             body = json.dumps(routine.action_config["webhook_body"], ensure_ascii=False, indent=2)[:10_000]
             query += "\n\nThe webhook that started this run sent this data:\n" + wrap_untrusted("webhook", body)
             untrusted.append("webhook")
+        # Which occurrence this is, fixed before anything below can change the routine: it is the run's identity
+        # in the work ledger, and one that names another day makes that day's run look already done.
+        occurrence = f"routine:{routine.id}:{(routine.metadata or {}).get('event_id') or routine.next_run or routine.last_run or 'manual'}"
         session_id = str(getattr(routine, "session_id", "") or "").strip()
         if not session_id or not _thread_exists(session_id):
             session_id = _ensure_chat(f"Routine · {routine.name}")
@@ -160,7 +170,7 @@ def routine_runner(agent_factory: AgentFactory) -> Callable[[Any], dict[str, Any
                 session_id=session_id,
                 agent_id=str((routine.metadata or {}).get("agent_id") or ""),
                 channels=[c for c in (routine.delivery_channels or []) if c != "web"],
-                occurrence=f"routine:{routine.id}:{(routine.metadata or {}).get('event_id') or routine.next_run or routine.last_run or 'manual'}",
+                occurrence=occurrence,
                 project_id=str(routine.project_id or ""), budget=(routine.metadata or {}).get("budget"),
                 responsibility_id=str((routine.metadata or {}).get("responsibility_id", "")),
                 untrusted_sources=untrusted,

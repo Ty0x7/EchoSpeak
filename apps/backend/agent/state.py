@@ -38,6 +38,8 @@ TRACE_DIR = PHASE3_DIR / "traces"
 _RECORD_KINDS = ("approvals", "executions", "thread_state", "items", "tool_runs")
 _SEARCHABLE_ITEMS = frozenset({"user_message", "assistant_message"})
 _EVENTS_KEPT = 2000
+# The record itself can't be stored, whatever the state of the disk, so saving it again can't help.
+_UNSTORABLE = (ValueError, TypeError, OverflowError, sqlite3.DataError, sqlite3.IntegrityError)
 _EXECUTION_TERMINAL_STATUS = {
     "complete": "complete", "completed": "complete", "failed": "failed",
     "cancelled": "cancelled", "canceled": "cancelled", "superseded": "superseded",
@@ -479,6 +481,8 @@ class ThreadSessionState(BaseModel):
     # Set by Stop, cleared by the owner's next message or "Run next": queued follow-ups
     # never start by themselves after a Stop, even after a reconnect or restart.
     queue_paused: bool = False
+    # Claims whose follow-up went back to the queue, so a repeated put-back can't queue it twice.
+    returned_claims: list[str] = Field(default_factory=list)
     # Owner inbox choice, tied to the exact Code activity it acknowledged.
     code_inbox: dict[str, str] = Field(default_factory=dict)
     pending_approval_id: str = ""
@@ -594,6 +598,9 @@ class StateStore:
         self._db: Optional[sqlite3.Connection] = None
         # Last JSON written per (kind, id), so a persist only touches changed rows.
         self._saved: dict[str, dict[str, str]] = {kind: {} for kind in _RECORD_KINDS}
+        # Per (kind, id), the JSON of a write that didn't land ("" for a removal). The next save that works
+        # writes these records (see _retry_unsaved). Like the maps above, only touched while holding self._lock.
+        self._unsaved: dict[tuple[str, str], str] = {}
         self._events_saved = 0
         self._open_db()
         self._deleted_sessions = {row[0] for row in self._db.execute("SELECT id FROM deleted_sessions")}
@@ -796,7 +803,8 @@ class StateStore:
         return raw
 
     def _persist_records(self, kind: str, mapping: dict[str, Any], ids: Optional[list[str]] = None) -> None:
-        """Write the records that changed since the last persist (only ``ids`` if given)."""
+        """Write the records that changed since the last persist (only ``ids`` if given), then what an
+        earlier failed write left behind."""
         saved = self._saved[kind]
         keys = list(ids) if ids is not None else list(mapping.keys())
         upserts: list[tuple[str, str, str, float, str]] = []
@@ -804,15 +812,28 @@ class StateStore:
             record = mapping.get(key)
             if record is None:
                 continue
-            body = json.dumps(record.model_dump(), ensure_ascii=False)
-            if saved.get(key) == body:
+            row = self._record_row(kind, key, record)
+            # A general save leaves a record that failed as it is now to _retry_unsaved, so it can't fail this one.
+            if saved.get(key) == row[4] or (ids is None and self._unsaved.get((kind, key)) == row[4]):
                 continue
-            saved[key] = body
-            owner = str(getattr(record, "session_id", "") or getattr(record, "thread_id", "") or "")
-            upserts.append((kind, key, owner, float(getattr(record, "created_at", 0.0) or 0.0), body))
+            upserts.append(row)
         removed = [key for key in saved if key not in mapping] if ids is None else []
-        if not upserts and not removed:
-            return
+        if upserts or removed:
+            self._write_records(kind, upserts, removed)
+        if self._unsaved:
+            self._retry_unsaved()
+
+    @staticmethod
+    def _record_row(kind: str, key: str, record: Any) -> tuple[str, str, str, float, str]:
+        body = json.dumps(record.model_dump(), ensure_ascii=False)
+        owner = str(getattr(record, "session_id", "") or getattr(record, "thread_id", "") or "")
+        return (kind, key, owner, float(getattr(record, "created_at", 0.0) or 0.0), body)
+
+    def _write_records(self, kind: str, upserts: list[tuple[str, str, str, float, str]], removed: list[str]) -> None:
+        """One transaction. The records count as saved only once it has committed."""
+        saved = self._saved[kind]
+        self._unsaved.update({(kind, row[1]): row[4] for row in upserts})
+        self._unsaved.update({(kind, key): "" for key in removed})
         with self._db_lock, self._db:
             self._db.executemany(
                 "INSERT INTO records(kind, id, session_id, created_at, body) VALUES (?, ?, ?, ?, ?) "
@@ -820,10 +841,41 @@ class StateStore:
                 upserts,
             )
             for key in removed:
-                saved.pop(key, None)
                 self._db.execute("DELETE FROM records WHERE kind = ? AND id = ?", (kind, key))
             if kind == "items":
                 self._index_messages([row[1] for row in upserts], removed)
+        for row in upserts:
+            saved[row[1]] = row[4]
+            self._unsaved.pop((kind, row[1]), None)
+        for key in removed:
+            saved.pop(key, None)
+            self._unsaved.pop((kind, key), None)
+
+    def _retry_unsaved(self) -> None:
+        """Write the records an earlier failure left behind, of every kind, as they are now.
+
+        Called after a save that worked. One transaction each, and never an error for the caller, whose own
+        records are safe: a record that fails again goes to the back of the line for the next save.
+        """
+        maps = self._record_maps()
+        for kind, key in list(self._unsaved):
+            self._unsaved.pop((kind, key), None)
+            saved, record, row = self._saved[kind], maps[kind].get(key), None
+            try:
+                if record is not None:
+                    row = self._record_row(kind, key, record)
+                    if saved.get(key) != row[4]:
+                        self._write_records(kind, [row], [])
+                elif key in saved:
+                    self._write_records(kind, [], [key])
+            except _UNSTORABLE as exc:
+                self._unsaved.pop((kind, key), None)
+                if row is not None:
+                    saved[key] = row[4]  # not tried again until it changes
+                logger.warning("State record {} {} can't be stored: {}", kind, key, exc)
+            except sqlite3.Error as exc:
+                logger.debug("State record {} {} still not saved: {}", kind, key, exc)
+                return
 
     def _index_messages(self, changed: list[str], removed: list[str]) -> None:
         """Keep the full-text index of chat messages in step with the items table."""
@@ -1072,10 +1124,14 @@ class StateStore:
             if record is None or record.status not in {"completed", "failed", "canceled", "superseded"}:
                 return False
             self._executions.pop(turn_id, None)
+            # Noted before the first write, so a failure there doesn't leave the other removals undone.
+            self._unsaved["executions", turn_id] = ""
             for key in [key for key, item in self._items.items() if item.turn_id == turn_id]:
                 self._items.pop(key, None)
+                self._unsaved["items", key] = ""
             for key in [key for key, run in self._tool_runs.items() if run.turn_id == turn_id]:
                 self._tool_runs.pop(key, None)
+                self._unsaved["tool_runs", key] = ""
             state = self._thread_state.get(record.thread_id)
             if state is not None and turn_id in {state.current_execution_id, state.active_turn_id}:
                 state.current_execution_id = state.active_turn_id = ""
@@ -1727,7 +1783,6 @@ class StateStore:
             state.failed_actions = list(state.failed_actions or [])[-40:]
             state.plan_steps = list(state.plan_steps or [])[-80:]
             state.ledger = list(state.ledger or [])[-120:]
-            state.queued_turns = list(state.queued_turns or [])[-100:]
             state.updated_at = time.time()
             self._thread_state[key] = state
             self._persist_records("thread_state", self._thread_state, [key])
@@ -1739,7 +1794,9 @@ class StateStore:
         *,
         message: str,
         client_request_id: str,
+        claim_id: str = "",
     ) -> dict[str, Any]:
+        """Add a follow-up. With the ``claim_id`` of a claim that couldn't start, it goes back to the front, once."""
         key = str(thread_id or "default").strip() or "default"
         text = str(message or "").strip()
         request_id = str(client_request_id or "").strip()
@@ -1764,7 +1821,12 @@ class StateStore:
                 "client_request_id": request_id[:128],
                 "created_at": time.time(),
             }
-            state.queued_turns = [*list(state.queued_turns or []), item][-100:]
+            pending = list(state.queued_turns or [])
+            if claim_id:
+                if claim_id in state.returned_claims:
+                    return dict(item)  # it did go back, and another client has claimed it since
+                state.returned_claims = [*state.returned_claims, claim_id][-100:]
+            state.queued_turns = [item, *pending] if claim_id else [*pending, item]
             state.updated_at = time.time()
             self._thread_state[key] = state
             self._persist_thread_state()
@@ -1824,7 +1886,9 @@ class StateStore:
             return bool(state.queue_paused) if state is not None else False
 
     def claim_queued_turn(self, thread_id: Optional[str], *, force: bool = False) -> Optional[dict[str, Any]]:
-        """Atomically remove and return the oldest queued follow-up (none while paused, unless forced)."""
+        """Atomically remove and return the oldest queued follow-up (none while paused, unless forced).
+
+        Its ``claim_id`` lets ``enqueue_turn`` put it back if it can't start."""
         key = str(thread_id or "default").strip() or "default"
         with self._lock:
             self._require_live_session(key)
@@ -1846,7 +1910,7 @@ class StateStore:
             state.updated_at = time.time()
             self._thread_state[key] = state
             self._persist_thread_state()
-            return item
+            return {**item, "claim_id": uuid.uuid4().hex}
 
     def ensure_session_model_binding(
         self,
@@ -2024,6 +2088,7 @@ class StateStore:
                 affected.append(state.thread_id)
                 changed += 1
             if changed:
+                self._unsaved.update({("thread_state", key): "" for key in affected})  # also if the approvals fail
                 self._persist_approvals()
                 self._persist_thread_state()
         # Outside lock: stop previews for each affected Session.
@@ -2296,6 +2361,7 @@ class StateStore:
             thread_state.safest_next_action = f"Finish claimed {record.tool} action"
             thread_state.updated_at = time.time()
             self._thread_state[record.thread_id] = thread_state
+            self._unsaved["thread_state", record.thread_id] = ""  # also if the approval's own write fails
             self._persist_approvals()
             self._persist_thread_state()
             return ApprovalRecord(**record.model_dump())
