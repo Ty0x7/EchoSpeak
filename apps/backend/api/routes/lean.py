@@ -283,6 +283,18 @@ def claim_notifications() -> dict[str, Any]:
     return {"items": notifications.claim(), "close_to_tray": bool(getattr(config, "desktop_close_to_tray", False))}
 
 
+class WebClaim(BaseModel):
+    seqs: list[int] = []
+
+
+@router.post("/notifications/web-claim")
+def web_claim_notifications(body: WebClaim) -> dict[str, Any]:
+    """A browser page with notification permission takes the items it is about to show; the OS then skips them."""
+    from agent import notifications
+
+    return {"seqs": notifications.web_claim(body.seqs)}
+
+
 def _check_cron(expr: Optional[str]) -> None:
     if not expr:
         return
@@ -436,10 +448,13 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest) -> dict[
             elif recovered and request.decision not in {"allow", "deny"}:
                 raise ValueError("Recovered approvals allow only this exact action")
             else:
-                decided = coordinator.decide(approval_id, "allow" if request.decision in {"always", "persist"} else request.decision)
+                decided = coordinator.decide(approval_id, "allow" if request.decision in {"always", "persist"} else request.decision,
+                                             rechecked=get_approval_broker().file_is_checked(approval_id))
             if recovered:
                 return {"ok": True, "approval": decided, "resume_work_id": record["work_id"]}
         approval = get_approval_broker().resolve(approval_id, request.decision)
+        if approval is None and record:
+            coordinator.retire_approval(approval_id)  # the turn stopped waiting just now: this answer covers nothing
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (PermissionError, KeyError) as exc:
@@ -483,18 +498,30 @@ class SkillFromLessonRequest(BaseModel):
 
 @router.get("/mcp/approvals")
 def mcp_approvals() -> dict[str, Any]:
-    """MCP servers waiting for the owner's review (agent/mcp_trust.py)."""
+    """MCP servers waiting for the owner: to be reviewed (agent/mcp_trust.py), or started again after they stopped."""
     from agent import mcp_trust
     from agent.mcp_client import get_mcp_manager
     from config import config
 
     raw_servers = dict(getattr(config, "mcp_servers", None) or {})
     items = [
-        {"name": row["name"], "approval": row["approval"], "detail": mcp_trust.describe(raw_servers.get(row["name"]) or {}),
+        {"name": row["name"], "approval": row["approval"] or "stopped", "detail": mcp_trust.describe(raw_servers.get(row["name"]) or {}),
          "message": row["last_error"]}
-        for row in get_mcp_manager().status()["servers"] if row.get("approval")
+        for row in get_mcp_manager().status()["servers"] if row.get("approval") or row.get("gave_up")
     ]
     return {"items": items}
+
+
+@router.post("/mcp/{name}/reconnect")
+def reconnect_mcp_server(name: str) -> dict[str, Any]:
+    """Start one server again that stopped by itself. It is not approved by this: a changed server still waits."""
+    from agent.mcp_client import get_mcp_manager
+    from config import config
+
+    raw_servers = dict(getattr(config, "mcp_servers", None) or {})
+    if not isinstance(raw_servers.get(name), dict):
+        raise HTTPException(status_code=404, detail="No MCP server with that name in settings")
+    return {"ok": True, "status": get_mcp_manager().reconnect(name, raw_servers)}
 
 
 @router.post("/mcp/{name}/approve")

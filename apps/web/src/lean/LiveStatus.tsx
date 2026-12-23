@@ -22,6 +22,7 @@ const joinNames = (names: string[]) =>
 
 /** What the active agent(s) are doing right now, in a few words. */
 export function describeLive(live: LeanLiveState): { agents: LeanAgentRef[]; activity: string; needsOk: boolean } {
+  if (live.waiting) return { agents: [], activity: "Waiting for this chat's other run to finish", needsOk: false };
   if (live.routing && !live.order.length) return { agents: [], activity: "Choosing who should answer", needsOk: false };
   const all = live.order.map((id) => live.messages[id]).filter(Boolean);
   if (!all.length) return { agents: [], activity: "Connecting to the model", needsOk: false };

@@ -13,7 +13,7 @@ from typing import Optional, Dict, Any
 from fastapi import HTTPException
 from loguru import logger
 
-from config import config, ModelProvider, read_runtime_override_payload
+from config import config, ModelProvider, look_up_keys, read_runtime_override_payload
 from agent.state import get_state_store
 
 
@@ -28,7 +28,8 @@ def _is_lmstudio_only_enabled() -> bool:
     2) Environment variable LM_STUDIO_ONLY (fallback default)
     """
     try:
-        overrides = _read_runtime_settings()
+        # Asked by almost every request, so without the secrets: those may wait for the keyring.
+        overrides = read_runtime_override_payload(include_secrets=False, migrate_legacy=False)
         if isinstance(overrides, dict) and "lm_studio_only" in overrides:
             return bool(overrides.get("lm_studio_only"))
     except Exception:
@@ -56,12 +57,15 @@ def _ensure_session_model_binding(session_id: str):
     else:
         provider = config.local.provider if config.use_local_models else _default_cloud_provider()
     store = get_state_store()
-    binding = store.ensure_session_model_binding(
-        key,
-        provider_id=provider.value,
-        model_id=_default_model_for_provider(provider) or "default",
-        provider_configuration_id="global-default",
-    )
+    try:
+        binding = store.ensure_session_model_binding(
+            key,
+            provider_id=provider.value,
+            model_id=_default_model_for_provider(provider) or "default",
+            provider_configuration_id="global-default",
+        )
+    except KeyError as exc:  # deleted while the app still had it open
+        raise HTTPException(404, "This conversation was deleted.") from exc
     if (
         _is_lmstudio_only_enabled()
         and binding.provider_id != ModelProvider.LM_STUDIO.value
@@ -114,6 +118,11 @@ def _read_runtime_settings() -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+async def _look_up_keys(payload: Optional[dict] = None) -> None:
+    """Before an async route reads or saves settings: the keyring may take seconds, and the server goes on meanwhile."""
+    await asyncio.to_thread(look_up_keys, payload)
 
 
 def _normalize_thread_id(thread_id: Optional[str]) -> str:
@@ -408,7 +417,7 @@ def _safe_stream_failure(exc: BaseException) -> str:
     name = type(exc).__name__.casefold()
     detail = str(exc or "").casefold()
     if "cancel" in name or "cancel" in detail:
-        return "Stopped by Ty."
+        return "Stopped."
     if "timeout" in name or "stall" in name or "timed out" in detail:
         return "Verified work is preserved; the remaining details were not reliable enough to state."
     if "connect" in name or "unavailable" in detail:
@@ -596,10 +605,18 @@ def _register_query_cancellation(request_id: str, thread_id: str, event: threadi
 
 
 def _release_query_cancellation(request_id: str, event: threading.Event) -> None:
-    with _ACTIVE_QUERY_CANCEL_LOCK:
-        current = _ACTIVE_QUERY_CANCELLATIONS.get(str(request_id))
-        if current is not None and current[1] is event:
+    from agent.lean import steering, stop
+
+    with stop.tracking(threading.Event()):  # quitting waits until the follow-ups are saved
+        with _ACTIVE_QUERY_CANCEL_LOCK:
+            current = _ACTIVE_QUERY_CANCELLATIONS.get(str(request_id))
+            if current is None or current[1] is not event:
+                return
             _ACTIVE_QUERY_CANCELLATIONS.pop(str(request_id), None)
+        try:
+            steering.request_over(current[0], str(request_id))
+        except Exception:
+            logger.warning("Could not queue the follow-ups of a message that never started", exc_info=True)
 
 
 # === Automation scope ===

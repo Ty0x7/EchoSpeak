@@ -35,7 +35,7 @@ def test_settings_response_reports_lm_studio_only(monkeypatch):
     from api import server
 
     for stored in (True, False):
-        patch_api(monkeypatch, "_read_runtime_settings", lambda stored=stored: {"lm_studio_only": stored})
+        patch_api(monkeypatch, "read_runtime_override_payload", lambda stored=stored, **_kwargs: {"lm_studio_only": stored})
         assert settings_routes._settings_response().settings["lm_studio_only"] is stored
 
 

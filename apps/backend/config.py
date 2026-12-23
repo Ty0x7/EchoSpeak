@@ -4,8 +4,10 @@ Loads environment variables and provides centralized configuration management.
 """
 
 import os
+import stat
 import sys
 import json
+import time
 from pathlib import Path
 from dotenv import load_dotenv
 from enum import Enum
@@ -193,13 +195,24 @@ def _json_env(name: str, default: Any) -> Any:
 
 
 def _write_json_dict(path: Path, payload: dict[str, Any], *, chmod_owner_only: bool = False) -> None:
+    """Replace the file in one step: a crash or a full disk midway leaves the old one, never half of the new one."""
+    from agent.atomic_replace import replace
+
+    path = path.resolve()   # a linked settings file stays a link
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    if chmod_owner_only:
-        try:
-            os.chmod(path, 0o600)
-        except Exception:
-            pass
+    existing_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if chmod_owner_only else 0o666),
+                       "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if existing_mode is not None and not chmod_owner_only:
+            os.chmod(temp, existing_mode)
+        replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _copy_jsonish(value: Any) -> Any:
@@ -499,7 +512,55 @@ def _drop_retired_settings(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _saved_secrets(credential_ref: str) -> dict[str, Any]:
+    """The stored keys and tokens. Raises when they exist but can't be read (a locked, missing or silent keyring)."""
+    from agent.credential_broker import CredentialBrokerError, CredentialNotFoundError, get_credential_broker
+    from agent.credential_posix import WrappingKeyUnavailable
+
+    try:
+        broker = get_credential_broker()
+        try:
+            resolved = broker.resolve(credential_ref)
+        except CredentialNotFoundError:
+            if (broker.root / f"{credential_ref.rsplit('/', 1)[-1]}.bin").exists():
+                raise   # sealed keys are there, only their index entry is not
+            return {}   # nothing left to protect
+        if not isinstance(resolved, dict):
+            raise ValueError("The stored keys are not in a form EchoSpeak knows.")
+        return resolved
+    except Exception as exc:
+        folder, reason = DATA_DIR / "credentials", exc
+        while isinstance(reason.__cause__, WrappingKeyUnavailable):   # the plain reason, without the advice for a first setup around it
+            reason = reason.__cause__
+        first = ("unlock your desktop keyring" if "keyring" in str(exc) else
+                 f"put the key file {folder / 'wrapping.key'} back" if "key file is missing" in str(exc) else "")
+        first = f"First {first}, restart EchoSpeak and try again" if first else "First restart EchoSpeak and try again"
+        raise CredentialBrokerError(
+            f"This change was not saved, so your saved keys stay safe. {first}. Only if the keys are gone for good, "
+            f"move (don't delete) the folder {folder}, restart, and enter your keys and sign-ins again. Moving it back "
+            f"later won't reconnect the old keys. (Reason: {str(reason).rstrip('.')}.)") from exc
+
+
+def _store_with_secrets(public_payload: dict[str, Any], secret_payload: dict[str, Any], refs: dict[str, Any]) -> None:
+    """Seal the secrets, then save the other settings with the reference to them, then empty the old plain file."""
+    from agent.credential_broker import get_credential_broker
+
+    broker = get_credential_broker()
+    current_ref = str(refs.get(_SETTINGS_CREDENTIAL_REF_KEY) or "").strip()
+    new_ref = broker.put(secret_payload, label="EchoSpeak runtime Settings", reference=current_ref)
+    try:
+        _write_json_dict(SETTINGS_PATH, {**public_payload,
+                                         _CREDENTIAL_REFS_KEY: {**refs, _SETTINGS_CREDENTIAL_REF_KEY: new_ref}})
+    except Exception:
+        if not current_ref:
+            broker.delete(new_ref)   # nothing points to this copy
+        raise
+    _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
+
+
 def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: bool = True) -> dict[str, Any]:
+    """The saved settings. When the secrets are left out, or can't be read, the payload carries _CREDENTIAL_REFS_KEY:
+    write_runtime_override_payload then keeps the stored ones."""
     public_payload = _drop_retired_settings(_migrate_read_aloud(_migrate_app_allowlist(_migrate_context_32k(_migrate_v10_defaults(_read_json_dict(SETTINGS_PATH))))))
     refs = public_payload.get(_CREDENTIAL_REFS_KEY)
     refs = dict(refs) if isinstance(refs, dict) else {}
@@ -507,15 +568,9 @@ def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: 
     credential_ref = str(refs.get(_SETTINGS_CREDENTIAL_REF_KEY) or "").strip()
     if credential_ref and (include_secrets or migrate_legacy):
         try:
-            from agent.credential_broker import get_credential_broker
-
-            resolved = get_credential_broker().resolve(credential_ref)
-            if not isinstance(resolved, dict):
-                raise ValueError("runtime Settings credential is not an object")
-            secret_payload = resolved
+            secret_payload = _saved_secrets(credential_ref)
         except Exception:
-            if include_secrets:
-                raise
+            return public_payload   # with its reference: the other settings still count
     legacy_secret_file = (
         _read_json_dict(SETTINGS_SECRETS_PATH)
         if (include_secrets or migrate_legacy)
@@ -527,51 +582,87 @@ def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: 
     if legacy_secret_payload:
         secret_payload = _deep_merge(secret_payload, legacy_secret_payload)
     if migrate_legacy and (legacy_secret_payload or legacy_secret_file):
-        from agent.credential_broker import get_credential_broker
-
-        public_payload = _strip_secret_overrides(public_payload)
-        credential_ref = get_credential_broker().put(
-            secret_payload,
-            label="EchoSpeak runtime Settings",
-            reference=credential_ref,
-        )
-        public_payload[_CREDENTIAL_REFS_KEY] = {
-            **refs,
-            _SETTINGS_CREDENTIAL_REF_KEY: credential_ref,
-        }
-        _write_json_dict(SETTINGS_PATH, public_payload)
-        # Successful DPAPI migration removes the plaintext authority. The
-        # durable values are preserved by the opaque credential reference.
-        _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
+        try:
+            # Successful DPAPI migration removes the plaintext authority. The
+            # durable values are preserved by the opaque credential reference.
+            without_secrets = _strip_secret_overrides(public_payload)
+            _store_with_secrets(without_secrets, secret_payload, refs)
+            public_payload = without_secrets
+        except Exception:
+            # No keyring, a folder that can't be written, a full disk: the keys stay where they are and still work.
+            # Raising here would make every caller treat all saved settings as missing.
+            pass
     public_payload.pop(_CREDENTIAL_REFS_KEY, None)
     if include_secrets:
         return _deep_merge(public_payload, secret_payload)
+    # Marks a payload whose secrets were left out, so writing it back can't be read as "delete them".
+    public_payload[_CREDENTIAL_REFS_KEY] = refs
     return public_payload
 
 
+def look_up_keys(payload: dict[str, Any] | None = None) -> None:
+    """Ask the keyring for the key that reading the settings, or saving ``payload``, will need. It can take until the
+    keyring's time limit, so async code runs this in a thread first; the read or save itself then has the answer."""
+    if os.name == "nt":
+        return
+    from agent import credential_posix
+    from agent.credential_broker import get_credential_broker
+
+    public_payload = _read_json_dict(SETTINGS_PATH)
+    refs = public_payload.get(_CREDENTIAL_REFS_KEY)
+    credential_ref = str((refs if isinstance(refs, dict) else {}).get(_SETTINGS_CREDENTIAL_REF_KEY) or "").strip()
+    try:
+        if credential_ref:
+            _saved_secrets(credential_ref)
+    except Exception:
+        pass   # the read or save says so where it matters
+    try:
+        if (_extract_secret_overrides(payload or {}) or _extract_secret_overrides(public_payload)
+                or _read_json_dict(SETTINGS_SECRETS_PATH)):   # these will be sealed
+            credential_posix.wrapping_key(get_credential_broker().root, create=False)
+    except Exception:
+        pass
+
+
+def _changes_secrets(payload: dict[str, Any], existing_public: dict[str, Any]) -> bool:
+    """Whether a payload read without its secrets sets or clears one. A changed connector counts: its keys belong to
+    the server they were entered for."""
+    public = {key: value for key, value in payload.items() if key != _CREDENTIAL_REFS_KEY}
+    return (_strip_secret_overrides(public) != public
+            or (public.get("mcp_servers") or {}) != (existing_public.get("mcp_servers") or {}))
+
+
+def _with_saved_secrets(payload: dict[str, Any], credential_ref: str) -> dict[str, Any]:
+    """A payload that was read without its secrets, with the saved ones put back under its own changes."""
+    if credential_ref:
+        _saved_secrets(credential_ref)   # raises, and nothing is written, when they can't be read
+    saved = _extract_secret_overrides(read_runtime_override_payload(include_secrets=True, migrate_legacy=False))
+    if "mcp_servers" in saved:   # a server taken out of the payload takes its secrets with it
+        kept = payload.get("mcp_servers") if isinstance(payload.get("mcp_servers"), dict) else {}
+        saved["mcp_servers"] = {name: row for name, row in saved["mcp_servers"].items() if name in kept}
+    return _deep_merge(saved, {key: value for key, value in payload.items() if key != _CREDENTIAL_REFS_KEY})
+
+
 def write_runtime_override_payload(overrides: dict[str, Any]) -> None:
+    """Replace the saved settings. A secret missing from a full payload is deleted; one missing from a payload read
+    without its secrets is kept. A change to secrets that can't be read raises CredentialBrokerError."""
     payload = overrides if isinstance(overrides, dict) else {}
     existing_public = _read_json_dict(SETTINGS_PATH)
     refs = existing_public.get(_CREDENTIAL_REFS_KEY)
     refs = dict(refs) if isinstance(refs, dict) else {}
     current_ref = str(refs.get(_SETTINGS_CREDENTIAL_REF_KEY) or "").strip()
+    if _CREDENTIAL_REFS_KEY in payload:
+        if not _changes_secrets(payload, existing_public):
+            # Nothing here needs the stored keys, so a locked keyring doesn't stop it.
+            public_payload = {key: value for key, value in payload.items() if key != _CREDENTIAL_REFS_KEY}
+            _write_json_dict(SETTINGS_PATH, {**public_payload, **({_CREDENTIAL_REFS_KEY: refs} if refs else {})})
+            return
+        payload = _with_saved_secrets(payload, current_ref)
     public_payload = _strip_secret_overrides(payload)
     secret_payload = _extract_secret_overrides(payload)
     public_payload.pop(_CREDENTIAL_REFS_KEY, None)
     if secret_payload:
-        from agent.credential_broker import get_credential_broker
-
-        new_ref = get_credential_broker().put(
-            secret_payload,
-            label="EchoSpeak runtime Settings",
-            reference=current_ref,
-        )
-        public_payload[_CREDENTIAL_REFS_KEY] = {
-            **refs,
-            _SETTINGS_CREDENTIAL_REF_KEY: new_ref,
-        }
-        _write_json_dict(SETTINGS_PATH, public_payload)
-        _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
+        _store_with_secrets(public_payload, secret_payload, refs)
     else:
         _write_json_dict(SETTINGS_PATH, public_payload)
         if current_ref:
@@ -581,11 +672,8 @@ def write_runtime_override_payload(overrides: dict[str, Any]) -> None:
                 get_credential_broker().delete(current_ref)
             except Exception:
                 pass
-        try:
-            if SETTINGS_SECRETS_PATH.exists():
-                _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
-        except Exception:
-            pass
+        if _read_json_dict(SETTINGS_SECRETS_PATH):   # a failure here is an error: the cleared key would come back
+            _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
 
 
 class DiscordUserRole(str, Enum):
@@ -1358,6 +1446,11 @@ class Config:
         try:
             data = read_runtime_override_payload(include_secrets=True, migrate_legacy=True)
             if isinstance(data, dict) and data:
+                if _CREDENTIAL_REFS_KEY in data:
+                    from loguru import logger
+
+                    logger.warning("Saved keys can't be read (is the keyring locked?). The other settings are in use; "
+                                   "connectors stay off until the keys can be read and EchoSpeak is restarted.")
                 self.apply_overrides(data)
         except Exception:
             pass
@@ -1374,12 +1467,22 @@ class Config:
             self.api_auth_key = host_key
 
     def reload(self) -> None:
-        self._load_env_vars()
-        self._load_runtime_overrides()
+        """Read everything again, then take it over at once. Loading starts from the defaults and may wait for the
+        keyring; nobody may see those in between, least of all a looser privacy mode."""
+        fresh = Config.__new__(Config)
+        fresh._load_env_vars()
+        fresh._load_runtime_overrides()
+        self.__dict__.update(fresh.__dict__)
 
     def apply_overrides(self, overrides: dict[str, Any]) -> None:
         if not isinstance(overrides, dict):
             return
+        if _CREDENTIAL_REFS_KEY in overrides:
+            # Saved settings whose keys can't be read. Without its key a server open to the network refuses to start,
+            # and a connector looks edited: both stay as they are.
+            overrides = {key: value for key, value in overrides.items() if key != "mcp_servers"}
+            if isinstance(overrides.get("api"), dict):
+                overrides["api"] = {key: value for key, value in overrides["api"].items() if key != "host"}
         if "open_application_allowlist" in overrides:
             # The retired whitelist arrives from old settings or callers: its names become favorites.
             overrides = dict(overrides)
@@ -1789,12 +1892,6 @@ class Config:
             "runway_api_key",
             "vertex_project_id",
         }
-
-    def write_runtime_overrides(self, overrides: dict[str, Any]) -> None:
-        try:
-            write_runtime_override_payload(overrides)
-        except Exception:
-            return
 
     @property
     def memory_path(self) -> Path:

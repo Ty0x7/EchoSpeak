@@ -1,0 +1,50 @@
+/* Echo and its echoes (EchoField.tsx). --gx and --gy, from -1 to 1, are where it looks. */
+.ef { --f: clamp(150px, min(23vw, 36svh), 330px); --gx: 0; --gy: 0; position: absolute; inset: 0; pointer-events: none; }
+.ef-ring, .ef-face { position: absolute; left: var(--ef-x, 72%); top: var(--ef-y, 52%); aspect-ratio: 1; border-radius: 27%; }
+.ef-ring {
+  width: calc(var(--f) * (1 + .56 * var(--n)));
+  background: rgba(84, 141, 255, .12);
+  /* Scrolling away, the echoes open outward. */
+  transform: scale(calc(1 + var(--away, 0) * (.16 + var(--n) * .11)));
+  translate: calc(-50% + var(--gx) * (9 - var(--n)) * .55vw) calc(-50% + var(--gy) * (9 - var(--n)) * var(--ef-dy, 5.4vw) / 9.8);
+}
+.ef-face {
+  width: var(--f); padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto;
+  transform: scale(calc(1 + var(--away, 0) * .42));
+  translate: calc(-50% + var(--gx) * 5.4vw) calc(-50% + var(--gy) * var(--ef-dy, 5.4vw));
+}
+.site .ef-face:focus-visible { outline: 3px solid #fff; outline-offset: 8px; border-radius: 27%; }
+.site .ef-face .face { --s: var(--f); background: #fff; box-shadow: 0 .06em 0 rgba(8, 28, 84, .12), 0 40px 80px -30px rgba(6, 24, 78, .6); }
+.ef .face > i, .ef-peek .face > i { translate: calc(var(--gx) * var(--s) * .1) calc(var(--gy) * var(--s) * .1); background: #0a1020; }
+.ef-line {
+  position: absolute; left: var(--ef-x, 72%); top: var(--ef-y, 52%); margin: 0; padding: 10px 16px;
+  translate: calc(var(--f) * .36 + var(--gx) * 5.4vw) calc(var(--f) * -.5 - 118% + var(--gy) * var(--ef-dy, 5.4vw));
+  border-radius: 16px 16px 16px 4px; background: #fff; color: #10214f; font-size: 1rem; font-weight: 600; white-space: nowrap;
+  transform-origin: 0 100%;
+}
+.ef-peek { --s: clamp(130px, 17vw, 230px); --gx: 0; --gy: 0; position: absolute; right: clamp(20px, 11vw, 150px); bottom: calc(var(--s) * -.3); width: var(--s); height: var(--s); }
+.ef-peek > span:not(.face) { position: absolute; inset: calc(var(--s) * var(--g)); border-radius: 27%; background: rgba(84, 141, 255, .24); translate: calc(var(--gx) * 10px) calc(var(--gy) * 10px); }
+.ef-peek > span:nth-child(1) { --g: -.9; } .ef-peek > span:nth-child(2) { --g: -.56; } .ef-peek > span:nth-child(3) { --g: -.25; }
+.site .ef-peek .face { position: relative; --s: inherit; width: 100%; height: 100%; background: #fff; box-shadow: none; translate: calc(var(--gx) * 14px) calc(var(--gy) * 8px); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ef-ring {
+    animation:
+      ef-open .95s calc(var(--n) * 60ms) cubic-bezier(.16, .84, .3, 1) backwards,
+      ef-breathe 6s calc(1.4s + var(--n) * 190ms) ease-in-out infinite;
+  }
+  .ef-face { animation: ef-arrive .7s cubic-bezier(.2, 1.3, .4, 1) backwards; }
+  .ef-line { animation: ef-say .42s .1s cubic-bezier(.2, 1.3, .4, 1) backwards; }
+}
+@keyframes ef-open { from { scale: .2; opacity: 0; } }
+@keyframes ef-breathe { 0%, 60%, 100% { scale: 1; } 22% { scale: 1.045; } }
+@keyframes ef-arrive { from { scale: .55; opacity: 0; } }
+@keyframes ef-say { from { scale: .6; opacity: 0; } }
+@media (max-width: 760px) {
+  /* Echo leans over the bottom right edge, as on the list pages, and looks up at the words. The opening's padding
+     (home.css) keeps the words above it on every screen height. */
+  .ef { --f: var(--hero-f); --ef-dy: 8px; --ef-x: calc(100% - var(--site-gutter) - var(--f) / 2); --ef-y: calc(100% - var(--f) * .2); }
+  .ef-face { translate: calc(-50% + var(--gx) * 12px) calc(-50% + var(--gy) * var(--ef-dy)); }
+  .ef .face > i { translate: calc((var(--gx) - .35) * var(--s) * .1) calc((var(--gy) * .7 - 1.9) * var(--s) * .1); }
+  .ef-line { left: auto; top: auto; right: calc(var(--site-gutter) + var(--f) + 12px); bottom: calc(var(--f) * .42); translate: none; padding: 8px 13px; border-radius: 16px 16px 4px 16px; font-size: .9375rem; transform-origin: 100% 100%; }
+}
