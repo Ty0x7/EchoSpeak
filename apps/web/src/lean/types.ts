@@ -105,6 +105,8 @@ export type LeanLiveState = {
   requestId: string;
   executionId: string;
   routing: boolean;
+  /** Another run (a routine, a check-in) has this chat; this one starts when it ends. */
+  waiting?: boolean;
   /** Autonomous mode: routine approvals don't interrupt this run. */
   autonomous?: boolean;
   startedAt: number;

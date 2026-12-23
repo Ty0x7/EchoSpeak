@@ -25,8 +25,9 @@ export function speakerName(agent: { id: string; name: string }): string {
 }
 
 export function AgentAvatar({ id, name, size = 26, provider }: { id?: string; name?: string; initials?: string; size?: number; provider?: string }) {
-  // Chat is model-first: the model's own mark, never an agent's face. When Echo is the one answering there, it is Echo's.
-  if (id === CHAT_AGENT_ID && name === "Echo") id = "echo";
+  // Echo answers under more than one id (Chat, the unified assistant while it works): the face goes by the name too.
+  if (name === "Echo") id = "echo";
+  // Chat is model-first: the model's own mark, never an agent's face.
   if (id === CHAT_AGENT_ID) return <ModelMark provider={provider} size={size} />;
   const key = String(id || name || "");
   // Spread the blinks so a group of faces never blinks in unison.
