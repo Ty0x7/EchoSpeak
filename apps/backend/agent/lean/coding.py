@@ -374,7 +374,10 @@ def file_edit(args: dict[str, Any]) -> str:
         _MISSES[key] = _MISSES.get(key, 0) + 1
         hint = _miss_hint(text, old, secret)
         line_count = len(text.splitlines())
-        if _MISSES[key] >= 2 and line_count <= SHORT_FILE_LINES:
+        if _MISSES[key] >= 2 and secret:  # rewriting it whole would replace the values that are hidden
+            hint += (f"\nThis edit has missed {_MISSES[key]} times. Its values are hidden from you, so don't rewrite the "
+                     "file: change one line at a time, leaving out every line with a hidden value.")
+        elif _MISSES[key] >= 2 and line_count <= SHORT_FILE_LINES:
             hint += (f"\nThis edit has missed {_MISSES[key]} times and {target.name} is short ({line_count} lines): "
                      "file_read it whole, then rewrite it with file_write, keeping everything you aren't changing.")
         return f"Error: old_text was not found in {target.name}.{hint}"

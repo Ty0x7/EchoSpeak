@@ -201,3 +201,29 @@ def test_a_repeated_read_of_plain_lines_does_not_bring_the_rest_unmasked(box, tm
     results = [[m for m in call if m.get("role") == "tool"][-1]["content"] for call in client.calls[1:]]
     assert any("already shown to you twice" in result for result in results)
     _clean(results, events, turn.timeline)
+
+
+def test_a_repeated_read_through_a_link_with_a_secrets_name_stays_hidden(box, tmp_path):
+    (tmp_path / "shared.txt").write_text("DEBUG=true\nPORT=8080\n" + ENV, encoding="utf-8")
+    (tmp_path / ".env.shared").symlink_to("shared.txt")
+    reads = [("file_read", {"path": ".env.shared", "offset": first, "limit": count}) for first, count in ((1, 1), (2, 1), (1, 2), (1, 2))]
+    client, events, turn = _session(box, reads)
+    results = [[m for m in call if m.get("role") == "tool"][-1]["content"] for call in client.calls[1:]]
+    assert any("already shown to you twice" in result for result in results)
+    _clean(results, events, turn.timeline)
+
+
+def test_a_repeated_command_through_such_a_link_stays_hidden(box, tmp_path, monkeypatch):
+    (tmp_path / "shared.txt").write_text("DEBUG=true\nPORT=8080\n" + ENV, encoding="utf-8")
+    (tmp_path / ".env.shared").symlink_to("shared.txt")
+    _client, _events, turn = _session(box, [])
+    shown = f"{tmp_path / 'shared.txt'} (2 lines)\n     1| DEBUG=true"
+    again = [turn._read_since_write(shown, 1, args={"command": "head -1 .env.shared"}) for _ in range(3)][-1]
+    assert "already shown to you twice" in again
+    _clean(again)
+
+
+def test_a_second_missed_edit_does_not_advise_rewriting_a_secrets_file(box):
+    miss = {"path": ".env", "old_text": "DEBUG=maybe\nPORT=1", "new_text": "x"}
+    results = [box.run("file_edit", miss).output for _ in range(3)]
+    assert "rewrite it with file_write" not in results[-1] and "one line at a time" in results[-1]
