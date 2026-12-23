@@ -169,6 +169,7 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
             kind = chunk.get("type")
             index = int(chunk.get("index") or 0)
             if kind == "error":
+                client.error_arrived()
                 raise ProviderError(502, str(chunk.get("error", {}).get("message", "Stream failed")), "anthropic")
             if kind == "message_start":
                 usage = chunk.get("message", {}).get("usage", {})
@@ -295,6 +296,7 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
                 client.live_input.ready()
             if packet.get("error"):
                 error = packet["error"]
+                client.error_arrived()
                 raise ProviderError(int(error.get("code") or 400), str(error.get("message") or "Live API error"), "gemini")
             return packet
         raise ProviderError(504, "Gemini Live timed out. Try again or select a standard Gemini chat model.", "gemini")

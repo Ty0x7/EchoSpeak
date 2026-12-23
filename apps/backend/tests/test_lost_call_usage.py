@@ -171,3 +171,34 @@ def test_a_failed_summary_call_counts_too():
                                            {"role": "tool", "name": "work", "content": "x" * 400})]
     assert not turn._compact_turn([{"role": "system", "content": "s"}, {"role": "user", "content": "go"}, *steps], keep_steps=3)
     assert (meter.sent, meter.received, meter.calls) == (700, 100, 1)
+
+
+# ── a stream that is only an error, and one client used by several agents ────────────────────────
+ERROR_ONLY = [
+    pytest.param("xai", "simulated", 'data: {"error": {"message": "overloaded"}}\n\ndata: [DONE]\n\n', id="chat-completions"),
+    pytest.param("anthropic", "simulated", _events({"type": "ping"}, {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}), id="claude"),
+    pytest.param("openai", "gpt-6-simulated", _events({"type": "error", "message": "overloaded"}), id="responses"),
+    pytest.param("openai", "gpt-6-simulated", _events(
+        {"type": "response.created", "response": {"status": "in_progress", "usage": None}}, {"type": "response.in_progress", "response": {}},
+        {"type": "response.failed", "response": {"status": "failed", "usage": None}}), id="responses-failed"),
+]
+
+
+@pytest.mark.parametrize("name, model, bad", ERROR_ONLY)
+def test_a_stream_that_is_only_an_error_costs_nothing(monkeypatch, name, model, bad):
+    result, meter, turn, events, asked = _serve(monkeypatch, bad, provider=name, model=model, meter=CloudMeter(30_000))
+    # Before: the whole conversation, about 9,000 tokens, was counted on each of the three tries.
+    assert len(asked) == 3 and not result.success and result.stop_reason != "cloud_limit"
+    assert (meter.calls, meter.total, turn.usage["total"]) == (0, 0, 0)
+    assert not [e for e in events if e["type"] == "side_usage"]
+
+
+@pytest.mark.parametrize("name, model, bad", [
+    ("xai", "simulated", _row({"content": "y" * 340}) + 'data: {"error": {"message": "overloaded"}}\n\n'),
+    ("xai", "simulated", 'data: {"error": {"message": "slow down"}}\n\n' + _row({"content": "y" * 340})),
+    ("anthropic", "simulated", _events({"type": "message_start", "message": {"usage": {"input_tokens": 9_000}}},
+                                       {"type": "error", "error": {"message": "Overloaded"}})),
+    ("openai", "gpt-6-simulated", _events({"type": "response.output_text.delta", "delta": "y" * 340}, {"type": "error", "message": "overloaded"}))])
+def test_an_error_after_the_reply_began_still_counts(monkeypatch, name, model, bad):
+    _, meter, _, _, asked = _serve(monkeypatch, bad, provider=name, model=model)
+    assert meter.calls == len(asked) and meter.sent > 8_500 * len(asked)

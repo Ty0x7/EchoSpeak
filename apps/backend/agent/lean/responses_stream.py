@@ -97,6 +97,7 @@ def responses_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
                     on_reasoning(delta)
             elif kind in ("error", "response.failed"):
                 # Do not expose raw output/state or execute partial tool deltas.
+                client.error_arrived()
                 raise ProviderError(502, "Responses stream failed; no tool calls from this turn were executed.", endpoint.provider)
             elif kind in ("response.completed", "response.incomplete"):
                 final = event.get("response") or {}

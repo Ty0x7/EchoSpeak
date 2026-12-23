@@ -682,6 +682,11 @@ class ChatClient:
             headers=(cloud_headers("anthropic", endpoint.api_key) if endpoint.provider == "anthropic" else {"Authorization": f"Bearer {endpoint.api_key or 'not-needed'}"}) | {"Content-Type": "application/json"},
         )
 
+    def error_arrived(self) -> None:
+        """The stream sent an error. If nothing came before it, the provider never began a reply and bills nothing."""
+        if self.partial is not None and not any(self.partial.values()):
+            self.partial = None
+
     def close(self) -> None:
         if self._live is not None:
             self._live.close()
@@ -872,7 +877,9 @@ class ChatClient:
                     # Kept, not skipped: without it a broken reply looks like an empty one.
                     err = chunk["error"]
                     turn.stream_error = str(err.get("message") if isinstance(err, dict) else err)[:300]
+                    self.error_arrived()
                     continue
+                self.partial = seen
                 usage = chunk.get("usage")
                 if isinstance(usage, dict):
                     turn.usage = {
