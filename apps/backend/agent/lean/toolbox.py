@@ -318,6 +318,7 @@ class ToolResult:
     # What the harness observed it change: files on disk, a process's exit, the screen.
     effects: list[dict[str, Any]] = field(default_factory=list)
     uncertain: bool = False  # execution lost its receipt; unsafe to repeat automatically
+    own_words: bool = False  # a failure in EchoSpeak's own words: nothing from the tool's source is in it
 
     def __post_init__(self) -> None:
         if not self.outcome:
@@ -1164,7 +1165,7 @@ class Toolbox:
 
         widgets: list[dict[str, Any]] = []
         visual: list[dict[str, str]] = []
-        uncertain = False
+        uncertain = own_words = False
         try:
             raw, widgets = contextvars.copy_context().run(collect_widgets, invoke)
             if str(getattr(entry, "origin", "")) == "mcp":
@@ -1186,6 +1187,9 @@ class Toolbox:
             message = str(exc)
             if "validation error" in message.lower():
                 message = f"Invalid arguments for {name}: {message[:600]}"
+                # The call's own arguments were refused; a validation error from inside the tool could quote a page.
+                schema = getattr(entry.func, "args_schema", None)
+                own_words = schema is not None and getattr(exc, "title", "") == schema.__name__
             output, ok = f"Error: {message}", False
             uncertain = uncertain_after(exc)
             logger.warning("Lean tool {} failed: {}", name, exc)
@@ -1205,7 +1209,8 @@ class Toolbox:
             except Exception:
                 pass
         return ToolResult(ok, redact_secrets(output), int((time.perf_counter() - started) * 1000),
-                          redact_payload(widgets) if ok else [], observations=visual if ok else [], uncertain=uncertain)
+                          redact_payload(widgets) if ok else [], observations=visual if ok else [], uncertain=uncertain,
+                          own_words=own_words)
 
 
 def describe_call(name: str, args: dict[str, Any]) -> str:
