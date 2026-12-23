@@ -257,6 +257,7 @@ class Run:
         self.verbose = verbose
         self.tool_lines = tool_lines
         self.routing = False
+        self.waiting = False                  # another run (a routine, a check-in) has this chat; ours starts after it
         self.autonomous = False
         self.order: list[str] = []
         self.msgs: dict[str, Msg] = {}
@@ -343,7 +344,11 @@ class Run:
     def _feed(self, evt: dict, now: float) -> list[B.Block]:
         kind = str(evt.get("type") or "")
         g = self.g
+        if kind == "session_wait":
+            self.waiting = True
+            return []
         if kind == "run_start":
+            self.waiting = False
             self.autonomous = bool(evt.get("autonomous"))
             return []
         if kind == "routing":
@@ -744,6 +749,8 @@ class Run:
     def activity(self, now: float) -> str:
         if self.stopping:
             return "Stopping"
+        if self.waiting:
+            return "Waiting for this chat's other run to finish"
         if self.routing and not self.order:
             return "Choosing who should answer"
         all_msgs = [self.msgs[i] for i in self.order if i in self.msgs]

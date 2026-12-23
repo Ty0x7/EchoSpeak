@@ -177,6 +177,8 @@ class Renderer:
     def _feed(self, evt: dict) -> list[str]:
         kind = str(evt.get("type") or "")
         mid = str(evt.get("message_id") or "")
+        if kind == "session_wait":
+            return self._note("waiting for this chat's other run to finish…")
         if kind == "routing":
             agents = evt.get("agents") or []
             return self._note("routing to " + ", ".join(one_line(a, 40) for a in agents) if agents else "choosing an agent…")

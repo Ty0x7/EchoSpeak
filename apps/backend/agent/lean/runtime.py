@@ -232,6 +232,33 @@ class LeanSession:
 
     # ── public ──────────────────────────────────────────────────────────
     def run(self, message: str, *, persona_id: str = "") -> dict[str, Any]:
+        lock = _session_lock(self.session_id)
+        if not lock.acquire(blocking=False):
+            # A routine, a check-in or a channel turn is running in this chat. Say so, so the wait is not taken for a
+            # model that doesn't answer (the stream's start-up limit).
+            self.emit({"type": "session_wait"})
+            while not lock.acquire(timeout=0.2):
+                if self.cancel.is_set():
+                    return self._stopped_while_waiting(message, persona_id)
+        try:
+            return self._run_turn(message, persona_id=persona_id)
+        finally:
+            lock.release()
+
+    def _stopped_while_waiting(self, message: str, persona_id: str) -> dict[str, Any]:
+        """Stop ends the wait now. The message is filed as stopped when the chat is free: doing it now would mark the
+        turn that is still running as superseded."""
+        def file_it() -> None:
+            try:
+                self._run_turn(message, persona_id=persona_id)
+            except Exception:
+                logger.warning("Could not record a message stopped while it waited", exc_info=True)
+
+        self._emit = lambda _event: None
+        threading.Thread(target=file_it, name="stopped-wait", daemon=True).start()
+        return {"execution_id": "", "success": False, "response": "", "messages": [], "error": ""}
+
+    def _run_turn(self, message: str, *, persona_id: str = "") -> dict[str, Any]:
         with _session_lock(self.session_id):
             with _LOCKS_GUARD:
                 _ACTIVITY["running"] += 1
