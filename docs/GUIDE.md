@@ -214,7 +214,7 @@ Dangerous commands ask first in every mode.
   a connected app (MCP) keeps its own answer, even when it deletes.
 - When Echo can't tell whether an action worked (it timed out, or was stopped part way), it says so in the chat, and
   further changes in that project, or in that chat without a project, wait until you check. Write what you found in the
-  right side panel › **Activity** › **Agent work** and click **Save and continue**, or type `/settle` in the terminal.
+  chat's right side panel › **Activity** (or **Agents › Tasks**) and click **Save and continue**, or type `/settle` in the terminal.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.
 - The sandbox's internet setting (Settings › Terminal) also respects outside text. With **Always on**, commands have
@@ -263,7 +263,7 @@ Settings › Advanced › Connections & skills:
   the agent's owner gave you, then **Trust**. Echo asks you before every message it sends, refuses to
   send anything if the agent's key changes, and treats replies as outside content.
 
-**Activity › Timing** shows where the last reply's time went: each model step, each tool, and time
+**Activity › Where the time went** shows where the last reply's time went: each model step, each tool, and time
 spent waiting for you. To keep traces in your own tools, set an OpenTelemetry collector address in
 Settings › Advanced › Traces. Traces never contain message text.
 

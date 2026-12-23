@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastReplyId } from "./RightPanel";
+import { lastReplyId } from "./Activity";
 import { traceRows, type TraceRecord } from "./TraceView";
 
 const record: TraceRecord = {

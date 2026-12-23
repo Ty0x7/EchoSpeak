@@ -41,7 +41,8 @@ import { WidgetEnvProvider, type WidgetEnv } from "./widgets/env";
 import { AGENTS_CHANGED } from "./settings/DesktopControlOffer";
 import { COMPOSE_EVENT } from "./widgets/McpAppView";
 import type { ObservationRef } from "./widgets/types";
-import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, clampPanelWidth, collectActivity, lastReplyId, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
+import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, clampPanelWidth, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
+import { collectActivity, lastReplyId } from "./widgets/Activity";
 import { artifactSaved, type OpenArtifact } from "./widgets/ArtifactPanel";
 import { liveAudioPlayback, type LiveAudioPacket } from "./liveVoiceTransport";
 import { ArtifactsPage, GroupChatsPage, PageCloseContext, ProjectsPage, RoutinesPage, type ArtifactSummary } from "./lean/Pages";
@@ -65,6 +66,7 @@ import {
   type DesktopWorkspaceSurface,
 } from "./desktop/workspaceState";
 import { isStreamThreadCurrent } from "./agentActivity";
+import { alreadyTold, runToRecover } from "./dashboard/recoveredRun";
 import { type ActivityItem, type AgentStreamEvent, type Message, type Role, type ThreadSessionState, type TimelineItem, type VisionAnalyzeResponse } from "./app/types";
 import { buildMessageUsage, estimateTokens } from "./app/toolDisplay";
 import { colors, fetchWithTimeout, isEmptySessionDraft, normalizeTimestampMs, stopTts, useAppStore } from "./app/runtime";
@@ -1257,7 +1259,7 @@ export const Dashboard: React.FC<{
           }
           if (evt.type === "error" && visible) {
             setStreaming(false);
-            setActivities((prev) => [
+            setActivities((prev) => recovery && alreadyTold(evt.message, prev) ? prev : [
               ...prev,
               { kind: "error", id: crypto.randomUUID(), message: evt.message, at: Date.now() },
             ]);
@@ -1364,7 +1366,7 @@ export const Dashboard: React.FC<{
     void fetch(`${apiBase}/query/runs?thread_id=${encodeURIComponent(session)}`).then(async response => {
       if (!response.ok) return;
       const data = await response.json();
-      const run = (data.items || []).find((item: any) => item.status === "running") || (data.items?.[0]?.status === "interrupted" ? data.items[0] : undefined);
+      const run = runToRecover(data.items || []);
       if (!disposed && run && !recoveredRunsRef.current.has(run.id) && !streamControllersRef.current.has(session)) {
         await loadHistory(session);
         if (disposed || activeThreadIdRef.current !== session || streamControllersRef.current.has(session)) return;
@@ -2188,6 +2190,10 @@ export const Dashboard: React.FC<{
             artifact={openArtifact}
             observation={currentObservation}
             activity={activityItems}
+            activityContext={{ live: lean.live, title: openRow ? chatTitle(openRow) : "", people: agents, onStop: stopActiveTurn,
+              assistant: messages.reduce((name, message) => message.lean?.agent?.name || name, "Echo"),
+              onChanged: () => { setOverviewTick(tick => tick + 1); void loadHistory(activeThreadId); },
+              onOpenAddress: url => useWorkbench.getState().open("browser", { id: `browser:${url}`, path: url, title: "Preview" }) }}
             replyId={replyId}
             onEditArtifact={async (id, version, passage) => {
               if (mainPage === "projects" && workspaceProjectId) await createNewThread(workspaceProjectId);
@@ -2230,7 +2236,7 @@ export const Dashboard: React.FC<{
                   }} />
               </WidgetEnvProvider>
             ) : mainPage === "agents" && unifiedLayout ? (
-              <AgentsPage agents={agents} rooms={rooms} chats={overviewRows || []} routines={routines}
+              <AgentsPage apiBase={apiBase} agents={agents} rooms={rooms} chats={overviewRows || []} routines={routines}
                 agentId={agentPageId} onAgent={setAgentPageId}
                 onNewChat={(agent) => void startChat(agent.id)}
                 onOpenChat={(id) => { setEnvironment(threadEnvironment(id)); setMainPage("chat"); switchThread(id); }}

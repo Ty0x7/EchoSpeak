@@ -97,7 +97,7 @@ function AdvancedSettings({ s, save }: { s: SettingsMap; save: Save }) {
         <Row label="Memory search" help="How memories, documents and tools are found by meaning is now under Memory & documents › Search by meaning." />
       </Group>
 
-      <Group title="Traces" description="Every reply records where its time went (thinking, tools, waiting for you). See it under Activity › Timing. Traces hold timings, tool names and token counts, never message text.">
+      <Group title="Traces" description="Every reply records where its time went (thinking, tools, waiting for you). See it under Activity › Where the time went. Traces hold timings, tool names and token counts, never message text.">
         <Row label="Send to an OpenTelemetry collector" help="Optional. An OTLP/HTTP address such as http://localhost:4318/v1/traces (Jaeger, Grafana, Arize Phoenix). Leave empty to keep traces on this PC." stack>
           <TextField wide mono value={s.trace_export_url || ""} placeholder="http://localhost:4318/v1/traces" onCommit={(v) => save({ trace_export_url: v.trim() })} />
         </Row>

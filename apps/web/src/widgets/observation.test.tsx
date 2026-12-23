@@ -23,7 +23,7 @@ describe("screenshots", () => {
     expect(html.includes("data:image")).toBe(false);
   });
   it("shares one panel with artifacts, activity and research", () => {
-    const html = renderToStaticMarkup(<RightPanel apiBase="http://api" sessionId="chat-a" tab="screen" onTab={() => {}} artifact={{ id: "artifact-a" }} observation={data} activity={[]} width={460} onWidth={() => {}} measureRoom={() => ({ room: 1200, scale: 1 })} overlay={false} onClose={() => {}} />);
+    const html = renderToStaticMarkup(<RightPanel apiBase="http://api" sessionId="chat-a" tab="screen" onTab={() => {}} artifact={{ id: "artifact-a" }} observation={data} activity={[]} activityContext={{ live: null, title: "", people: [], assistant: "Echo", onStop() {}, onChanged() {}, onOpenAddress() {} }} width={460} onWidth={() => {}} measureRoom={() => ({ room: 1200, scale: 1 })} overlay={false} onClose={() => {}} />);
     expect(html.match(/role="tablist"/g)?.length).toBe(1);
     for (const tab of ["artifact", "activity", "research", "screen"]) expect(html.includes(`data-tab="${tab}"`)).toBe(true);
     expect(html.includes("Screenshot")).toBe(true);
