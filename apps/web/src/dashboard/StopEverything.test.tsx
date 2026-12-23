@@ -32,6 +32,7 @@ const mount = async () => {
   const button = () => elements(view.current).find((el) => el.type === "button" && /stop everything/i.test(el.props["aria-label"] || ""));
   return {
     button,
+    named: (label: string) => elements(view.current).find((el) => el.type === "button" && words(el) === label),
     alert: () => words(elements(view.current).find((el) => el.props?.role === "alert")),
     async press(label: string) {
       elements(view.current).find((el) => el.type === "button" && words(el) === label).props.onClick();
@@ -58,7 +59,16 @@ beforeEach(() => {
     return answer(stop, { paused: true }, init?.signal);
   });
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(async () => {
+  // What the button knows outlives it: end each test with a stop that worked, then a resume.
+  stop = "ok"; statusReads = "ok"; paused = false;
+  const view = await mount();
+  if (view.named("Try again")) await view.press("Try again");
+  paused = false;
+  await mount();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("Stop everything", () => {
   it("needs two clicks, and says nothing when it worked", async () => {
@@ -111,6 +121,44 @@ describe("Stop everything", () => {
     paused = true;
     await view.stop();
     expect(view.alert()).toContain("The stop may be incomplete.");
+  });
+
+  // Collapsing the sidebar (a narrow window does it too) mounts a new button.
+  it("keeps the alert when the sidebar collapses, until the agents are resumed or it is dismissed", async () => {
+    stop = "error";
+    await (await mount()).stop();
+    const collapsed = await mount();
+    expect(collapsed.alert()).toContain("Not stopped.");
+    await collapsed.press("Dismiss");
+    expect((await mount()).alert()).toBe("");
+  });
+
+  it("keeps Stopping… and the outcome when the sidebar collapses while it stops", async () => {
+    stop = "silent";
+    await (await mount()).stop();
+    const collapsed = await mount();
+    expect(words(collapsed.button())).toBe("Stopping…");
+    expect(collapsed.button().props.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(collapsed.alert()).toContain("Not stopped. Echo didn't answer in time");
+    expect(collapsed.button().props.disabled).toBe(false);
+    expect(posts).toBe(1);
+  });
+
+  it("Try again shows that it is busy when the stop was incomplete, and resuming ends the matter", async () => {
+    stop = "error";
+    const view = await mount();
+    paused = true;
+    await view.stop();
+    stop = "silent";
+    await view.press("Try again");
+    expect(view.alert()).toContain("The stop may be incomplete.");
+    expect(view.named("Stopping…")?.props.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(view.named("Try again")?.props.disabled).toBe(false);
+    paused = false; // resumed elsewhere
+    await vi.advanceTimersByTimeAsync(16000);
+    expect(view.alert()).toBe("");
   });
 
   it("Try again stops everything and clears the message", async () => {
