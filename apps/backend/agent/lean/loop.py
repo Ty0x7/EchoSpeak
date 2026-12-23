@@ -4057,6 +4057,10 @@ class LeanTurn:
                      or ("" if preview_change["op"] == "create" else file_changes.content_mark(target)))
             if shown == "folder":
                 target = None  # its files aren't compared here: the work record's own check stays in charge
+
+        def same_file() -> bool:
+            return self.toolbox.leads_to(name, args, str(preview_change["path"]))
+
         approval = broker.open(
             session_id=self.session_id,
             request_id=self.request_id,
@@ -4069,6 +4073,7 @@ class LeanTurn:
             scope=scope,
             file_change=preview_change,
             compares_file=target is not None,
+            same_file=same_file if preview_change else None,
         )
         if self.ensure_work and self.work_context is None:
             self.work_context = self.ensure_work()
@@ -4089,7 +4094,8 @@ class LeanTurn:
             if item.get("kind") == "approval" and item.get("id") == approval.id:
                 item["decision"] = decision
         self.emit({"type": "approval_resolved", "id": approval.id, "decision": decision, "tool_call_id": call.id})
-        changed = decision == "allow" and target and file_changes.content_mark(target) != shown
+        moved = decision == "allow" and preview_change and not same_file()
+        changed = moved or decision == "allow" and target and file_changes.content_mark(target) != shown
         if self.work_context:
             # The answer was for this call only. Left open, an Allow that isn't used here would let the same call run
             # later without a card.
@@ -4098,6 +4104,9 @@ class LeanTurn:
                     self.work_context.coordinator.consume_approval(self.work_context, name, args)
             finally:
                 self.work_context.coordinator.retire_approval(approval.id)
+        if moved:
+            return False, (f"Not run: the path of this {name} leads to another file than its approval card showed, so nothing "
+                           "was changed. Read the file again, then make the change if it is still needed."), "skipped"
         if changed:
             # Someone, most likely the owner, changed the file while the card waited: that change must not be lost.
             return False, (f"Not run: {preview_change.get('display_path') or target.name} changed while its approval card "

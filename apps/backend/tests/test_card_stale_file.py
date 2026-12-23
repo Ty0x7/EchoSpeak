@@ -23,6 +23,7 @@ from tests.test_lean_runtime import ScriptedClient, _Entry, _turn
 OLD = "one\ntwo\n"
 NEW = "one\ntwo\nthree\n"
 OWNER = "one\ntwo\nadded by the owner\n"
+OTHER = "another file\nwith two of its own\n"
 
 
 @pytest.fixture
@@ -31,13 +32,16 @@ def play(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "_state_store", store)
     monkeypatch.setattr(settings, "approval_timeout_seconds", lambda: 3)
 
-    def run(tool, args, during, *, files=None, reply="allow", work=False, again=None):
+    def run(tool, args, during, *, files=None, reply="allow", work=False, again=None, link=False):
         """``during`` changes the project while the card is open; then the card is answered. With ``again``, the agent
-        repeats the same call after ``again`` changed the project. ``run.cards`` lists the cards shown."""
+        repeats the same call after ``again`` changed the project. ``link``: link.md leads to plan.md.
+        ``run.cards`` lists the cards shown."""
         monkeypatch.setattr(settings, "approval_mode", lambda: "always")
         root = _project(tmp_path, {"plan.md": OLD} if files is None else files)
         (root / "drafts").mkdir()
         (root / "drafts" / "old.md").write_text(OLD)
+        if link:
+            (root / "link.md").symlink_to(root / "plan.md")
 
         def write(a):
             with (root / a["path"]).open("a" if a.get("append") else "w") as handle:
@@ -253,31 +257,35 @@ LINK_CALLS = [("file_write", {"path": "link.md", "content": NEW}),
 
 @pytest.mark.parametrize("work", [False, True])
 @pytest.mark.parametrize("tool, args", LINK_CALLS, ids=["write", "append", "edit"])
-def test_a_link_pointed_at_another_file_while_the_card_was_open(play, monkeypatch, tool, args, work):
-    make = _project
-    monkeypatch.setattr("tests.test_card_stale_file._project", lambda tmp, files: _linked(make(tmp, files)))
-
+def test_a_link_pointed_at_another_file_while_the_card_was_open(play, tool, args, work):
     def during(root):
         (root / "link.md").unlink()
         (root / "link.md").symlink_to(root / "b.md")
 
-    root, output, errors = play(tool, args, during, files={"plan.md": OLD, "b.md": OWNER}, work=work)
-    assert (root / "b.md").read_text() == OWNER and (root / "plan.md").read_text() == OLD
+    root, output, errors = play(tool, args, during, files={"plan.md": OLD, "b.md": OTHER}, work=work, link=True)
+    assert (root / "b.md").read_text() == OTHER and (root / "plan.md").read_text() == OLD
     assert "stale" in errors[0] if work else "leads to another file" in output
 
 
 @pytest.mark.parametrize("work", [False, True])
 @pytest.mark.parametrize("tool, args", LINK_CALLS, ids=["write", "append", "edit"])
-def test_a_link_that_stays_as_it_was_still_works(play, monkeypatch, tool, args, work):
-    make = _project
-    monkeypatch.setattr("tests.test_card_stale_file._project", lambda tmp, files: _linked(make(tmp, files)))
-    root, output, errors = play(tool, args, lambda root: None, work=work)
+def test_a_link_that_stays_as_it_was_still_works(play, tool, args, work):
+    root, output, errors = play(tool, args, lambda root: None, work=work, link=True)
     assert not errors and (root / "plan.md").read_text() != OLD and output.startswith(("Wrote", "Edited"))
 
 
-def _linked(root: Path) -> Path:
-    (root / "link.md").symlink_to(root / "plan.md")
-    return root
+@pytest.mark.parametrize("work", [False, True])
+def test_deleting_a_link_is_judged_by_the_link_not_the_file_it_leads_to(play, work):
+    def pointed_elsewhere(root):
+        (root / "link.md").unlink()
+        (root / "link.md").symlink_to(root / "copy.md")
+
+    args = {"path": "link.md"}
+    root, output, _ = play("file_delete", args, pointed_elsewhere, files={"plan.md": OLD, "copy.md": OLD}, work=work, link=True)
+    assert (root / "link.md").is_symlink() and "changed while its approval card was open" in output
+    shutil.rmtree(root)
+    root, output, errors = play("file_delete", args, _owner_edits, work=work, link=True)
+    assert not errors and not (root / "link.md").is_symlink() and (root / "plan.md").read_text() == OWNER
 
 
 def test_a_very_large_file_changed_with_its_save_time_put_back_is_noticed(tmp_path, monkeypatch):

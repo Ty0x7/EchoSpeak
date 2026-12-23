@@ -20,6 +20,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -140,9 +141,12 @@ def file_digest(path: Path) -> str:
 
 
 def content_mark(path: Path) -> str:
-    """What tells whether a file changed while its card was open: "" when it isn't there, "folder", its sha256, or
-    for a very large or unreadable file its identity, size and save time."""
+    """What tells whether a file changed while its card was open: "" when it isn't there, "folder", its sha256, where
+    a link leads (only deleting one acts on the link itself), or for a very large or unreadable file its identity,
+    size and times. The change time (ctime) also shows an edit whose save time was put back."""
     try:
+        if path.is_symlink():
+            return f"link: {os.readlink(path)}"
         if path.is_dir():
             return "folder"
         stat = path.stat()
@@ -155,7 +159,7 @@ def content_mark(path: Path) -> str:
             return file_digest(path)
         except OSError:
             pass
-    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
 
 
 def still_as_shown(record: Optional[dict[str, Any]]) -> bool:
@@ -326,6 +330,13 @@ def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
         return src, None
 
 
+def call_path(name: str, args: dict[str, Any]) -> Optional[Path]:
+    """The path a proposed change records for this call, as it resolves now. Call inside the tool context."""
+    if name == "file_move":
+        return _move_ends(args)[1]
+    return (_resolve_item if name == "file_delete" else _resolve)(args.get("path") or args.get("file_path"))
+
+
 def snapshot(name: str, args: dict[str, Any]) -> Optional[Snapshot]:
     """The file(s) a tracked call touches, read before it runs. Call inside the tool context."""
     if name not in TRACKED or not isinstance(args, dict):
@@ -434,7 +445,7 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
                 return None
             side = _item_side(src)
             return build(path=dst, op="move", before=side, after=side, root=root, status="proposed", move_from=src)
-        path = (_resolve_item if name == "file_delete" else _resolve)(args.get("path") or args.get("file_path"))
+        path = call_path(name, args)
         if path is None:
             return None
         before = _item_side(path) if name == "file_delete" else read_side(path)

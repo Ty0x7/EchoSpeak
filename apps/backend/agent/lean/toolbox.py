@@ -960,6 +960,15 @@ class Toolbox:
             logger.debug("Proposed file_change for {} failed", name, exc_info=True)
             return None
 
+    def leads_to(self, name: str, args: dict[str, Any], path: str) -> bool:
+        """Whether this file call still acts on ``path``, the one its card shows: a link can be pointed elsewhere."""
+        from agent.lean import file_changes
+
+        try:
+            return str(self._in_tool_context(lambda: file_changes.call_path(self.resolve_name(name), args))) == path
+        except Exception:
+            return False
+
     def _unavailable(self, name: str) -> ToolResult:
         """A call to a tool this turn doesn't have: the owner's setting (refused) or a name that doesn't exist (skipped)."""
         from agent.lean import capabilities
