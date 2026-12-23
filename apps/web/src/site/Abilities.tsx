@@ -15,7 +15,7 @@ const End = ({ children }: { children: React.ReactNode }) => <p className="t-don
 
 const ABILITIES = [
   {
-    act: "build", title: "Works in your project",
+    act: "think", title: "Works in your project",
     text: "Attach a folder you trust and switch on editing. Echo changes the code, runs the tests, and keeps a copy of a file before overwriting it.",
     lines: [
       <Ask>Let people add a gift note to an order.</Ask>,
@@ -90,7 +90,16 @@ const ABILITIES = [
 
 /** The things pixel Echo acts with, on the same grid of big pixels as its body. */
 const PROPS: Record<string, React.ReactNode> = {
-  build: <><svg className="ab-hammer" viewBox="0 0 7 9"><path className="px-o" d="M0 0h7v3H0z" /><path className="px-l" d="M1 1h5v1H1z" /><path className="px-o" d="M3 3h1v6H3z" /></svg><svg className="ab-block" viewBox="0 0 7 4"><path className="px-o" d="M0 0h7v4H0z" /><path className="px-l" d="M1 1h5v2H1z" /></svg></>,
+  think: <>
+    <svg className="ab-thought" viewBox="0 0 13 9">
+      <path className="px-o" d="M3 0h9v1H3zM2 1h1v5H2zM12 1h1v5h-1zM3 6h9v1H3zM0 7h2v2H0z" /><path className="px-w" d="M3 1h9v5H3z" />
+      <path className="px-b" d="M4 3h1v2H4z" /><path className="px-b" d="M7 3h1v2H7z" /><path className="px-b" d="M10 3h1v2h-1z" />
+    </svg>
+    <svg className="ab-idea" viewBox="0 0 9 11">
+      <path className="px-o" d="M2 0h5v1H2zM1 1h1v1H1zM7 1h1v1H7zM0 2h1v4H0zM8 2h1v4H8zM1 6h1v1H1zM7 6h1v1H7zM2 7h1v3H2zM6 7h1v3H6zM3 10h3v1H3z" />
+      <path className="px-l" d="M2 1h5v1H2zM1 2h7v4H1zM2 6h5v1H2zM3 7h3v1H3z" /><path className="px-w" d="M2 2h2v2H2z" /><path className="px-b" d="M3 8h3v2H3z" />
+    </svg>
+  </>,
   check: <svg className="ab-check" viewBox="0 0 9 9"><path className="px-b" d="M0 0h9v9H0z" /><path className="px-w" d="M7 2h1v1H7zM6 3h2v1H6zM1 4h1v1H1zM5 4h2v1H5zM1 5h2v1H1zM4 5h2v1H4zM2 6h3v1H2zM3 7h1v1H3z" /></svg>,
   search: <svg className="ab-glass" viewBox="0 0 10 10"><path className="px-o" d="M1 0h5v1H1zM0 1h1v5H0zM6 1h1v5H6zM1 6h5v1H1zM7 7h1v1H7zM8 8h2v2H8z" /><path className="px-l" d="M1 1h5v5H1z" opacity=".35" /></svg>,
   remember: <svg className="ab-note" viewBox="0 0 8 6"><path className="px-o" d="M0 0h8v6H0z" /><path className="px-w" d="M1 1h6v4H1z" /><path className="px-b" d="M2 2h4v1H2zM2 4h2v1H2z" /></svg>,
@@ -129,9 +138,9 @@ export function Abilities() {
           <div className="px ab-echo" data-act={act} key={`echo-${round}`} aria-hidden="true">
             <i className="px-shadow" /><span className="ab-body"><PixelSprite /></span>{PROPS[act]}
           </div>
-          <button type="button" className="ab-pause" onClick={() => setPlaying((on) => !on)}>
+          <button type="button" className="ab-pause" aria-label={playing ? "Pause the six jobs" : "Play the six jobs"} onClick={() => setPlaying((on) => !on)}>
             <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">{playing ? <path d="M3 2h4v12H3zM9 2h4v12H9z" /> : <path d="M4 2l10 6-10 6z" />}</svg>
-            {playing ? "Pause" : "Play"}
+            <span>{playing ? "Pause" : "Play"}</span>
           </button>
         </div>
         <div className="ab-stage">
