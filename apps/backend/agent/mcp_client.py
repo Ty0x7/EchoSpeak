@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import copy
 import hashlib
 import json
 import re
@@ -305,6 +306,15 @@ class MCPSession:
         self._closed = False
         # Set when the user stops a turn waiting on a long task; the task is then cancelled on the server.
         self._stop_tasks = threading.Event()
+
+    @property
+    def connected(self) -> bool:
+        """Running, and the server is still there: ``running`` alone stays true after the server's process exits,
+        while the SDK closes the connection. A hosted server that restarted no longer knows the session; the SDK then
+        fails every call with "Session terminated"."""
+        dispatcher = getattr(self._session, "_dispatcher", None)
+        return bool(self.state.running and self._session is not None and not getattr(dispatcher, "_closed", False)
+                    and self.state.last_error != "Session terminated")
 
     def _task_status(self, text: str) -> None:
         self.state.last_progress = {"message": str(text)[:300], "at": time.time()}
@@ -636,6 +646,9 @@ class MCPSession:
         self.state.running = False
 
 
+RETRY_SECONDS = 60.0  # a server that didn't start is tried again by a new chat at most this often
+
+
 class MCPManager:
     """Manage SDK sessions and project capability-level policy into ToolRegistry."""
 
@@ -645,6 +658,8 @@ class MCPManager:
         self.initialized = False
         self.last_error = ""
         self._registered_names: List[str] = []
+        self._configs: Dict[str, Any] = {}  # each server's settings as they were when it was last started
+        self._tried: Dict[str, float] = {}  # and when that was
         # MCP Apps (agent/mcp_apps.py): registered tool -> its view; (server, tool) -> what apps may call.
         self.ui_tools: Dict[str, Dict[str, str]] = {}
         self.app_tools: Dict[tuple, Dict[str, Any]] = {}
@@ -735,20 +750,58 @@ class MCPManager:
             allow_global=bool(config.get("allow_global", not bool(config.get("project_ids")))),
         )
 
-    def initialize_servers(self, servers: Any) -> Dict[str, Any]:
+    def _settled(self, servers: dict[str, Any]) -> set[str]:
+        """The servers a new chat must leave alone: configured as before, and connected, turned off or not started
+        when it was tried just now."""
+        return {
+            name for name, state in self.servers.items()
+            if name in servers and self._configs.get(name) == servers[name]
+            and (not state.enabled or (name in self.sessions and self.sessions[name].connected)
+                 or (not state.running and time.monotonic() - self._tried.get(name, 0.0) < RETRY_SECONDS))
+        }
+
+    def _drop_server(self, name: str) -> None:
+        """Stop one server and take its tools out; the others go on."""
+        from agent.tool_registry import ToolRegistry
+
+        session = self.sessions.pop(name, None)
+        if session is not None:
+            session.stop()
+        for tool in list(self._registered_names):
+            entry = ToolRegistry.get(tool)
+            if entry is not None and entry.owner == f"mcp:{name}":
+                ToolRegistry.remove_owned(tool, entry.owner)
+                self._registered_names.remove(tool)
+        self.ui_tools = {tool: row for tool, row in self.ui_tools.items() if row["server"] != name}
+        self.app_tools = {key: row for key, row in self.app_tools.items() if key[0] != name}
+        self.servers.pop(name, None)
+
+    def initialize_servers(self, servers: Any, *, force: bool = True) -> Dict[str, Any]:
+        """Start the configured servers. Approving, signing in and a privacy change restart all of them. A new chat
+        passes ``force=False``: only what is new, changed or down is started, so calls in other chats go on."""
         from agent import mcp_trust
 
         with self._lock:
-            self.shutdown()
+            keep: set[str] = set()
+            if force or not isinstance(servers, dict):
+                self.shutdown()
+            else:
+                keep = self._settled(servers)
+                for name in [name for name in self.servers if name not in keep]:
+                    self._drop_server(name)
+                if keep and all(name in keep for name, raw in servers.items() if isinstance(raw, dict)):
+                    return self.status()
             self.last_error = ""
             if not isinstance(servers, dict) or not servers:
                 return self.status()
             mcp_trust.adopt_existing(servers)
             for name, raw in servers.items():
-                if not isinstance(raw, dict):
+                if not isinstance(raw, dict) or name in keep:
                     continue
                 state = self._state_from_config(str(name), raw)
                 self.servers[state.name] = state
+                self._configs[state.name] = copy.deepcopy(raw)
+                self._tried[state.name] = time.monotonic()
                 if not state.enabled:
                     state.last_error = "disabled in Connection configuration"
                     self._sync_connection(state, raw)
