@@ -1,0 +1,182 @@
+"""The desktop keyring can be locked, missing or slow. The saved settings must still load, and nothing that is saved
+while the keys can't be read may erase them."""
+
+import json
+import os
+import stat
+
+import pytest
+from fastapi.testclient import TestClient
+
+import config as config_module
+from agent import credential_posix, model_runtime
+from api.routes import settings as settings_routes
+from api.server import app
+from config import SETTINGS_PATH, SETTINGS_SECRETS_PATH, Config, config, read_runtime_override_payload, write_runtime_override_payload
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the desktop keyring is the non-Windows store")
+
+SAVED = {
+    "github_token": "ghp_fake",
+    "openai": {"api_key": "sk-fake", "model": "gpt-test"},
+    "privacy_mode": "offline",
+    "user_display_name": "A",
+    "api": {"host": "0.0.0.0", "port": 8123},
+    "mcp_servers": {"notes": {"command": "notes", "enabled": False, "env": {"NOTES_TOKEN": "fake"}}},
+}
+
+
+class Keyring:
+    def __init__(self, monkeypatch):
+        self.monkeypatch, self.real = monkeypatch, credential_posix.wrapping_key
+
+    def lock(self):
+        def locked(*_args, **_kwargs):
+            raise credential_posix.WrappingKeyUnavailable("the keyring is locked")
+        self.monkeypatch.setattr(credential_posix, "wrapping_key", locked)
+        config.reload()
+
+    def unlock(self):
+        self.monkeypatch.setattr(credential_posix, "wrapping_key", self.real)
+
+
+@pytest.fixture
+def keyring(monkeypatch):
+    before = read_runtime_override_payload()
+    ring = Keyring(monkeypatch)
+    yield ring
+    ring.unlock()
+    write_runtime_override_payload(before)
+    config.reload()
+
+
+@pytest.fixture
+def locked(keyring):
+    write_runtime_override_payload(SAVED)
+    keyring.lock()
+    return keyring
+
+
+client = TestClient(app, client=("127.0.0.1", 5000), base_url="http://127.0.0.1:8000")
+
+
+def _saved_after_unlock(ring):
+    ring.unlock()
+    return read_runtime_override_payload()
+
+
+def test_the_other_settings_still_load(locked):
+    started = Config()
+    assert started.privacy_mode == "offline"
+    assert (started.user_display_name, started.openai.model, started.api.port) == ("A", "gpt-test", 8123)
+    assert started.github_token == "" and started.openai.api_key == ""
+
+
+def test_what_needs_a_key_to_be_safe_stays_off(locked):
+    # A server open to the network without its key refuses to start, and a connector without its key looks edited.
+    started = Config()
+    assert started.api.host in {"127.0.0.1", "localhost"}
+    assert not started.mcp_servers
+
+
+def test_a_switch_is_saved_and_the_keys_survive(locked):
+    response = client.put("/settings", json={"voice_read_aloud": True})
+    assert response.status_code == 200, response.text
+    assert "_credential_refs" not in response.text
+    assert config.privacy_mode == "offline" and config.voice_read_aloud is True
+    assert _saved_after_unlock(locked) == {**SAVED, "voice_read_aloud": True}
+
+
+def test_the_heartbeat_and_workspace_saves_keep_the_keys(locked, tmp_path):
+    assert client.post("/heartbeat", json={"heartbeat_interval": 45}).status_code == 200
+    assert client.post("/workspace", json={"root": str(tmp_path)}).status_code == 200
+    assert config.heartbeat_interval == 45 and not config.mcp_servers
+    assert _saved_after_unlock(locked) == {**SAVED, "heartbeat_interval": 45, "file_tool_root": str(tmp_path)}
+
+
+@pytest.mark.parametrize("patch", [
+    {"notion_token": "fake"}, {"github_token": ""}, {"openai": {"api_key": "sk-other"}},
+    {"mcp_servers": {"notes": {"command": "something-else"}}},
+])
+def test_changing_a_key_or_a_connector_is_refused_with_the_reason(locked, patch):
+    before = SETTINGS_PATH.read_bytes()
+    response = client.put("/settings", json=patch)
+    assert response.status_code == 503
+    assert "not saved" in response.json()["detail"] and "the keyring is locked" in response.json()["detail"]
+    assert SETTINGS_PATH.read_bytes() == before
+    assert _saved_after_unlock(locked) == SAVED
+
+
+def test_the_first_start_setup_does_not_replace_saved_settings(locked, monkeypatch):
+    # Only a cloud key is saved, so nothing in the readable settings says a model was chosen.
+    locked.unlock()
+    write_runtime_override_payload({"openai": {"api_key": "sk-fake"}})
+    locked.lock()
+    monkeypatch.delenv("USE_LOCAL_MODELS", raising=False)
+    monkeypatch.delenv("LOCAL_MODEL_NAME", raising=False)
+    monkeypatch.setattr(settings_routes, "_AUTOCONFIG_LAST", 0.0)
+    monkeypatch.setattr(model_runtime, "detect_local_providers", lambda *a, **k: [
+        {"provider": "ollama", "base_url": "http://localhost:11434", "models": ["other"], "running": True}])
+    assert settings_routes._autoconfigure_local_provider() is None
+    assert _saved_after_unlock(locked) == {"openai": {"api_key": "sk-fake"}}
+
+
+def test_a_keyring_that_unlocks_between_reading_and_saving_loses_nothing(locked):
+    payload = read_runtime_override_payload()
+    locked.unlock()
+    write_runtime_override_payload({**payload, "user_display_name": "B"})
+    assert read_runtime_override_payload() == {**SAVED, "user_display_name": "B"}
+
+
+def test_no_keyring_and_no_saved_key_works_as_usual(keyring):
+    write_runtime_override_payload({"user_display_name": "A"})
+    keyring.lock()
+    assert Config().user_display_name == "A"
+    assert client.put("/settings", json={"voice_read_aloud": True}).status_code == 200
+    assert read_runtime_override_payload() == {"user_display_name": "A", "voice_read_aloud": True}
+    refused = client.put("/settings", json={"github_token": "ghp_new"})
+    assert refused.status_code == 503 and "the keyring is locked" in refused.json()["detail"]
+    assert read_runtime_override_payload() == {"user_display_name": "A", "voice_read_aloud": True}
+
+
+def test_keys_in_the_old_plain_file_load_without_a_keyring_and_are_not_erased(keyring):
+    write_runtime_override_payload({"user_display_name": "A", "privacy_mode": "offline"})
+    config_module._write_json_dict(SETTINGS_SECRETS_PATH, {"github_token": "ghp_old"}, chmod_owner_only=True)
+    keyring.lock()
+    started = Config()
+    assert (started.privacy_mode, started.github_token) == ("offline", "ghp_old")
+    assert client.put("/settings", json={"voice_read_aloud": True}).status_code == 503
+    assert json.loads(SETTINGS_SECRETS_PATH.read_text()) == {"github_token": "ghp_old"}
+
+
+def test_old_plain_keys_never_replace_stored_ones_that_cannot_be_read(locked):
+    config_module._write_json_dict(SETTINGS_SECRETS_PATH, {"notion_token": "fake-old"}, chmod_owner_only=True)
+    Config()
+    assert _saved_after_unlock(locked) == {**SAVED, "notion_token": "fake-old"}
+
+
+def test_keys_that_are_gone_for_good_can_be_entered_again(locked):
+    for path in (config_module.DATA_DIR / "credentials").glob("*.bin"):
+        path.unlink()
+    locked.unlock()
+    assert client.put("/settings", json={"github_token": "ghp_new"}).status_code == 200
+    assert read_runtime_override_payload()["github_token"] == "ghp_new"
+    assert config.privacy_mode == "offline"
+
+
+def test_a_save_that_fails_midway_leaves_the_old_settings(keyring, monkeypatch):
+    write_runtime_override_payload({"user_display_name": "A"})
+    SETTINGS_PATH.chmod(0o640)
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(config_module.os, "fsync", full_disk)
+    with pytest.raises(OSError):
+        write_runtime_override_payload({"user_display_name": "B"})
+    monkeypatch.undo()
+    assert read_runtime_override_payload() == {"user_display_name": "A"}
+    write_runtime_override_payload({"user_display_name": "B"})
+    assert read_runtime_override_payload() == {"user_display_name": "B"}
+    assert stat.S_IMODE(SETTINGS_PATH.stat().st_mode) == 0o640
+    assert not [p.name for p in SETTINGS_PATH.parent.iterdir() if p.name.endswith(".tmp")]
