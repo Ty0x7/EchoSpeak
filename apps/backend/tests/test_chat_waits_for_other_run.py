@@ -131,8 +131,71 @@ def test_a_free_chat_starts_without_a_wait(monkeypatch):
     assert [event["type"] for event in events] == ["run_start"]
     # And it left the chat free for the next turn.
     assert session.run("again")["success"] is True
-    other = []
-    checker = threading.Thread(target=lambda: other.append(runtime._session_lock(thread).acquire(blocking=False)))
+    free = []
+
+    def next_turn():
+        lock = runtime._session_lock(thread)
+        free.append(lock.wait(lock.join_line(), 0))
+        lock.release()
+
+    checker = threading.Thread(target=next_turn)
     checker.start()
     checker.join()
-    assert other == [True]
+    assert free == [True]
+
+
+def _send(thread, message):
+    """One message on its own thread, returned once it waits."""
+    waiting, cancel = threading.Event(), threading.Event()
+    session = runtime.LeanSession(agent=None, session_id=thread, request_id=message, cancel=cancel,
+                                  emit=lambda event: waiting.set() if event["type"] == "session_wait" else None)
+    worker = threading.Thread(target=session.run, args=(message,), daemon=True)
+    worker.start()
+    assert waiting.wait(5)
+    return worker, cancel
+
+
+@pytest.mark.parametrize("delay", [0.05, 0.1, 0.15, 0.2])
+def test_waiting_messages_run_in_the_order_they_were_sent(monkeypatch, busy_chat, delay):
+    thread, release = busy_chat
+    ran = _answer(monkeypatch)
+    workers = []
+    for message in ("one", "two", "three"):
+        workers.append(_send(thread, message)[0])
+        time.sleep(0.07)
+    time.sleep(delay)
+    release.set()
+    for worker in workers:
+        worker.join(5)
+    assert [message for message, _ in ran] == ["one", "two", "three"]
+
+
+def test_a_stopped_message_keeps_its_place_and_does_not_block_the_next(monkeypatch, busy_chat):
+    thread, release = busy_chat
+    ran = _answer(monkeypatch)
+    first, cancel = _send(thread, "one")
+    second, _ = _send(thread, "two")
+    cancel.set()
+    first.join(5)
+    assert not first.is_alive() and ran == []
+    release.set()
+    second.join(5)
+    assert ran == [("one", True), ("two", False)]
+
+
+def test_a_wait_that_fails_does_not_block_the_chat(monkeypatch, busy_chat):
+    thread, release = busy_chat
+    ran = _answer(monkeypatch)
+
+    def broken(_event):
+        raise RuntimeError("the client is gone")
+
+    session = runtime.LeanSession(agent=None, session_id=thread, request_id="r", emit=lambda _event: None,
+                                  cancel=threading.Event())
+    monkeypatch.setattr(session, "emit", broken)
+    with pytest.raises(RuntimeError):
+        session.run("lost")
+    worker, _ = _send(thread, "next")
+    release.set()
+    worker.join(5)
+    assert ran == [("next", False)]
