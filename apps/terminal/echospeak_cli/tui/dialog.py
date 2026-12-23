@@ -1,9 +1,9 @@
 """Dialogs that replace the composer: approvals, questions, confirmations and pickers (spec §3.7).
 
-The model here is pure: options, selection, the 300 ms input guard and key handling return an
-``Action``; the app turns actions into backend calls. Nothing ever defaults to allow: an approval
-opens with "Yes, allow once" highlighted only as a cursor position, and Enter during the guard
-window does nothing.
+The model here is pure: options, selection, the input guard and key handling return an ``Action``;
+the app turns actions into backend calls. Nothing ever defaults to allow: an approval opens with
+nothing highlighted, and it takes a key as an answer only after a quiet moment. Every key pressed
+before that starts the wait again, so a sentence typed while the card opens is never an answer.
 """
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from typing import Any, Callable, Optional
 from ..render import one_line
 
 GUARD_S = 0.3
+# Cards open by themselves, often mid-sentence. Longer than the gap between two keys of a slow typist, and
+# than the usual delay before a held key repeats (up to 0.66 s).
+CARD_GUARD_S = 0.7
 
 
 @dataclass
@@ -29,7 +32,7 @@ class Option:
 class Action:
     kind: str                 # choose | text | cancel | none
     value: Any = None
-    text: str = ""
+    text: str = ""            # on "none": a typed character the dialog did not use
 
 
 def approval_options(evt: dict, agent: str = "Echo") -> list[Option]:
@@ -75,7 +78,7 @@ class Dialog:
     body: list[tuple[str, str]] = field(default_factory=list)   # (style class, text) lines
     footer: str = ""
     selected: int = 0              # -1: nothing highlighted, Enter does nothing
-    opened_at: float = 0.0
+    opened_at: float = 0.0         # the guard counts from here: the opening, or the last key it ignored
     guard: float = GUARD_S
     text_mode: bool = False        # the inline text field is open
     text_prompt: str = ""
@@ -89,6 +92,7 @@ class Dialog:
     filterable: bool = False
     change: Any = None             # approvals for file tools: the proposed diffview.Change
     diff_top: int = 0              # first diff row shown (pgup/pgdn)
+    hidden: int = 0                # lines of the command or arguments that body leaves out
 
     def scroll_diff(self, delta: int, total: int, page: int) -> None:
         """PgUp/PgDn in the diff; never moves the option cursor and is never a decision."""
@@ -101,8 +105,18 @@ class Dialog:
         hits = [(i, o) for i, o in enumerate(self.options) if f in (o.label + " " + o.hint).lower()]
         return hits
 
+    @property
+    def is_card(self) -> bool:
+        """It asks for a decision and may open by itself, unlike a picker the user just opened."""
+        return self.kind != "picker"
+
     def guarded(self, now: float) -> bool:
         return now - self.opened_at < self.guard
+
+    def ignore(self, key: str, now: float) -> Action:
+        """A key that is not an answer: the quiet moment starts again."""
+        self.opened_at = now
+        return Action("none", text=key if len(key) == 1 else "")
 
     def move(self, delta: int) -> None:
         vis = self.visible_options()
@@ -138,6 +152,8 @@ class Dialog:
                         self.text_mode = True
                         return Action("none")
             return Action("cancel", self.escape_value)
+        if self.is_card and self.guarded(now):
+            return self.ignore(key, now)
         if key in {"up", "c-p"}:
             self.move(-1)
             return Action("none")
@@ -145,7 +161,7 @@ class Dialog:
             self.move(1)
             return Action("none")
         if self.guarded(now):
-            return Action("none")   # typed ahead of the dialog: never acted on
+            return self.ignore(key, now)   # typed ahead of the dialog: never acted on
         if key == "enter":
             vis = [i for i, _ in self.visible_options()]
             if self.selected not in vis:
@@ -155,11 +171,11 @@ class Dialog:
             return Action("none")
         if key.isdigit() and key != "0":
             n = int(key) - 1
-            return self.choose(n) if n < len(self.options) else Action("none")
+            return self.choose(n) if n < len(self.options) else self.ignore(key, now)
         for i, o in enumerate(self.options):
             if o.key and o.key == key.lower() and len(key) == 1:
                 return self.choose(i)
-        return Action("none")
+        return self.ignore(key, now)
 
     def submit_text(self, text: str) -> Action:
         """Enter in the inline field. Empty text on 'tell Echo' is a plain deny."""
