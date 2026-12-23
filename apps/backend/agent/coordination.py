@@ -76,7 +76,7 @@ def operation_snapshot(tool: str, args: dict, base_path: str = "") -> dict:
         value = args.get(key)
         if not isinstance(value, str) or not value or "://" in value:
             continue
-        path = Path(value).expanduser()
+        path = Path(os.path.expanduser(value))
         if not path.is_absolute() and base_path:
             path = Path(base_path) / path
         path = path.resolve()
