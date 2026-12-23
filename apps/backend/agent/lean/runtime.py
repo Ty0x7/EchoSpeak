@@ -137,11 +137,16 @@ class _TurnLock:
                 self._changed.notify_all()
 
     def wait(self, place: object, timeout: float | None = None) -> bool:
+        """True once it is this place's turn. If waiting itself fails, the place is given up."""
         me = threading.get_ident()
         with self._changed:
-            if self._owner != me and not self._changed.wait_for(
-                    lambda: self._owner is None and self._line[0] is place, timeout):
-                return False
+            try:
+                if self._owner != me and not self._changed.wait_for(
+                        lambda: self._owner is None and self._line[0] is place, timeout):
+                    return False
+            except BaseException:
+                self.leave_line(place)
+                raise
             self._line.remove(place)
             self._owner = me
             self._depth += 1
@@ -155,12 +160,7 @@ class _TurnLock:
                 self._changed.notify_all()
 
     def __enter__(self) -> "_TurnLock":
-        place = self.join_line()
-        try:
-            self.wait(place)
-        except BaseException:
-            self.leave_line(place)
-            raise
+        self.wait(self.join_line())
         return self
 
     def __exit__(self, *_exc: object) -> None:
