@@ -423,6 +423,17 @@ class ModelTurn:
     audio: list[dict[str, Any]] = field(default_factory=list)
 
 
+# What providers call "the reply reached its limit": Claude's API, Google's own name, the Responses API, some gateways.
+# The loop knows one word for it, `length`; a name it doesn't know would pass half an answer off as a finished one.
+_LIMIT_NAMES = {"length", "max_tokens", "max_output_tokens", "model_length", "model_context_window_exceeded"}
+
+
+def end_reason(value: Any) -> str:
+    """A provider's finish reason, with every name for the output limit turned into `length`."""
+    reason = str(value or "")
+    return "length" if reason.lower() in _LIMIT_NAMES else reason
+
+
 # Servers (address and model) that have marked the end of a reply since EchoSpeak started, with a finish reason or
 # [DONE]. Some never do, and their whole replies look like broken ones; so a stream that just ends, with no error,
 # counts as cut only on a server that is known to mark the end.
@@ -664,9 +675,7 @@ class ChatClient:
         # low/medium/high set its depth. Dropped automatically if rejected.
         self.reasoning_effort = reasoning_effort
         self._live = None
-        # What the current call has cost so far ("prompt" and "completion" as the provider reports them, "chars" that
-        # arrived), for a call that ends without a reply. None until the provider accepts it: a refusal costs nothing.
-        self.partial: Optional[dict[str, int]] = None
+        self._costs = threading.local()
         self.on_audio = None
         timeout = settings.request_timeout_seconds()
         self._http = httpx.Client(
@@ -674,6 +683,22 @@ class ChatClient:
             timeout=httpx.Timeout(timeout, connect=15.0),
             headers=(cloud_headers("anthropic", endpoint.api_key) if endpoint.provider == "anthropic" else {"Authorization": f"Bearer {endpoint.api_key or 'not-needed'}"}) | {"Content-Type": "application/json"},
         )
+
+    @property
+    def partial(self) -> Optional[dict[str, int]]:
+        """What this thread's current call has cost so far ("prompt" and "completion" as the provider reports them,
+        "chars" that arrived), for a call that ends without a reply. None until the provider accepts it: a refusal
+        costs nothing. Per thread, because agents answering side by side in a group share one client."""
+        return getattr(self._costs, "partial", None)
+
+    @partial.setter
+    def partial(self, value: Optional[dict[str, int]]) -> None:
+        self._costs.partial = value
+
+    def error_arrived(self) -> None:
+        """The stream sent an error. If nothing came before it, the provider never began a reply and bills nothing."""
+        if self.partial is not None and not any(self.partial.values()):
+            self.partial = None
 
     def close(self) -> None:
         if self._live is not None:
@@ -721,7 +746,6 @@ class ChatClient:
         # agent can tell the user it can't look at the screenshot (owner, 15 Dec 2026), not an error.
         if has_visual and profile.get("vision") is False:
             self._text_only = True
-        self.partial = None
         raw_messages = messages
         # A model that is text-only, or already refused an image in this chat, gets text notes instead.
         messages = hydrate(messages, images=not getattr(self, "_text_only", False),
@@ -865,7 +889,9 @@ class ChatClient:
                     # Kept, not skipped: without it a broken reply looks like an empty one.
                     err = chunk["error"]
                     turn.stream_error = str(err.get("message") if isinstance(err, dict) else err)[:300]
+                    self.error_arrived()
                     continue
+                self.partial = seen
                 usage = chunk.get("usage")
                 if isinstance(usage, dict):
                     turn.usage = {
@@ -925,7 +951,7 @@ class ChatClient:
                             slot["arguments"] += str(function["arguments"])
                             seen["chars"] += len(str(function["arguments"]))
                     if choice.get("finish_reason"):
-                        turn.finish_reason = str(choice["finish_reason"])
+                        turn.finish_reason = end_reason(choice["finish_reason"])
                 if stalled and not partial_calls and not turn.finish_reason:
                     turn.finish_reason = "repeated_prose"
                     break
