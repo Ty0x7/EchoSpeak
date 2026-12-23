@@ -239,3 +239,10 @@ def test_two_agents_on_one_client_each_read_the_cost_of_their_own_call(monkeypat
     first.join(5)
     # Before: the second call wiped what the first had received, so the first was never counted.
     assert cost == {"first": {"prompt": 0, "completion": 0, "chars": 340}, "second": None}
+
+
+def test_the_count_says_when_part_of_it_is_an_estimate(monkeypatch):
+    _, _, _, events, _ = _serve(monkeypatch, HALF_CALL + _row(finish="length"), DONE)
+    assert any("in 2 calls, partly estimated." in e.get("note", "") for e in events)
+    _, _, _, events, _ = _serve(monkeypatch, HALF_CALL + _row(finish="length") + REPORTED, DONE)
+    assert any("in 2 calls." in e.get("note", "") for e in events) and "estimated" not in str([e.get("note") for e in events])

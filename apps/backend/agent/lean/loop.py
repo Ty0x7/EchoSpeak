@@ -3828,14 +3828,14 @@ class LeanTurn:
             return
         for key, tokens in (("prompt", prompt), ("completion", completion), ("total", prompt + completion)):
             self.usage[key] += tokens
-        self._count_paid(prompt, completion, judged=False)
+        self._count_paid(prompt, completion, judged=False, estimated=estimated)
         self.emit({"type": "side_usage", "kind": "cut_off" if cut else "failed" if exc is not None else "unreported",
                    "prompt": prompt, "completion": completion, "estimated": bool(estimated)})
 
-    def _count_paid(self, prompt: int, completion: int, *, judged: bool = True) -> None:
+    def _count_paid(self, prompt: int, completion: int, *, judged: bool = True, estimated: bool = False) -> None:
         if getattr(self, "cloud", None) is None or not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return
-        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", "") if judged else "")
+        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", "") if judged else "", estimated=estimated)
         self.emit({"type": "cloud_usage", "sent": self.cloud.sent, "received": self.cloud.received,
                    "limit": self.cloud.limit, "near_limit": near})
 
