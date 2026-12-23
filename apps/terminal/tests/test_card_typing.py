@@ -1,7 +1,6 @@
 """A card that opens while you type: the sentence is not an answer, and nothing you approve is out of sight."""
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import pytest
 
@@ -285,32 +284,77 @@ def test_choosing_and_the_mouse_do_not_start_the_wait_again():
     session(go)
 
 
-def test_the_model_question_at_start_up_waits_like_a_card(monkeypatch):
-    models = [SimpleNamespace(name=n, hint="", fits=True) for n in ("one", "two")]
+def _start_up(tui, monkeypatch, count):
+    """The question at start-up when the saved model is gone, with this many others to choose from."""
     saved = []
-    for name, value in {"ollama_base": "http://x", "ollama_models": models, "confirmed_model": "", "model_saved": (False, 0),
-                        "model_setup_reason": "chosen automatically", "gpu_vram_mib": 0, "with_hints": None,
-                        "confirm_model": None}.items():
+    models = [A.control.ModelInfo(f"model {i}", "ollama") for i in range(1, count + 1)]
+    for name, value in {"connected_models": (models, {"provider": "ollama", "model": "gone"}), "gpu_vram_mib": 0,
+                        "model_saved": (True, 8192)}.items():
         monkeypatch.setattr(A.control, name, lambda *a, _value=value, **k: _value)
-    monkeypatch.setattr(A.control, "save_default_model", lambda _client, name, *a: saved.append(name))
 
+    async def apply(model, only_chat=False):
+        saved.append(model.name)
+    tui._apply_model = apply
+    tui.settings = {"use_local_models": True, "local": {"provider": "ollama", "model_name": "gone"}}
+    tui.core.session = None
+    return saved
+
+
+async def _until_asked(tui):
+    asking = A.asyncio.ensure_future(tui._model_setup())
+    for _ in range(20):
+        await A.asyncio.sleep(0)
+    assert "isn't connected" in tui.dialog.body[0][1]
+    return asking
+
+
+@pytest.mark.parametrize("count", [2, 12])          # 12: the list has a filter
+def test_the_model_question_at_start_up_waits_like_a_card(monkeypatch, count):
     async def go(tui):
         desk = Desk(tui)
-        tui.settings = {"use_local_models": True, "local": {"provider": "ollama", "model_name": "one"}}
-        tui.core.session = None
+        saved = _start_up(tui, monkeypatch, count)
         await desk.type("hello")
-        asking = A.asyncio.ensure_future(tui._model_setup())
-        for _ in range(20):
-            await A.asyncio.sleep(0)
-        assert tui.dialog.title == "Choose Echo's model"
+        asking = await _until_asked(tui)
         for key in (Keys.Enter, "2", Keys.Down, Keys.Enter):
             press(tui, key)
             desk.clock += 0.35
         assert tui.dialog is not None and saved == [] and tui.buffer.text == "hello2"
+        assert tui.dialog.filter_text == ""
         desk.clock += 1
-        press(tui, "2")
+        if count > 9:
+            press(tui, "1")                                     # on purpose: the filter, and Enter at once
+            press(tui, "2")
+            press(tui, Keys.Enter)
+        else:
+            press(tui, "2")
         await A.asyncio.wait([asking], timeout=2)
-        assert saved == ["two"]
+        assert saved == ["model 12" if count > 9 else "model 2"]
+    session(go)
+
+
+@pytest.mark.parametrize("count", [2, 12])
+def test_typing_on_into_the_model_question_at_start_up_chooses_nothing(monkeypatch, count):
+    async def go(tui):
+        desk = Desk(tui)
+        saved = _start_up(tui, monkeypatch, count)
+        await desk.type("I have ")
+        await _until_asked(tui)
+        await desk.type("2 cats and 1 dog", gap=0.35)
+        await desk.key(Keys.Enter, after=0.35)
+        assert tui.dialog is not None and saved == [] and tui.buffer.text == "I have 2 cats and 1 dog"
+    session(go)
+
+
+def test_the_model_list_you_open_yourself_keeps_the_short_wait(monkeypatch):
+    async def go(tui):
+        desk = Desk(tui)
+        _start_up(tui, monkeypatch, 2)
+        picking = A.asyncio.ensure_future(tui._pick_model(A.control.connected_models()[0], ("ollama", "model 1")))
+        for _ in range(20):
+            await A.asyncio.sleep(0)
+        desk.clock += 0.35
+        press(tui, "2")
+        assert (await A.asyncio.wait_for(picking, 2)).name == "model 2"
     session(go)
 
 

@@ -289,6 +289,10 @@ def resolve_endpoint(provider: str, model_id: str = "") -> Endpoint:
         # Nothing chosen yet (fresh install): use whatever the app has loaded.
         model = first_local_model(resolved, configured_url) or model
     own = profile_base_url(resolved.value, model)
+    if not own and resolved != ModelProvider.OLLAMA and model and model != "default":
+        # No address written for it: ask which of the known local servers lists it.
+        from agent.model_runtime import model_server_url
+        own = model_server_url(resolved.value, model, configured_url)
     if own:
         # A model with its own server (another runtime, another port) keeps that address whatever the
         # shared local URL says (e.g. Qwen4-35B-A3B on 8081 beside Bonsai on 8080).
