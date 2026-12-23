@@ -212,6 +212,8 @@ class QuerySteerRequest(BaseModel):
     thread_id: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=8000)
     client_request_id: Optional[str] = Field(default=None, max_length=128)
+    # The message this follows up on (its client_request_id). Without it: the one that runs, or the newest that waits.
+    request_id: Optional[str] = Field(default=None, max_length=128)
 
 
 @router.post("/query/steer")
@@ -222,14 +224,15 @@ async def steer_query(request: QuerySteerRequest):
 
     key = _normalize_thread_id(request.thread_id)
     with _ACTIVE_QUERY_CANCEL_LOCK:
-        newest = next((rid for rid, row in reversed(_ACTIVE_QUERY_CANCELLATIONS.items()) if row[0] == key), "")
-        if not newest:
+        mine = [rid for rid, row in _ACTIVE_QUERY_CANCELLATIONS.items() if row[0] == key]
+        target = request.request_id or next((rid for rid in mine if rid == steering.running(key)), mine[-1] if mine else "")
+        if target not in mine:
             raise HTTPException(status_code=409, detail="Nothing is running in this Session; send it as a message instead.")
         try:   # under the lock, so the request can't end between the check and this
-            item = steering.add(key, request.message, request.client_request_id or "", newest)
+            item = steering.add(key, request.message, request.client_request_id or "", target)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key, newest))}
+    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key, target))}
 
 
 @router.post("/query/queue/claim")

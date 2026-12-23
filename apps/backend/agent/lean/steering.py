@@ -59,6 +59,12 @@ def pending(session_id: str, request_id: str = "") -> list[dict[str, Any]]:
         return [dict(row) for row in _INBOX.get(session, []) + _HELD.get((session, request_id), [])]
 
 
+def running(session_id: str) -> str:
+    """The request whose turn runs in this chat; "" when none does."""
+    with _LOCK:
+        return _RUNNING.get(str(session_id or "default"), "")
+
+
 def turn_starts(session_id: str, request_id: str) -> str:
     """This request has the chat now, and reads what was held for it. Returns the request that had it (a run inside
     a run), for turn_ends."""
