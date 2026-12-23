@@ -5,12 +5,22 @@ import "@xterm/xterm/css/xterm.css";
 import { request } from "../projects/model";
 import { createEchoSpeakWebSocket } from "../desktop/bridge";
 import { contextKey, useWorkbench, workbenchUrl, type WorkbenchContext } from "./store";
+import { readThemeChoice, resolveTheme, useTheme } from "../theme/theme";
 import { WorkbenchIcon } from "./icons";
 
 type Snapshot = { id: string; state: string; cursor: number; gap: boolean; output: { seq: number; text: string }[] };
 
+/** Deep blue in the light theme, black in the dark one (theme/blueprint.css colours the panel around it). */
+const COLOURS = {
+  light: { background: "#0b2a78", foreground: "#e6eeff", cursor: "#9db9f8", black: "#0b2a78", blue: "#8fb4ff", brightBlack: "#8aa6e6" },
+  dark: { background: "#0a0a0a", foreground: "#d4d4d4", cursor: "#b7c6fa" },
+};
+
 export function TerminalView({ apiBase, context, id }: { apiBase: string; context: WorkbenchContext; id: string }) {
   const host = useRef<HTMLDivElement>(null);
+  const screen = useRef<XTerm | null>(null);
+  const { theme } = useTheme();
+  useEffect(() => { if (screen.current) screen.current.options.theme = COLOURS[theme]; }, [theme]);
   const [error, setError] = useState("");
   const [state, setState] = useState("Connecting");
   useEffect(() => {
@@ -18,7 +28,8 @@ export function TerminalView({ apiBase, context, id }: { apiBase: string; contex
     let live = true;
     setError(""); setState("Connecting");
     const term = new XTerm({ fontFamily: 'Consolas, "Cascadia Mono", monospace', fontSize: 12, cursorBlink: true,
-      scrollback: 3000, allowProposedApi: false, theme: { background: "#0a0a0a", foreground: "#d4d4d4", cursor: "#b7c6fa" } });
+      scrollback: 3000, allowProposedApi: false, theme: COLOURS[resolveTheme(readThemeChoice())] });
+    screen.current = term;
     const fit = new FitAddon(); term.loadAddon(fit); term.open(host.current);
     term.options.disableStdin = true;
     const socket = createEchoSpeakWebSocket(workbenchUrl(apiBase, context, `terminals/${id}/socket`).replace(/^http/, "ws"));
@@ -44,7 +55,7 @@ export function TerminalView({ apiBase, context, id }: { apiBase: string; contex
     socket.onerror = () => { if (live) setError("Terminal connection unavailable. Reopen the panel to reconnect."); };
     socket.onclose = () => { if (live) { term.options.disableStdin = true; setState("Disconnected"); } };
     fit.fit(); term.focus();
-    return () => { live = false; clearInterval(drain); socket.close(); resize.disconnect(); input.dispose(); term.dispose(); };
+    return () => { live = false; clearInterval(drain); socket.close(); resize.disconnect(); input.dispose(); screen.current = null; term.dispose(); };
   }, [apiBase, id, context.project_id, context.external_session_id]);
   return <div className="wb-terminal-view"><div className="wb-terminal-screen" ref={host} aria-label="Interactive terminal" />
     <div className="wb-terminal-status">{state}{error ? <span role="alert"> · {error}</span> : null}</div></div>;
