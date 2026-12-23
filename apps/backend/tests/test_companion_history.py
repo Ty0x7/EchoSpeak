@@ -5,6 +5,8 @@ import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from agent.companion import commentary, history, native, recap
 from agent.companion.observe import CompanionStore, activity, normalise
 
@@ -115,3 +117,58 @@ def test_quiet_research_workers_stay_visible_and_distinct(tmp_path, monkeypatch)
     answer = recap.answer("other_agents", store, snapshot)
     assert len(snapshot["sessions"]) == 2
     assert "Glados" in answer and "Jarvis" in answer and "unsure" in answer
+
+
+def _claude_session(tmp_path, now, *rows):
+    """The store after reading a Claude Code session: a request, a command it started, then `rows`."""
+    path = tmp_path / "cc.jsonl"
+    base = {"sessionId": "cc", "cwd": str(tmp_path)}
+    write(path, row(now - 120, "user", uuid="u1", message={"content": "Refactor the login page"}, **base),
+          row(now - 100, "assistant", uuid="a1", message={"stop_reason": "tool_use", "content": [
+              {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pytest"}}]}, **base),
+          *[row(at, "user", uuid=f"r{i}", message={"content": content}, **base) for i, (at, content) in enumerate(rows)])
+    store = CompanionStore(tmp_path / "db", tmp_path / "spool")
+    events = list(history.read_events(path, "claude-code", {"capture_prompts": True}, now, lambda *a: "p"))
+    for event in events:
+        assert store.add(event)
+    return store, events
+
+
+@pytest.mark.parametrize("marker", ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+@pytest.mark.parametrize("as_blocks", [True, False])
+def test_stopping_claude_code_ends_the_turn_and_is_not_a_request(tmp_path, marker, as_blocks):
+    now = time.time()
+    store, events = _claude_session(
+        tmp_path, now, (now - 90, [{"type": "tool_result", "tool_use_id": "t1", "is_error": True}]),
+        (now - 89, [{"type": "text", "text": marker}] if as_blocks else marker))
+    assert [e["kind"] for e in events] == ["prompt", "operation_started", "interrupted"]
+    session = store.sessions(now)[0]
+    assert (session["state"], session["last_prompt"], session["task"]) == (
+        "paused", "Refactor the login page", "Refactor the login page")
+    answer = recap.activity_answer(activity(store, include_echo=False, now=now, ingest=False))
+    assert "interrupted" in answer and "Request" not in answer and "still at it" not in answer
+
+
+def test_the_request_after_an_interruption_is_the_new_task(tmp_path):
+    now = time.time()
+    marker = {"type": "text", "text": "[Request interrupted by user]"}
+    for name, rows in {"next row": [(now - 89, [marker]), (now - 60, "Fix the footer instead")],
+                       "same row": [(now - 60, [marker, {"type": "text", "text": "Fix the footer instead"}])]}.items():
+        folder = tmp_path / name
+        folder.mkdir()
+        store, events = _claude_session(folder, now, *rows)
+        assert [e["kind"] for e in events][-2:] == ["interrupted", "prompt"], name
+        session = store.sessions(now)[0]
+        assert (session["state"], session["last_prompt"]) == ("working", "Fix the footer instead"), name
+
+
+@pytest.mark.parametrize("said", [
+    "Why does it say [Request interrupted by user]?",
+    "[Request interrupted by user] shows up as a task, please fix it",
+    "Look at this line:\n[Request interrupted by user for tool use]",
+])
+def test_a_message_that_quotes_the_interruption_is_still_a_request(tmp_path, said):
+    now = time.time()
+    store, events = _claude_session(tmp_path, now, (now - 60, said))
+    assert events[-1]["kind"] == "prompt" and events[-1]["text"] == said
+    assert store.sessions(now)[0]["state"] == "working"
