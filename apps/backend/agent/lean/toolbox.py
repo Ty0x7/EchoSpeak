@@ -149,8 +149,11 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
 
 # Arguments whose tool reads text itself: "NVDA, AMD" is two tickers, "Red|Blue" two options, "step 2" a step.
 # They go to the tool as they came.
-READS_TEXT_ITSELF = {("ask_user", "options"), ("stock_history", "symbols"), ("task_list", "tasks"), ("task_list", "done"),
-                     ("terminal", "background")}
+READS_TEXT_ITSELF = {("ask_user", "options"), ("stock_history", "symbols"), ("task_list", "tasks"), ("task_list", "done")}
+# What small models write for yes, no and "not given". The yes and no words are the ones pydantic reads for our other tools.
+_YES, _NO = {"true", "yes", "on", "1", "y", "t"}, {"false", "no", "off", "0", "n", "f"}
+_NOT_GIVEN = {"", "null", "none"}
+_SECONDS = re.compile(r"\s*(?:s|secs?|seconds?)$", re.IGNORECASE)
 
 
 def _given(args: dict[str, Any], key: str) -> bool:
@@ -310,12 +313,14 @@ def _typed_argument(key: str, value: Any, spec: dict[str, Any]) -> Any:
         return value
     text = value.strip() if isinstance(value, str) else ""
     if kind == "boolean":
-        if text.lower() in {"true", "false"}:
-            return text.lower() == "true"
+        if text.lower() in _YES | _NO:
+            return text.lower() in _YES
         raise ValueError(f"{key} must be true or false")
+    if kind in {"integer", "number"} and re.search(r"second|timeout", f"{key} {spec.get('description') or ''}", re.IGNORECASE):
+        text = _SECONDS.sub("", text)  # "120s" where the argument is in seconds
     if kind == "integer":
-        if re.fullmatch(r"[+-]?[0-9]{1,18}", text):
-            return int(text)
+        if re.fullmatch(r"[+-]?[0-9]{1,18}(\.0+)?", text):
+            return int(text.partition(".")[0])
         raise ValueError(f"{key} must be a whole number, such as 5")
     if kind == "number":
         if re.fullmatch(r"[+-]?[0-9]{1,18}(\.[0-9]+)?", text):
@@ -877,14 +882,20 @@ class Toolbox:
                 return args
         else:
             return args
-        typed = dict(args)
+        typed, required = dict(args), schema.get("required") or ()
         for key, spec in (schema.get("properties") or {}).items():
-            if key not in args or (name, key) in READS_TEXT_ITSELF:
+            if key not in args:
+                continue
+            if (key not in required and isinstance(args[key], str) and args[key].strip().lower() in _NOT_GIVEN
+                    and _declared_type(spec)[0] not in {"", "string"}):
+                del typed[key]
+                continue
+            if (name, key) in READS_TEXT_ITSELF:
                 continue
             try:
                 typed[key] = _typed_argument(key, args[key], spec)
             except ValueError:
-                # A registry tool's own validation knows more spellings ("no") and explains what it can't read.
+                # A registry tool's own validation explains what it can't read.
                 if native is not None:
                     raise
         return typed

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -102,7 +103,7 @@ def test_clear_text_becomes_the_declared_type(spec, given, want):
     ({"anyOf": [{"type": "integer"}, {"type": "boolean"}]}, "12"),       # two possible readings: left to the tool
     ({"anyOf": [{"$ref": "#/$defs/Mode"}, {"type": "integer"}]}, "12"),
     ({"description": "untyped"}, "false"),
-    ({"type": "boolean"}, True), ({"type": "boolean"}, None), ({"type": "integer"}, ""), ({"type": "integer"}, 5.0),
+    ({"type": "boolean"}, True), ({"type": "boolean"}, None), ({"type": "integer"}, 5.0), ({"type": "string"}, "null"), ({"type": "string"}, "yes"), ({"type": "string"}, "30s"),
     ({"type": "array", "items": {"type": "string"}}, ["a", "b"]), ({"type": "array", "items": {"type": "string"}}, None),
     ({"type": "array", "items": {"type": "object"}}, "text"),
 ])
@@ -131,7 +132,6 @@ def test_unclear_text_is_an_error_that_says_what_to_send(spec, given, says):
     ("stock_history", {"symbols": "NVDA, AMD"}),
     ("task_list", {"tasks": "read it\nfix it"}),
     ("task_list", {"done": "step 2"}),
-    ("terminal", {"command": "npm run dev", "background": "yes"}),
 ])
 def test_tools_that_read_text_themselves_still_get_it(name, args):
     from agent.lean import ask, rich_tools, task_list, terminal
@@ -140,6 +140,115 @@ def test_tools_that_read_text_themselves_still_get_it(name, args):
              NativeTool("task_list", "", task_list.SCHEMA, func=str)]
     _, out = _box(*tools).normalize_call(name, dict(args))
     assert {key: out[key] for key in args} == args
+
+
+# ── what small models write, and what the tool then does ────────────────────
+def _terminal(args):
+    from agent.lean.terminal import _timeout
+
+    return (_timeout(args.get("timeout")), bool(args.get("network")),
+            str(args.get("background") or "").lower() in {"true", "1", "yes"})
+
+
+def _read(args):
+    first = coding.file_read({"path": args["path"], **{k: v for k, v in args.items() if k in {"offset", "limit"}}})
+    return [int(n) for n in re.findall(r"(?m)^\s*(\d+)\| ", first)]
+
+
+# (tool, argument, what the model wrote, what the tool did with that text before, what it does now)
+SPELLINGS = [
+    ("terminal", "timeout", "120s", (120, False, False), (120, False, False)),
+    ("terminal", "timeout", "30 seconds", (120, False, False), (30, False, False)),   # was read as the default
+    ("terminal", "timeout", "30.0", (120, False, False), (30, False, False)),
+    ("terminal", "timeout", "none", (120, False, False), (120, False, False)),
+    ("terminal", "timeout", "", (120, False, False), (120, False, False)),
+    ("terminal", "network", "yes", (120, True, False), (120, True, False)),
+    ("terminal", "network", "on", (120, True, False), (120, True, False)),
+    ("terminal", "network", "1", (120, True, False), (120, True, False)),
+    ("terminal", "network", "no", (120, True, False), (120, False, False)),           # was read as yes
+    ("terminal", "network", "off", (120, True, False), (120, False, False)),
+    ("terminal", "network", "0", (120, True, False), (120, False, False)),
+    ("terminal", "network", "null", (120, True, False), (120, False, False)),
+    ("terminal", "background", "yes", (120, False, True), (120, False, True)),
+    ("terminal", "background", "no", (120, False, False), (120, False, False)),
+    ("file_read", "offset", "null", [1, 2, 3], [1, 2, 3]),
+    ("file_read", "offset", "None", [1, 2, 3], [1, 2, 3]),
+    ("file_read", "offset", "2", [2, 3], [2, 3]),
+    ("file_read", "limit", "", [1, 2, 3], [1, 2, 3]),
+    ("file_read", "limit", "null", [1, 2, 3], [1, 2, 3]),
+]
+
+
+@pytest.mark.parametrize("name, key, said, before, now", SPELLINGS)
+def test_a_spelling_with_one_meaning_keeps_working(tmp_path, name, key, said, before, now):
+    from agent.lean import terminal
+
+    target = tmp_path / "a.txt"
+    target.write_text("one\ntwo\nthree\n")
+    box = _box(*coding.coding_tools(), root=str(tmp_path))
+    schema = {"type": "object", "properties": {
+        "command": {"type": "string"}, "network": {"type": "boolean"}, "background": {"type": "boolean"},
+        "timeout": next(t for t in terminal.Terminal("").tools() if t.name == "terminal").parameters["properties"]["timeout"]}}
+    box.native["terminal"] = NativeTool("terminal", "", schema, func=str)
+    does = {"terminal": _terminal, "file_read": lambda args: box._in_tool_context(lambda: _read(args))}[name]
+    args = {"command": "ls"} if name == "terminal" else {"path": str(target)}
+    assert does({**args, key: said}) == before
+    assert does(box.normalize_call(name, {**args, key: said})[1]) == now
+
+
+@pytest.mark.parametrize("said, left", [("no", 2), ("off", 2), ("none", 2), ("yes", 0), ("on", 0)])
+def test_replace_all_reads_the_same_words(tmp_path, said, left):
+    target = tmp_path / "a.py"
+    target.write_text("x = 1\ny = x\nx = 1\n")
+    _run(_box(*coding.coding_tools(), root=str(tmp_path)), "file_edit",
+         {"path": str(target), "old_text": "x = 1", "new_text": "x = 2", "replace_all": said})
+    assert target.read_text().count("x = 1") == left
+
+
+def test_a_seconds_suffix_only_counts_where_the_argument_is_in_seconds():
+    with pytest.raises(ValueError, match="whole number"):
+        _typed(limit={"type": "integer", "description": "Number of lines"}).normalize_call("probe", {"limit": "120s"})
+    for said in ("2 minutes", "soon", "1.5s"):
+        with pytest.raises(ValueError, match="whole number"):
+            _typed(wait_seconds={"type": "integer"}).normalize_call("probe", {"wait_seconds": said})
+
+
+def test_not_given_is_only_for_an_optional_argument():
+    box = _box(NativeTool("probe", "", {"type": "object", "required": ["at"], "properties": {"at": {"type": "integer"}}}, str))
+    with pytest.raises(ValueError, match="at must be a whole number"):
+        box.normalize_call("probe", {"at": "null"})
+
+
+@pytest.mark.parametrize("name, args, key", [
+    ("terminal", {"command": "curl https://example.com"}, "network"),
+    ("file_move", {"src": "a", "dst": "b"}, "overwrite"), ("file_copy", {"src": "a", "dst": "b"}, "overwrite"),
+    ("file_delete", {"path": "a"}, "recursive"),
+])
+@pytest.mark.parametrize("mode", ["smart", "always"])
+def test_a_word_is_approved_exactly_like_the_value_it_means(monkeypatch, name, args, key, mode):
+    from agent.lean import approvals, policy, settings, terminal
+    from agent.tools import TOOL_METADATA, get_available_tools
+    from agent.tool_registry import ToolRegistry
+
+    ToolRegistry.register_from_metadata(get_available_tools(), TOOL_METADATA)
+    monkeypatch.setattr(settings, "approval_mode", lambda: mode)
+    monkeypatch.setattr(terminal, "resolved_mode", lambda: "bwrap")
+    monkeypatch.setattr(terminal, "network_policy", lambda: "ask")
+    box = Toolbox(toolsets=["core"], session_id="t")
+    box.native = {"terminal": NativeTool("terminal", "", {"type": "object", "properties": {
+        "command": {"type": "string"}, "where": {"type": "string"}, "network": {"type": "boolean"}}}, str)}
+
+    def verdict(value):
+        _, call = box.normalize_call(name, {**args, key: value})
+        entry = box.entry(name)
+        decision = policy.evaluate(name, call, entry=entry, tainted_by="web_search", interactive=True, project_root="")
+        return (call[key], approvals.tool_needs_approval(entry, name, call), decision.action, decision.rule,
+                policy.is_external_action(name, entry, call))
+
+    for words, value in ((("yes", "on", "true", "1"), True), (("no", "off", "false", "0"), False)):
+        assert {verdict(word) for word in words} == {verdict(value)}
+    if name == "terminal":
+        assert verdict("yes")[1][0] is True and verdict("no")[1][0] is (mode == "always")
 
 
 # ── registry tools, and tools that aren't ours ──────────────────────────────
@@ -157,8 +266,8 @@ def _registry_box(origin: str) -> Toolbox:
 def test_a_registry_tool_of_ours_is_converted_too():
     _, args = _registry_box("native").normalize_call("probe", {"content": "false", "overwrite": "false", "note": "12"})
     assert args == {"content": "false", "overwrite": False, "note": "12"}
-    # Its own validation reads more spellings and explains the rest, so nothing is refused here.
-    assert _registry_box("native").normalize_call("probe", {"overwrite": "no"})[1] == {"overwrite": "no"}
+    # Its own validation explains what it can't read, so nothing is refused here.
+    assert _registry_box("native").normalize_call("probe", {"overwrite": "maybe"})[1] == {"overwrite": "maybe"}
 
 
 @pytest.mark.parametrize("origin", ["mcp", "connection", "skill"])
