@@ -388,7 +388,7 @@ export const Dashboard: React.FC<{
         for (const sid of step.refresh) {
           if (!streamControllersRef.current.has(sid)) void loadHistory(sid);
         }
-        for (const item of step.notify) void browserNotify(item.title, item.body);
+        if (step.notify.length) void browserNotify(apiBase, step.notify);
       } catch {
         // offline for a moment; the next poll catches up
       }
@@ -1389,7 +1389,7 @@ export const Dashboard: React.FC<{
   /** Steer: the running turn reads it at its next step and keeps what it has done. */
   const steerFromComposer = async () => {
     const session = activeThreadIdRef.current || activeThreadId;
-    if ((await followUps.steer(input, session)) !== "failed") setInput("");
+    if ((await followUps.steer(input, session, activeRequestIdsRef.current.get(session))) !== "failed") setInput("");
   };
   const runNextQueued = async () => {
     const session = activeThreadIdRef.current || activeThreadId;
@@ -1527,7 +1527,14 @@ export const Dashboard: React.FC<{
       const resp = await fetchWithTimeout(`${apiBase}/vision/analyze`, { method: "POST" }, 6000);
       if (!resp.ok) {
         const t = await resp.text();
-        throw new Error(t || `${resp.status} ${resp.statusText}`);
+        // The backend says why (no grim on Wayland, a black frame, ...): switch the monitor off and tell him
+        // once, instead of staying "on" while reading nothing.
+        let reason = t;
+        try { reason = String(JSON.parse(t)?.detail || t); } catch { /* plain text */ }
+        setMonitoring(false);
+        setMonitorText("");
+        window.alert(`Screen monitor stopped: ${reason || `${resp.status} ${resp.statusText}`}`);
+        return;
       }
       const data = (await resp.json()) as VisionAnalyzeResponse;
       setMonitorText(String(data?.text || ""));

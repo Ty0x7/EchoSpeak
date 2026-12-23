@@ -222,6 +222,13 @@ prints each path, size and SHA-256, and writes `SHA256SUMS` next to them.
   unchanged and repacks it with `linuxdeploy-plugin-appimage`.
 - Nothing is signed. No updater artefacts are produced on Linux.
 
+## Menu entry for an AppImage
+
+An AppImage has no menu entry of its own. `apps/desktop/scripts/install-desktop-entry.sh --appimage PATH [--version X]`
+writes `~/.local/share/applications/echospeak.desktop` (from `apps/desktop/linux/echospeak.desktop.in`) and the
+hicolor icons. It overwrites the entry every time, so run it on every install; `apps/terminal/install.sh
+--desktop-entry PATH` does the same. `StartupWMClass` must stay `echospeak-desktop`, the window class.
+
 ## Known limitations
 
 - **Updates.** Linux builds do not update themselves. Settings > About says updates

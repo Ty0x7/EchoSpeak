@@ -159,11 +159,25 @@ def docker_network() -> str:
 
 # In the sandbox the workspace folders are still your real files.
 _WORKSPACE_DESTRUCTIVE = re.compile(
-    r"(?ix)(^|[\s;&|(])(rm\s|rmdir|unlink\s|shred\s|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--|"
+    r"(?ix)(^|[\s;&|(])(rm\s|rmdir|unlink\s|shred\s|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--(?!track|orphan|detach)|"
     r"git\s+push|git\s+rebase|git\s+restore|git\s+branch\s+-D|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|"
     r"gh\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|gh\s+api|"
     r"find\s+.*-delete|truncate\s)"
 )
+
+
+class BoundPlace(str):
+    """Where the turn's terminal really runs this call, set by Toolbox.normalize_call. A call's own arguments come from
+    JSON and are plain strings, so they can't pass for one."""
+
+
+def runs_on_this_pc(args: dict[str, Any]) -> bool:
+    """Whether this command will run outside the sandbox. A BoundPlace settles it: the sandbox check or the setting can
+    say something else by now, and doesn't count. What the call itself says can only add a card, never spare one."""
+    where = args.get("where")
+    if isinstance(where, BoundPlace):
+        return where == "host"
+    return str(where or "").lower() == "host" or resolved_mode() == "host"
 
 
 def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
@@ -172,7 +186,7 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
     from agent.lean.approvals import dangerous_command
 
     command = str(args.get("command") or args.get("cmd") or "")
-    if resolved_mode() == "host":
+    if runs_on_this_pc(args) and resolved_mode() == "host":
         if dangerous_command(command):
             return True, "this command can change or delete things"
         if execution_mode() == "auto":

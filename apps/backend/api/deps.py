@@ -56,12 +56,15 @@ def _ensure_session_model_binding(session_id: str):
     else:
         provider = config.local.provider if config.use_local_models else _default_cloud_provider()
     store = get_state_store()
-    binding = store.ensure_session_model_binding(
-        key,
-        provider_id=provider.value,
-        model_id=_default_model_for_provider(provider) or "default",
-        provider_configuration_id="global-default",
-    )
+    try:
+        binding = store.ensure_session_model_binding(
+            key,
+            provider_id=provider.value,
+            model_id=_default_model_for_provider(provider) or "default",
+            provider_configuration_id="global-default",
+        )
+    except KeyError as exc:  # deleted while the app still had it open
+        raise HTTPException(404, "This conversation was deleted.") from exc
     if (
         _is_lmstudio_only_enabled()
         and binding.provider_id != ModelProvider.LM_STUDIO.value
@@ -408,7 +411,7 @@ def _safe_stream_failure(exc: BaseException) -> str:
     name = type(exc).__name__.casefold()
     detail = str(exc or "").casefold()
     if "cancel" in name or "cancel" in detail:
-        return "Stopped by Ty."
+        return "Stopped."
     if "timeout" in name or "stall" in name or "timed out" in detail:
         return "Verified work is preserved; the remaining details were not reliable enough to state."
     if "connect" in name or "unavailable" in detail:
@@ -598,8 +601,14 @@ def _register_query_cancellation(request_id: str, thread_id: str, event: threadi
 def _release_query_cancellation(request_id: str, event: threading.Event) -> None:
     with _ACTIVE_QUERY_CANCEL_LOCK:
         current = _ACTIVE_QUERY_CANCELLATIONS.get(str(request_id))
-        if current is not None and current[1] is event:
-            _ACTIVE_QUERY_CANCELLATIONS.pop(str(request_id), None)
+        if current is None or current[1] is not event:
+            return
+        _ACTIVE_QUERY_CANCELLATIONS.pop(str(request_id), None)
+    try:
+        from agent.lean import steering
+        steering.request_over(current[0], str(request_id))
+    except Exception:
+        logger.warning("Could not queue the follow-ups of a message that never started", exc_info=True)
 
 
 # === Automation scope ===

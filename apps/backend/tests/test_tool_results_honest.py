@@ -59,6 +59,48 @@ def test_the_real_tools_refusals_are_failures(root):
         assert not result.uncertain  # nothing ran, so nothing is left to check
 
 
+@pytest.mark.parametrize("problem", ["backup", "history", "project folder", "itself"])
+@pytest.mark.parametrize("name", ["file_write", "file_edit", "file_move", "file_copy", "file_delete"])
+def test_a_refused_change_holds_nothing_up(root, tmp_path, monkeypatch, name, problem):
+    """"Nothing was changed" is certain: later changes in the project don't wait for the owner to check it."""
+    from agent.lean.coding import file_edit
+    from agent.lean.toolbox import NATIVE_POLICY_FLAGS, NativeTool
+    from agent.state import StateStore
+    from agent.tools import file_delete, file_write
+
+    moves = name in {"file_move", "file_copy"}
+    if problem == "project folder" and name not in {"file_move", "file_delete"} or problem == "itself" and not moves:
+        pytest.skip("not a refusal of this tool")
+    args = {"file_write": {"path": "b.txt", "content": "x"}, "file_edit": {"path": "b.txt", "old_text": "old", "new_text": "x"},
+            "file_delete": {"path": "b.txt"}}.get(name, {"src": "a.txt", "dst": "b.txt", "overwrite": True})
+    if problem == "project folder":
+        args = {"path": str(root), "recursive": True} if name == "file_delete" else {"src": str(root), "dst": "Folder/x"}
+    elif problem == "itself":
+        args = {**args, "dst": "a.txt"}
+    elif problem == "backup":
+        monkeypatch.setattr(checkpoints, "_copy_entry", _full_disk)
+    else:
+        monkeypatch.setattr(checkpoints, "_record", lambda entries: False)
+    for flag in {str(f).lower() for flags in NATIVE_POLICY_FLAGS.values() for f in flags}:
+        monkeypatch.setattr(config, flag, True, raising=False)
+    box = _box(root, file_write=file_write, file_move=file_move, file_copy=file_copy, file_delete=file_delete)
+    box.native["file_edit"] = NativeTool("file_edit", "", {"type": "object"}, file_edit)
+    result = box.run(name, args)
+    assert "nothing was changed" in result.output.lower(), result.output
+    assert not result.ok and not result.uncertain
+    assert (root / "b.txt").read_text() == "old\n" and (root / "a.txt").read_text() == "new\n"
+
+    ledger = StateStore(tmp_path / "state").coordination
+    work = ledger.claim(ledger.create(objective="x", agent_id="echo", project_id="p", session_id="s", tools=[name])["id"], session_id="s")
+    action = ledger.action_intent(work, "c1", name, args, read_only=False)
+    ledger.action_result(action, ok=result.ok, outcome=result.outcome, uncertain=result.uncertain)
+    assert ledger.action_intent(work, "c2", name, args, read_only=False)   # refused with PermissionError while something is held
+
+
+def _full_disk(*_args, **_kwargs):
+    raise OSError(28, "No space left on device")
+
+
 NOT_DONE = [
     "Playwright browsers not available. Run: playwright install chromium",
     "Desktop automation is only supported on Windows.",

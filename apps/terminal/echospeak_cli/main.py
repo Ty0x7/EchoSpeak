@@ -283,38 +283,32 @@ def cmd_repl(args) -> int:
 
 
 def plain_model_setup(app: App) -> None:
-    """First run in the plain REPL: the same check as the TUI, as a numbered prompt. Never switches silently."""
+    """The plain REPL's version of the TUI's check: nothing is asked while the saved model is connected."""
     try:
-        settings = control.settings_of(app.client)
-        provider, model = control.current_model(settings)
-        if provider not in {"", "ollama"}:
+        if control.current_model(control.settings_of(app.client))[0] in {"cloud", "llama_cpp"}:
             return
-        base = control.ollama_base(settings)
-        models = control.with_hints(control.ollama_models(base), control.gpu_vram_mib())
+        models, default = control.connected_models(app.client)
+        models = control.with_hints([m for m in models if m.local], control.gpu_vram_mib())
     except (ApiError, ConnectError, OSError, ValueError):
         return
-    found = discovery.find_endpoint() or {}
-    data = str(found.get("data_dir") or discovery.data_dir())
-    saved, saved_ctx = control.model_saved(app.client)
-    reason = control.model_setup_reason(settings, [m.name for m in models], control.confirmed_model(data), saved)
+    reason = control.model_setup_reason(default, models)
     if not reason or not models:
         return
     app.out.line(reason + " Choose Echo's model (saved for the app too):")
     for i, m in enumerate(models, 1):
-        app.out.line(f"  {i}. {m.name}  {m.hint}" + ("  (configured)" if m.name == model else ""))
+        app.out.line(f"  {i}. {m.name}  {m.hint}")
     try:
         raw = input("number (Enter to decide later) > ").strip()
     except (EOFError, KeyboardInterrupt):
         app.out.line()
         return
     if not raw.isdigit() or not 1 <= int(raw) <= len(models):
-        app.out.line("no model confirmed; it stays as it is")
+        app.out.line("no model chosen; it stays as it is")
         return
-    name = models[int(raw) - 1].name
-    ctx = saved_ctx or control.DEFAULT_CONTEXT   # keep the window already saved
-    control.save_default_model(app.client, name, base, ctx)
-    control.confirm_model(data, f"ollama:{name}")
-    app.out.line(f"model: {name} (context {ctx:,} tokens)")
+    _saved, saved_ctx = control.model_saved(app.client)
+    model = models[int(raw) - 1]
+    control.save_default_model(app.client, model, 0 if saved_ctx else control.DEFAULT_CONTEXT)
+    app.out.line(f"model: {model.name}")
 
 
 def cmd_attach(args) -> int:
@@ -458,6 +452,7 @@ def cmd_serve(args) -> int:
     env = discovery.serve_env(port, key)
     log_path = os.path.join(env["ECHOSPEAK_LOGS_DIR"], "terminal-serve.log")
     print(f"starting backend on 127.0.0.1:{port}  data {env['ECHOSPEAK_DATA_DIR']}  log {log_path}", flush=True)
+    backend.rotate_log(Path(log_path))
     with open(log_path, "ab") as log:
         os.chmod(log_path, 0o600)
         # The key travels in the child's environment only, never argv.

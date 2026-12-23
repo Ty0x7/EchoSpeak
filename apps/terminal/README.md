@@ -307,7 +307,8 @@ to active conversation storage.
 - *"could not start the backend … holds this data folder"*: another backend (often the app's, without an
   endpoint file) has the lock; `echospeak backend status` shows the pid. Quit the app or point `--url` at it.
 - *401*: the key is wrong; attach via the endpoint file (`echospeak backend status`) or set `ECHOSPEAK_KEY`.
-- The backend log: `<data>/logs/terminal-backend.log` (detached) or `terminal-serve.log` (`serve`).
+- The backend log: `<data>/logs/terminal-backend.log` (detached) or `terminal-serve.log` (`serve`). One longer than
+  10 MB is set aside as `.1` at the next start.
 - Odd glyphs: `ECHO_TUI_ASCII=1`. Too much motion: `--no-anim`.
 - A model that is too big for the GPU makes everything slow; `/model` shows which ones fit.
 

@@ -366,7 +366,7 @@ These checks run in this order, all in code:
      - Never;
      - **Autonomous**.
    - **Grants:**
-     - "For this chat": in memory, per tool.
+     - "For this chat": in memory, per tool. It never covers a delete, discarded work or the command floor (`approvals.discards_work`).
      - "**Always allow**": persistent, per *scope* from `scope_for`, stored in `security/approval-grants.json` and listed in Settings.
    - **Autonomous mode:**
      - It approves autonomous scopes by itself (desktop control, non-dangerous terminal asks on this PC or for internet).
@@ -445,6 +445,7 @@ This is memory-based adaptation, not recursive self-improvement: no weights, pro
 - **Events.** NDJSON events per message, reduced by `apps/web/src/lean/liveReducer.ts` and replayable (`/query/runs/{id}/events`). The new ones:
   - `tool_state`
   - `steer_applied`
+  - `session_wait` (the message waits for another run in the same chat)
   - `approval_held`
   - `auto_approved`
   - `fail_streak`

@@ -198,7 +198,7 @@ Details that matter:
   - Terminal commands in the Docker sandbox need approval only to run on this PC instead, to use the internet, or to delete project files.
   - Sources without a UI (routines, Discord) never wait for approval; the tool is refused instead.
 - **Policy check (Rule of Two)** (`lean/policy.py`). This runs in code before every tool call, outside the model.
-  - Reading untrusted content marks the request as tainted. Untrusted sources: web search and fetch, email, channels, MCP tools, networked commands. A failed result counts too, unless the failure is in EchoSpeak's own words.
+  - Reading untrusted content marks the request as tainted. Untrusted sources: web search and fetch, email, channels, MCP tools, networked commands, files in the Downloads folder (project files are not). A failed result counts too, unless the failure is in EchoSpeak's own words.
   - Once tainted, external actions need approval, even with approvals switched off. External actions: sends, posts, MCP actions, desktop control, `memory_save`, host or networked commands.
   - Where nobody can approve, those actions are refused.
   - A call whose arguments contain a configured API key or token is always refused.

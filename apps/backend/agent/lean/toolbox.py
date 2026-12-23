@@ -147,6 +147,15 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "web_search": {"q": "query"},
 }
 
+# Arguments whose tool reads text itself: "NVDA, AMD" is two tickers, "Red|Blue" two options, "step 2" a step.
+# They go to the tool as they came.
+READS_TEXT_ITSELF = {("ask_user", "options"), ("stock_history", "symbols"), ("task_list", "tasks"), ("task_list", "done")}
+# What small models write for yes, no and "not given". The yes and no words are the ones pydantic reads for our other tools.
+_YES, _NO = {"true", "yes", "on", "1", "y", "t"}, {"false", "no", "off", "0", "n", "f"}
+_NOT_GIVEN = {"", "null", "none"}
+_SECONDS = re.compile(r"\s*(?:s|secs?|seconds?)$", re.IGNORECASE)
+
+
 def _given(args: dict[str, Any], key: str) -> bool:
     """The call gave this argument a value: present, and not null or an empty string."""
     return key in args and args[key] is not None and args[key] != ""
@@ -300,6 +309,47 @@ def _mcp_outcome(raw: Any, output: str) -> tuple[bool, bool, str]:
     if not code:  # the server's own error result: the tool ran and said it failed
         return False, False, output
     return False, code not in _MCP_NOT_SENT, f"Error: the MCP call failed ({code}){': ' + message if message else ''}.\n{output}"
+
+
+def _declared_type(spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """(the one type a parameter declares besides null, its schema), or ("", {}) when it is open to more than one."""
+    options = [dict(option) for option in spec.get("anyOf") or spec.get("oneOf") or [spec]]
+    found = [(kind, option) for option in options
+             for kind in (option.get("type") if isinstance(option.get("type"), list) else [option.get("type")])
+             if kind != "null"]
+    return found[0] if len(found) == 1 and found[0][0] else ("", {})
+
+
+def _typed_argument(key: str, value: Any, spec: dict[str, Any]) -> Any:
+    """`value` as the type its schema declares when text can only mean that; ValueError when it can't be that type.
+
+    Models send "false" for false, and every non-empty text counts as true: replace_all "false" replaced everything.
+    A parameter that takes text is never touched: a file's content can be "false" or "12".
+    """
+    kind, schema = _declared_type(spec)
+    if value is None or value == "" or not isinstance(value, (str, list, dict)):
+        return value
+    text = value.strip() if isinstance(value, str) else ""
+    if kind == "boolean":
+        if text.lower() in _YES | _NO:
+            return text.lower() in _YES
+        raise ValueError(f"{key} must be true or false")
+    if kind in {"integer", "number"} and re.search(r"second|timeout", f"{key} {spec.get('description') or ''}", re.IGNORECASE):
+        text = _SECONDS.sub("", text)  # "120s" where the argument is in seconds
+    if kind == "integer":
+        if re.fullmatch(r"[+-]?[0-9]{1,18}(\.0+)?", text):
+            return int(text.partition(".")[0])
+        raise ValueError(f"{key} must be a whole number, such as 5")
+    if kind == "number":
+        if re.fullmatch(r"[+-]?[0-9]{1,18}(\.[0-9]+)?", text):
+            return float(text) if "." in text else int(text)
+        raise ValueError(f"{key} must be a number, such as 5 or 2.5")
+    if kind == "array" and isinstance(value, str) and (schema.get("items") or {}).get("type") == "string":
+        allowed = schema["items"].get("enum") or []
+        if (text.lower() in [str(item).lower() for item in allowed]) if allowed else not (text[:1] == "[" and text[-1:] == "]"):
+            return [text if allowed else value]
+        raise ValueError(f"{key} must be a list, such as {json.dumps(allowed[:2] or ['first', 'second'])}")
+    return value
 
 
 @dataclass
@@ -838,6 +888,37 @@ class Toolbox:
                 found.append((names[0], tuple(names[1:])))
         return found
 
+    def _typed_arguments(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """The call's arguments as the types the tool's own schema declares, for our own tools only: what an MCP
+        server, a connection or a skill receives is what the model sent."""
+        native, entry = self.native.get(name), self.entries.get(name)
+        if native is not None:
+            schema = native.parameters
+        elif str(getattr(entry, "origin", "")) == "native" and getattr(entry.func, "args_schema", None) is not None:
+            try:
+                schema = entry.func.args_schema.model_json_schema()
+            except Exception:  # a schema JSON can't describe (as in schemas()): the tool's own validation decides
+                return args
+        else:
+            return args
+        typed, required = dict(args), schema.get("required") or ()
+        for key, spec in (schema.get("properties") or {}).items():
+            if key not in args:
+                continue
+            if (key not in required and isinstance(args[key], str) and args[key].strip().lower() in _NOT_GIVEN
+                    and _declared_type(spec)[0] not in {"", "string"}):
+                del typed[key]
+                continue
+            if (name, key) in READS_TEXT_ITSELF:
+                continue
+            try:
+                typed[key] = _typed_argument(key, args[key], spec)
+            except ValueError:
+                # A registry tool's own validation explains what it can't read.
+                if native is not None:
+                    raise
+        return typed
+
     def normalize_call(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """The tool and arguments to actually run: spelling, other harnesses' names, their argument names."""
         resolved = self.resolve_name(name)
@@ -860,6 +941,7 @@ class Toolbox:
                         if _given(args, other):
                             args[first] = args.pop(other)
                             break
+        args = self._typed_arguments(resolved, args)
         if resolved in FILE_PATH_TOOLS:
             # A sandbox path from the terminal (/work/Desktop/...) means the same folder on this PC.
             from agent.lean.terminal import to_host_path
@@ -875,7 +957,11 @@ class Toolbox:
             if terminal is not None and hasattr(terminal, "effective_where"):
                 # The policy sees the destination the Terminal instance will use,
                 # including Auto's host fallback when Docker is unavailable.
-                args["where"] = terminal.effective_where(args)
+                from agent.lean.terminal import BoundPlace
+
+                args["where"] = BoundPlace(terminal.effective_where(args))
+        if resolved == "terminal_run":
+            args.pop("where", None)  # it runs where the setting says and has no such argument: the checks and card neither
         if resolved == "create_media":
             from agent.generation_service import resolve_selection
             args["provider"], args["model"] = resolve_selection(str(args.get("kind") or "image"),
@@ -964,6 +1050,19 @@ class Toolbox:
         if change:
             result.meta = {**(result.meta or {}), "file_change": change}
 
+    def replaces_existing(self, name: str, args: dict[str, Any]) -> bool:
+        """A copy or move with overwrite, onto something that is there: it would be replaced."""
+        if self.resolve_name(name) not in {"file_copy", "file_move"} or not isinstance(args, dict):
+            return False
+        from agent.tools import FileMoveArgs, _safe_file_path
+
+        try:
+            call = FileMoveArgs.model_validate(args)  # as the tool reads them: overwrite="false" is not an overwrite
+            target = self._in_tool_context(lambda: _safe_file_path(call.dst)) if call.overwrite else None
+            return target is not None and target.exists()
+        except Exception:
+            return bool(args.get("overwrite"))
+
     def file_change_preview(self, name: str, args: dict[str, Any]) -> Optional[dict[str, Any]]:
         """The change a file tool call would make, for its approval card. A dry run: nothing is written."""
         from agent.lean import file_changes
@@ -991,7 +1090,14 @@ class Toolbox:
     def _unavailable(self, name: str) -> ToolResult:
         """A call to a tool this turn doesn't have: the owner's setting (refused) or a name that doesn't exist (skipped)."""
         from agent.lean import capabilities
+        from agent.tool_registry import ToolRegistry
 
+        entry, now = self.entries.get(name), ToolRegistry.get(name)
+        if entry is not None and now is not None and now is not entry and now.origin == "mcp":
+            # Its server stopped, or came back, since this turn began: a fault, not a setting or an unknown name.
+            why = ("its server was started again; the tool can be used from the user's next message" if now.available
+                   else f"its server isn't running. {now.unavailable_reason}")
+            return ToolResult(False, f"Error: {name} didn't run: {why}", 0)
         message = capabilities.unavailable_message(name, self)
         return ToolResult(False, message, 0, outcome="skipped" if "unknown tool" in message[:40] else "refused")
 

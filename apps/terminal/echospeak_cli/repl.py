@@ -359,7 +359,7 @@ class App:
             self.say(self.r.s.dim("only /stop and /detach work during a run; anything else is sent to the agent"))
             return ""
         try:
-            res = self.client.steer(self.sid, text)
+            res = self.client.steer(self.sid, text, self.active or "")
             self.say(self.r.s.dim(f"· steering queued for the next checkpoint ({res.get('pending', 1)} pending)"))
         except ApiError as exc:
             if exc.status not in {400, 409}:
