@@ -2141,6 +2141,8 @@ class LeanTurn:
                 call_counts[signature] = 0   # its contents changed, however it was changed: not a repeat
             if name == "process_output" and self._process_moved(signature, args):
                 call_counts[signature] = 0   # it ended or printed something: refusing the check would hide that
+            if name in TERMINAL_READERS and self._job_slept_for(args):
+                call_counts[signature] = 0   # refused, it would not sleep: the wait became a spin, and its end was hidden
             call_counts[signature] = call_counts.get(signature, 0) + 1
             self._calls_total[signature] = self._calls_total.get(signature, 0) + 1
             problem = arg_error or ("" if call_counts[signature] < 3 or name in {"creation_status", "take_screenshot", "vision_qa", "computer_action"} | computer_names else "repeat")
@@ -3731,10 +3733,10 @@ class LeanTurn:
         """One finished call, as evidence for the stuck check: what it changed on disk and what it showed."""
         if self.progress is None or (outcome == "skipped" and output.startswith(_OWNERS_SILENCE)):
             return
-        waiting = self._waits(name, args, output)
+        waiting, ends = self._waits(name, args, output)
         if name == "task_list" or outcome == "skipped":
             what = " ".join(describe_call(name, args).split())
-            self.progress.call(name, args, False, "", waiting=waiting, skipped=(
+            self.progress.call(name, args, False, "", waiting=waiting, ends=ends, skipped=(
                 "checklist updates with no work in between" if name == "task_list"
                 else f"the same call again and again ({what})" if output.startswith("You already called")
                 else f"calls to {name} whose arguments could not be read" if output.startswith("Error:")
@@ -3759,15 +3761,23 @@ class LeanTurn:
         if tree or files:
             self._tree_seen = tree      # after a file tool the state is unknown until the next command
         new = self.progress.call(name, args, ok, output, files=files, check=name in CHECK_TOOLS,
-                                 refused=outcome in evidence.NOT_RUN, tree_changed=changed, waiting=waiting)
+                                 refused=outcome in evidence.NOT_RUN, tree_changed=changed, waiting=waiting,
+                                 ends=ends)
         if self.drift is not None and outcome not in evidence.NOT_RUN:
             made = getattr(self, "_provenance", None)
             self.drift.call(args, ok, output, files, new=new, check=name in CHECK_TOOLS and not _shell_read(command),
                             created=[path for path in files if made is not None and made.created(Path(path))])
 
-    def _waits(self, name: str, args: dict[str, Any], output: str) -> bool:
-        """Whether a call only waits for something still running: a check on a process that is alive, or a plain sleep
-        while a background job of this chat runs. A server never ends, so sleeping beside one waits for nothing."""
+    def _job_slept_for(self, args: dict[str, Any]) -> str:
+        """The background job of this chat that a command starting with a sleep waits for; '' when it isn't one, or
+        nothing is running. A server never ends, so sleeping beside one waits for nothing."""
+        from agent.lean import terminal
+
+        return terminal.job_running(self.session_id) if stuck.sleeps(str(args.get("command") or args.get("cmd") or "")) else ""
+
+    def _waits(self, name: str, args: dict[str, Any], output: str) -> tuple[bool, bool]:
+        """(whether a call only waits for something still running, whether that is a job that will end): a check on a
+        process that is alive, or a command that sleeps first while a background job of this chat runs."""
         from agent.lean import terminal
 
         if name == "process_output":
@@ -3775,13 +3785,13 @@ class LeanTurn:
             self._waiting_for = f"Process {args.get('process_id') or args.get('id') or ''}".strip()
             if command := terminal.process_command(args.get("process_id") or args.get("id")):
                 self._waiting_for = f"`{' '.join(command.split())[:160]}`"
-            return "still running" in output[:400] or bool(known and known[0] and output.startswith("You already called"))
-        command = str(args.get("command") or args.get("cmd") or "")
-        if name in TERMINAL_READERS and stuck.only_sleeps(command):
-            if job := terminal.job_running(self.session_id):
-                self._waiting_for = f"`{' '.join(job.split())[:160]}`"
-                return True
-        return False
+            waits = "still running" in output[:400] or bool(known and known[0] and output.startswith("You already called"))
+            return waits, bool(waits and command and terminal.job_running(
+                self.session_id, str(args.get("process_id") or args.get("id"))))
+        if name in TERMINAL_READERS and (job := self._job_slept_for(args)):
+            self._waiting_for = f"`{' '.join(job.split())[:160]}`"
+            return True, True
+        return False, False
 
     def _paid_stop(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
         """Why the next paid call must not be made; '' for a local model, or with no limit set."""

@@ -13,7 +13,8 @@ least one of its calls did one of these:
 - finished a checklist step the harness accepted, or followed a new instruction from the owner.
 
 Waiting on a running process is neither progress nor a lack of it: it never stops a turn, and the agent is told after
-every WAIT_NOTE checks in a row that showed nothing new. A call that was not run (the same one again, arguments nobody
+every WAIT_NOTE checks in a row that showed nothing new. A server never ends, so checking on one does not excuse
+another call of the same step that brought nothing. A call that was not run (the same one again, arguments nobody
 can read) or that only updates the checklist is a step without progress. A call the owner stopped, or a question they
 left unanswered, says nothing about the agent and is not counted. A turn is stuck after STOP_AT steps in a row without
 progress (LOOKUP_STOP while it only looks things up: that ends in an answer), or when a window of WINDOW steps held
@@ -55,10 +56,12 @@ _PROSE = (".md", ".txt", ".rst", ".adoc", ".tex", ".csv", ".json", ".yaml", ".ym
 _FAILED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:failed|failures?|failing|errors?)\b|\b(?:failed|failures|errors)\s*[=:]\s*(\d+)")
 _PASSED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:passed|passing)\b|\bpassed\s*[=:]\s*(\d+)")
 _ONLY_SAYS = re.compile(r"(?i)^\s*(?:(?:echo|printf|true|:|sleep|date)\b[^|;&<>]*(?:&&|;|$)\s*)+$")
+_SLEEPS = re.compile(r"\s*sleep\s+[\d.]+[smh]?\s*(?:$|[;&\n])")
 
 
-def only_sleeps(command: str) -> bool:
-    return "sleep" in command and bool(_ONLY_SAYS.match(command))
+def sleeps(command: str) -> bool:
+    """A command that waits first: `sleep 60`, `sleep 30 && tail build.log`."""
+    return bool(_SLEEPS.match(command))
 
 
 def _count(pattern: re.Pattern, text: str) -> Optional[int]:
@@ -105,7 +108,7 @@ class Progress:
         self._failure, self._failures = "", 0
         self._fewest_failed: Optional[int] = None
         self._most_passed: Optional[int] = None
-        self._step_good = self._step_waiting = False
+        self._step_good = self._step_waiting = self._step_ends = self._step_idle = False
         self._step_calls = 0
         self._why: deque[str] = deque(maxlen=STOP_AT)
         self._window: deque[bool] = deque(maxlen=WINDOW)
@@ -117,17 +120,19 @@ class Progress:
     # ── evidence ────────────────────────────────────────────────────────
     def call(self, name: str, args: dict[str, Any], ok: bool, output: str, *, files: Optional[dict[str, str]] = None,
              check: bool = False, refused: bool = False, waiting: bool = False, tree_changed: bool = False,
-             skipped: str = "") -> bool:
+             skipped: str = "", ends: bool = False) -> bool:
         """Judge one finished call. `files`: the text now in each file it changed. `check`: it ran a command.
         `tree_changed`: the project's files differ from before it (a command that edits files says so nowhere else).
-        `skipped`: it brought nothing because it was not run or is bookkeeping, and this says so to the owner."""
+        `skipped`: it brought nothing because it was not run or is bookkeeping, and this says so to the owner.
+        `ends`: what a waiting call waits for is a job that will end, not a server."""
         with self._lock:
             self._step_calls += 1
             good, why = (False, skipped) if skipped else self._judge(
                 name, args, ok, str(output or ""), files or {}, check, refused, tree_changed)
-            if waiting and (ok or skipped) and not good:
-                self._step_waiting = True
+            if waiting and not refused and not good:
+                self._step_waiting, self._step_ends = True, self._step_ends or ends
             elif not good:
+                self._step_idle = True
                 self._why.append(why)
             self._step_good = self._step_good or good
             return good
@@ -226,8 +231,10 @@ class Progress:
     def end_step(self, lookup: bool = False) -> str:
         """Close the step. "stuck", "note" (at each of NOTE_AT) or "". `lookup`: the turn has only looked things up."""
         with self._lock:
-            good, waiting, calls = self._step_good, self._step_waiting, self._step_calls
-            self._step_good, self._step_waiting, self._step_calls = False, False, 0
+            good, calls = self._step_good, self._step_calls
+            waiting = self._step_waiting and (self._step_ends or not self._step_idle)
+            self._step_good = self._step_waiting = self._step_ends = self._step_idle = False
+            self._step_calls = 0
             self.last = "progress" if good else "waiting" if waiting else "idle" if calls else ""
             if not calls and not good:
                 return ""

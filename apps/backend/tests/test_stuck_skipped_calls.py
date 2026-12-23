@@ -5,6 +5,7 @@ judged, so it never stopped. The other side matters as much: waiting for a runni
 """
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
@@ -172,6 +173,59 @@ def test_sleeping_while_its_job_runs_is_waiting_and_sleeping_for_nothing_is_not(
     job.server = True                               # a server never finishes: sleeping beside it waits for nothing
     result, model, _, _ = play(sleeper, [tool("terminal", lambda a: "[ok · 60.0s · sandbox · /p]\n(no output)", command="")])
     assert result.stop_reason == "stuck" and model.n < 35
+
+
+def shell(answer):
+    ran = []
+    return ran, tool("terminal", lambda a: ran.append(1) or answer(len(ran)), command="")
+
+
+@pytest.mark.parametrize("command, ok", [
+    ("sleep 60", True), ("sleep 30 && tail -n 3 b.log", True), ("sleep 30; grep -c finished b.log", False)])
+def test_a_long_job_waited_for_with_sleeps_is_waited_for_and_its_end_is_seen(job, command, ok):
+    """The same command 70 times beside a silent build: each one really sleeps, and the last one shows the result."""
+    def answer(n):
+        if n == 70:
+            job.popen.kill()
+            job.popen.wait()
+            return "[ok · 30.0s · sandbox · /p]\nbuild finished"
+        return f"[{'ok' if ok else 'exit code 1'} · 30.0s · sandbox · /p]\ncompiling"
+
+    ran, terminal_tool = shell(answer)
+    seen = []
+    model = Model(lambda n: (seen.append(model.prompts[-1]), call(n, "terminal", command=command) if n <= 70
+                             else ModelTurn(content="Built."))[1])
+    turn, events = turn_for(model, [terminal_tool])
+    result = turn.run("Build it")
+    assert result.success and result.text.startswith("Built.") and len(ran) == 70 and "stuck" not in verdicts(events)
+    assert "build finished" in seen[-1]
+
+
+def test_the_same_sleep_and_look_with_nothing_running_is_stopped_and_named():
+    ran, terminal_tool = shell(lambda n: "[ok · 30.0s · sandbox · /p]\ncompiling")
+    result, model, _, _ = play(lambda n: call(n, "terminal", command="sleep 30 && tail -n 3 b.log"), [terminal_tool])
+    assert result.stop_reason == "stuck" and model.n < 35 and len(ran) == 2
+    assert "the same call again and again (Running `sleep 30 && tail -n 3 b.log`)" in result.text
+
+
+def beside(job, *others):
+    return lambda n: ModelTurn(tool_calls=[ToolCall(f"p{n}", "process_output", json.dumps({"process_id": job.id})),
+                                           *(ToolCall(f"o{n}", name, json.dumps(args)) for name, args in others)])
+
+
+@pytest.mark.parametrize("paid", [False, True])
+def test_checking_a_server_does_not_hide_the_same_read_again_and_again(job, paid):
+    job.server = True
+    extra = {"usage": {"prompt": 100_000, "completion": 100}, "endpoint": CLOUD, "cloud": CloudMeter(0)} if paid else {}
+    result, model, _, _ = play(beside(job, ("file_read", {"path": "a"})), [poll_tool(), tool("file_read", lambda a: "same", path="")], **extra)
+    assert result.stop_reason == ("cloud_limit" if paid else "stuck") and model.n < (17 if paid else 35)
+    if not paid:
+        assert "the same call again and again (Reading a)" in result.text
+
+
+def test_looking_at_the_same_log_while_a_build_runs_is_still_waiting(job):
+    result, model, _, events = play(beside(job, ("file_read", {"path": "b.log"})), [poll_tool(), tool("file_read", lambda a: "compiling", path="")])
+    assert result.stop_reason != "stuck" and model.n == CAP and "waiting" in verdicts(events)
 
 
 def test_checking_a_process_that_already_ended_is_stopped_and_named(job):
