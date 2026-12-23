@@ -255,7 +255,7 @@ def test_narrow_approval_stacks_a_capped_diff(tui, monkeypatch):
     text = _frag_text(tui._dialog_text())
     assert "line 9 = 9" in text and "line 1 = 1" not in text
     # the guard and the options are the existing ones
-    assert tui.dialog.guard == 0.3 and tui.dialog.selected == -1
+    assert tui.dialog.guard == 0.7 and tui.dialog.selected == -1
 
 
 def test_withheld_diff_says_so(tui, monkeypatch):

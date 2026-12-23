@@ -26,7 +26,7 @@ SOON = timedelta(minutes=60)
 @dataclass
 class Item:
     key: str        # stable identity, so one thing is announced once
-    kind: str       # approval | work | reminder | routine | connection | coding_agent | model | delivery
+    kind: str       # approval | work | reminder | routine | connection | coding_agent | model | delivery | settings
     urgency: str    # "now" (waiting on you), "soon" (coming up or worth fixing), "fyi" (context only)
     title: str
     detail: str = ""
@@ -197,7 +197,17 @@ def _model_errors() -> list[Item]:
                  str(latest.error or "")[:200], "Settings › Models")]
 
 
-SOURCES: tuple[Callable[[], list[Item]], ...] = (_approvals, _work, _reminders_and_routines, _connections, _coding_agents, _model_errors)
+def _settings_file() -> list[Item]:
+    from config import config
+
+    if not config.settings_notice:
+        return []
+    return [Item("settings-file", "settings", "soon", "Your saved settings need a look", config.settings_notice,
+                 "Settings › Privacy")]
+
+
+SOURCES: tuple[Callable[[], list[Item]], ...] = (_approvals, _work, _reminders_and_routines, _connections, _coding_agents, _model_errors,
+                                                   _settings_file)
 
 
 def collect() -> list[Item]:

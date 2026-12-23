@@ -76,7 +76,7 @@ def operation_snapshot(tool: str, args: dict, base_path: str = "") -> dict:
         value = args.get(key)
         if not isinstance(value, str) or not value or "://" in value:
             continue
-        path = Path(value).expanduser()
+        path = Path(os.path.expanduser(value))
         if not path.is_absolute() and base_path:
             path = Path(base_path) / path
         path = path.resolve()
@@ -440,12 +440,17 @@ class Coordinator:
             raise PermissionError("Work is outside the caller's authority")
         return row
 
+    @staticmethod
+    def work_id_for(key: str, principal: str = "owner") -> str:
+        """The work that ``key`` names: creating it again gives back the same record."""
+        return "work_" + digest([principal, key])[:24]
+
     def create(self, *, objective: str, agent_id: str, principal: str = "owner", session_id: str = "", project_id: str = "",
                key: str = "", parent_id: str = "", tools: Optional[list[str]] = None, acceptance: str = "", dependencies=(),
                budget: Optional[dict] = None, open_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
         if not objective.strip() or not agent_id or not principal:
             raise ValueError("Work requires an objective, agent and principal")
-        work_id = "work_" + (digest([principal, key])[:24] if key else uuid.uuid4().hex[:24])
+        work_id = self.work_id_for(key, principal) if key else "work_" + uuid.uuid4().hex[:24]
         def change(data):
             if work_id in data["works"]:
                 return self._work(data, work_id, principal)
@@ -916,14 +921,16 @@ class Coordinator:
             return record
         return self._tx(change)
 
-    def decide(self, approval_id, decision, *, principal="owner"):
+    def decide(self, approval_id, decision, *, principal="owner", rechecked=False):
+        """``rechecked``: the file's content was compared, or the turn waiting on this card compares it before it writes
+        and reports a change itself. The save time then doesn't count (the owner can still press Allow)."""
         if decision not in {"allow", "deny"}:
             raise ValueError("Recovered approvals permit exact-action allow or deny only")
         def change(data):
             record = data["approvals"].get(approval_id)
             if not record or record["principal"] != principal or record["status"] != "pending":
                 raise KeyError("Approval is unavailable")
-            if decision == "allow" and (time.time() > record["expires_at"] or record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", "")) or record["policy"] != policy_snapshot()):
+            if decision == "allow" and (time.time() > record["expires_at"] or (not rechecked and record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", ""))) or record["policy"] != policy_snapshot()):
                 raise PermissionError("Approval is stale; inspect and request a fresh action")
             record["status"] = "approved" if decision == "allow" else "denied"
             row = data["works"][record["work_id"]]
@@ -954,6 +961,14 @@ class Coordinator:
                     return True
             return False
         return self._tx(change)
+
+    def retire_approval(self, approval_id) -> None:
+        """An Allow whose call is over, used or not: it must not cover the same call again."""
+        def change(data):
+            record = data["approvals"].get(approval_id)
+            if record and record["status"] == "approved":
+                record["status"] = "consumed"
+        self._tx(change)
 
     def question(self, context, identity, args):
         record = self.approval(context, approval_id=identity, tool="ask_user", args=args,
