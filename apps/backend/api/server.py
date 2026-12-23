@@ -550,23 +550,14 @@ _OWNER_CONTROL = re.compile(
 def _owner_never_waits(request: Request, client_ip: str) -> bool:
     """The owner's Stop, cancel and approval answers are never refused, and the app's own polling doesn't use up the
     limit meant for real requests. Only for a caller the API accepts, on this computer or with the key: anyone else is
-    counted on every route. A caller that keeps sending wrong keys is counted too, so these routes can't tell a
-    guesser when a key is right."""
+    counted on every route (wrong keys apart, see _failed_sign_in)."""
     path, method = request.url.path, request.method.upper()
     if method == "OPTIONS":
         return True  # a browser's own question before a request: it carries no key and runs nothing
-    wrong_keys = f"wrong key from {client_ip}"
     if not _api_auth_ok(request.headers, client_ip):
-        # Public paths (another agent calling /a2a) carry their own keys, which aren't guesses at this one.
-        if path not in _PUBLIC_AUTH_PATHS and _extract_api_auth_key_from_headers(request.headers):
-            _check_rate_limit(wrong_keys)
         return False
     polled = _APP_POLLS.fullmatch(path) if method == "GET" else method == "POST" and path == "/lean/notifications/claim"
-    if not polled and not (method == "POST" and _OWNER_CONTROL.search(path)):
-        return False
-    with _rate_limit_lock:
-        recent = [t for t in _rate_limits.get(wrong_keys, ()) if time.time() - t < RATE_LIMIT_WINDOW]
-    return len(recent) < RATE_LIMIT_REQUESTS
+    return bool(polled or (method == "POST" and _OWNER_CONTROL.search(path)))
 
 
 def _rate_limit_exempt(path: str, method: str) -> bool:
