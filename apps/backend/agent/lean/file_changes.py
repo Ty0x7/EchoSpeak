@@ -285,7 +285,7 @@ def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
     try:
         from agent.tools import _landing_path
 
-        return src, _landing_path(src.name, raw)
+        return src, _landing_path(src.name, raw, move=True)
     except Exception:
         return src, None
 
@@ -298,7 +298,7 @@ def snapshot(name: str, args: dict[str, Any]) -> Optional[Snapshot]:
         src, dst = _move_ends(args)
         if dst is None:
             return None
-        return Snapshot(name, dst, read_side(dst), src, _item_side(src))
+        return Snapshot(name, dst, _item_side(dst), src, _item_side(src))
     if name == "file_delete":
         path = _resolve_item(args.get("path") or args.get("file_path"))
         return Snapshot(name, path, _item_side(path)) if path is not None else None

@@ -471,13 +471,16 @@ def _kept_folder_refusal(item: Path, verb: str) -> str:
     return ""
 
 
-def _landing_path(name: str, dst: str) -> Optional[Path]:
+def _landing_path(name: str, dst: str, *, move: bool = False) -> Optional[Path]:
     """Where moving or copying an item called ``name`` to ``dst`` puts it: inside ``dst`` when that is a folder, as mv and cp do and as
-    the overwrite guard (agent/lean/overwrite_scope.py) checks. None when that place isn't allowed."""
+    the overwrite guard (agent/lean/overwrite_scope.py) checks. None when that place isn't allowed.
+
+    If that place is a link to a file, a move replaces the link and a copy the file it leads to, also as mv and cp do."""
+    place = _safe_item_path if move else _safe_file_path
     target = _safe_file_path(dst)
     if target is not None and target.is_dir():
-        return _safe_file_path(f"{target / name}/")
-    return target
+        return place(f"{target / name}/")
+    return place(dst)
 
 
 def _landing_refusal(item: Path, final: Path, overwrite: bool, verb: str) -> str:
@@ -490,7 +493,7 @@ def _landing_refusal(item: Path, final: Path, overwrite: bool, verb: str) -> str
     if final.is_dir():
         return (f"Failed to {verb}: {final} is already there and is a folder, and a folder is never replaced or merged. "
                 f"{unchanged} Use another name, or {verb} the items one by one.")
-    if final.exists():
+    if os.path.lexists(final):
         if item.is_symlink() or item.is_dir():
             return (f"Failed to {verb}: {final} is already there and is a file, which only another file can replace. "
                     f"{unchanged} Use another name.")
@@ -532,14 +535,6 @@ def _move_item(item: Path, final: Path) -> None:
         shutil.rmtree(item) if folder else item.unlink()
     except OSError as exc:
         raise OSError(f"{final} is complete, but the original {item} couldn't be removed ({exc})") from exc
-
-
-def _checkpoint(path: Path, reason: str) -> None:
-    try:
-        from agent.checkpoints import create_checkpoint
-        create_checkpoint(str(path), reason=reason)
-    except Exception as exc:
-        logger.warning("Checkpoint creation failed: {}", exc)
 
 
 def _mutation_path_version(target: Path, argument: str) -> Dict[str, Any]:
@@ -1208,11 +1203,8 @@ def file_write(path: str, content: str, append: bool = False) -> str:
         # Create checkpoint backup before modifying existing file
         if denial := _mutation_precondition_denial("file_write"):
             return denial
-        try:
-            from agent.checkpoints import create_checkpoint
-            create_checkpoint(str(target), reason="file_write")
-        except Exception as exc:
-            logger.warning("Checkpoint creation failed: {}", exc)
+        from agent.checkpoints import back_up
+        back_up([target], "file_write")
 
         final_body = body
         new_line = False
@@ -1261,7 +1253,7 @@ def file_move(src: str, dst: str, overwrite: bool = False) -> str:
         return _file_change_refusal(src if src_p is None else dst, "moved")
     if not os.path.lexists(src_p):
         return "Source path not found."
-    final = _landing_path(src_p.name, dst)
+    final = _landing_path(src_p.name, dst, move=True)
     if final is None:
         return _file_change_refusal(f"{dst_p / src_p.name}/", "moved")
     if denial := _mutation_precondition_denial("file_move"):
@@ -1274,13 +1266,15 @@ def file_move(src: str, dst: str, overwrite: bool = False) -> str:
         # the approved source and destination immediately before replacement.
         if denial := _mutation_precondition_denial("file_move"):
             return denial
-        if final.exists():
+        replaced_link = final.resolve() if final.is_symlink() else None
+        if replaced_link is None and final.exists():
             # Undo takes the newest first: the moved file goes back to its own place, then the replaced one returns.
-            _checkpoint(final, "file_move")
-            _checkpoint(src_p, "file_move")
+            from agent.checkpoints import back_up
+            back_up([final, src_p], "file_move")
         led_to = src_p.resolve() if src_p.is_symlink() else None
         _move_item(src_p, final)
-        note = ""
+        note = (f" (replaced the link that was there; {replaced_link}, where it led, was not touched, and undo doesn't "
+                "bring the link back)" if replaced_link is not None else "")
         if led_to is not None:
             note = (f" (a link; {led_to} itself didn't move)" if final.resolve() == led_to
                     else f" (a relative link: from its new place it no longer leads to {led_to})")
@@ -1330,8 +1324,8 @@ def file_copy(src: str, dst: str, overwrite: bool = False) -> str:
                 return denial
             if refused := _landing_refusal(src_p, final, overwrite, "copy"):
                 return refused
-            if final.exists():
-                _checkpoint(final, "file_copy")
+            from agent.checkpoints import back_up
+            back_up([final], "file_copy")
             atomic_replace(temp_dst, final)
         finally:
             _discard(temp_dst)
@@ -1369,11 +1363,8 @@ def file_delete(path: str, recursive: bool = False) -> str:
             shutil.rmtree(target)
         else:
             # Create checkpoint backup before deleting existing file
-            try:
-                from agent.checkpoints import create_checkpoint
-                create_checkpoint(str(target), reason="file_delete")
-            except Exception as exc:
-                logger.warning("Checkpoint creation failed: {}", exc)
+            from agent.checkpoints import back_up
+            back_up([target], "file_delete")
             if denial := _mutation_precondition_denial("file_delete"):
                 return denial
             target.unlink()
