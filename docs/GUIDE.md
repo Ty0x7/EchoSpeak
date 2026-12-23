@@ -195,11 +195,11 @@ Dangerous commands ask first in every mode.
 - **Approvals** decide what asks first: **Risky only** (recommended), **Autonomous**, **Every action**, or **Never**.
   Risky means deleting files, dangerous commands, messages that leave the PC, desktop control,
   and MCP actions. An approval shows in the chat with **Allow once**, **For this chat** and **Decline**.
-  **For this chat** covers the ordinary calls of that tool. It never covers deleting, throwing away uncommitted work,
-  deleting tags, deleting or moving branches by force, rebasing (`git pull --rebase` too), pushing, changing things on
-  GitHub with `gh`, replacing something with a copy or move, or commands that could wipe the system. Those cards don't
-  offer it, and say so when you answered **For this chat** before. Amending the last commit is covered, because git
-  still keeps the old one.
+  **For this chat** covers the ordinary calls of that tool. It doesn't cover the commands Echo recognizes as deleting,
+  throwing away uncommitted work, deleting tags, deleting or moving branches by force, rebasing (`git pull --rebase` too),
+  pushing, changing things on GitHub with the usual `gh` commands, or possibly wiping the system, nor replacing something
+  with a copy or move. Those cards don't offer it, and say so when you answered **For this chat** before. Amending the
+  last commit is covered, because git still keeps the old one.
   A command is judged by what it says, not by what it starts. So the answer does cover a script or build step that
   deletes files (`make clean`, `python cleanup.py`) and a command that writes over a file (`> file`, `mv`). An action of
   a connected app (MCP) keeps its own answer, even when it deletes.

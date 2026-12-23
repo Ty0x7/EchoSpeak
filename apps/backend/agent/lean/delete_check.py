@@ -48,7 +48,7 @@ _INLINE_DELETE = re.compile(
 # Perl and Ruby call these with no module name; Python and JavaScript use the words for other things.
 _PERL_RUBY_DELETE = re.compile(r"\b(?:unlink|rmdir|remove_tree|system|exec)\b|`|%x")
 _RSYNC_DELETE = re.compile(r"^--(?:delete|del$|remove-source-files)")
-_GIT_VALUE_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+_GIT_VALUE_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"})
 _SEPARATORS = set(";&|()\n")
 _SUBSTITUTION = re.compile(r"\$\(|`")
 _MAX_DEPTH = 5
@@ -132,6 +132,11 @@ _LOOKS_LIKE_PATH = re.compile(r"\.{1,2}(?:/.*)?|/.*|:[/(!].*|.*/|.*[*?\[].*|(?:.
 _VERSION = re.compile(r"(?:.*/)?[vV]?\d+(?:\.\d+)*\.(?:x|rc|alpha|beta|dev|pre|post)\w*")
 
 
+def has_long(options: list[str], *names: str) -> bool:
+    """One of these long options is given. Git also takes the start of one: `--forc`, `--ha`. A redirect can be attached."""
+    return any(len(o) > 2 and name.startswith(o) for o in (re.split("[=<>]", o)[0] for o in options) for name in names)
+
+
 def _git_discards(words: list[str], piped: bool = False) -> bool:
     """`git …` that throws away uncommitted work, or takes it out of the folder (`git stash`), whatever the order of
     its options. Making or switching a branch, and commands that only touch the index, are not. ``piped``: xargs adds
@@ -159,8 +164,7 @@ def _git_discards(words: list[str], piped: bool = False) -> bool:
             letters += re.split(f"[{_GIT_ATTACHED.get(sub, '=')}]", option[1:])[0]
 
     def has(*long: str) -> bool:
-        # Git also takes the start of a long option: `--forc`.
-        return any(len(o) > 4 and name.startswith(o) for o in (o.split("=")[0] for o in options) for name in long)
+        return has_long(options, *long)
 
     forced = "f" in letters or has("--force")
     if sub == "checkout":
