@@ -574,6 +574,7 @@ async def query_stream(request: QueryRequest):
 
 def _journal_response(request_id: str, session: str, after: int, replay: bool = False):
     from agent.query_journal import get_query_journal
+    from api.stream_shutdown import TURNS_CLOSED
     journal = get_query_journal()
     if not journal.get(request_id, session):
         raise HTTPException(404, "Run not found in this chat, or its replay expired.")
@@ -598,6 +599,8 @@ def _journal_response(request_id: str, session: str, after: int, replay: bool = 
                         continue
                     yield (json.dumps({"type": "journal_done", "status": run["status"] if run else "expired", "_replay_seq": cursor}) + "\n").encode()
                     return
+                if TURNS_CLOSED.is_set():
+                    return  # the server is stopping and this turn didn't end in time; the reader asks again later
                 await anyio.sleep(0.2)
 
     return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Request-Id": request_id})
