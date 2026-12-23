@@ -308,7 +308,7 @@ def require(component_id: str, target: str = "") -> Decision:
 def tool_component(tool_name: str, args: Optional[dict[str, Any]] = None) -> str:
     """The component a tool's network use belongs to, or '' for tools that stay on this PC."""
     if tool_name == "create_media":
-        return "" if str((args or {}).get("provider") or "") == "comfyui-local" else "creation"
+        return "" if str((args or {}).get("provider") or "") in {"comfyui-local", "echo-local"} else "creation"
     return TOOL_COMPONENTS.get(tool_name, "")
 
 

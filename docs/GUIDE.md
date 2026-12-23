@@ -408,6 +408,26 @@ go through EchoSpeak's normal permissions and approvals. Native mic currently su
 direct chats. Use dictation or a standard chat model for the transcription path, including
 local Whisper when configured.
 
+### Pictures made on this PC (preview, off by default)
+
+Echo can make pictures itself, without a cloud service or another app. It needs Linux and an NVIDIA card with 8 GB of
+memory. Turn it on in **Creations › Creation settings › Pictures on this PC (preview)**, then ask Echo for a picture.
+The first time, a card in the chat shows the size of the download and your free disk space, and asks before it fetches
+anything. **Stop** keeps what was fetched, and **Continue** goes on from there. Offline mode and the Downloads switch in
+Settings › Privacy also stop it. Every file is checked against a fixed fingerprint.
+
+While Echo makes a picture its local chat model leaves the graphics card, so it can't answer until the picture is done.
+**Stop** ends the picture and frees the card. The result appears in the chat and in Creations; the terminal shows where
+the file is saved. The first download is offered in the app, not in the terminal. If you chose Google or ComfyUI for
+images, that stays your choice, and a local picture that fails never turns into a paid one.
+
+**What Echo refuses, with every provider:** sexual content with anyone who is or looks under 18, sexual or undressed
+pictures of real people, edits that undress someone, and all other sexual or nude content. No setting turns this off.
+This is a check of the words in the request. It can miss things and sometimes refuses a harmless request. The finished
+picture isn't checked yet; that is why this is a preview and off by default. A page or file Echo has read can't order a
+picture without your approval. Every saved picture has a mark inside the file that says it was made by AI; other
+programs can remove it. Videos are not marked yet.
+
 In **Creations › generation settings**, select the NVIDIA GPU for managed Windows
 setup. Setup checks the driver/runtime combination, available disk space and CUDA
 execution before downloading model weights. Failed or cancelled downloads retain

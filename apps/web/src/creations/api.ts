@@ -7,4 +7,8 @@ export async function creationRequest(base: string, path: string, method = "GET"
   return response.json();
 }
 export type CreationAsset = { id: string; name: string; media_kind: "image" | "video"; prompt: string; provider: string; model: string; session_id: string; archived: boolean; settings?: { input_asset_ids?: string[] } };
-export type CreationJob = { id: string; status: string; prompt: string; error: string; provider_id: string; provider_job_id?: string; cancellation_requested: boolean };
+export type CreationJob = { id: string; status: string; prompt: string; error: string; provider_id: string; provider_job_id?: string; error_code?: string; detail?: string; progress?: number; cancellation_requested: boolean };
+/** GET /creations/pictures: pictures made on this PC (agent/local_images.py). */
+export type PictureModel = { id: string; label: string; maker: string; installed: boolean; recommended: boolean; download_bytes: number; license: { name: string; url: string; summary: string } };
+export type PicturesStatus = { enabled: boolean; supported: boolean; reason: string; current: string; free_bytes: number; install: { running: boolean; model: string; downloaded: number; total: number; error: string; stopped: boolean }; models: PictureModel[] };
+export const gb = (bytes: number) => (bytes / 1e9).toFixed(1);

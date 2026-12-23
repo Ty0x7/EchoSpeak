@@ -3,6 +3,7 @@ import { Group, Row, SecretField, Select, TextField, Toggle } from "../settings/
 import type { SettingsMap } from "../settings/useSettings";
 import { creationRequest } from "./api";
 import { CreationCard } from "./CreationCard";
+import { LocalPictures } from "./LocalPictures";
 
 export function GenerationSettings({ s, save, apiBase, sessionId = "" }: { s: SettingsMap; save(patch: SettingsMap): Promise<void>; apiBase: string; sessionId?: string }) {
   const [providers, setProviders] = useState<any[]>([]);
@@ -29,10 +30,12 @@ export function GenerationSettings({ s, save, apiBase, sessionId = "" }: { s: Se
     finally { setBusy(false); }
   };
   return <div className="creation-settings">
+    <LocalPictures s={s} save={save} apiBase={apiBase} />
     <Group title="Image and video creation" description="Ask Echo to create something in chat. Results appear there and in your Creations library. Cloud requests send your prompt to the provider and ask approval before spending credits.">
       <Row label="Enable creation"><Toggle label="Enable creation" checked={Boolean(s.allow_generation_actions)} onChange={value => save({ allow_generation_actions: value })} /></Row>
       {(["image", "video"] as const).map(kind => <React.Fragment key={kind}>
-        <Row label={kind === "image" ? "Image provider" : "Video provider"}><Select value={s[`generation_${kind}_provider`] || `gemini-${kind === "image" ? "images" : "video"}`} onChange={value => save({ [`generation_${kind}_provider`]: value, [`generation_${kind}_model`]: "" })} options={[
+        <Row label={kind === "image" ? "Image provider" : "Video provider"}><Select value={s[`generation_${kind}_provider`] || (kind === "image" ? "" : "gemini-video")} onChange={value => save({ [`generation_${kind}_provider`]: value, [`generation_${kind}_model`]: "" })} options={[
+          ...(kind === "image" ? [{ value: "", label: "Automatic" }, ...(s.local_pictures_enabled ? [{ value: "echo-local", label: "This PC (preview)" }] : [])] : []),
           { value: kind === "image" ? "gemini-images" : "gemini-video", label: kind === "image" ? "Google Gemini images" : "Google Veo video" },
           ...(kind === "video" ? [{ value: "minimax-video", label: "MiniMax Hailuo video" }] : []),
           { value: "comfyui-local", label: "ComfyUI · local" },

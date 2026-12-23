@@ -62,7 +62,12 @@ def google_download(url: str, key: str) -> bytes:
 
 def provider_statuses() -> list[dict]:
     key = bool(config.gemini.api_key)
+    from agent import local_images
+    here = local_images.installed()
     rows = [
+        {"id": "echo-local", "label": "This PC · images (preview)", "locality": "local", "kinds": ["image"],
+         "execution_ready": here and local_images.enabled(), "models": [local_images.current_model()],
+         "detail": "Free, and your pictures stay on this PC." if here else "Needs one download first. Set it up under Pictures on this PC."},
         {"id": "gemini-images", "label": "Google · images", "locality": "cloud", "kinds": ["image"], "execution_ready": key, "models": [MODELS["gemini-images"], "gemini-3.1-flash-image-preview"], "detail": "Uses your Gemini API key; API billing may apply."},
         {"id": "gemini-video", "label": "Google Veo · video", "locality": "cloud", "kinds": ["video"], "execution_ready": key, "models": [MODELS["gemini-video"], "veo-3.1-fast-generate-preview"], "detail": "Paid Gemini API access required. Clips are generated asynchronously."},
         {"id": "minimax-video", "label": "MiniMax Hailuo · video", "locality": "cloud", "kinds": ["video"], "execution_ready": bool(config.minimax_api_key), "models": [MODELS["minimax-video"]], "detail": "Uses your MiniMax API balance. Creates 6-second 768p clips."},
@@ -147,7 +152,7 @@ def validate_local_profile(profile: str, base: str = ""):
     return {"workflow_ready": True, "render_tested": False, "detail": "Required models and nodes are present. A render test is still needed."}
 
 
-def generate(job, checkpoint, cancelled) -> tuple[bytes, str]:
+def generate(job, checkpoint, cancelled, progress=None) -> tuple[bytes, str]:
     """Submit once, persist remote identity immediately, then poll with bounded waits."""
     def wait():
         if cancelled.wait(3):
@@ -159,6 +164,9 @@ def generate(job, checkpoint, cancelled) -> tuple[bytes, str]:
         raise InterruptedError("Generation cancelled before submission.")
     if not re.fullmatch(r"[a-zA-Z0-9._ /-]{1,200}", job.model) or ".." in job.model:
         raise ValueError("Invalid model identifier")
+    if job.provider_id == "echo-local":
+        from agent import local_images
+        return local_images.generate(job, cancelled, progress or (lambda text, share: None)), "image"
     if job.provider_id.startswith("gemini-"):
         headers = {"x-goog-api-key": config.gemini.api_key}
         if not config.gemini.api_key:
