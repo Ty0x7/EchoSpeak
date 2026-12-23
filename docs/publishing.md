@@ -110,6 +110,17 @@ A release does not change the site by itself, because a version bump never repub
 line to the release log, and its page if it earns one, in a website pull request. The owner merges it like any other
 website change. The log may lag behind the changelog, but a test fails when it skips a release.
 
+### EchoBench
+
+The EchoBench page (`#/echobench`) explains the benchmark. It is a project page, not a finding, so the Research page
+links to it apart from the list of findings. Its words are in `apps/web/src/site/bench/echobench.ts`. Its examples are
+invented: never describe a real task there.
+
+It says "Not run yet" until there are results. To add them, commit the scorer's output
+(`scripts/echobench_v2_score.py`) as a report under `docs/research/`, then paste each model's line from its "By tier"
+table into `apps/web/src/site/bench/results.ts`. The page reads the counts from that line and links each one to the
+report. A test fails when the report does not hold the line or its counts do not add up.
+
 ## 3. One rule across all four
 
 **Every number on any page links to its evidence.**

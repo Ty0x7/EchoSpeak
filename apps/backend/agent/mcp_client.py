@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import copy
 import hashlib
 import json
+import os
 import re
+import signal
 import threading
 import time
+import uuid
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -287,6 +291,61 @@ class MCPServerState:
     approval: str = ""
 
 
+# How long to wait before each try to start a server that stopped by itself. A server that then runs for
+# RECONNECT_STEADY_S gets all its tries back; one that keeps stopping stays stopped.
+RECONNECT_WAITS: tuple[float, ...] = (2.0, 10.0, 60.0)
+RECONNECT_STEADY_S = 600.0
+
+
+# In the environment of each server EchoSpeak starts, with a value of its own: how the processes it left are recognised.
+RUN_MARK = "ECHOSPEAK_MCP_RUN"
+
+
+def _marked_groups(run: str, *, child_only: bool = False) -> set[int]:
+    """The process groups with a live process that carries this run's mark; with child_only, only EchoSpeak's own
+    child that leads its group: the server itself. Linux only (/proc); empty elsewhere."""
+    groups, mark = set(), f"{RUN_MARK}={run}".encode()
+    for folder in Path("/proc").glob("[0-9]*"):
+        try:
+            if mark not in (folder / "environ").read_bytes().split(b"\0"):
+                continue
+            pid, group = int(folder.name), os.getpgid(int(folder.name))
+            parent = int((folder / "stat").read_text().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue  # it ended, or it isn't ours to read
+        if not child_only or (pid == group and parent == os.getpid()):
+            groups.add(group)
+    return groups
+
+
+class _WatchedStream:
+    """The SDK's read stream, telling the session when the server's side of it has closed (the SDK itself only fails
+    the calls that follow)."""
+
+    def __init__(self, stream: Any, closed: Callable[[], None]) -> None:
+        self._stream, self._tell = stream, closed
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+    async def __aenter__(self) -> "_WatchedStream":
+        await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        return await self._stream.__aexit__(*exc)
+
+    def __aiter__(self) -> "_WatchedStream":
+        return self
+
+    async def __anext__(self) -> Any:
+        try:
+            return await self._stream.__anext__()
+        except BaseException:
+            self._tell()
+            raise
+
+
 class MCPSession:
     """Persistent official-SDK session hosted on one private asyncio thread."""
 
@@ -297,6 +356,13 @@ class MCPSession:
     ):
         self.state = state
         self._inventory_callback = inventory_callback
+        self.on_lost: Optional[Callable[["MCPSession"], None]] = None
+        self._lost = False  # the server closed the connection; nobody here asked for it
+        self.restarts = 0
+        self.recovering = False
+        self.gave_up = False
+        self._run_mark = ""
+        self._group = 0  # the server's own process group
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._session: Any = None
@@ -306,8 +372,22 @@ class MCPSession:
         # Set when the user stops a turn waiting on a long task; the task is then cancelled on the server.
         self._stop_tasks = threading.Event()
 
+    @property
+    def connected(self) -> bool:
+        """Running, and the server is still there: ``running`` alone stays true after the server's process exits,
+        while the SDK closes the connection. A hosted server that restarted no longer knows the session; the SDK then
+        fails every call with "Session terminated"."""
+        dispatcher = getattr(self._session, "_dispatcher", None)
+        return bool(self.state.running and self._session is not None and not getattr(dispatcher, "_closed", False)
+                    and self.state.last_error != "Session terminated")
+
     def _task_status(self, text: str) -> None:
         self.state.last_progress = {"message": str(text)[:300], "at": time.time()}
+
+    @property
+    def stopped_itself(self) -> bool:
+        """It is being started again, or was too often: a new chat leaves it alone either way."""
+        return self._lost or self.recovering or self.gave_up
 
     @property
     def runs_tasks(self) -> bool:
@@ -330,7 +410,7 @@ class MCPSession:
 
             self.state.last_error = str(exc) if isinstance(exc, PrivacyBlocked) else _safe_error(exc)
             return False
-        self._closed = False
+        self._closed = self._lost = False
         self._ready.clear()
         self._thread = threading.Thread(
             target=self._thread_main,
@@ -381,11 +461,30 @@ class MCPSession:
         finally:
             self.state.running = False
             self._session = None
+            self._stop_leftovers()
             try:
                 loop.run_until_complete(loop.shutdown_asyncgens())
             except Exception:
                 pass
             loop.close()
+            if self._lost and self.on_lost is not None:
+                self.on_lost(self)
+
+    def _stop_leftovers(self) -> None:
+        """Stop what a server that is gone left running in its own process group. The SDK does this only for a server
+        it had to kill. A group is signalled only while a process in it still carries this run's mark, so a reused
+        number can't hit anything else; a process that moved to a group of its own is left alone."""
+        for sig, wait in ((signal.SIGTERM, 2.0), (getattr(signal, "SIGKILL", signal.SIGTERM), 0.5)):
+            if not self._group or self._group not in _marked_groups(self._run_mark):
+                break
+            try:
+                os.killpg(self._group, sig)
+            except OSError:
+                break
+            until = time.monotonic() + wait
+            while time.monotonic() < until and self._group in _marked_groups(self._run_mark):
+                time.sleep(0.05)
+        self._group = 0
 
     async def _message_handler(self, message: Any) -> None:
         representation = repr(message).casefold()
@@ -413,7 +512,8 @@ class MCPSession:
                 # those don't run; a server that truly needs them sets npm_config_ignore_scripts
                 # to false in its own environment settings.
                 guard = {"npm_config_ignore_scripts": "true"} if _is_npx(self.state.command) else {}
-                environment = child_env({**guard, **dict(self.state.env or {})})
+                self._run_mark = uuid.uuid4().hex
+                environment = {**child_env({**guard, **dict(self.state.env or {})}), RUN_MARK: self._run_mark}
                 parameters = StdioServerParameters(
                     command=self.state.command,
                     args=list(self.state.args),
@@ -421,6 +521,7 @@ class MCPSession:
                     cwd=self.state.cwd or None,
                 )
                 read_stream, write_stream = await stack.enter_async_context(stdio_client(parameters))
+                self._group = next(iter(_marked_groups(self._run_mark, child_only=True)), 0)
             else:
                 from agent import mcp_oauth
 
@@ -450,6 +551,7 @@ class MCPSession:
                             sse_read_timeout=max(60.0, self.state.timeout_s),
                         )
                     )
+            read_stream = _WatchedStream(read_stream, self._connection_closed)
             from agent import mcp_tasks
 
             # Long tool calls (agent/mcp_tasks.py): declare the Tasks extension and poll handles to the end.
@@ -493,6 +595,14 @@ class MCPSession:
             self.state.last_error = ""
             self._ready.set()
             await self._stop_event.wait()
+            self._lost = not self._closed
+
+    def _connection_closed(self) -> None:
+        if self.state.running and not self._closed:
+            self.state.running, self._lost = False, True
+            self.state.last_error = "It stopped unexpectedly."
+        if self._stop_event is not None:
+            self._stop_event.set()
 
     async def _paginate(self, method_name: str, field_name: str) -> list[dict[str, Any]]:
         if self._session is None:
@@ -590,19 +700,25 @@ class MCPSession:
                     raise TimeoutError("The MCP task did not finish in time")
 
     def call_tool(self, name: str, arguments: Optional[dict] = None) -> str:
+        if not self.state.running:  # nothing is sent, so nothing ran (toolbox._MCP_NOT_SENT)
+            return json.dumps({"isError": True, "error": {
+                "code": "mcp_server_unavailable", "retryable": True,
+                "message": self.state.last_error or "The MCP server is not running"}}, ensure_ascii=False)
         try:
             result = self._wait_for_call(self._call_tool(str(name), dict(arguments or {})))
             # Preserve structuredContent, rich content, resource links and
             # error state. The governed ToolOutcome boundary owns semantics.
             return json.dumps(_drop_duplicate_text(result), ensure_ascii=False, separators=(",", ":"))
         except Exception as exc:
-            self.state.last_error = _safe_error(exc)
+            message = _safe_error(exc)
+            if self.state.running:  # otherwise it already says why the server stopped
+                self.state.last_error = message
             return json.dumps(
                 {
                     "isError": True,
                     "error": {
                         "code": "mcp_tool_error",
-                        "message": self.state.last_error,
+                        "message": message,
                         "retryable": True,
                     },
                 },
@@ -631,9 +747,19 @@ class MCPSession:
         if loop is not None and event is not None and loop.is_running():
             loop.call_soon_threadsafe(event.set)
         thread = self._thread
-        if thread is not None and thread.is_alive():
+        # A server that changes its tools is stopped from its own thread, which can't wait for itself.
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
             thread.join(timeout=5.0)
         self.state.running = False
+
+
+RETRY_SECONDS = 60.0  # a server that didn't start is tried again by a new chat at most this often
+
+
+_APPROVE_FIRST = {
+    "new": "New server: waiting for your approval in Settings › Advanced › Connections & skills.",
+    "changed": "How it starts changed: approve it again in Settings › Advanced › Connections & skills.",
+}
 
 
 class MCPManager:
@@ -645,6 +771,8 @@ class MCPManager:
         self.initialized = False
         self.last_error = ""
         self._registered_names: List[str] = []
+        self._configs: Dict[str, Any] = {}  # each server's settings as they were when it was last started
+        self._tried: Dict[str, float] = {}  # and when that was
         # MCP Apps (agent/mcp_apps.py): registered tool -> its view; (server, tool) -> what apps may call.
         self.ui_tools: Dict[str, Dict[str, str]] = {}
         self.app_tools: Dict[tuple, Dict[str, Any]] = {}
@@ -683,6 +811,8 @@ class MCPManager:
                 "inventory_changed": state.inventory_changed,
                 "last_progress": dict(state.last_progress),
                 "approval": state.approval,
+                # It stopped by itself and is not started again until the owner says so (reconnect).
+                "gave_up": bool(getattr(self.sessions.get(name), "gave_up", False)),
                 # Hosted servers that use sign-in: "", needed, signing_in, signed_in or failed.
                 "auth": _auth_status(state),
             }
@@ -735,25 +865,65 @@ class MCPManager:
             allow_global=bool(config.get("allow_global", not bool(config.get("project_ids")))),
         )
 
-    def initialize_servers(self, servers: Any) -> Dict[str, Any]:
+    def _settled(self, servers: dict[str, Any]) -> set[str]:
+        """The servers a new chat must leave alone: configured as before, and connected, turned off, not started
+        when it was tried just now, or stopped by themselves (_recover starts those, and only so often)."""
+        return {
+            name for name, state in self.servers.items()
+            if name in servers and self._configs.get(name) == servers[name]
+            and (not state.enabled or (name in self.sessions and self.sessions[name].connected)
+                 or (name in self.sessions and self.sessions[name].stopped_itself)
+                 or (not state.running and time.monotonic() - self._tried.get(name, 0.0) < RETRY_SECONDS))
+        }
+
+    def _drop_server(self, name: str) -> None:
+        """Stop one server and take its tools out; the others go on."""
+        from agent.tool_registry import ToolRegistry
+
+        session = self.sessions.pop(name, None)
+        if session is not None:
+            session.stop()
+        for tool in list(self._registered_names):
+            entry = ToolRegistry.get(tool)
+            if entry is not None and entry.owner == f"mcp:{name}":
+                ToolRegistry.remove_owned(tool, entry.owner)
+                self._registered_names.remove(tool)
+        self.ui_tools = {tool: row for tool, row in self.ui_tools.items() if row["server"] != name}
+        self.app_tools = {key: row for key, row in self.app_tools.items() if key[0] != name}
+        self.servers.pop(name, None)
+
+    def initialize_servers(self, servers: Any, *, force: bool = True) -> Dict[str, Any]:
+        """Start the configured servers. Approving, signing in and a privacy change restart all of them. A new chat
+        passes ``force=False``: only what is new, changed or down is started, so calls in other chats go on."""
         from agent import mcp_trust
 
         with self._lock:
-            self.shutdown()
+            keep: set[str] = set()
+            if force or not isinstance(servers, dict):
+                self.shutdown()
+            else:
+                keep = self._settled(servers)
+                for name in [name for name in self.servers if name not in keep]:
+                    self._drop_server(name)
+                if keep and all(name in keep for name, raw in servers.items() if isinstance(raw, dict)):
+                    return self.status()
             self.last_error = ""
             if not isinstance(servers, dict) or not servers:
                 return self.status()
             mcp_trust.adopt_existing(servers)
             for name, raw in servers.items():
-                if not isinstance(raw, dict):
+                if not isinstance(raw, dict) or name in keep:
                     continue
                 state = self._state_from_config(str(name), raw)
                 self.servers[state.name] = state
+                self._configs[state.name] = copy.deepcopy(raw)
+                self._tried[state.name] = time.monotonic()
                 if not state.enabled:
                     state.last_error = "disabled in Connection configuration"
                     self._sync_connection(state, raw)
                     continue
                 session = MCPSession(state, self._inventory_changed)
+                session.on_lost = self._connection_lost
                 try:
                     # A broken config fails loud whether or not it's approved.
                     session._validate_configuration()
@@ -766,9 +936,7 @@ class MCPManager:
                 if verdict != "trusted":
                     # A new or edited server waits for the owner instead of starting.
                     state.approval = verdict
-                    state.last_error = ("New server: waiting for your approval in Settings › Advanced › Connections & skills."
-                                        if verdict == "new" else
-                                        "How it starts changed: approve it again in Settings › Advanced › Connections & skills.")
+                    state.last_error = _APPROVE_FIRST[verdict]
                     self._sync_connection(state, raw)
                     continue
                 self.sessions[state.name] = session
@@ -795,6 +963,13 @@ class MCPManager:
                 self._sync_connection(state, raw)
             self.initialized = bool(self.servers)
             return self.status()
+
+    def reconnect(self, name: str, servers: dict[str, Any]) -> Dict[str, Any]:
+        """The owner asks for one server to be started again: with the current settings, the same approval check and
+        all its tries back. The others go on."""
+        with self._lock:
+            self._drop_server(name)
+            return self.initialize_servers(servers, force=False)
 
     def _inventory_changed(self, session: MCPSession) -> None:
         """Atomically reconcile one server's changed capability list."""
@@ -834,6 +1009,75 @@ class MCPManager:
                         state.last_error,
                     )
             self._sync_connection(state, {"display_name": state.name})
+
+    def _connection_lost(self, session: MCPSession) -> None:
+        threading.Thread(target=self._recover, args=(session,), name=f"mcp-recover-{re_sub_safe(session.state.name)}",
+                         daemon=True).start()
+
+    def _recover(self, session: MCPSession) -> None:
+        """Show that a server stopped, then start it again: a few tries, each after a longer wait. A call that was
+        under way is not sent again; its result already says the connection was lost."""
+        from agent import mcp_trust
+        from agent.tool_registry import ToolRegistry
+        from config import config
+
+        state, owner = session.state, f"mcp:{session.state.name}"
+
+        def show_stopped(why: str) -> None:
+            state.last_error = why
+            ToolRegistry.set_owner_availability(owner, available=False, health="unhealthy", reason=why)
+            self._sync_connection(state, {"display_name": state.name})
+
+        with self._lock:
+            if session.recovering or self.sessions.get(state.name) is not session:
+                return  # the loop below is already on it, or the server was removed or set up anew
+            session.recovering = True
+            if time.time() - (state.started_at or 0.0) > RECONNECT_STEADY_S:
+                session.restarts = 0
+            known = list(state.tools)
+        while True:
+            tries = session.restarts
+            with self._lock:
+                if self.sessions.get(state.name) is not session:
+                    return
+                if tries >= len(RECONNECT_WAITS):
+                    session.recovering, session.gave_up = False, True
+                    show_stopped(f"It stopped unexpectedly and didn't keep running after {tries} tries. Start it again in "
+                                 "Settings › Advanced › Connections & skills.")
+                    return
+                show_stopped("It stopped unexpectedly. Starting it again.")
+            session.restarts += 1
+            time.sleep(RECONNECT_WAITS[tries])
+            with self._lock:
+                if self.sessions.get(state.name) is not session:
+                    return
+                # As the settings are now, not as they were when it was started.
+                raw = dict(getattr(config, "mcp_servers", None) or {}).get(state.name)
+                verdict = mcp_trust.check(state.name, raw) if isinstance(raw, dict) else ""
+                if raw != self._configs.get(state.name) or verdict != "trusted":
+                    session.recovering = session._lost = False
+                    if raw is None:
+                        show_stopped("It stopped, and it is no longer in your settings.")
+                    elif verdict in _APPROVE_FIRST:
+                        state.approval = verdict
+                        show_stopped(_APPROVE_FIRST[verdict])
+                    else:
+                        show_stopped("It stopped, and its settings have changed since. The next new chat starts it with the new ones.")
+                    return
+            session.start()
+            with self._lock:
+                if self.sessions.get(state.name) is not session:
+                    session.stop()
+                    return
+                if not state.running:
+                    continue
+                session.recovering = False
+                if state.tools == known and mcp_trust.tools_ok(state.name, state.tools):
+                    ToolRegistry.set_owner_availability(owner, available=True, health="healthy")
+                    self._sync_connection(state, {"display_name": state.name})
+                else:
+                    self._inventory_changed(session)  # other tools than before: the same approval check as always
+                return
 
     def _capability_risk(
         self,
@@ -990,9 +1234,11 @@ class MCPManager:
         except Exception as exc:
             logger.debug("MCP tool schema build failed for {}: {}", registered_name, exc)
 
+            text = description  # inside the class body, `description` is the class's own name
+
             class MCPToolShim:
                 name = registered_name
-                description = description
+                description = text
 
                 def invoke(self, input: Any = None, **kwargs: Any) -> str:  # noqa: A002
                     payload = input if isinstance(input, dict) else kwargs
@@ -1224,7 +1470,8 @@ class MCPManager:
         return session.get_prompt(prompt_name, arguments)
 
     def shutdown(self) -> None:
-        for session in list(self.sessions.values()):
+        sessions, self.sessions = list(self.sessions.values()), {}  # first, so _recover starts none of them again
+        for session in sessions:
             try:
                 session.stop()
             except Exception:
@@ -1241,7 +1488,6 @@ class MCPManager:
         self._registered_names = []
         self.ui_tools = {}
         self.app_tools = {}
-        self.sessions = {}
         self.servers = {}
         self.initialized = False
 

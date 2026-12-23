@@ -100,13 +100,13 @@
   .ab-list { display: block; }
 }
 @media (max-width: 640px) {
-  .ab-head { position: relative; gap: 0; margin-bottom: 22px; }
-  .site .ab-head h2 { font-size: 3.25rem; } .ab-head h2 span { display: block; margin-top: 16px; }
-  .ab-echo { --u: 4px; position: absolute; left: 172px; bottom: 0; margin-bottom: 4px; }
-  .ab-pause { width: 44px; justify-content: center; padding: 0; } .ab-pause span { display: none; }
+  /* The title on one line; under it Echo stands on the window's edge. */
+  .ab-head { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 34px 0; margin-bottom: 0; }
+  .site .ab-head h2 { grid-column: 1 / -1; font-size: min(11.9vw, 3.5rem); white-space: nowrap; }
+  .ab-echo { --u: 4px; margin: 0 0 0 38px; } .ab-echo .px-shadow { display: none; }
+  .ab-pause { width: 44px; justify-content: center; margin-bottom: 12px; padding: 0; } .ab-pause span { display: none; }
   .ab-window { padding: 14px 14px 0; border-radius: var(--round); }
   .ab-window .t-screen { min-height: 390px; }
   .ab-text p { min-height: 0; }
   [data-on="true"] .ab-text p { min-height: 6.4em; }
 }
-@media (max-width: 370px) { .ab-echo { left: 154px; } }
