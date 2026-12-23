@@ -89,13 +89,13 @@ NUDGE_INCOMPLETE = ("Your last reply didn't come through complete: if it contain
 NUDGE_WINDOW_SPENT = ("Your reasoning filled the model's context window before you wrote the answer. Write the answer "
                       "now, directly and concisely, from what you already worked out. Don't deliberate again.")
 CONTINUATIONS = 2
-# A tool call cut off by the output limit is asked for again this many times before the turn says so and stops.
+# A tool call cut off by the output limit is asked for again this many times in a row before the turn says so and stops.
 CUT_CALL_RETRIES = 2
 NUDGE_CUT_CALL = ("Your {tool} call was cut off by the output limit before its arguments were complete, so it did not run "
                   "and nothing was saved. Make the call again now. Keep it small enough to finish: one file per call, "
                   "and a long file in parts. Don't explain first.")
 # A model call that failed for a passing reason (rate limit, server error, dropped connection, a local runner
-# that crashed and reloads) is retried this many times per turn, after these pauses, before the turn ends with
+# that crashed and reloads) is retried this many times in a row, after these pauses, before the turn ends with
 # the error. One hiccup used to end a long task outright. Only calls that streamed nothing visible are retried,
 # and no tool has run at that point, so a retry has no side effect.
 TRANSIENT_RETRIES = 2
@@ -127,8 +127,11 @@ def empty_cause(turn: Any, window: int) -> str:
         used = int(usage.get("total") or 0) or int(usage.get("prompt") or 0) + int(usage.get("completion") or 0)
         return "context_window" if window and used >= window - 64 else "output_limit"
     return "reasoning_only" if str(getattr(turn, "reasoning", "") or "").strip() else "empty"
-# Failed summaries in one turn before compaction stops being tried (the loop trims instead).
+# Failed summaries in a row before compaction is left alone (the loop trims instead) for COMPACT_RETRY_STEPS steps,
+# or until the server refuses the prompt as too long. Then it is tried once more: a server that was busy for a minute
+# used to leave a long turn without summaries until it ran out of window.
 COMPACT_FAILURES = 2
+COMPACT_RETRY_STEPS = 8
 # Where compaction's summary (one, replaced each time) and its list of files read sit in the user's message.
 SUMMARY_MARK = "\n\n[Progress so far on this task, summarized to fit the context window]:\n"
 FILES_MARK = "\n\n[Files read in this request (outlines; read the lines you need again with offset and limit)]:\n"
@@ -627,6 +630,7 @@ class LeanTurn:
         self._trims = 0
         self._trim_note: Optional[dict[str, Any]] = None
         self._compact_failures = 0
+        self._compact_failed_at = 0         # the step of the last failed one
         self._empty_cause = ""  # why the last reply was empty (see empty_cause)
         # Extra fields on agent_start, e.g. who handed this work over.
         self.meta = dict(meta or {})
@@ -1185,6 +1189,8 @@ class LeanTurn:
                     if exc.window:
                         # The server named its window: trim to it, not to the configured one (#336).
                         window.learn(getattr(self.client, "endpoint", None), exc.window)
+                    # Trimming wasn't enough, so a summary is worth asking for again even if the last ones failed.
+                    self._compact_failures = min(self._compact_failures, COMPACT_FAILURES - 1)
                     self._fit_and_note(messages, tools, aggressive=True)
                     step -= 1
                     continue
@@ -1617,8 +1623,10 @@ class LeanTurn:
                     self.emit({"type": "agent_token", "step": step, "data": final_text})
                     stop_reason = "deterministic_reply"
                     break
-            if empty_retries and any(self._outcomes[outcomes_before:]):
-                empty_retries = 0
+            if any(self._outcomes[outcomes_before:]):
+                # A step that worked: the retries below are for failures in a row, not for a whole long task.
+                empty_retries = transient_retries = overflow_retries = cut_retries = continuations = 0
+                repetition_retried = False
             file_claim = (unbacked_file_claim(content, self._written,
                                              checked_removals=self.toolbox.file_removal_state(content, self.timeline))
                           if self.promise_guard and content and messages[-1].get("role") == "tool" else "")
@@ -4765,8 +4773,8 @@ class LeanTurn:
         `keep_steps` assistant steps stay verbatim. Returns False when there is
         too little to compact or the summary call fails.
         """
-        if self._compact_failures >= COMPACT_FAILURES:
-            return False  # it hasn't worked in this turn; trimming (step 4) still fits the context
+        if self._compact_failures >= COMPACT_FAILURES and self._step_now - self._compact_failed_at < COMPACT_RETRY_STEPS:
+            return False  # it didn't work just now; trimming (step 4) still fits the context
         user_index = 1 + self._history_in_messages
         if user_index >= len(messages) or messages[user_index].get("role") != "user":
             return False
@@ -4818,14 +4826,14 @@ class LeanTurn:
             summary = str(turn.content or "").strip()
         except Exception:
             logger.debug("Lean turn compaction failed", exc_info=True)
-            self._compact_failures += 1
+            self._compact_failures, self._compact_failed_at = self._compact_failures + 1, self._step_now
             return False
         finally:
             if saved is not None:
                 self.client.reasoning_effort = saved
         self._account_side(getattr(turn, "usage", None), "compaction")
         if not summary:
-            self._compact_failures += 1
+            self._compact_failures, self._compact_failed_at = self._compact_failures + 1, self._step_now
             return False
         files = ""
         if self._read_shapes:
@@ -4833,6 +4841,7 @@ class LeanTurn:
             # say where update() starts in game.js, and without it the model reads the whole file again.
             files = FILES_MARK + "\n".join(f"- {shape[:360]}" for shape in list(self._read_shapes.values())[-6:])
         self._compact_summary = summary
+        self._compact_failures = 0
         request = self._turn_request
         if self._steering_rows:
             request += "\n\n" + steering.as_user_text(self._steering_rows)
