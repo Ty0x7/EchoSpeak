@@ -917,8 +917,8 @@ class Coordinator:
         return self._tx(change)
 
     def decide(self, approval_id, decision, *, principal="owner", rechecked=False):
-        """``rechecked``: a running turn waits on this card and compares the file itself before it writes, so a file
-        that changed meanwhile is the turn's to report (the owner can still press Allow)."""
+        """``rechecked``: the file's content was compared, or the turn waiting on this card compares it before it writes
+        and reports a change itself. The save time then doesn't count (the owner can still press Allow)."""
         if decision not in {"allow", "deny"}:
             raise ValueError("Recovered approvals permit exact-action allow or deny only")
         def change(data):
@@ -956,6 +956,14 @@ class Coordinator:
                     return True
             return False
         return self._tx(change)
+
+    def retire_approval(self, approval_id) -> None:
+        """An Allow whose call is over, used or not: it must not cover the same call again."""
+        def change(data):
+            record = data["approvals"].get(approval_id)
+            if record and record["status"] == "approved":
+                record["status"] = "consumed"
+        self._tx(change)
 
     def question(self, context, identity, args):
         record = self.approval(context, approval_id=identity, tool="ask_user", args=args,

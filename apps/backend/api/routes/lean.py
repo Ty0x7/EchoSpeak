@@ -436,13 +436,13 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest) -> dict[
             elif recovered and request.decision not in {"allow", "deny"}:
                 raise ValueError("Recovered approvals allow only this exact action")
             else:
-                from agent.lean.file_changes import WHOLE_FILE
-                live = next((r for r in get_approval_broker().pending_for() if r["id"] == approval_id), {})
                 decided = coordinator.decide(approval_id, "allow" if request.decision in {"always", "persist"} else request.decision,
-                                             rechecked=record["tool"] in WHOLE_FILE and bool(live.get("file_change")))
+                                             rechecked=get_approval_broker().file_is_checked(approval_id))
             if recovered:
                 return {"ok": True, "approval": decided, "resume_work_id": record["work_id"]}
         approval = get_approval_broker().resolve(approval_id, request.decision)
+        if approval is None and record:
+            coordinator.retire_approval(approval_id)  # the turn stopped waiting just now: this answer covers nothing
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (PermissionError, KeyError) as exc:

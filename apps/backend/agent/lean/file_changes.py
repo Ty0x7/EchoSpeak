@@ -36,6 +36,7 @@ MAX_DIFF_LINES = 400          # rows across all hunks (Claude Code's MAX_LINES_P
 MAX_LINE_CHARS = 200
 MAX_RECORD_BYTES = 64 * 1024
 MAX_READ_BYTES = 2_000_000    # coding.MAX_FILE_BYTES: larger files are not read for a preview
+MAX_HASH_BYTES = 64_000_000   # content_mark: larger files (a model, a video) are told apart by size and save time
 MAX_DIFF_BYTES = 512 * 1024   # either side larger than this: too_large (difflib is quadratic at worst)
 
 LANGUAGES = {
@@ -122,6 +123,39 @@ def read_side(path: Optional[Path]) -> Side:
         except UnicodeDecodeError:
             continue
     return Side(exists=True, binary=True, sha256=digest)
+
+
+def file_digest(path: Path) -> str:
+    """The file's sha256, read in pieces."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def content_mark(path: Path) -> str:
+    """What tells whether a file changed while its card was open: "" when it isn't there, "folder", its sha256, or
+    for a very large or unreadable file its identity, size and save time."""
+    try:
+        if path.is_dir():
+            return "folder"
+        stat = path.stat()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"unreadable: {exc.errno}"
+    if stat.st_size <= MAX_HASH_BYTES and path.is_file():
+        try:
+            return file_digest(path)
+        except OSError:
+            pass
+    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def still_as_shown(record: Optional[dict[str, Any]]) -> bool:
+    """Whether the file still holds exactly what this proposed change was computed from (saving it unchanged is fine)."""
+    if not record or record.get("op") == "move":  # a move's hash is of the file at its old place
+        return False
+    shown = str(record.get("base_sha256") or "")
+    return bool(shown) and content_mark(Path(str(record["path"]))) == shown
 
 
 # ── the record ───────────────────────────────────────────────────────
