@@ -6,6 +6,8 @@
 
 **The side panel has three fixed tabs: Activity, Sources and Results.** The Activity button goes straight to what is happening in the chat, without a list to choose from first. Your own tools (browser, terminal, files, changes, pull requests) are behind the +, and all tabs stay on one row. The panel remembers the tab per chat. Linked pull requests is now a switch inside Pull requests, Usage stays at the bottom left, and Device is gone because Workspace details already shows it.
 
+**"Connecting to the model" no longer stays on screen after a restart.** The bar could stay for good, in every chat, although nothing was running.
+
 **An approval or question no longer gets lost when EchoSpeak restarts.** If one was still waiting, the chat shows it again and stays under Needs you in the left bar; before, only Activity had it. Your answer lets the work go on. Allow also works now: after a restart it could be refused as "stale" although nothing had changed, or be accepted without the action being done. After a day it can't be allowed any more, and the chat says so.
 
 Deletes now ask first however they are spelled. `/bin/rm`, `\rm`, `"rm"`, an alias, `sh -c 'rm …'`, `python -c "shutil.rmtree(…)"`, `npx rimraf`, `git -C dir clean` and `rsync --delete` could run with no approval card, both in the sandbox and with commands set to run on this PC. A plain `rm` given by its full path is now also held to what you asked to remove (#452). A script file that deletes (`python cleanup.py`) is still not seen.
