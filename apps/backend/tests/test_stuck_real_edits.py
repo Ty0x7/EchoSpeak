@@ -83,7 +83,19 @@ def each_row(new):
     return edits
 
 
+def above_each(line):
+    """The same line put above another function per step."""
+    def edits():
+        rows = [f"function {word(n)}() {{\n  return {n};\n}}" for n in range(ROWS)]
+        for n in range(ROWS):
+            rows[n] = line + "\n" + rows[n]
+            yield source(rows)
+    return edits
+
+
 REAL = {
+    "the same line above every function": above_each("@logged"),
+    "the same comment above every function": above_each("// checked"),
     "renumbering by one": each_line(lambda n: f"  id: {n},", lambda n: f"  id: {n + 1},"),
     "the same setting in many places": each_line(lambda n: "  timeout: 30,", lambda n: "  timeout: 60,"),
     "the same translation in many places": each_line(lambda n: '  "Yes",', lambda n: '  "Si",'),
@@ -150,6 +162,19 @@ def test_adding_a_line_and_taking_it_out_again_is_stuck():
     assert drive(80, each)[1][-1] == "stuck"
 
 
+def test_the_same_line_put_in_the_same_places_again_is_stuck():
+    """Above every line once, taken out, and all over again: a place counts once."""
+    rows = [f"  {word(n)}();" for n in range(5)]
+
+    def each(p, n):
+        at = n // 2 % 5
+        return edit(p, "a.ts", source(rows[:at] + (["  tick();"] if n % 2 == 0 else []) + rows[at:]))
+
+    verdicts = drive(100, each)[1]
+    assert verdicts[-1] == "stuck" and len(verdicts) < 50
+    assert drive(60, lambda p, n: edit(p, "b.ts", source(["  tick();"] * (n + 1) + rows)))[1][-1] == "stuck"
+
+
 def test_adding_the_same_line_or_only_comments_again_and_again_is_stuck():
     assert drive(60, lambda p, n: edit(p, "a.ts", source(['  tick(1);'] * (n + 1))))[1][-1] == "stuck"
     assert drive(60, lambda p, n: edit(p, "b.ts", source([f"// try {word(k)}" for k in range(n + 1)])))[1][-1] == "stuck"
@@ -164,6 +189,8 @@ COUNTING = {
     "notes": lambda n: f"- note {n}",
     "counting down in tens": lambda n: f"  left({9000 - 10 * n});",
     "a time of day": lambda n: f"  // x\n  log('checked at 10:{n // 60:02}:{n % 60:02}');",
+    "a date and time": lambda n: f"  log('at 2026-01-01T10:{n * 7 // 60:02}:{n * 7 % 60:02}');",
+    "a date and time with a space": lambda n: f"  log('at 2026-01-01 10:{n * 7 // 60:02}:{n * 7 % 60:02}.{n % 10}');",
     "two kinds in turn": lambda n: f"  a({n});" if n % 2 else f"  b({7 * n});",
     "three lines a step": lambda n: "\n".join(f"  tick({k});" for k in range(3 * n, 3 * n + 3)),
 }
