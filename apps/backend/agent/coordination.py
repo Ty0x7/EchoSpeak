@@ -142,13 +142,20 @@ def hold_message(resource: str, held: dict, why: str, *, same_chat: bool) -> str
     what = f"{held['tool']} {json.dumps(redact_secrets(command)[:120])}" if command else held["tool"]
     where = "this chat" if same_chat else "another chat"
     if held["status"] == "unknown":
-        steps = ("To clear it, record what happened: in the desktop app open the right side panel › Activity › "
-                 "Agent work" + ("" if same_chat else " (tick \"All conversations\")") + ", write what you checked "
-                 "in the item's box and click Resume after reconciliation. Without the desktop app, POST "
-                 f"/lean/work/{held['work_id']} with action \"ready\", its current revision and a reconciliation note.")
+        steps = ("To clear it, check what happened and say so: in the desktop app open the right side panel › Activity › "
+                 "Agent work" + ("" if same_chat else " (tick \"All conversations\")") + ", write what you found "
+                 "in the item's box and click Save and continue. In the terminal, type /settle.")
     else:
         steps = "Wait for it to finish, or stop it from Activity › Agent work in the desktop app."
     return f"Resource {resource}{HOLD_MARK}{why} (work {held['work_id']}, {what}, from {where}). {steps}"
+
+
+def hold_note(resource: str, label: str) -> str:
+    """One sentence for the owner when an action's outcome is unknown and later changes start to wait for them."""
+    waits = {"desktop": "further mouse and keyboard control waits", "project": "further changes in this project wait"}.get(
+        resource.partition(":")[0], "further changes in this chat wait")
+    return (f"Echo can't tell whether this worked ({label}), so {waits} until you check it and say what happened, in the "
+            "desktop app under Activity › Agent work or with /settle in the terminal.")
 
 
 def _tracked_pid(effects):
@@ -755,7 +762,8 @@ class Coordinator:
                 a["work_id"] == work["id"] and a["status"] == "unknown" for a in data["actions"].values()):
             work.update(status="interrupted", revision=work["revision"] + 1, updated_at=time.time())
 
-    def action_result(self, action_id, *, ok: bool, outcome: str, effects=(), uncertain=True, launched=()):
+    def action_result(self, action_id, *, ok: bool, outcome: str, effects=(), uncertain=True, launched=(), label="") -> str:
+        """Record how an action ended. Returns the note for the owner when later changes now wait for them, else ""."""
         def change(data):
             row = data["actions"][action_id]
             background = ok and any(e.get("kind") == "process" and e.get("running") for e in effects)
@@ -763,6 +771,9 @@ class Coordinator:
                        outcome=outcome, effects=list(effects)[:30], ended_at=time.time())
             if row["status"] == "unknown" and launched:
                 row["launched"] = list(launched)[:9]
+            if row["status"] == "unknown":
+                from agent.lean.policy import redact_secrets
+                row["label"] = " ".join(redact_secrets(label or row["tool"]).split())[:200]
             if background:
                 pid = next((e.get("pid") for e in effects if e.get("running") and e.get("pid")), None) or _tracked_pid(effects)
                 identity = process_identity(pid) if pid else None
@@ -774,7 +785,14 @@ class Coordinator:
             if row["status"] == "unknown" and work["status"] in {"paused", "cancelled"}:
                 # The tool lost its receipt after the stop was recorded.
                 work.update(status="unknown", updated_at=time.time(), revision=work["revision"] + 1)
-        self._tx(change)
+            waits = row["status"] == "unknown" and row.get("resource") and not self_check_unknown(row)
+            return hold_note(row["resource"], row["label"]) if waits else ""
+        return self._tx(change)
+
+    def unclear(self, *, principal="owner") -> dict[str, str]:
+        """What each work with an unknown outcome was doing, in the words the chat showed: {work id: label}."""
+        return {a["work_id"]: a.get("label") or a["tool"] for a in self.view("actions", principal=principal)
+                if a["status"] == "unknown"}
 
     @staticmethod
     def _clear_rechecks(data, row, work):
