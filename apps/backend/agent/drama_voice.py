@@ -232,11 +232,8 @@ def status() -> dict:
 
 
 def _save(patch: dict) -> None:
-    from config import read_runtime_override_payload, write_runtime_override_payload
-    payload = read_runtime_override_payload(include_secrets=False, migrate_legacy=False)
-    payload.update(patch)
-    write_runtime_override_payload(payload)
-    config.apply_overrides(patch)
+    from api.routes.settings import _apply_settings_patch
+    _apply_settings_patch(patch)
 
 
 def import_model(raw: str, accepted: bool) -> dict:
