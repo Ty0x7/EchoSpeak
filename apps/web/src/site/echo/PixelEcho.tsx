@@ -13,6 +13,7 @@ export function PixelSprite() {
       <rect className="px-o" width="12" height="12" /><rect className="px-w" x="1" y="1" width="10" height="10" />
       <g className="px-eyes"><rect x="3" y="4" width="2" height="4" /><rect x="7" y="4" width="2" height="4" /></g>
       <g className="px-shut"><rect x="2" y="6" width="3" height="1" /><rect x="7" y="6" width="3" height="1" /></g>
+      <path className="px-happy" d="M3 5h1v1H3zM2 6h1v1H2zM4 6h1v1H4zM8 5h1v1H8zM7 6h1v1H7zM9 6h1v1H9z" />
     </svg>
   );
 }
