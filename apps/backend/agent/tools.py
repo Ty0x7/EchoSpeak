@@ -4268,6 +4268,11 @@ def _get_imap_connection():
     return conn
 
 
+def _message_bytes(fetched):
+    """The message in an IMAP FETCH answer. The server may send other lines first, such as a flag change."""
+    return next((part[1] for part in fetched or [] if isinstance(part, tuple)), None)
+
+
 def _parse_email_message(raw_msg_bytes):
     """Parse raw email bytes into a summary dict."""
     import email
@@ -4337,8 +4342,9 @@ def email_read_inbox(count: int = 10, unread_only: bool = False) -> str:
         results = []
         for mid in recent_ids:
             _, raw = conn.fetch(mid, "(BODY.PEEK[])")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4378,8 +4384,9 @@ def email_search(query: str, folder: str = "INBOX", count: int = 10) -> str:
         results = []
         for mid in recent_ids:
             _, raw = conn.fetch(mid, "(BODY.PEEK[])")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4410,8 +4417,9 @@ def email_get_thread(message_id: str) -> str:
         results = []
         for mid in msg_ids:
             _, raw = conn.fetch(mid, "(BODY.PEEK[])")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4476,7 +4484,10 @@ def email_reply(message_id: str, body: str) -> str:
             conn.logout()
             return f"Original email {message_id} not found."
         _, raw = conn.fetch(msg_ids[0], "(BODY.PEEK[])")
-        original = _parse_email_message(raw[0][1])
+        message = _message_bytes(raw)
+        if not message:
+            raise ValueError("the original email couldn't be read")
+        original = _parse_email_message(message)
         conn.close()
         conn.logout()
 

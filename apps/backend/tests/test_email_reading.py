@@ -24,6 +24,7 @@ class Mailbox:
         self.deleted = {b"2"}                       # marked for deletion in another mail program, not removed yet
         self.timeouts: list[object] = []
         self.readonly = False
+        self.before: list[object] = []              # what the server sends ahead of the message
 
     def connect(self, host, port, *args, timeout=None, **kwargs):
         self.timeouts.append(timeout)
@@ -43,7 +44,7 @@ class Mailbox:
     def fetch(self, ids, parts):
         if "PEEK" not in parts and not self.readonly:
             self.seen.add(ids)
-        return "OK", [(b"%s (BODY[] {%d}" % (ids, len(RAW)), self.messages[ids]), b")"]
+        return "OK", [*self.before, (b"%s (BODY[] {%d}" % (ids, len(RAW)), self.messages[ids]), b")"]
 
     def close(self):
         if not self.readonly:
@@ -112,6 +113,18 @@ def test_looking_at_mail_changes_nothing_in_the_mailbox(mail, name, args):
     assert "Lunch" in output                                   # it still reads the message
     assert mail.inbox.seen == set()
     assert set(mail.inbox.messages) == {b"1", b"2"}
+
+
+@pytest.mark.parametrize("name, args", CALLS)
+def test_a_flag_line_ahead_of_the_message_is_skipped(mail, name, args):
+    mail.inbox.before = [b"1 (FLAGS (\\Recent))"]
+    assert "Lunch" in getattr(tools, name).invoke(args)
+
+
+def test_a_reply_to_a_message_that_cannot_be_read_says_so(mail, monkeypatch):
+    monkeypatch.setattr(mail.inbox, "fetch", lambda ids, parts: ("OK", [None]))
+    output = tools.email_reply.invoke({"message_id": "<1@example.com>", "body": "Yes."})
+    assert output == "Email reply failed: the original email couldn't be read" and not mail.out.sent
 
 
 def test_unread_mail_is_still_unread_the_second_time(mail):
