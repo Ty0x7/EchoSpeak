@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from agent.lean import runtime as lean_runtime
+from agent.lean.personas import AgentPersona
 from agent.lean.provider import Endpoint, ModelTurn, ToolCall
 from agent.lean.rooms import Room
 from agent.lean.toolbox import NativeTool
@@ -330,35 +331,23 @@ def test_work_together_answers_a_question_without_inventing_tasks(monkeypatch):
     assert "assign_tasks" in _names(scripts["echo"].tools[1])
 
 
-def test_work_together_stops_at_its_turn_budget(monkeypatch):
-    """Progress every round, never verified done: the turn budget ends it with a visible reason."""
-    session_id = f"disc-cap-{uuid.uuid4().hex[:6]}"
-    written: list[str] = []
-    monkeypatch.setattr(lean_runtime, "coding_tools", lambda: [NativeTool(
-        name="file_write", description="write", parameters={"type": "object", "properties": {}},
-        func=lambda args: written.append("x") or "Wrote it.",
-    )])
-    work = [turn for i in range(20) for turn in (
-        ModelTurn(tool_calls=[ToolCall(f"w{i}", "file_write", "{}")]),
-        ModelTurn(tool_calls=[ToolCall(f"c{i}", "complete_task", '{"summary": "Wrote part %d."}' % i)]),
-    )]
-    not_done = {"done": False, "reason": "more parts are needed", "next": "Glados", "instruction": "write the next part"}
-    scripts = {
-        "echo": ScriptedClient([
-            ModelTurn(content="Glados should write it."),
-            ModelTurn(tool_calls=[ToolCall("a1", "assign_tasks", '{"tasks": [{"owner": "Glados", "task": "write part 1"}]}')]),
-            ModelTurn(content="Glados is on it."),
-        ]),
-        "scout": ScriptedClient([ModelTurn(content="Fine by me.")]),
-        "forge": ScriptedClient([ModelTurn(content="Ready.")] + work),
-        "_review": type("R", (), {"stream_turn": lambda self, m, **k: ModelTurn(content=json.dumps(not_done))})(),
-    }
-    session, _ = _session(monkeypatch, scripts, room=_discussion_room(session_id, cap=15), session_id=session_id)
-    out = session.run("@Echo write the whole thing")
+def test_all_names_who_was_left_out(monkeypatch):
+    """Four agents answer at most. The first reply says who that was, live and in the saved chat."""
+    people = [f"p{n}" for n in range(1, 4)]
+    session_id = f"all-{uuid.uuid4().hex[:6]}"
+    ids = ["echo", "scout", "forge", *people]
+    scripts = {agent_id: ScriptedClient([ModelTurn(content=f"{agent_id} here.")]) for agent_id in ids}
+    monkeypatch.setattr(lean_runtime.settings, "group_merge", lambda: False)
+    session, events = _session(monkeypatch, scripts, room=_room(session_id, ids), session_id=session_id)
+    real = session.personas.get
+    monkeypatch.setattr(session.personas, "get", lambda agent_id: AgentPersona(id=agent_id, name={"p1": "Plant Doctor", "p2": "Bob", "p3": "Ada"}[agent_id])
+                        if agent_id in people else real(agent_id))
+    out = session.run("@all who is there?")
 
-    assert out["outcome"]["status"] == "stopped"
-    assert "budget of 15 agent turns" in out["outcome"]["reason"] and "more parts are needed" in out["outcome"]["reason"]
-    assert len(out["messages"]) == 15 and len(written) == 11  # 3 views + the decision + 11 task turns
+    line = "Echo, Jarvis, Glados and Plant Doctor answer. Not asked: Bob and Ada."
+    assert [m["agent_id"] for m in out["messages"]] == ids[:4]
+    assert [e.get("model_route") for e in events if e["type"] == "agent_start"] == [line, None, None, None]
+    assert [n["text"] for r in session.results for n in r.timeline if n["kind"] == "note"] == [line]
 
 
 def test_everyone_in_an_ordinary_sentence_is_not_a_call_to_the_whole_group():

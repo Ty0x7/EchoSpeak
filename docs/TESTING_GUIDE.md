@@ -562,7 +562,7 @@ Use the concise [native work checklist](research/multi-agent-review.md#owner-ope
 
 - **Group chat, Work together** [cloud]
   - **Test prompt:** in a group with Echo and Glados: `Build a tiny Flask app with one /health route and a test, then run the test.`
-  - **Expected:** a task board, owned tasks, and "Done:" only with a passing test.
+  - **Expected:** a task board, owned tasks, and "Done:" only with a passing test, ending in "Checked by" and the name of the other agent.
 - **Native computer use** [cloud] [apps]
   - **Test prompt:** with a Claude model: `Open Notepad, type hello, and check it's there with a screenshot.`
 - **MCP connection** [local ok]

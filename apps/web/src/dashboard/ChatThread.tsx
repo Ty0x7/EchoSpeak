@@ -52,7 +52,7 @@ export function ChatThread({
       role={voiceStage ? "log" : undefined} aria-label={voiceStage ? "Voice transcript and tool activity" : undefined} style={{ flex: 1 }} ref={scrollRef} onScroll={onScroll} onWheel={onWheel} onKeyDown={onKeyDown}
       onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}>
       <div className="chat-transcript">
-      {activeRoom ? <RoomHeader room={activeRoom} agents={agents} onEdit={() => onEditRoom(activeRoom)} /> : null}
+      {activeRoom ? <RoomHeader room={activeRoom} agents={agents} defaultProvider={providerInfo?.provider} onEdit={() => onEditRoom(activeRoom)} /> : null}
       {!voiceStage && !timeline.length && !streaming && !live ? (
         <div className="es-chat-empty">
           <strong>{voiceStage ? "Say something to Echo" : activeRoom ? activeRoom.name : "What can I help with?"}</strong>

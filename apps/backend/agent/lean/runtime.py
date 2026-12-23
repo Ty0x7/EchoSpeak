@@ -23,7 +23,7 @@ from agent.lean.job import (ASSIGN_TASKS_DESCRIPTION, COMPLETE_TASK_DESCRIPTION,
 from agent.lean.loop import LeanTurn, TurnResult, _friendly_error
 from agent.lean.personas import CHAT_AGENT_ID, CODE_AGENT_ID, AgentPersona, chat_persona, code_persona, get_persona_store
 from agent.lean import chat_mode
-from agent.lean import cloud_spend, stop
+from agent.lean import cloud_spend, group_check, stop
 from agent.lean import chat_run as chat_run_mod
 from agent.lean import session_logs
 from agent.lean.prompt import build_system_prompt, request_context, request_note
@@ -50,8 +50,10 @@ MAX_HANDOFFS_PER_MESSAGE = 6
 # default turn budget when a room still carries an old "messages" cap (≤ 12).
 MAX_DISCUSS_TURNS = 3
 DEFAULT_WORK_TURNS = 30
+# How many agents answer one message when several are called by name or with @all.
+MAX_RESPONDERS = 4
 # Bookkeeping tools: calling them is not evidence that work got done.
-_BOOKKEEPING_TOOLS = {"complete_task", "assign_tasks", "delegate_to_agent", "project_workspace", "save_project_image", "save_project_report", "set_objective"}  # Preserve historical report-write classification too.
+_BOOKKEEPING_TOOLS = {"complete_task", "assign_tasks", "delegate_to_agent", "project_workspace", "save_project_image", "save_project_report", "set_objective", "report_check"}  # Preserve historical report-write classification too.
 # "On this PC", "on my computer": the user picked where a terminal command runs.
 _ON_THIS_PC = re.compile(r"(?i)\b(?:on|in)\s+(?:this|my)\s+(?:pc|computer|machine|laptop|desktop\s+pc)\b|\bon\s+the\s+host\b")
 # Sources with a live UI that can show an approval card.
@@ -262,6 +264,8 @@ class LeanSession:
         self.job: Optional[Job] = None
         # The task-board item being worked on right now; its owner's tool calls count toward it.
         self._active_subtask: Optional[Subtask] = None
+        self._checking = False      # the turn running now is a second agent's check of the work (group_check.py)
+        self._not_asked = ""        # who @all left out, said once on the first reply
         # Outside content read anywhere in this request (agent/lean/policy.py). Shared
         # by every agent on it: a handoff brief written after reading a web page can
         # carry that page's instructions.
@@ -412,7 +416,7 @@ class LeanSession:
         if self.job is None:
             return
         name = self._name_of(result.agent_id)
-        if result.completed and depth == 0:
+        if result.completed and depth == 0 and not self._checking:
             self.job.claim_complete(name, result.completed)
         usage = result.usage or {}
         # New tokens, not the conversation re-read at every step (agent/lean/loop.py "fresh").
@@ -422,7 +426,8 @@ class LeanSession:
             if item.get("kind") != "tool" or str(item.get("name") or "") in _BOOKKEEPING_TOOLS:
                 continue
             ok = item.get("status") == "done"
-            self.job.record_tool(name, str(item.get("name") or ""), str(item.get("label") or ""), ok, str(item.get("output") or ""))
+            self.job.record_tool(name, str(item.get("name") or ""), str(item.get("label") or ""), ok, str(item.get("output") or ""),
+                                 changed=group_check.changed(item), subject=group_check.subject(item), check=self._checking)
             active = self._active_subtask
             if active is not None and active.owner == name:
                 active.attempts += 1
@@ -866,19 +871,27 @@ class LeanSession:
                 job.stop(f"{persona.name} hit an error: {_plain_error(result.error)}")
                 return
 
-    def _wrap_up(self, default_persona: AgentPersona, history: list[dict[str, Any]], prompt_text: str) -> None:
+    def _wrap_up(self, default_persona: AgentPersona, history: list[dict[str, Any]], prompt_text: str, *,
+                 may_speak: Optional[Callable[[AgentPersona], bool]] = None) -> None:
         """After multi-step work is verified done: Echo tells the user what was done and asks what's next."""
         job = self.job
         if job is None or self.cancel.is_set():
             return
         members = self._members()
         speaker = next((m for m in members if m.id == "echo"), None) or (members[0] if members else default_persona)
+        if may_speak and not may_speak(speaker):
+            # The paid members' turn limit is used up: a local member says it, or the closing line stands alone.
+            speaker = next((m for m in members if may_speak(m)), None)
+            if speaker is None:
+                return
         board = job.task_board()
+        checked = job.check_line() if self._is_discussion() else ""
         brief = (
             f"[System]: {speaker.name}, the team finished the user's request. Tell the user, in under 120 words, "
             "what was done (results, files, commands that passed), mention anything still open, then ask if they "
             "want anything else. Don't repeat the whole transcript.\n\n"
             + (f"Task board:\n{board}\n\n" if board else "")
+            + (f"{checked} Say so in your message.\n\n" if checked else "")
             + f"What actually ran:\n{job.evidence_log(15)}"
         )
         wrap_history = history + [{"role": "user", "content": prompt_text}, {"role": "assistant", "content": job.transcript()}]
@@ -979,7 +992,10 @@ class LeanSession:
             return [members[0] if members else default_persona]
         named = mentioned_agents(message, members)
         if named:
-            return named[:4]
+            if len(named) > MAX_RESPONDERS and not self._is_discussion():
+                asked, left = named[:MAX_RESPONDERS], named[MAX_RESPONDERS:]
+                self._not_asked = f"{_names(asked)} answer. Not asked: {_names(left)}."
+            return named[:MAX_RESPONDERS]
         last = self._last_speaker(members)
         picked = self._model_route(message, members, last=last)
         # Router unsure: keep talking to whoever answered last.
@@ -1077,7 +1093,22 @@ class LeanSession:
         # Rooms made before 10.0.4 stored a talk cap of 4–8 messages; give those the default budget.
         return cap if cap > 12 else DEFAULT_WORK_TURNS
 
+    def _is_paid(self, persona: AgentPersona) -> bool:
+        try:
+            return cloud_spend.paid(self._endpoint_for(persona))
+        except Exception:
+            return False  # no endpoint: its turn fails with its own reason
+
     def _run_discussion(self, first: list[AgentPersona], prompt_text: str, history: list[dict[str, Any]]) -> tuple[bool, str]:
+        try:
+            return self._work_together(first, prompt_text, history)
+        except _PaidTurnsUsed as used:
+            assert self.job is not None
+            item = next(iter(self.job.open_subtasks()), None)
+            self.job.stop(f"{used}." + (f" Still open: {item.task[:160]}" if item else ""))
+            return self._end_work(True, "")
+
+    def _work_together(self, first: list[AgentPersona], prompt_text: str, history: list[dict[str, Any]]) -> tuple[bool, str]:
         """Work together until the goal is verified done.
 
         Discuss -> Decide -> Execute -> Observe -> Verify -> Continue:
@@ -1085,8 +1116,12 @@ class LeanSession:
         shared task board (assign_tasks), each owner does theirs with tools,
         every tool call is recorded as evidence, and the completion check judges
         the goal against that evidence. Whatever is missing becomes a new task.
-        Backstops (turn budget, tokens, repetition, rounds without progress) end
-        it with a visible reason; a verified finish ends with Echo's wrap-up.
+        If something was changed, an agent who didn't make the last change opens
+        it before the group says it is done (group_check.py).
+        Local members have no turn limit in the owner's chats. Members on a paid
+        model share the room's limit, checks included. Two rounds in which nothing
+        moved, repetition and an automation's budget also end it with a visible
+        reason; a verified finish ends with Echo's wrap-up.
         """
         job = self.job
         assert job is not None
@@ -1095,14 +1130,19 @@ class LeanSession:
         order = list({p.id: p for p in [*first, *members]}.values())
         budget = self._turn_budget()
         job.max_rounds = max(job.max_rounds, budget)
-        turns = 0
+        job.work_only = True
+        turns = paid_turns = 0
         success, error = True, ""
 
         def spend(persona: AgentPersona, brief: str, *, meta: dict[str, Any], allow_complete: bool = False,
-                  allow_assign: bool = False, task: Optional[Subtask] = None, planning: bool = False) -> TurnResult:
-            nonlocal turns, success, error
+                  allow_assign: bool = False, task: Optional[Subtask] = None, planning: bool = False,
+                  check: Optional[Callable[[LeanTurn], list[NativeTool]]] = None) -> TurnResult:
+            nonlocal turns, paid_turns, success, error
+            if not may_speak(persona):
+                raise _PaidTurnsUsed(used_up)
             turns += 1
             transcript = job.transcript()
+            seen: list[LeanTurn] = []
             turn_history = history + [{"role": "user", "content": prompt_text}]
             if transcript:
                 turn_history.append({"role": "assistant", "content": transcript})
@@ -1112,7 +1152,14 @@ class LeanSession:
                 # Planning turns may look things up but not act, and "I'll run the tests once
                 # it exists" is a plan there, not a broken promise.
                 read_only=planning, promise_guard=not planning, task=task.task if task else "",
+                check_tools=check(seen) if check else None,
             )
+            seen.append(turn)
+            if self._is_paid(persona):
+                if paid_turns >= budget:  # smart model choice moved this turn to a paid model
+                    raise _PaidTurnsUsed(used_up)
+                paid_turns += 1
+            self._checking = check is not None
             previous_active, self._active_subtask = self._active_subtask, task
             try:
                 result = turn.run(brief if turns > 1 else f"{prompt_text}\n\n{brief}")
@@ -1122,13 +1169,21 @@ class LeanSession:
                     self._add_result(result)
             finally:
                 self._active_subtask = previous_active
-            success = success and result.success
-            error = error or result.error
+                self._checking = False
+            if check is None:  # a check that fails leaves the finished work as it is
+                success = success and result.success
+                error = error or result.error
             return result
 
+        def may_speak(persona: AgentPersona) -> bool:
+            return paid_turns < budget or not self._is_paid(persona)
+
+        used_up = f"the members on a paid model used their {budget} turns for this message"
+
         def out_of_budget() -> str:
-            # A turn limit the owner set on this room still holds; the default one is not a ceiling for their chats.
-            if turns >= budget and (not job.open_ended or budget != DEFAULT_WORK_TURNS):
+            # Only an automation has a limit on every turn. In the owner's chats local members go on while they get
+            # somewhere; paid ones stop at the room's limit (may_speak).
+            if turns >= budget and not job.open_ended:
                 return f"it used its budget of {budget} agent turns"
             return job.backstop() if job.rounds >= 1 else ""
 
@@ -1204,10 +1259,17 @@ class LeanSession:
             job.rounds += 1
             job.note_progress()
             verdict = self._judge(lead)
+            checker = ""
+            if verdict.get("done") and job.check_due():
+                found = self._second_look(spend, may_speak, goal, lead)
+                if self.cancel.is_set():
+                    break
+                if found:
+                    verdict, checker = found, str(found.get("by") or "")
             if verdict.get("done"):
-                job.finish(str(verdict.get("summary") or ""))
+                job.finish(" ".join(filter(None, (_ended(str(verdict.get("summary") or "Finished.")[:450]), job.check_line()))))
                 if job.subtasks or job.evidence:
-                    self._wrap_up(lead, history, prompt_text)
+                    self._wrap_up(lead, history, prompt_text, may_speak=may_speak)
                 break
             missing = str(verdict.get("reason") or "the goal isn't met yet").strip().rstrip(".")
             stop = out_of_budget()
@@ -1218,9 +1280,54 @@ class LeanSession:
             owner = self._continuation_agent(str(verdict.get("next") or ""), lead)
             instruction = str(verdict.get("instruction") or "").strip().rstrip(".") or missing
             if not any(s.status == "open" and s.owner == owner.name for s in job.subtasks):
-                job.open_subtask(owner=owner.name, task=instruction, assigned_by="check")
+                job.open_subtask(owner=owner.name, task=instruction, assigned_by=checker or "check", follow_up=True)
             self.emit({"type": "job_continue", "round": job.rounds, "agent": owner.name, "reason": missing[:300]})
         return self._end_work(success, error)
+
+    def _second_look(self, spend: Callable[..., TurnResult], may_speak: Callable[[AgentPersona], bool], goal: str,
+                     lead: AgentPersona) -> dict[str, Any]:
+        """An agent who didn't make the last change opens the work. {} when that settles it (or nobody can look; the
+        closing line says which), otherwise the verdict: what is wrong, for whoever made the change."""
+        job = self.job
+        assert job is not None
+        changers = job.changers()
+        checker, job.unchecked_why = group_check.pick(self._members(), changers, paid=self._is_paid, may_speak=may_speak)
+        if checker is None:
+            return {}
+        files = {item.subject for item in job.changes() if item.subject}
+        covered = len(job.changes())
+        report: dict[str, Any] = {}
+
+        def check(turn: list[LeanTurn]) -> list[NativeTool]:
+            def verdict(ok: bool, summary: str) -> str:
+                if not group_check.looked(turn[0].timeline if turn else [], files):
+                    return ("Error: you haven't opened the work yet. Read "
+                            + (", ".join(sorted(files)[:5]) or "the result") + " with your tools first, then report.")
+                report.update(ok=ok, summary=summary)
+                return "Check recorded."
+
+            return group_check.tools(verdict, self.session_id)
+
+        try:
+            result = spend(checker, group_check.brief(checker.name, changers, job.change_log(), goal),
+                           meta={"role": "check"}, planning=True, check=check)
+        except _PaidTurnsUsed:
+            job.unchecked_why = "the turn limit for paid members was used up"
+            return {}
+        if report and not report["ok"]:
+            return {"done": False, "reason": f"{checker.name} checked the work: {report['summary']}", "next": changers[-1],
+                    "instruction": f"fix what {checker.name} found: {report['summary']}", "by": checker.name}
+        if not report:
+            if not result.success or not group_check.looked(result.timeline, files):
+                job.unchecked_why = (f"{checker.name} hit an error" if not result.success else
+                                     f"{checker.name} didn't open the work")
+                return {}
+            # It looked and answered in words: the completion check reads what it said.
+            again = self._judge(lead)
+            if not again.get("done"):
+                return {**again, "by": checker.name}
+        job.checked_by, job.checked_changes, job.unchecked_why = checker.name, covered, ""
+        return {}
 
     def _end_work(self, success: bool, error: str) -> tuple[bool, str]:
         job = self.job
@@ -1322,6 +1429,7 @@ class LeanSession:
         read_only: bool = False,
         promise_guard: bool = True,
         task: str = "",
+        check_tools: Optional[list[NativeTool]] = None,
     ) -> LeanTurn:
         meta = dict(meta or {})
         if delegated_by is not None:
@@ -1396,13 +1504,14 @@ class LeanSession:
             toolbox.native.setdefault(task_list_mod.NAME, checklist.tool())
         original_names = set(toolbox.names)
         if self._is_discussion():
-            original_names.update({"assign_tasks", "complete_task"})
+            original_names.update({"assign_tasks", "complete_task", "report_check", "read_artifact"})
         if not read_only and "delegate_to_agent" in original_names:
             # Reserve child bookkeeping in the work grant. A direct lead still has no completion tool.
             original_names.add("complete_task")
         if read_only:
             # Planning turns: look things up, but nothing that changes state.
             toolbox.restrict_to_read_only()
+            toolbox.native.update({tool.name: tool for tool in check_tools or []})
         elif not guest and self.code_first and self._local_model(persona):
             # Native Code on a local model: engineering tools up front; the rest load through find_tools.
             from agent.lean import code_mode
@@ -1466,6 +1575,9 @@ class LeanSession:
         visual = any(row.get("observations") for row in history) or bool(re.search(
             r"\b(screen|screenshot|desktop|computer|window|image|photo|picture|vision|game|games|play)\b", goal, re.I))
         route_note = "" if guest or visual else self._route_model(persona, goal)
+        if self._not_asked and depth == 0:
+            route_note = " ".join(filter(None, (self._not_asked, route_note)))
+            self._not_asked = ""
         if route_note:
             meta["model_route"] = route_note
         clock_query = ""
@@ -1905,7 +2017,7 @@ class LeanSession:
                 if not isinstance(rows, list) or not rows:
                     return "Error: give 'tasks' as a list of {owner, task}."
                 names = {m.name.casefold(): m.name for m in members} | {m.id.casefold(): m.name for m in members}
-                added, problems = [], []
+                added, problems, doubled = [], [], []
                 for row in rows[:8]:
                     row = row if isinstance(row, dict) else {}
                     owner = names.get(str(row.get("owner") or "").strip().lstrip("@").casefold())
@@ -1913,8 +2025,15 @@ class LeanSession:
                     if not owner or not task:
                         problems.append(str(row)[:80])
                         continue
+                    taken = next((s for s in self.job.subtasks if s.status == "open"
+                                  and " ".join(s.task.casefold().split()) == " ".join(task[:600].casefold().split())), None)
+                    if taken:
+                        doubled.append(f"{taken.id} is {taken.owner}'s, not also {owner}'s")
+                        continue
                     item = self.job.open_subtask(owner=owner, task=task, assigned_by=persona.name)
                     added.append(f"{item.id} {owner}: {task[:120]}")
+                if not added and doubled:
+                    return "Error: every task has one owner. Already on the board: " + "; ".join(doubled) + "."
                 if not added:
                     return "Error: no valid tasks. Owners must be one of: " + ", ".join(m.name for m in members)
                 self.emit({"type": "task_board", "tasks": [
@@ -1924,6 +2043,7 @@ class LeanSession:
                 if context:
                     context.coordinator.progress(context, [{"id": s.id, "owner": s.owner, "task": s.task, "status": s.status, "summary": s.summary} for s in self.job.subtasks])
                 note = "" if not problems else f" Skipped {len(problems)} task(s) with an unknown owner or no text."
+                note += "" if not doubled else " Every task has one owner: " + "; ".join(doubled) + "."
                 return ("On the task board: " + "; ".join(added) + "." + note +
                         " Each owner does theirs next. End your message now with one short line on who does what; "
                         "don't start the work in this message.")
@@ -3121,6 +3241,20 @@ def _roster_line(persona: AgentPersona) -> str:
     cannot = [_TOOLSET_ABILITIES[t] for t in ("core", "terminal") if t not in toolsets]
     return (f"{persona.name} ({persona.title or 'agent'}; can: {', '.join(can) or 'answer from what it knows'}"
             + (f"; can't: {', '.join(cannot)}" if cannot else "") + ")" + suffix)
+
+
+class _PaidTurnsUsed(Exception):
+    """The members on a paid model used the turns the owner allows them for one message."""
+
+
+def _names(personas: list[AgentPersona]) -> str:
+    names = [p.name for p in personas]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _ended(text: str) -> str:
+    text = text.strip()
+    return text if text.endswith((".", "!", "?")) else text + "."
 
 
 def _first_sentence(text: str, limit: int = 200) -> str:

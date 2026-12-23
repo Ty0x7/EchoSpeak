@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { cloudProviders } from "../app/runtime";
 import { AgentAvatar } from "./LeanMessage";
 import type { LeanPersona, LeanRoom } from "./types";
 
@@ -176,21 +177,30 @@ export function AgentEditor({
   );
 }
 
+const turnLimit = (room: LeanRoom | null) => (room?.max_messages && room.max_messages > 12 ? room.max_messages : 30);
+
+/** Members whose turns cost money: their own model is a paid cloud one, or they follow the app's default and that is. */
+export const paidMembers = (members: LeanPersona[], defaultProvider = "") =>
+  members.filter((m) => cloudProviders.includes(m.model.provider || defaultProvider));
+
 export function RoomDialog({
   room,
   agents,
+  defaultProvider,
   onClose,
   onSave,
 }: {
   room: LeanRoom | null;
   agents: LeanPersona[];
+  defaultProvider?: string;
   onClose(): void;
   onSave(payload: { name: string; agent_ids: string[]; mode: "reply" | "discussion"; max_messages: number }): Promise<void>;
 }) {
   const [name, setName] = useState(room?.name || "");
   const [mode, setMode] = useState<"reply" | "discussion">(room?.mode || "reply");
-  const [cap, setCap] = useState<number>(room?.max_messages && room.max_messages > 12 ? room.max_messages : 30);
+  const [cap, setCap] = useState<number>(turnLimit(room));
   const [members, setMembers] = useState<string[]>(room?.agent_ids || agents.slice(0, 3).map((a) => a.id));
+  const paid = paidMembers(agents.filter((a) => members.includes(a.id)), defaultProvider);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -266,13 +276,21 @@ export function RoomDialog({
           </button>
         </div>
         {mode === "discussion" ? (
-          <label className="es-cap">
-            Up to
-            <select value={cap} onChange={(e) => setCap(Number(e.target.value))}>
-              {[15, 30, 60].map((n) => <option key={n} value={n}>{n} turns</option>)}
-            </select>
-            and stops early when the goal is verified done, or when it stops making progress.
-          </label>
+          <>
+            <p className="es-cap">
+              No turn limit for local models. They stop when the work is checked done, or after two rounds in which nothing moved.
+              When something was changed, a second agent looks at it first.
+            </p>
+            {paid.length ? (
+              <label className="es-cap">
+                {paid.map((m) => m.name).join(", ")} {paid.length === 1 ? "uses" : "use"} a paid model:
+                <select value={cap} onChange={(e) => setCap(Number(e.target.value))}>
+                  {[15, 30, 60].map((n) => <option key={n} value={n}>at most {n} turns</option>)}
+                </select>
+                {paid.length === 1 ? "per message." : "together per message."}
+              </label>
+            ) : null}
+          </>
         ) : null}
       </div>
       {error ? <div className="es-form-error">{error}</div> : null}
@@ -280,7 +298,7 @@ export function RoomDialog({
   );
 }
 
-export function RoomHeader({ room, agents, onEdit }: { room: LeanRoom; agents: LeanPersona[]; onEdit(): void }) {
+export function RoomHeader({ room, agents, defaultProvider, onEdit }: { room: LeanRoom; agents: LeanPersona[]; defaultProvider?: string; onEdit(): void }) {
   const members = room.agent_ids.map((id) => agents.find((a) => a.id === id)).filter(Boolean) as LeanPersona[];
   const solo = room.kind === "direct" ? members[0] : null;
   return (
@@ -295,7 +313,7 @@ export function RoomHeader({ room, agents, onEdit }: { room: LeanRoom; agents: L
           <strong>{solo ? solo.name : room.name}</strong>
           <small>
             {solo ? solo.title || solo.description : members.map((m) => m.name).join(" · ")}
-            {!solo && room.mode === "discussion" ? <span className="es-room-mode">Work together · up to {room.max_messages && room.max_messages > 12 ? room.max_messages : 30} turns</span> : null}
+            {!solo && room.mode === "discussion" ? <span className="es-room-mode">Work together{paidMembers(members, defaultProvider).length ? ` · at most ${turnLimit(room)} paid turns` : ""}</span> : null}
           </small>
         </div>
       </div>
