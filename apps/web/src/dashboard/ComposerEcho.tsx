@@ -82,7 +82,6 @@ export function ComposerEcho({ text }: { text: string }) {
   return <>
     {winter ? <BoxSnow /> : null}
     <span ref={ref} className="px composer-echo" data-mood="rest" aria-hidden="true" data-testid="composer-echo">
-      <i className="px-ring" /><i className="px-ring" />
       <i className="px-shadow" /><span className="px-jump" onClick={hop}><PixelSprite />{winter ? <SantaHat /> : null}</span>
       <span className="px-zzz"><b>z</b><b>z</b></span>
     </span>
