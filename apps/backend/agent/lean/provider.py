@@ -202,7 +202,7 @@ def _chat_history(messages: list[dict], endpoint: Endpoint) -> list[dict]:
 def thinking_controls(provider: str, model: str, local: bool, metadata: Optional[dict] = None) -> dict:
     """Controls the current adapter can actually apply; unknown models stay disabled."""
     model = model.casefold()
-    from agent.cloud_providers import anthropic_effort_supported
+    from agent.cloud_providers import anthropic_effort_supported, openai_can_stop_thinking
     anthropic = provider == "anthropic" and anthropic_effort_supported(model)
     live = provider == "gemini" and any(x in model for x in ("live", "native-audio"))
     openai = provider == "openai" and model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
@@ -213,7 +213,7 @@ def thinking_controls(provider: str, model: str, local: bool, metadata: Optional
     metadata = metadata or {}
     template_toggle = local and metadata.get("thinking_control") == "chat_template"
     supported = openai or gemini or anthropic or (local and bool(metadata.get("thinking_supported", local_reasoner or template_toggle)))
-    toggle = supported and not (openai and not model.startswith(("gpt-5.1", "gpt-5.2", "gpt-5.6", "gpt-6-sol", "gpt-6-luna"))) and not (gemini and ("-3" in model or "pro" in model or model.startswith("gemini-4-argon")))
+    toggle = supported and not (openai and not openai_can_stop_thinking(model)) and not (gemini and ("-3" in model or "pro" in model or model.startswith("gemini-4-argon")))
     if local and (any(x in model for x in ("qwq", "deepseek-r1", "gpt-oss", "-thinking")) or re.search(r"glm[-_.]5[._-]3(?:\b|[-_.])", model)):
         toggle = False
     if local and "thinking_toggle_supported" in metadata:
@@ -243,9 +243,9 @@ def reasoning_effort_for(endpoint: Endpoint, thinking_enabled: bool, effort: str
             level = mapped
         return level if thinking_enabled else ("none" if controls["toggle"] else "low")
     model = endpoint.model.lower()
-    from agent.cloud_providers import anthropic_effort_supported
+    from agent.cloud_providers import anthropic_effort, anthropic_effort_supported
     if endpoint.provider == "anthropic" and anthropic_effort_supported(model):
-        return {"extra_high": "xhigh", "max": "max", "ultra": "max"}.get(effort, level) if thinking_enabled else "low"
+        return anthropic_effort(model, effort, level) if thinking_enabled else "low"
     # Cloud: only reasoning models accept the parameter.
     if endpoint.provider == "openai" and (model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))):
         if model.startswith(("gpt-6", "gpt-5.6")):
@@ -658,7 +658,7 @@ class ChatClient:
         self.endpoint = endpoint
         # "none" turns thinking off (LM Studio honors it for Gemma/Qwen);
         # low/medium/high set its depth. Dropped automatically if rejected.
-        self.reasoning_effort = reasoning_effort
+        self._effort, self._call_effort = reasoning_effort, threading.local()
         self._live = None
         # What the current call has cost so far ("prompt" and "completion" as the provider reports them, "chars" that
         # arrived), for a call that ends without a reply. None until the provider accepts it: a refusal costs nothing.
@@ -679,6 +679,21 @@ class ChatClient:
             self._http.close()
         except Exception:
             pass
+
+    @property
+    def reasoning_effort(self) -> str:
+        """The effort of this thread's calls. Per thread, because agents answering side by side in a group share one
+        client, and the loop changes it for a single call ("none": no new thinking phase). A cloud model that always
+        thinks would refuse "none" and gets its lowest effort."""
+        effort = getattr(self._call_effort, "value", self._effort)
+        if effort == "none" and not self.endpoint.local:
+            controls = thinking_controls(self.endpoint.provider, self.endpoint.model, False)
+            return "low" if controls["supported"] and not controls["toggle"] else "none"
+        return effort
+
+    @reasoning_effort.setter
+    def reasoning_effort(self, value: str) -> None:
+        self._call_effort.value = value
 
     def _prepare_window(self) -> None:
         """Serve the owner's chosen window: point the request at the model variant that has it (once)."""
