@@ -2441,9 +2441,9 @@ class AgentMemory:
         thread_id: str,
         include_global: bool = False,
     ) -> int:
-        """Forget only records visible in one explicit Project/Session scope."""
-        if not str(project_id or "").strip() or not str(thread_id or "").strip():
-            raise ValueError("Project and Session scope are required")
+        """Forget only records visible in one explicit Session scope, plus its Project's if one is given."""
+        if not str(thread_id or "").strip():
+            raise ValueError("Session scope is required")
         ids = [
             str(record.get("id") or "")
             for record in self._records.values()
