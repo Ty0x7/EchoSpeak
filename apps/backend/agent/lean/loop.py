@@ -3765,6 +3765,12 @@ class LeanTurn:
         self.timeline.append({"kind": "note", "step": step, "text": text, "at": time.time()})
         self.emit({"type": "auto_approved", "step": step, "note": text})
 
+    def _note_hold(self, step: int, note: str) -> None:
+        """Tell the owner that later changes now wait for them, when it starts and not at the next refusal."""
+        if note:
+            self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+            self.emit({"type": "answer_note", "step": step, "note": note, "check": "hold"})
+
     def _retry_transient(self, exc: BaseException, step: int, attempt: int) -> bool:
         """Wait and say so when ``exc`` is a passing failure worth one more try (see TRANSIENT_RETRIES)."""
         status = int(getattr(exc, "status", 0) or 0)
@@ -4238,11 +4244,13 @@ class LeanTurn:
                     result = self.toolbox.run(name, args)
             except BaseException:
                 if action_id:
-                    context.coordinator.action_result(action_id, ok=False, outcome="interrupted", launched=launched)
+                    self._note_hold(step, context.coordinator.action_result(
+                        action_id, ok=False, outcome="interrupted", launched=launched, label=describe_call(name, args)))
                 raise
             if action_id:
-                context.coordinator.action_result(action_id, ok=result.ok, outcome=result.outcome, effects=result.effects,
-                                                  uncertain=result.uncertain, launched=launched)
+                self._note_hold(step, context.coordinator.action_result(
+                    action_id, ok=result.ok, outcome=result.outcome, effects=result.effects,
+                    uncertain=result.uncertain, launched=launched, label=describe_call(name, args)))
             if context and result.ok and name in {"process_output", "process_stop"}:
                 process_id = str(args.get("process_id") or args.get("id") or "")
                 line = (result.output or "").split("\n", 1)[0]

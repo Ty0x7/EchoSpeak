@@ -33,6 +33,7 @@ COMMANDS: tuple[Command, ...] = (
             needs="settings"),
     Command("/tools", "what an agent may use: turn its tool groups on or off", "[agent]", needs="agents"),
     Command("/approvals", "answer approvals that are waiting", live=True),
+    Command("/settle", "say whether an unclear action worked, so later changes can go on"),
     Command("/memory", "search or list what Echo remembers", "[query]", needs="memory"),
     Command("/voice", "read Echo's replies aloud on this computer's speakers", "[on|off|say|stop]", live=True,
             needs="settings"),

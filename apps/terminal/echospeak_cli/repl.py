@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, TextIO
 
+from . import control
 from .client import ApiError, Client, ConnectError, follow, new_request_id, submit
 from .render import Renderer, one_line
 
@@ -24,6 +25,7 @@ Type a message and press Enter. While a run is active, typing steers it (or queu
   /project [PATH|ID|-]  attach this session to a project (- = none)
   /status               backend, approvals and running runs
   /approvals            answer pending approvals for this session
+  /settle               say whether an unclear action worked, so later changes can go on
   /stop                 cancel the active run (also: Ctrl-C during a run)
   /detach               stop following; the run keeps going on the backend
   /quit                 exit (Ctrl-D at the prompt; Ctrl-C twice)
@@ -419,6 +421,26 @@ class App:
         for item in items:
             self.prompted.discard(str(item.get("id")))
             self.on_approval(item, verified=True)
+
+    def settle(self) -> None:
+        works = control.unsettled(self.client, self.sid)
+        if not works:
+            self.say(self.r.s.dim("nothing is waiting for you to check"))
+        for work in works:
+            other = " (from another chat)" if self.sid and work.get("session_id") != self.sid else ""
+            self.say(f"Did this work? {one_line(work.get('unclear') or work.get('objective') or 'An earlier action', 300)}{other}")
+            answer = ""
+            while answer not in {"y", "n"}:
+                try:
+                    answer = self.ask("[y] yes, it worked  [n] no, it didn't > ").strip().lower()
+                except EOFError:
+                    self.say(self.r.s.yellow("still waiting; /settle asks again"))
+                    return
+            try:
+                control.settle(self.client, work, answer == "y")
+                self.say(self.r.s.dim("  recorded; changes can go on"))
+            except ApiError as exc:
+                self.say(self.r.s.red(f"  not accepted: {one_line(exc.detail, 200)}"))
 
     # ── the loop ──────────────────────────────────────────────────────
     def repl(self, commands: "Callable[[App, str], bool]") -> int:

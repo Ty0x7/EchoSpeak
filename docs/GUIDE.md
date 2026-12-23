@@ -195,6 +195,9 @@ Dangerous commands ask first in every mode.
 - **Approvals** decide what asks first: **Risky only** (recommended), **Autonomous**, **Every action**, or **Never**.
   Risky means deleting files, dangerous commands, messages that leave the PC, desktop control,
   and MCP actions. An approval shows in the chat with **Allow once**, **For this chat** and **Decline**.
+- When Echo can't tell whether an action worked (it timed out, or was stopped part way), it says so in the chat, and
+  further changes in that project, or in that chat without a project, wait until you check. Write what you found in the
+  right side panel › **Activity** › **Agent work** and click **Save and continue**, or type `/settle` in the terminal.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.
 - **Separate reader for outside content** (Settings › Agent; **Email and apps** by default): an email,

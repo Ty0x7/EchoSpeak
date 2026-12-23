@@ -149,6 +149,8 @@ def slash(app: App, text: str) -> bool:
         print_status(app)
     elif cmd == "/approvals":
         app.answer_pending()
+    elif cmd == "/settle":
+        app.settle()
     elif cmd == "/stop":
         running = [r for r in app.client.runs(app.sid) if r.get("status") == "running"] if app.sid else []
         if running:
