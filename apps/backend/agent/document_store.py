@@ -17,7 +17,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from loguru import logger
 
@@ -165,11 +165,13 @@ class DocumentStore:
         self._bm25_docs = docs
         self._bm25_tokens = tokens
 
-    def _vector_search(self, query: str, k: int) -> List[Document]:
-        results = self.vector_store.similarity_search(query, k=max(k, 4))
-        return [d for d in results if not (getattr(d, "metadata", {}) or {}).get("bootstrap")]
+    def _vector_search(self, query: str, k: int, allowed: Optional[Callable[[Document], bool]] = None) -> List[Document]:
+        # Scope is applied to the full ranking: another project's passages must not use up the k places.
+        results = self.vector_store.similarity_search(query, k=max(k, 4, len(self._chunks) + 1 if allowed else 0))
+        return [d for d in results if not (getattr(d, "metadata", {}) or {}).get("bootstrap")
+                and (allowed is None or allowed(d))][: max(k, 4)]
 
-    def _bm25_search(self, query: str, k: int) -> List[Document]:
+    def _bm25_search(self, query: str, k: int, allowed: Optional[Callable[[Document], bool]] = None) -> List[Document]:
         if not self._bm25 or not self._bm25_docs:
             return []
         tokens = self._tokenize(query)
@@ -177,8 +179,8 @@ class DocumentStore:
             return []
         scores = self._bm25.get_scores(tokens)
         ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
-        hits = [self._bm25_docs[i] for i in ranked[: max(k, 1)]]
-        return hits
+        hits = [self._bm25_docs[i] for i in ranked if allowed is None or allowed(self._bm25_docs[i])]
+        return hits[: max(k, 1)]
 
     def _rrf_fuse(self, primary: List[Document], secondary: List[Document]) -> List[Document]:
         scores: Dict[str, float] = {}
@@ -326,7 +328,8 @@ class DocumentStore:
         self._chunk_entities = chunk_entities
         self._save_graph_index()
 
-    def _expand_with_graph(self, base_docs: List[Document], query: str) -> List[Document]:
+    def _expand_with_graph(self, base_docs: List[Document], query: str,
+                           allowed: Optional[Callable[[Document], bool]] = None) -> List[Document]:
         if not self.graph_enabled or not self._graph_entities:
             return base_docs
         seed_entities = set(self._extract_entities(query, self.graph_query_entities))
@@ -346,7 +349,7 @@ class DocumentStore:
         expanded: List[Document] = []
         for chunk_id, _score in ordered:
             doc = self._chunks_by_id.get(chunk_id)
-            if doc is None:
+            if doc is None or (allowed is not None and not allowed(doc)):
                 continue
             expanded.append(doc)
             if len(expanded) >= self.graph_expand_k:
@@ -740,39 +743,24 @@ class DocumentStore:
         if project_id or session_id:
             candidate_k = max(candidate_k, final_k * 8)
 
+        def in_scope(doc: Document) -> bool:
+            meta = getattr(doc, "metadata", {}) or {}
+            if project_id:
+                return str(meta.get("project_id") or "") == project_id
+            return not str(meta.get("project_id") or "") and str(meta.get("session_id") or "") in {"", session_id}
+
+        allowed = in_scope if project_id or session_id else None
         if self.hybrid_enabled:
-            vector_docs = self._vector_search(q, k=max(self.vector_k, candidate_k))
-            bm25_docs = self._bm25_search(q, k=max(self.bm25_k, candidate_k))
+            vector_docs = self._vector_search(q, k=max(self.vector_k, candidate_k), allowed=allowed)
+            bm25_docs = self._bm25_search(q, k=max(self.bm25_k, candidate_k), allowed=allowed)
             candidates = self._rrf_fuse(vector_docs, bm25_docs)
         else:
-            candidates = self._vector_search(q, k=max(candidate_k, 8))
+            candidates = self._vector_search(q, k=max(candidate_k, 8), allowed=allowed)
 
         candidates = self._dedupe_docs(candidates)
-        if project_id:
-            candidates = [
-                doc for doc in candidates
-                if str((getattr(doc, "metadata", {}) or {}).get("project_id") or "") == project_id
-            ]
-        elif session_id:
-            candidates = [
-                doc for doc in candidates
-                if not str((getattr(doc, "metadata", {}) or {}).get("project_id") or "")
-                and str((getattr(doc, "metadata", {}) or {}).get("session_id") or "") in {"", session_id}
-            ]
         if self.graph_enabled:
-            candidates = self._expand_with_graph(candidates, q)
             # Graph expansion is a projection and cannot expand authority.
-            if project_id:
-                candidates = [
-                    doc for doc in candidates
-                    if str((getattr(doc, "metadata", {}) or {}).get("project_id") or "") == project_id
-                ]
-            elif session_id:
-                candidates = [
-                    doc for doc in candidates
-                    if not str((getattr(doc, "metadata", {}) or {}).get("project_id") or "")
-                    and str((getattr(doc, "metadata", {}) or {}).get("session_id") or "") in {"", session_id}
-                ]
+            candidates = self._expand_with_graph(candidates, q, allowed)
         if candidate_k > 0 and len(candidates) > candidate_k:
             candidates = candidates[:candidate_k]
 

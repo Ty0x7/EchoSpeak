@@ -2,7 +2,7 @@
 .echo-root.echo-root { font-family:var(--es-font); }
 .echo-root.echo-root .echo-sidebar { background:var(--es-bg-0) !important; border-right:1px solid var(--es-border-soft) !important; backdrop-filter:none !important; }
 .echo-root .es-sidebar-brand { display:flex; align-items:center; gap:9px; height:28px; padding:0 7px 0; margin-bottom:15px; color:var(--es-text-2); font:12px var(--es-font); }
-.echo-root .es-sidebar-brand img { width:15px; height:15px; object-fit:contain; filter:none; }
+.echo-root .es-sidebar-brand img { width:15px; height:15px; object-fit:contain; }
 .echo-root .es-sidebar-brand strong { font-weight:600; }
 .echo-root.echo-root .es-chat-search { border-color:transparent; background:transparent; border-radius:5px; }
 .echo-root.echo-root .es-chat-search:focus-within { border-color:var(--es-border); background:var(--es-surface-1); }
@@ -16,7 +16,7 @@
 .echo-root.echo-root .echo-side-button.is-active::before { display:none; }
 .echo-root.echo-root .echo-side-button.is-active { background:var(--es-surface-3) !important; }
 .echo-root.echo-root .es-new-chat { box-shadow:none !important; color:var(--es-text) !important; background:transparent !important; }
-.echo-root.echo-root .echo-sidebar .lm-face { box-shadow:none !important; border-color:var(--es-border-strong); }
+:root:not([data-es-theme="light"]) .echo-root.echo-root .echo-sidebar .lm-face { box-shadow:none !important; border-color:var(--es-border-strong); }
 .echo-root.echo-root .es-btn,.echo-root.echo-root .echo-footer-action { box-shadow:none; backdrop-filter:none; border-radius:6px; }
 .es-btn { box-shadow:none; backdrop-filter:none; }
 .echo-root.echo-root .es-page-head h1 { font-size:20px; letter-spacing:-.025em; font-weight:550; }
@@ -63,7 +63,7 @@
 .desktop-window .is-empty-conversation>.panel-body { padding:0 !important; gap:0; }
 .desktop-window .is-empty-conversation .input-bar { flex:0 0 auto; }
 .desktop-window .desktop-titlebar { background:var(--es-bg-0) !important; }
-.desktop-titlebar-brand img { filter:none !important; }
+:root:not([data-es-theme="light"]) .desktop-titlebar-brand img { filter:none !important; }
 .desktop-titlebar-status.is-ready i { box-shadow:none; }
 /* Shared, portal-rendered model, reasoning, and runtime popups. */
 .es-floating-popover { position:fixed; z-index:22000; max-height:calc(100dvh - 24px); overflow:auto; padding:6px; border:1px solid var(--es-border); border-radius:10px; background:var(--es-surface-2); color:var(--es-text); box-shadow:0 12px 34px rgba(0,0,0,.25); font:12px/1.4 var(--es-font); }
