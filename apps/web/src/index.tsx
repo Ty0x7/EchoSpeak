@@ -558,11 +558,7 @@ export const Dashboard: React.FC<{
       // does not briefly show a global/default provider before /provider has
       // returned for this Session.
       if (data.runtime_provider || data.selected_model_id) {
-        setProviderDraft((draft) => ({
-          ...draft,
-          provider: String(data.runtime_provider || draft.provider || ""),
-          model: String(data.selected_model_id || draft.model || ""),
-        }));
+        seedProviderDraft(String(data.runtime_provider || ""), String(data.selected_model_id || ""));
       }
       return data;
     } catch (e) {
@@ -761,7 +757,7 @@ export const Dashboard: React.FC<{
   };
 
   const {
-    providerInfo, setProviderModels, providerDraft, setProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
+    providerInfo, setProviderModels, providerDraft, pickModel, messageSent, seedProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
     refreshProviderInfo, showModelPicker, modelPickerOptions, modelPickerValue, modelsLoading,
   } = useProviderSettings({ apiBase, activeThreadIdRef, cancelSessionTurn });
   // How hard the model thinks is a saved setting shared with the terminal (settings.json `chat_*`); localStorage
@@ -1012,7 +1008,7 @@ export const Dashboard: React.FC<{
     };
     const runRequestId = recovery?.id || crypto.randomUUID();
     const streamProjectId = String(activeProjectIdRef.current || activeProjectId || "");
-    if (!recovery) cancelSessionTurn(streamThreadId);
+    if (!recovery) { messageSent(streamThreadId); cancelSessionTurn(streamThreadId); }
     const streamController = new AbortController();
     streamControllersRef.current.set(streamThreadId, streamController);
     activeRequestIdsRef.current.set(streamThreadId, runRequestId);
@@ -2358,7 +2354,7 @@ export const Dashboard: React.FC<{
                           voiceInputLevel={voiceInputLevel} startMic={() => void start()} stopMic={() => void stop()}
                           monitoring={monitoring} toggleMonitor={toggleMonitor}
                           speechEnabled={speechEnabled} setSpeechEnabled={setSpeechEnabled}
-                          providerDraft={providerDraft} setProviderDraft={setProviderDraft}
+                          providerDraft={providerDraft} pickModel={pickModel}
                           setProviderModels={setProviderModels} switchingProvider={switchingProvider}
                           lmStudioOnly={lmStudioOnly} providerInfo={providerInfo}
                           modelPickerValue={modelPickerValue} modelPickerOptions={modelPickerOptions}
