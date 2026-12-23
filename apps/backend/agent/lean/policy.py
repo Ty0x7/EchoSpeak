@@ -132,9 +132,9 @@ def _on_host(args: dict[str, Any]) -> bool:
     """The command runs on this PC: it asks to, or host mode runs every command here."""
     if str(args.get("where") or "").lower() in {"host", "pc", "this_pc"}:
         return True
-    from agent.lean.terminal import resolved_mode
+    from agent.lean.terminal import runs_on_this_pc
 
-    return resolved_mode() == "host"
+    return runs_on_this_pc(args)
 
 
 def _downloads_unflagged(args: Optional[dict[str, Any]]) -> bool:
