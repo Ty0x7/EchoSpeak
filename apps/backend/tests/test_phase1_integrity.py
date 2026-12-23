@@ -387,6 +387,7 @@ def test_merge_duplicates_keeps_facts_that_differ(monkeypatch):
 
     class FakeMemory:
         deleted = []
+        used = []
 
         def list_items(self, **_kwargs):
             return [
@@ -401,6 +402,9 @@ def test_merge_duplicates_keeps_facts_that_differ(monkeypatch):
             self.deleted.extend(ids)
             return len(ids)
 
+        def note_recalled(self, ids):
+            FakeMemory.used = list(ids)
+
         def count_items(self, **_kwargs):
             return 4
 
@@ -412,3 +416,5 @@ def test_merge_duplicates_keeps_facts_that_differ(monkeypatch):
 
     asyncio.run(memory_routes.compact_memory(request=None, thread_id="t1", project_id="project-a", similarity=0.94, max_scan=50))
     assert FakeMemory.deleted == ["again"]
+    # The copy that stays counts as in use, or the daily clean-up could retire it as the one nobody recalled.
+    assert FakeMemory.used == ["new"]

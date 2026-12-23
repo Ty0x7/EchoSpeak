@@ -341,6 +341,7 @@ async def compact_memory(
 
         deleted_ids: List[str] = []
         kept_ids: set[str] = set()
+        merged_into: set[str] = set()
 
         for gitems in groups.values():
             # Newest first so we prefer keeping the newest canonical.
@@ -366,6 +367,7 @@ async def compact_memory(
                     if ratio >= float(req.similarity or 0.94) and restates(txt, ctxt):
                         deleted_ids.append(iid)
                         kept_ids.add(cid)
+                        merged_into.add(cid)
                         if is_pinned:
                             try:
                                 agent.memory.update_item(
@@ -383,6 +385,9 @@ async def compact_memory(
                     canon.append(it)
                     kept_ids.add(iid)
 
+        if merged_into:
+            # The copy that goes may be the one in use: the idle clean-up must not retire the other as unused.
+            agent.memory.note_recalled(sorted(merged_into))
         deleted = agent.memory.delete_items(
             deleted_ids,
             thread_id=session_id,

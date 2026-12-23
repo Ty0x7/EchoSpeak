@@ -67,6 +67,10 @@ def _when(value: Any) -> Optional[datetime]:
         return None
 
 
+def _last_used(record: dict[str, Any]) -> Optional[datetime]:
+    return _when(record.get("last_recalled_at")) or _when(record.get("created_at"))
+
+
 def _pinned(record: dict[str, Any]) -> bool:
     return bool((record.get("metadata") or {}).get("pinned") or record.get("pinned"))
 
@@ -134,12 +138,15 @@ def plan(records: dict[str, dict[str, Any]], *, now: Optional[datetime] = None, 
                     reviewed = set((keep.get("metadata") or {}).get("contradiction_ok") or [])
                     if other["id"] not in reviewed and other["id"] not in set(keep.get("contradiction_ids") or []):
                         flags.append((keep["id"], other["id"]))
+    used = {record["id"]: _last_used(record) for record in active}
+    for gone, kept in merges:  # the kept copy is as recently used as the one it replaces
+        used[kept] = max(filter(None, (used[kept], used[gone])), default=None)
     retire: list[str] = []
     cutoff = now - timedelta(days=stale_days)
     for record in active:
         if record["id"] in dropped or _pinned(record) or str(record.get("memory_type") or "") in KEEP_TYPES:
             continue
-        last = _when(record.get("last_recalled_at")) or _when(record.get("created_at"))
+        last = used[record["id"]]
         if last is not None and max(last, tracking_since) < cutoff:
             retire.append(record["id"])
     return {"merge": merges, "retire": retire, "flag": flags}
@@ -162,14 +169,18 @@ def tidy(memory: Any, *, now: Optional[datetime] = None, stale_days: int = STALE
 
         def unchanged(mid: str) -> bool:
             live = records.get(mid)
-            return bool(live) and bool(live.get("active", True)) and live.get("updated_at") == snapshot[mid].get("updated_at")
+            return bool(live) and bool(live.get("active", True)) and all(
+                live.get(when) == snapshot[mid].get(when) for when in ("updated_at", "last_recalled_at"))
 
         actions = {
-            "merge": [(gone, kept) for gone, kept in actions["merge"] if unchanged(gone) and kept in records],
+            "merge": [(gone, kept) for gone, kept in actions["merge"] if unchanged(gone) and unchanged(kept)],
             "retire": [mid for mid in actions["retire"] if unchanged(mid)],
             "flag": [(a, b) for a, b in actions["flag"] if a in records and b in records],
         }
         for gone, kept in actions["merge"]:
+            last, inherited = _last_used(records[kept]), _last_used(records[gone])
+            if inherited and (last is None or inherited > last):
+                records[kept]["last_recalled_at"] = inherited.isoformat()
             records[gone].update({"active": False, "status": "merged", "superseded_by": kept, "deleted_at": stamp, "updated_at": stamp})
         for memory_id in actions["retire"]:
             records[memory_id].update({"active": False, "status": "retired", "deleted_at": stamp, "updated_at": stamp})

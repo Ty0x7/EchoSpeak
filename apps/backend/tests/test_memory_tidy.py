@@ -218,6 +218,62 @@ def test_a_memory_edited_during_the_pass_is_left_alone(monkeypatch):
     assert report["merged"] == [] and memory._records["a"]["active"]
 
 
+def test_a_fact_in_use_is_not_lost_through_its_unused_copy():
+    memory_tidy._report_path().write_text('{"tracking_since": "2026-01-01T00:00:00"}', encoding="utf-8")
+    memory = FakeMemory(rec("used", "Has a small boat.", days_old=200, recalled_days_ago=1),
+                        rec("copy", "Has a small boat", days_old=150))
+    report = memory_tidy.tidy(memory, now=NOW)
+    assert [m["id"] for m in report["merged"]] == ["used"] and report["retired"] == []
+    assert memory._records["copy"]["last_recalled_at"] == memory._records["used"]["last_recalled_at"]
+    # The next days go by the recall it took over, and after 90 of them it is as unused as any other.
+    assert memory_tidy.plan(memory._records, now=NOW + timedelta(days=80), tracking_since=NOW)["retire"] == []
+    assert memory_tidy.plan(memory._records, now=NOW + timedelta(days=95), tracking_since=NOW)["retire"] == ["copy"]
+
+
+def test_a_merge_never_puts_the_last_recall_back():
+    memory = FakeMemory(rec("a", "Has a small boat.", days_old=9, recalled_days_ago=8),
+                        rec("b", "Has a small boat", days_old=5, recalled_days_ago=2))
+    memory_tidy.tidy(memory, now=NOW)
+    assert memory._records["b"]["last_recalled_at"] == (NOW - timedelta(days=2)).isoformat()
+
+
+@pytest.mark.parametrize("mid, change", [
+    ("b", {"text": "Sold the boat.", "updated_at": "2026-10-08T12:30:00"}),
+    ("b", {"active": False, "status": "forgotten", "updated_at": "2026-10-08T12:30:00"}),
+    ("b", None),
+    ("a", {"metadata": {"pinned": True}, "updated_at": "2026-10-08T12:30:00"}),
+    ("a", {"last_recalled_at": "2026-10-08T12:30:00"}),
+])
+def test_a_merge_waits_when_either_copy_changed_during_the_pass(monkeypatch, mid, change):
+    memory = FakeMemory(rec("a", "Has a small boat.", days_old=10), rec("b", "Has a small boat", days_old=2))
+    real_plan = memory_tidy.plan
+
+    def plan_then_change(records, **kwargs):
+        actions = real_plan(records, **kwargs)
+        if change is None:
+            del memory._records[mid]
+        else:
+            memory._records[mid].update(change)
+        return actions
+
+    monkeypatch.setattr(memory_tidy, "plan", plan_then_change)
+    assert memory_tidy.tidy(memory, now=NOW)["merged"] == [] and memory._records["a"]["active"]
+
+
+def test_a_fact_recalled_during_the_pass_is_not_retired(monkeypatch):
+    memory_tidy._report_path().write_text('{"tracking_since": "2026-01-01T00:00:00"}', encoding="utf-8")
+    memory = FakeMemory(rec("old", "Has a small boat.", days_old=200))
+    real_plan = memory_tidy.plan
+
+    def plan_then_recall(records, **kwargs):
+        actions = real_plan(records, **kwargs)
+        memory._records["old"]["last_recalled_at"] = NOW.isoformat()
+        return actions
+
+    monkeypatch.setattr(memory_tidy, "plan", plan_then_recall)
+    assert memory_tidy.tidy(memory, now=NOW)["retired"] == [] and memory._records["old"]["active"]
+
+
 def test_many_memories_tidy_quickly():
     import time as _time
 
