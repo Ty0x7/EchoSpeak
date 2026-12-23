@@ -160,11 +160,11 @@ def test_a_record_that_still_does_not_fit_holds_nothing_back(tmp_path: Path):
 
 
 def test_a_record_the_database_can_never_take_does_not_block_later_saves(tmp_path: Path):
-    """Half of a surrogate pair can't be stored as UTF-8, on any disk. It fails once, as before, and is left at that."""
+    """A record without a time breaks a rule of the table, on any disk. It fails once, as before, and is left at that."""
     store = StateStore(tmp_path)
     turn = store.create_execution(thread_id="chat-a", query="hello")
-    with pytest.raises(UnicodeEncodeError):
-        store.update_execution(turn.id, response_preview="ok", tool_latencies_ms=[], error="\ud83d")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.update_execution(turn.id, created_at=float("nan"))
     for number in range(3):
         store.create_execution(thread_id=f"other-{number}", query="fine")
     assert len(StateStore(tmp_path).list_executions()) == 4
