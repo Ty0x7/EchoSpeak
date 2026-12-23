@@ -28,8 +28,12 @@ except Exception:  # pragma: no cover - import-safe fallback
     DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CHECKPOINTS_DIR = Path(DATA_DIR) / "checkpoints"
 _KEPT = 50
+# Also remove backups that versions before the clean-up left behind. False keeps them all: only the backups that a
+# save drops from the history are removed then.
+_REMOVE_OLD_LEFTOVERS = True
 # Names this module gives its backups; older versions left out the random part.
 _BACKUP_NAME = re.compile(r"(\d{13})_.+\.bak", re.DOTALL)
+_DAMAGED_INDEX = re.compile(r"checkpoints_index\.damaged-(\d{13})-[0-9a-f]{8}\.json")
 # Held from reading the index to writing it back, so agents working in parallel don't drop each other's entries.
 _LOCK = threading.RLock()
 
@@ -75,27 +79,31 @@ def _save_index(index: List[Dict[str, Any]]) -> bool:
         logger.warning("Failed to save checkpoints index: {}", exc)
         _remove_quietly(temp)
         return False
-    _prune_backups(trimmed)
+    _prune_backups(trimmed, dropped=index[:-_KEPT])
     return True
 
 
-def _prune_backups(index: List[Dict[str, Any]]) -> None:
+def _prune_backups(index: List[Dict[str, Any]], dropped: List[Dict[str, Any]]) -> None:
     """Remove backups that a full index no longer lists. Undo only goes through the index, so they can't be used.
 
     Goes by the files in the checkpoint folder, never by a path in the index: only regular files (no links) with a
-    backup's name, not listed, and no newer than the oldest of the listed ones.
+    backup's name, not listed, and no newer than the oldest of the listed ones. A damaged index kept aside may still
+    tell what the backups from its time are, so those stay as long as it does.
     """
     if len(index) < _KEPT:
         return
     try:
         oldest = min(int(entry["timestamp"]) for entry in index)
         listed = {Path(str(entry.get("backup_path") or "")).name for entry in index}
-        with os.scandir(CHECKPOINTS_DIR) as files:
-            for item in files:
-                name = _BACKUP_NAME.fullmatch(item.name)
-                if (name and int(name.group(1)) <= oldest and item.name not in listed
-                        and item.is_file(follow_symlinks=False)):
-                    _remove_quietly(Path(item.path))
+        just_dropped = {Path(str(entry.get("backup_path") or "")).name for entry in dropped}
+        with os.scandir(CHECKPOINTS_DIR) as folder:
+            files = [item for item in folder if item.is_file(follow_symlinks=False)]
+        damaged = max((int(name.group(1)) for item in files if (name := _DAMAGED_INDEX.fullmatch(item.name))), default=0)
+        for item in files:
+            name = _BACKUP_NAME.fullmatch(item.name)
+            if (name and damaged < int(name.group(1)) <= oldest and item.name not in listed
+                    and (_REMOVE_OLD_LEFTOVERS or item.name in just_dropped)):
+                _remove_quietly(Path(item.path))
     except Exception as exc:
         logger.warning("[Checkpoints] Failed to clean up old backups: {}", exc)
 
@@ -108,13 +116,14 @@ def _remove_quietly(path: Path) -> None:
 
 
 def _own_backup(backup_path: str) -> Optional[Path]:
-    """The backup an entry names, if it is a regular file (no link) in the checkpoint folder."""
-    named = Path(backup_path)
+    """The backup an entry names, if it is a regular file (no link) in the checkpoint folder.
+
+    Found by its file name, so undo still works after the data folder was copied or moved.
+    """
+    path = CHECKPOINTS_DIR / Path(backup_path).name
     try:
-        if named.parent.resolve() == CHECKPOINTS_DIR.resolve():
-            path = CHECKPOINTS_DIR / named.name
-            if _BACKUP_NAME.fullmatch(path.name) and stat.S_ISREG(path.lstat().st_mode):
-                return path
+        if _BACKUP_NAME.fullmatch(path.name) and stat.S_ISREG(path.lstat().st_mode):
+            return path
     except OSError:
         pass
     return None
@@ -177,11 +186,6 @@ def _create_checkpoint(file_path: str, reason: str) -> Optional[str]:
     p = Path(file_path).resolve()
     if not p.is_file():
         return None
-    try:
-        index = _load_index()
-    except ValueError:
-        _set_damaged_index_aside()
-        index = []
 
     # Generate backup filename
     timestamp = int(time.time() * 1000)
@@ -198,13 +202,21 @@ def _create_checkpoint(file_path: str, reason: str) -> Optional[str]:
         _remove_quietly(backup_path)
         raise
 
-    # Log in index
+    # Log in index. The copy comes first: the change goes ahead even when the index can't be read.
+    try:
+        index = _load_index()
+    except ValueError:
+        _set_damaged_index_aside()
+        index = []
+    except OSError as exc:
+        logger.warning("Failed to read checkpoints index: {}", exc)
+        index = None
     try:
         from agent.tools import get_tool_execution_context
         context = get_tool_execution_context()
     except Exception:
         context = {}
-    index.append({
+    entry = {
         "timestamp": timestamp,
         "original_path": str(p),
         "backup_path": str(backup_path),
@@ -215,8 +227,8 @@ def _create_checkpoint(file_path: str, reason: str) -> Optional[str]:
         "thread_id": str(context.get("thread_id") or "legacy"),
         "project_root": str(context.get("project_root") or ""),
         "execution_id": str(context.get("execution_id") or ""),
-    })
-    if not _save_index(index):
+    }
+    if index is None or not _save_index([*index, entry]):
         # Undo can't reach it, but it may be the only copy left once the change goes ahead.
         logger.warning("[Checkpoints] {} can't be undone from the app; its backup is {}", p.name, backup_path)
         return None
