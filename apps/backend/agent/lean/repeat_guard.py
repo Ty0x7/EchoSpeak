@@ -6,7 +6,8 @@ terminal command whose output moved on still counted as a repeat. Now the count 
 
 - a file read: the file's contents changed since the last identical call (a hash of the bytes), or
 - a terminal command or process poll: its output, with times, durations, process ids, ports, UUIDs, hex ids and
-  temporary paths masked, differs from the last identical call's.
+  temporary paths masked, differs from the last identical call's, or
+- a process poll: the process ended or printed something since (asked of the process itself, so its end is always seen).
 
 An identical call whose file and output stay the same is still caught on its third time.
 """

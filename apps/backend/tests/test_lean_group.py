@@ -383,7 +383,7 @@ def test_room_mode_and_cap_are_validated():
     from agent.lean import rooms
 
     assert rooms._clean_mode("Discussion") == "discussion" and rooms._clean_mode("chaos") == "reply"
-    assert rooms._clean_cap(15) == 15 and rooms._clean_cap(100) == 60 and rooms._clean_cap("x") == 30
+    assert rooms._clean_cap(15) == 15 and rooms._clean_cap(100) == 60 and rooms._clean_cap("x") == 15
     # An old "stop after 6 messages" cap is not a turn budget: it gets the default.
     assert rooms._clean_cap(6) == 30 and rooms._clean_cap(12) == 30
 

@@ -29,7 +29,10 @@ class WorkDecision(BaseModel):
 def native_work(session_id: str = ""):
     from agent.coordination_service import coordinator
     coord = coordinator()
-    works = coord.view("works")
+    works, unclear = coord.view("works"), coord.unclear()
+    for row in works:
+        if row["status"] == "unknown" and row["id"] in unclear:
+            row["unclear"] = unclear[row["id"]]
     from agent.routines import get_routine_manager
     responsibilities = coord.view("responsibilities")
     for row in responsibilities:

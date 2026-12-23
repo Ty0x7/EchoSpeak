@@ -285,7 +285,10 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
     """What this call would remove, or None when it removes nothing."""
     root = root.resolve()
     if name in REMOVAL_TOOLS:
-        return _resolve([str(args.get("path") or args.get("file_path") or "")], root, root)
+        found = _resolve([str(args.get("path") or args.get("file_path") or "")], root, root)
+        # A folder goes with everything in it, as with `rm -r`: a file inside that the user asked to keep counts.
+        found.recursive = any(path.is_dir() and not path.is_symlink() for path in found.targets)
+        return found
     if name not in COMMAND_TOOLS:
         return None
     command = str(args.get("command") or args.get("cmd") or "")
@@ -295,6 +298,7 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
     if not direct:  # /bin/rm, r''m (#452)
         direct = any(os.path.basename(words[0]) in {"rm", "rmdir", "unlink", "shred"}
                      for words in delete_check.simple_commands(command))
+    indirect = indirect or delete_check.computed_remover(command)  # `x=rm; $x -rf src`
     if not (direct or indirect):
         return None
     cwd = Path(os.path.expanduser(str(args.get("cwd") or root)))
@@ -309,13 +313,20 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         return found
     if direct:
         try:
-            tokens = shlex.split(command, comments=True)
+            tokens = _words(command)
         except ValueError:
             tokens = command.split()
         words: list[str] = []
         take = False
         remover = ""
+        depth = opened = 0  # brackets open now, and when the remover started
+        quoted = re.search(r"""(['"])[()]+\1|\\[()]""", command)  # `rm ')' x`: a name that looks like a group's end
         for token in tokens:
+            if token and set(token) <= {"(", ")"}:  # `(rm -rf src)`: the group's end is the command's end
+                for bracket in token:
+                    depth = depth + 1 if bracket == "(" else max(depth - 1, 0)
+                    take = take and (depth >= opened or bool(quoted))
+                continue
             if token in {";", "&&", "||", "|", "&"}:
                 take = False
                 continue
@@ -323,7 +334,7 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
             base = os.path.basename(word)
             if base in {"rm", "rmdir", "unlink", "shred"}:
                 take = True
-                remover = base
+                remover, opened = base, depth
             elif word != "sudo" and take and word and not word.startswith("-"):
                 words.append(word)
             elif take and remover == "rm" and _RECURSIVE_FLAG.fullmatch(word):
@@ -334,8 +345,8 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         found.targets, found.project = resolved.targets, resolved.project
         found.recursive = found.recursive and any(p.is_dir() and not p.is_symlink() for p in found.targets)
         if not any(os.path.basename(tok.rstrip(";&|")) in {"rm", "rmdir", "unlink", "shred"} for tok in tokens):
-            if not _INTERPRETER.search(command):
-                return None  # only text mentioning a removal (`grep "rm -rf" notes.md`): nothing is removed
+            if not _INTERPRETER.search(command) and not delete_check.deletes(command, git_discards=False):
+                return None  # only text mentioning a removal (`git commit -m "drop rm" && git stash`): no file is removed
             # The removal is inside a script a shell will run (`sh -c 'rm …'`, `eval`): its operands aren't listable.
             found.indirect = True
         # Operands it can't name (a variable, a substitution), or a changed folder (`cd x && rm y`), remove
@@ -343,6 +354,13 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         if any(("$" in w or "`" in w) for w in words) or re.search(r"(?:^|[\s;&|(])(?:cd|pushd)\s", command):
             found.indirect = True
     return found
+
+
+def _words(command: str) -> list[str]:
+    """The command's words as `shlex.split` gives them, with unquoted brackets as words of their own."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="()")
+    lexer.whitespace_split = True
+    return list(lexer)
 
 
 _RM_FLAG = re.compile(r"-[frRvd]+|--(?:force|recursive|verbose|dir)")
@@ -573,16 +591,22 @@ def problem(call: Removal, request: Intent, provenance: Provenance, already: set
         # A recursive removal takes everything inside a folder: each of the user's files in it is checked, unless
         # the user named the folder itself. An incomplete or oversized listing isn't checked; it isn't run.
         for folder in [t for t in users if t.is_dir() and not t.is_symlink()]:
+            named_folder = mentioned(folder, request.named_text) or exact_named(folder, request.selected_text)
+            if named_folder and not request.protected_text.strip():
+                continue  # all of it was asked for and nothing is to be kept, however much there is
             try:
                 contents = []
                 for count, entry in enumerate(folder.rglob("*")):
                     if count >= _EXPAND_LIMIT:
-                        return (f"Not run: {show([folder])} holds more than {_EXPAND_LIMIT} entries, too many to "
-                                "check against the request." + ask), set()
+                        large = f"Not run: {show([folder])} holds more than {_EXPAND_LIMIT} entries, too many to check "
+                        if named_folder:
+                            return (large + "for what the user asked to keep. Tell the user. It can be deleted when "
+                                    "they send a message that asks for this folder and names nothing to keep."), set()
+                        return (large + "one by one, and the user didn't name this folder. Ask the user whether to "
+                                "delete it. It can be deleted when their answer has the folder's name."), set()
                     contents.append(entry)
             except OSError:
                 return f"Not run: the contents of {show([folder])} couldn't be listed completely." + ask, set()
-            named_folder = mentioned(folder, request.named_text) or exact_named(folder, request.selected_text)
             for entry in contents:
                 if provenance.created(entry):
                     continue
