@@ -84,5 +84,5 @@ def remove_server(name: str) -> None:
     if isinstance(existing.get("mcp_servers"), dict):
         existing["mcp_servers"].pop(name, None)
     write_runtime_override_payload(existing)
-    config.reload()
     mcp_trust.forget(name)
+    config.reload()

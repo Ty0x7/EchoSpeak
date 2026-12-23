@@ -19,6 +19,8 @@ from agent.state import get_state_store
 
 _ENV_LM_STUDIO_ONLY = str(os.getenv("LM_STUDIO_ONLY", "")).strip().lower() in ("1", "true", "yes", "on")
 
+_saved_lm_studio_only: Optional[bool] = None
+
 
 def _is_lmstudio_only_enabled() -> bool:
     """Return whether 'LM Studio Only' mode is enabled.
@@ -27,14 +29,14 @@ def _is_lmstudio_only_enabled() -> bool:
     1) Runtime overrides from settings.json (GUI-controlled)
     2) Environment variable LM_STUDIO_ONLY (fallback default)
     """
+    global _saved_lm_studio_only
     try:
         # Asked by almost every request, so without the secrets: those may wait for the keyring.
         overrides = read_runtime_override_payload(include_secrets=False, migrate_legacy=False)
-        if isinstance(overrides, dict) and "lm_studio_only" in overrides:
-            return bool(overrides.get("lm_studio_only"))
+        _saved_lm_studio_only = bool(overrides["lm_studio_only"]) if "lm_studio_only" in overrides else None
     except Exception:
-        pass
-    return bool(_ENV_LM_STUDIO_ONLY)
+        pass   # a file that can't be read now: as it was
+    return bool(_ENV_LM_STUDIO_ONLY) if _saved_lm_studio_only is None else _saved_lm_studio_only
 
 
 def _default_cloud_provider() -> "ModelProvider":
