@@ -14,6 +14,9 @@ class _Exited:
     def poll(self):
         return self.returncode
 
+    def wait(self):
+        return self.returncode
+
 
 def _start(tmp_path, monkeypatch):
     """A start whose backend exits at once: everything up to and including the log handling runs."""
