@@ -107,6 +107,15 @@ const PROPS: Record<string, React.ReactNode> = {
   dance: <><svg className="ab-tune" viewBox="0 0 5 7"><path className="px-b" d="M2 0h3v2H3v4H0V4h2z" /></svg><svg className="ab-tune" viewBox="0 0 5 7"><path className="px-b" d="M2 0h3v2H3v4H0V4h2z" /></svg></>,
 };
 
+/** Pixel Echo acting one of them out, on a title's line. Also on the EchoBench page. A new `key` starts the act over. */
+export function ActingEcho({ act }: { act: string }) {
+  return (
+    <div className="px ab-echo" data-act={act} aria-hidden="true">
+      <i className="px-shadow" /><span className="ab-body"><PixelSprite /></span>{PROPS[act]}
+    </div>
+  );
+}
+
 const FOLLOWER = "abilities";
 
 export function Abilities() {
@@ -133,9 +142,7 @@ export function Abilities() {
       <div className="ab" ref={area} data-playing={playing} data-seen={visible}>
         <div className="ab-head" ref={head}>
           <h2 id="does-title">What Echo <span>does</span></h2>
-          <div className="px ab-echo" data-act={act} key={`echo-${round}`} aria-hidden="true">
-            <i className="px-shadow" /><span className="ab-body"><PixelSprite /></span>{PROPS[act]}
-          </div>
+          <ActingEcho act={act} key={`echo-${round}`} />
           <button type="button" className="ab-pause" aria-label={playing ? "Pause the six jobs" : "Play the six jobs"} onClick={() => setPlaying((on) => !on)}>
             <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">{playing ? <path d="M3 2h4v12H3zM9 2h4v12H9z" /> : <path d="M4 2l10 6-10 6z" />}</svg>
             <span>{playing ? "Pause" : "Play"}</span>

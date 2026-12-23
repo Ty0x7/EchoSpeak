@@ -119,6 +119,10 @@ def test_a_passing_check_note_is_not_shown_as_a_warning():
 def test_activity_wording_follows_the_gui():
     run = Run("r", 0.0, glyphs=Glyphs())
     assert run.activity(0) == "Connecting to the model"
+    run.feed({"type": "session_wait"}, 0)
+    assert run.activity(0) == "Waiting for this chat's other run to finish"
+    run.feed({"type": "run_start"}, 0)
+    assert run.activity(0) == "Connecting to the model"
     run.feed({"type": "routing"}, 0)
     assert run.activity(0) == "Choosing who should answer"
     run.feed(start(), 0)

@@ -2061,7 +2061,7 @@ class EchoTUI:
             await self.send(text)
             return
         try:
-            await self.call(self.client.steer, self.sid, text)
+            await self.call(self.client.steer, self.sid, text, self.run.request_id if self.run else "")
             self.pending.append(PendingInput("steer", text))
         except ApiError as exc:
             if exc.status not in {400, 409}:
