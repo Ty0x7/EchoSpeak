@@ -1734,10 +1734,7 @@ class EchoTUI:
         display = raw[1:] if raw.startswith("//") else raw
         if raw.startswith("//"):
             text = text[1:]
-        if self.running:
-            self._spawn(self._steer(text))
-        else:
-            self._spawn(self.send(text, display=display))
+        self._spawn(self.send(text, display=display))
 
     def _spawn(self, coro) -> None:
         task = asyncio.ensure_future(coro)
@@ -1788,14 +1785,19 @@ class EchoTUI:
 
     # ── runs ─────────────────────────────────────────────────────────
     async def send(self, text: str, request_id: str = "", queued: bool = False, display: str = "") -> None:
-        # One at a time: until the first message has its conversation and its run, a second one sent right
-        # after it would start its own. It waits, and then joins the run like any message sent during one.
+        # One at a time and in the order typed: until the first message has its conversation and its run, a
+        # second one would start its own. It waits, and then joins the run like any message sent during one.
+        started = False
         async with self._sending:
-            busy = self.running
-            started = not busy and await self._start(text, request_id, queued, display)
-        if busy:
-            await self._steer(text)
-        elif started:
+            try:
+                if self.running:
+                    await self._steer(text)
+                else:
+                    started = await self._start(text, request_id, queued, display)
+            finally:
+                if not self.running:
+                    await self._run_deferred()      # a command that waited for a run that never started
+        if started:
             await self._refresh_title()
 
     async def _start(self, text: str, request_id: str, queued: bool, display: str) -> bool:
@@ -2006,7 +2008,7 @@ class EchoTUI:
 
     async def _steer(self, text: str) -> None:
         if not self.running or not self.sid:
-            await self.send(text)
+            self._spawn(self.send(text))            # not awaited: send may be the caller, and it is one at a time
             return
         try:
             await self.call(self.client.steer, self.sid, text)
@@ -2019,7 +2021,7 @@ class EchoTUI:
 
     async def _queue(self, text: str) -> None:
         if not self.sid:
-            await self.send(text)
+            self._spawn(self.send(text))
             return
         res = await self.call(self.client.queue, self.sid, text)
         self.pending.append(PendingInput("queue", text, str((res or {}).get("client_request_id") or "")))
@@ -2257,7 +2259,7 @@ class EchoTUI:
         if cmd is None:
             self.note(f"unknown command {one_line(name, 40)} · /help lists them")
             return
-        if self.running and not cmd.live:
+        if (self.running or self._sending.locked()) and not cmd.live:
             self.deferred.append(text)
             self.say_notice(f"{cmd.name} runs after this turn", 3)
             return
