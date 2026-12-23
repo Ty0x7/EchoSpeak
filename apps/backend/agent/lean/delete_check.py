@@ -136,14 +136,16 @@ def _git_discards(words: list[str], piped: bool = False) -> bool:
     """`git …` that throws away uncommitted work, or takes it out of the folder (`git stash`), whatever the order of
     its options. Making or switching a branch, and commands that only touch the index, are not. ``piped``: xargs adds
     paths at the end."""
-    sub, *rest = _git_words(words)[1:] or [""]
-    args: list[str] = []
+    plain: list[str] = []
     skip = False
-    for word in rest:
+    for word in words:
         redirect = _REDIRECT.match(word)
         if not skip and not redirect:
-            args.append(word)
+            name = re.split(r"[<>]", word, maxsplit=1)[0]
+            plain.append(name)
+            redirect = _REDIRECT.match(word, len(name))  # `stash>log`: attached to the word before it
         skip = bool(redirect and redirect.end() == len(word))  # `> file`: the next word is its target
+    sub, *args = _git_words(plain)[1:] or [""]
     cut = args.index("--") if "--" in args else len(args)
     options, names, paths = [], [], args[cut + 1:]
     for at, arg in enumerate(args[:cut]):
