@@ -3940,6 +3940,10 @@ class LeanTurn:
             return True, "", ""
         scope = (approvals.Scope(grant, file_access.describe_grant(folder)) if folder is not None
                  else approvals.scope_for(name, args, reason, rule, device_change=approvals.changes_a_device(entry, args)))
+        # A move or copy onto a file says so on its card (an unseen-lines note already does).
+        replaced = "" if unseen or not hasattr(self.toolbox, "replaced_file") else self.toolbox.replaced_file(name, args)
+        if replaced:
+            reason = f"{reason}; it replaces the existing file {replaced}" if reason else f"it replaces the existing file {replaced}"
         # Grants were made on an approval card in the app and cover chats there. Channels
         # (Discord, Telegram) and unattended routines keep refusing below: a grant must not
         # widen what a channel message, or a routine nobody watches, can do on this PC.

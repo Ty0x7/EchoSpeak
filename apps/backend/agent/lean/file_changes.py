@@ -290,6 +290,20 @@ def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
         return src, None
 
 
+def replaced_file(name: str, args: dict[str, Any], root: str = "") -> str:
+    """The existing file this file_move or file_copy would replace, or "" when it replaces nothing or will be refused."""
+    if name not in {"file_move", "file_copy"}:
+        return ""
+    from agent.tools import FileMoveArgs, _landing_path, _landing_refusal, _safe_file_path, _safe_item_path
+
+    call = FileMoveArgs.model_validate(args)  # as the tool reads them: overwrite="false" is not an overwrite
+    item = (_safe_item_path if name == "file_move" else _safe_file_path)(call.src)
+    final = _landing_path(Path(call.src).name, call.dst)
+    if not call.overwrite or item is None or final is None or not item.exists() or not final.is_file():
+        return ""
+    return "" if _landing_refusal(item, final, True, "move") else display_path(final, root)
+
+
 def snapshot(name: str, args: dict[str, Any]) -> Optional[Snapshot]:
     """The file(s) a tracked call touches, read before it runs. Call inside the tool context."""
     if name not in TRACKED or not isinstance(args, dict):
