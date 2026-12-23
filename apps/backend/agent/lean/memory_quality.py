@@ -596,7 +596,7 @@ def render(memories: Iterable[dict[str, Any]]) -> str:
     used = 0
     for memory in rows:
         line = _compact(memory["content"])
-        if any(same_fact(line, other) for other in seen):
+        if any(restates(line, other) for other in seen):  # "Marie" and "Maria" are both shown
             continue
         if lines and used + len(line) > PROMPT_CHARS:
             break

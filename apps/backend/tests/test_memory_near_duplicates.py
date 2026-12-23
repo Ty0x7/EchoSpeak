@@ -74,3 +74,39 @@ def test_a_corrected_fact_still_replaces_or_flags_the_old_one(monkeypatch, tmp_p
         ids = {plain.add_memory_item(text, memory_type="fact") for text in (old, new)}
         flagged = memory_tidy.tidy(plain)["flagged"]
         assert [{f["a"]["id"], f["b"]["id"]} for f in flagged] == [ids]
+
+
+def _recalled(monkeypatch, tmp_path, query, *facts):
+    """The lines of the prompt section after saving these facts and asking about them."""
+    _lexical(monkeypatch)
+    memory = AgentMemory(memory_path=str(tmp_path / "memory"))
+    for fact in facts:
+        assert memory.add_memory_item(fact, memory_type="fact", exact_duplicate=True)
+    rows = memory.runtime_memory_projection(query, session_id="chat", limit=24)
+    assert len(rows) == min(len(facts), 24)
+    return [line for line in memory_quality.render(rows).splitlines() if line.startswith("- ")]
+
+
+@pytest.mark.parametrize("query, one, two", [
+    ("Who is my manager?", "The user's manager is called Marie Lindqvist.", "The user's manager is called Maria Lindqvist."),
+    ("When is my piano lesson?", "Has a piano lesson every Tuesday at half past four.",
+     "Has a piano lesson every Thursday at half past four."),
+    ("Who looks after the garden?", "Robin looks after the garden and Kim looks after the shop.",
+     "Kim looks after the garden and Robin looks after the shop."),
+])
+def test_recall_shows_both_of_two_close_facts(monkeypatch, tmp_path, query, one, two):
+    lines = _recalled(monkeypatch, tmp_path, query, one, two)
+    assert len(lines) == 2
+    for fact in (one, two):
+        assert any(memory_quality._compact(fact) in line for line in lines)
+
+
+def test_recall_shows_copies_that_differ_only_in_form_once(monkeypatch, tmp_path):
+    lines = _recalled(monkeypatch, tmp_path, "Do I work night shifts?", "The user works night-shifts at the harbour.",
+                      "Works night shifts at the harbour", "works NIGHT shifts at the harbour!")
+    assert len(lines) == 1
+
+
+def test_recall_keeps_its_row_cap_with_many_close_facts(monkeypatch, tmp_path):
+    facts = [f"The locker at the harbour has the code 18{n}." for n in range(10, 30)]
+    assert len(_recalled(monkeypatch, tmp_path, "What is the locker code?", *facts)) == memory_quality.PROMPT_ROWS
