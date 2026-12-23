@@ -140,9 +140,9 @@ def is_external_action(name: str, entry: Any = None, args: Optional[dict[str, An
         # mode every command runs on this PC, whether or not the call says where.
         if bool(args.get("network")) or str(args.get("where") or "").lower() in {"host", "pc", "this_pc"}:
             return True
-        from agent.lean.terminal import resolved_mode
+        from agent.lean.terminal import runs_on_this_pc
 
-        return resolved_mode() == "host"
+        return runs_on_this_pc(args)
     return False
 
 

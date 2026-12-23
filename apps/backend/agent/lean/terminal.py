@@ -166,13 +166,20 @@ _WORKSPACE_DESTRUCTIVE = re.compile(
 )
 
 
+def runs_on_this_pc(args: dict[str, Any]) -> bool:
+    """Whether this command will run outside the sandbox. ``where`` holds the place the turn's terminal really uses
+    (Toolbox.normalize_call); the sandbox check or the setting can say something else by now, and doesn't count."""
+    where = str(args.get("where") or "").lower()
+    return where not in {"bwrap", "docker"} and (where == "host" or resolved_mode() == "host")
+
+
 def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
     """When a terminal command needs the user's OK. Called by approvals.py."""
     from agent.lean import delete_check
     from agent.lean.approvals import dangerous_command
 
     command = str(args.get("command") or args.get("cmd") or "")
-    if resolved_mode() == "host":
+    if runs_on_this_pc(args) and resolved_mode() == "host":
         if dangerous_command(command):
             return True, "this command can change or delete things"
         if execution_mode() == "auto":
