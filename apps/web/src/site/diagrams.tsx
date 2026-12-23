@@ -58,7 +58,7 @@ export function SystemDiagram() {
         <title id="sd-title">EchoSpeak system overview</title>
         <desc id="sd-desc">
           On your PC, the EchoSpeak window talks to a local backend over HTTP with a live stream. The backend routes each message,
-          runs the agent loop and asks for approvals; it uses tools (files and projects, terminal or Docker, web search, memory) and
+          runs the agent loop and asks for approvals; it uses tools (files and projects, a sandboxed terminal, web search, memory) and
           saves every message to disk. Provider adapters connect to compatible local servers or cloud APIs, including OpenAI, Gemini, Claude and Grok.
           Some providers use native protocols, including Claude Messages and Gemini Live audio.
         </desc>
@@ -94,7 +94,7 @@ export function SystemDiagram() {
         {/* backend -> tools */}
         <path d="M656 200 V250 M581 250 H731 M581 250 V280 M731 250 V280" className="sd-line" />
         {tool(513, 280, "Files & projects")}
-        {tool(663, 280, "Terminal / Docker")}
+        {tool(663, 280, "Terminal / sandbox")}
         {tool(513, 342, "Web search")}
         {tool(663, 342, "Memory")}
         <text x={656} y={420} textAnchor="middle" className="sd-label">TOOLS</text>

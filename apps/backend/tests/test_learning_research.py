@@ -17,6 +17,8 @@ import sqlite3
 import time
 from typing import Any
 
+import pytest
+
 from agent import learning
 from agent.learning import evaluation, playbook, reflector
 from agent.learning.episodes import implicit_signal
@@ -144,6 +146,37 @@ def test_twins_admitted_apart_are_consolidated_without_a_model_call(store):
     assert playbook.consolidate() == 1
     assert store.get_lesson(twin.id).status == "retired"
     assert store.get_lesson(proven.id).source_episodes == ["ep_a", "ep_b"]
+
+
+def _three_twins(store):
+    return [_lesson(store, title, "After writing a script, run it once and read its output before replying.", wins=wins)
+            for title, wins in (("Run what you write", 2), ("Run your scripts", 1), ("Run every script", 0))]
+
+
+@pytest.mark.parametrize("how", ["restore", "undo"])
+def test_a_merged_lesson_the_owner_brings_back_is_not_merged_into_that_one_again(store, how):
+    first, second, third = _three_twins(store)
+    store.delete_lesson(third.id, actor="test")
+    assert playbook.consolidate() == 1 and store.get_lesson(second.id).note.startswith(f"merged into {first.id}")
+    if how == "restore":
+        learning.lesson_action(second.id, "restore")
+    else:
+        learning.rollback_lesson(second.id, store.lesson_events(second.id)[-1]["id"])
+    assert playbook.consolidate() == 0
+    assert {store.get_lesson(l.id).status for l in (first, second)} == {"probation"}
+    # Only this pair is kept apart: another twin still merges.
+    other = _lesson(store, "Run all scripts", "After writing a script, run it once and read its output before replying.")
+    assert playbook.consolidate() == 1 and store.get_lesson(other.id).status == "retired"
+
+
+def test_a_restored_lesson_is_not_merged_into_what_its_twin_became(store):
+    first, second, third = _three_twins(store)
+    store.delete_lesson(third.id, actor="test")
+    playbook.consolidate()
+    best = _lesson(store, "Run all scripts", "After writing a script, run it once and read its output before replying.", wins=5)
+    assert playbook.consolidate() == 1 and store.get_lesson(first.id).note.startswith(f"merged into {best.id}")
+    learning.lesson_action(second.id, "restore")  # merged into first, which was merged into best
+    assert playbook.consolidate() == 0 and store.get_lesson(second.id).status == "probation"
 
 
 def test_learning_on_and_control_are_compared_with_their_cost(store):

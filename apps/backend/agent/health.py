@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import os
+import shutil
 import threading
 import time
 from typing import Any, Callable
@@ -102,6 +104,10 @@ def computer() -> dict[str, Any]:
     missing = _imports("PIL.Image", "mss")
     if missing:
         return _check("computer", "Screen and computer tools", "warn", f"Screen capture is missing {missing}.", UPDATE_FIX)
+    if os.environ.get("WAYLAND_DISPLAY") and not shutil.which("grim"):
+        return _check("computer", "Screen and computer tools", "warn",
+                      "Screen capture on this Wayland desktop needs grim, which isn't installed; without it the screen monitor can't read the screen.",
+                      "Ask before installing grim (the compositor's screenshot tool).")
     if not (getattr(config, "enable_system_actions", False) and getattr(config, "allow_desktop_automation", False)):
         return _check("computer", "Screen and computer tools", "ok", "Screen capture is available. Desktop control is off (optional). A vision-capable model is needed to read images.", "Enable system actions and desktop automation in Settings, then enable the agent's Desktop toolset if you want computer control.")
     missing = _imports("pyautogui", "pywinauto")

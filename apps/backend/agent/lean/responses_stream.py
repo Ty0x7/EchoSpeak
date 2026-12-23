@@ -70,6 +70,7 @@ def responses_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
         if response.status_code >= 400:
             detail = response.read().decode(errors="replace").replace(endpoint.api_key, "[redacted]")
             raise ProviderError(response.status_code, detail, endpoint.provider)
+        seen = client.partial = {"prompt": 0, "completion": 0, "chars": 0}
         for line in response.iter_lines():
             if cancel is not None and cancel.is_set():
                 turn.finish_reason = "cancelled"
@@ -78,6 +79,10 @@ def responses_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
                 continue
             event = json.loads(line[5:])
             kind = event.get("type")
+            if isinstance(event.get("delta"), str):
+                seen["chars"] += len(event["delta"])
+            if spent := (event.get("response") or {}).get("usage"):
+                seen.update(prompt=int(spent.get("input_tokens") or 0), completion=int(spent.get("output_tokens") or 0))
             if kind in ("response.output_text.delta", "response.refusal.delta"):
                 delta = event.get("delta") or ""
                 turn.content += delta

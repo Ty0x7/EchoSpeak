@@ -10,7 +10,9 @@ an interpreter is given code on the command line or on its input. Other checks s
 that only when `only_text` can prove that the whole command prints, searches or stores text.
 
 Limits: it reads the command, not the files it runs, so `python cleanup.py`, `make clean` and a program name
-decoded at run time (`echo cm0= | base64 -d | sh`) are not seen. Overwriting files is overwrite_scope.py's job.
+decoded at run time (`echo cm0= | base64 -d | sh`) are not seen. Overwriting files is overwrite_scope.py's job,
+except git commands that throw away uncommitted work (`git checkout .`), which count here as deletes: git keeps no
+copy. `git checkout name` counts when the name is written like a path, not like a branch.
 """
 from __future__ import annotations
 
@@ -123,6 +125,67 @@ def _git_words(words: list[str]) -> list[str]:
     return ["git", *rest]
 
 
+# Short options whose value can be attached (`-bfix`): the letters after one are its value, not options.
+_GIT_ATTACHED = {"checkout": "bBU", "switch": "cC", "stash": "mS", "reset": "U", "branch": "u"}
+_GIT_VALUES = {"checkout": frozenset({"-b", "-B", "--orphan", "--conflict", "-U", "--unified", "--inter-hunk-context"})}
+_REDIRECT = re.compile(r"\d*(?:>>?|<|>\|)")
+# One name given to `git checkout`: a path when it is ".", ends in "/", has a wildcard or a file extension.
+_LOOKS_LIKE_PATH = re.compile(r"\.{1,2}(?:/.*)?|/.*|:[/(!].*|.*/|.*[*?\[].*|(?:.*/)?[^/]*\.(?!x$)[A-Za-z]\w*")
+_VERSION = re.compile(r"(?:.*/)?[vV]?\d+(?:\.\d+)*\.(?:x|rc|alpha|beta|dev|pre|post)\w*")
+
+
+def _git_discards(words: list[str], piped: bool = False) -> bool:
+    """`git …` that throws away uncommitted work, or takes it out of the folder (`git stash`), whatever the order of
+    its options. Making or switching a branch, and commands that only touch the index, are not. ``piped``: xargs adds
+    paths at the end."""
+    plain: list[str] = []
+    skip = False
+    for word in words:
+        redirect = _REDIRECT.match(word)
+        if not skip and not redirect:
+            name = re.split(r"[<>]", word, maxsplit=1)[0]
+            plain.append(name)
+            redirect = _REDIRECT.match(word, len(name))  # `stash>log`: attached to the word before it
+        skip = bool(redirect and redirect.end() == len(word))  # `> file`: the next word is its target
+    sub, *args = _git_words(plain)[1:] or [""]
+    cut = args.index("--") if "--" in args else len(args)
+    options, names, paths = [], [], args[cut + 1:]
+    for at, arg in enumerate(args[:cut]):
+        if arg.startswith("-") and arg != "-":
+            options.append(arg)
+        elif not (at and args[at - 1] in _GIT_VALUES.get(sub, ())):
+            names.append(arg)
+    letters = ""
+    for option in options:
+        if not option.startswith("--"):
+            letters += re.split(f"[{_GIT_ATTACHED.get(sub, '=')}]", option[1:])[0]
+
+    def has(*long: str) -> bool:
+        # Git also takes the start of a long option: `--forc`.
+        return any(len(o) > 4 and name.startswith(o) for o in (o.split("=")[0] for o in options) for name in long)
+
+    forced = "f" in letters or has("--force")
+    if sub == "checkout":
+        if forced or paths or "p" in letters or has("--patch", "--ours", "--theirs", "--pathspec-from-file"):
+            return True
+        if any(re.match(r"-[a-zA-Z]*[bB]", o) for o in options if not o.startswith("--")) or has("--orphan"):
+            return False  # makes a branch: the name after it is where it starts
+        # `git checkout HEAD src` names a commit and then paths.
+        return piped or len(names) > 1 or any(
+            _LOOKS_LIKE_PATH.fullmatch(n) and not _VERSION.fullmatch(n) for n in names)
+    if sub == "switch":
+        return forced or has("--discard-changes")
+    if sub == "reset":
+        return has("--hard", "--merge")
+    if sub == "stash":
+        return not args or args[0].startswith("-") or args[0] in {"push", "save", "drop", "clear"}
+    if sub == "worktree":
+        return names[:1] == ["remove"] and forced
+    if sub == "branch":
+        return "D" in letters or forced and ("d" in letters or has("--delete"))
+    return False
+
+
 def _inline_interpreter(words: list[str], command: str) -> str:
     """The interpreter this simple command gives code to directly, or "". `python -m pytest -p x` and
     `python script.py -c` run files: only the options before the script or module count."""
@@ -155,6 +218,10 @@ def _removes(words: list[str], command: str) -> bool:
             flag in {"-exec", "-execdir", "-ok", "-okdir"} and _base(target) in REMOVERS
             for flag, target in zip(args, args[1:]))):
         return True
+    if program == "git" or program in _RUNNERS:
+        git = next((at for at, word in enumerate(words) if _base(word) == "git"), None)
+        if git is not None and _git_discards(words[git:], piped=program in {"xargs", "parallel"}):
+            return True
     if program == "rsync" and any(_RSYNC_DELETE.match(arg) for arg in args):
         return True
     # A program name the shell works out: `x=rm; $x -rf src`, `$(which rm) -rf src`.
