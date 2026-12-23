@@ -147,6 +147,12 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "web_search": {"q": "query"},
 }
 
+# Arguments whose tool reads text itself: "NVDA, AMD" is two tickers, "Red|Blue" two options, "step 2" a step.
+# They go to the tool as they came.
+READS_TEXT_ITSELF = {("ask_user", "options"), ("stock_history", "symbols"), ("task_list", "tasks"), ("task_list", "done"),
+                     ("terminal", "background")}
+
+
 def _given(args: dict[str, Any], key: str) -> bool:
     """The call gave this argument a value: present, and not null or an empty string."""
     return key in args and args[key] is not None and args[key] != ""
@@ -282,6 +288,45 @@ def _mcp_outcome(raw: Any, output: str) -> tuple[bool, bool, str]:
     if not code:  # the server's own error result: the tool ran and said it failed
         return False, False, output
     return False, code not in _MCP_NOT_SENT, f"Error: the MCP call failed ({code}){': ' + message if message else ''}.\n{output}"
+
+
+def _declared_type(spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """(the one type a parameter declares besides null, its schema), or ("", {}) when it is open to more than one."""
+    options = [dict(option) for option in spec.get("anyOf") or spec.get("oneOf") or [spec]]
+    found = [(kind, option) for option in options
+             for kind in (option.get("type") if isinstance(option.get("type"), list) else [option.get("type")])
+             if kind != "null"]
+    return found[0] if len(found) == 1 and found[0][0] else ("", {})
+
+
+def _typed_argument(key: str, value: Any, spec: dict[str, Any]) -> Any:
+    """`value` as the type its schema declares when text can only mean that; ValueError when it can't be that type.
+
+    Models send "false" for false, and every non-empty text counts as true: replace_all "false" replaced everything.
+    A parameter that takes text is never touched: a file's content can be "false" or "12".
+    """
+    kind, schema = _declared_type(spec)
+    if value is None or value == "" or not isinstance(value, (str, list, dict)):
+        return value
+    text = value.strip() if isinstance(value, str) else ""
+    if kind == "boolean":
+        if text.lower() in {"true", "false"}:
+            return text.lower() == "true"
+        raise ValueError(f"{key} must be true or false")
+    if kind == "integer":
+        if re.fullmatch(r"[+-]?[0-9]{1,18}", text):
+            return int(text)
+        raise ValueError(f"{key} must be a whole number, such as 5")
+    if kind == "number":
+        if re.fullmatch(r"[+-]?[0-9]{1,18}(\.[0-9]+)?", text):
+            return float(text) if "." in text else int(text)
+        raise ValueError(f"{key} must be a number, such as 5 or 2.5")
+    if kind == "array" and isinstance(value, str) and (schema.get("items") or {}).get("type") == "string":
+        allowed = schema["items"].get("enum") or []
+        if (text.lower() in [str(item).lower() for item in allowed]) if allowed else not (text[:1] == "[" and text[-1:] == "]"):
+            return [text if allowed else value]
+        raise ValueError(f"{key} must be a list, such as {json.dumps(allowed[:2] or ['first', 'second'])}")
+    return value
 
 
 @dataclass
@@ -819,6 +864,31 @@ class Toolbox:
                 found.append((names[0], tuple(names[1:])))
         return found
 
+    def _typed_arguments(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """The call's arguments as the types the tool's own schema declares, for our own tools only: what an MCP
+        server, a connection or a skill receives is what the model sent."""
+        native, entry = self.native.get(name), self.entries.get(name)
+        if native is not None:
+            schema = native.parameters
+        elif str(getattr(entry, "origin", "")) == "native" and getattr(entry.func, "args_schema", None) is not None:
+            try:
+                schema = entry.func.args_schema.model_json_schema()
+            except Exception:  # a schema JSON can't describe (as in schemas()): the tool's own validation decides
+                return args
+        else:
+            return args
+        typed = dict(args)
+        for key, spec in (schema.get("properties") or {}).items():
+            if key not in args or (name, key) in READS_TEXT_ITSELF:
+                continue
+            try:
+                typed[key] = _typed_argument(key, args[key], spec)
+            except ValueError:
+                # A registry tool's own validation knows more spellings ("no") and explains what it can't read.
+                if native is not None:
+                    raise
+        return typed
+
     def normalize_call(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """The tool and arguments to actually run: spelling, other harnesses' names, their argument names."""
         resolved = self.resolve_name(name)
@@ -841,6 +911,7 @@ class Toolbox:
                         if _given(args, other):
                             args[first] = args.pop(other)
                             break
+        args = self._typed_arguments(resolved, args)
         if resolved in FILE_PATH_TOOLS:
             # A sandbox path from the terminal (/work/Desktop/...) means the same folder on this PC.
             from agent.lean.terminal import to_host_path
