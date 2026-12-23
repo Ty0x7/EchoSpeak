@@ -19,10 +19,20 @@ from typing import Callable, Iterator, Optional
 from agent.lean import delete_check
 
 _MAX_BYTES = 2_000_000
+_MAX_SHELL_BYTES = 300_000  # read line by line, which is slower
 _MAX_DEPTH = 4
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"})
 _PACKAGE_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 _MAKE = frozenset({"make", "gmake"})
+_TYPESCRIPT = frozenset({"tsx", "ts-node"})
+# After a program that starts another one: its own words, and its options that take a value.
+_RUNNER_WORDS = frozenset({"run", "exec", "x", "dlx", "tool"})
+_RUNNER_VALUES = frozenset({"-u", "-g", "-k", "-s", "-n", "-p", "-c", "-C", "-I", "-P", "-L", "-d", "-o", "-f", "--with", "--python",
+                            "--extra", "--group", "--directory", "--project", "--package", "--cwd", "--dir", "--prefix", "--filter"})
+_FOLDER_OPTIONS = frozenset({"--prefix", "--cwd", "--dir", "-C"})
+# Options that only check a script, or print what would be run.
+_CHECKS_ONLY = {"shell": re.compile(r"-[a-bd-z]*n[a-bd-z]*"), "node": re.compile(r"--check|-c"),
+                "make": re.compile(r"-[a-zA-BD-Z]*[nqt]|--(?:just-print|dry-run|recon|question|touch)")}
 # Programs of the system and installed packages: not files saved in the project.
 _INSTALLED = re.compile(r"^/(?:usr|bin|sbin|lib\w*|opt|nix|snap)/|/(?:node_modules|site-packages|\.?venv)/")
 _CODE_DELETE = re.compile(
@@ -60,7 +70,10 @@ class _Reader:
         if depth > _MAX_DEPTH:
             return ""
         folders, before = list(folders), []
-        for words in delete_check.simple_commands(command):
+        for words in delete_check.simple_commands(re.sub(r"\$\(nproc\)|`nproc`", "8", command)):
+            words = _without_output(words)
+            if not words:
+                continue
             program = delete_check._base(words[0])
             if program in {"cd", "pushd"} and len(words) > 1:
                 # Any folder the command has been in counts: whether a `cd` worked isn't known here.
@@ -75,25 +88,34 @@ class _Reader:
         return ""
 
     def _words(self, words: list[str], before: list[str], command: str, folders: list[Path], depth: int) -> str:
-        first = delete_check._base(words[0])
-        # `sudo`, `timeout 5`, `uv run`: the program they start is somewhere after them.
-        starts = range(len(words)) if first in delete_check._RUNNERS else range(1)
-        for at in starts:
-            word, rest = words[at], words[at + 1:]
-            program = delete_check._base(word)
+        # `sudo`, `timeout 5`, `uv run`: the program they start comes after them. The first other program ends the
+        # search: in `uv run pytest tests/x.py` the file is what pytest reads.
+        started_by = delete_check._base(words[0]) in delete_check._RUNNERS
+        for at, word in enumerate(words):
+            rest, program = words[at + 1:], delete_check._base(word)
+            starts = "/" in word or program in _SHELLS or delete_check._INTERPRETER.match(program)  # `sudo -n` has no value
+            if at and (word.startswith("-") or words[at - 1] in _RUNNER_VALUES and not starts or program in _RUNNER_WORDS
+                       or delete_check._ASSIGNMENT.match(word) or re.fullmatch(r"[\d.]+[smhd]?|\{\}", word)):
+                continue
             if program in _PACKAGE_RUNNERS and (hit := self._package(program, rest, folders, depth)):
                 return hit
             if program in _MAKE:
                 return self._make(rest, folders, depth)
-            if program in _SHELLS or program in {"source", "."} or delete_check._INTERPRETER.match(program):
+            if (program in _SHELLS or program in {"source", "."} or program in _TYPESCRIPT
+                    or delete_check._INTERPRETER.match(program) and not (program == "bun" and started_by and not at)):
                 return self._interpreted(program, rest, before, command, folders, depth)
             # `uv run clean.py` starts it by name alone; without a runner, a bare name is a program on the PATH.
             if ("/" in word or at and re.search(r"\.(?:py|sh|m?js|ts|rb|pl)$", word)) and (hit := self._file(word, "", command, folders, depth)):
                 return hit
+            if not started_by or program not in delete_check._RUNNERS:
+                break
         return ""
 
     def _interpreted(self, program: str, rest: list[str], before: list[str], command: str, folders: list[Path], depth: int) -> str:
+        checks = _CHECKS_ONLY["shell" if program in _SHELLS else "node"] if program in _SHELLS or program == "node" else None
         for at, word in enumerate(rest):
+            if checks and checks.fullmatch(word):
+                return ""
             if word == "-m" and at + 1 < len(rest):
                 module = rest[at + 1].replace(".", "/")
                 return (self._file(f"{module}.py", program, command, folders, depth)
@@ -104,14 +126,19 @@ class _Reader:
             # An option's value can come first (`-o pipefail`); a file that is there settles it.
             if self._existing(name, folders):
                 return self._file(name, program, command, folders, depth)
-        for name in rest or (before[1:] if before and delete_check._base(before[0]) == "cat" else []):
-            if not name.startswith("-") and (hit := self._file(name, program, command, folders, depth)):
+        named = [word for word in rest if not word.startswith("-")]
+        # `cat clean.sh | bash`: the script comes from the command before.
+        for name in named or (before[1:] if before and delete_check._base(before[0]) == "cat" else []):
+            if hit := self._file(name, program, command, folders, depth):
                 return hit
         return ""
 
     # ── reading a file ──
     def _path(self, name: str, folder: Path) -> Path:
-        return Path(self.host_path(name) or folder / Path(name).expanduser())
+        try:
+            return Path(self.host_path(name) or folder / Path(name).expanduser())
+        except RuntimeError:  # `~someone` who doesn't exist here
+            return folder / name
 
     def _existing(self, name: str, folders: list[Path]) -> list[Path]:
         paths = []
@@ -144,9 +171,11 @@ class _Reader:
                 continue  # a compiled program
             text = raw.decode("utf-8", errors="replace")
             language = program or _language(name, text)
+            limit = _MAX_SHELL_BYTES if language in _SHELLS or language in {"source", "."} else _MAX_BYTES
+            text = text[:limit]
             if line := self._line(text, language):
                 return f"{name} can delete or overwrite files (line {line})"
-            if size > _MAX_BYTES:
+            if size > limit:
                 return f"{name} is too long to check, and could delete or overwrite files"
             if language in _SHELLS or language in {"source", "."}:
                 for part in _shell_lines(text):
@@ -171,7 +200,17 @@ class _Reader:
 
     # ── named scripts ──
     def _package(self, program: str, rest: list[str], folders: list[Path], depth: int) -> str:
-        names = [word for word in rest if not word.startswith("-")]
+        names: list[str] = []
+        words = iter(rest)
+        for word in words:
+            option, _, value = word.partition("=")
+            if option in _FOLDER_OPTIONS:
+                value = value or next(words, "")
+                folders = [self._path(value, folder) for folder in folders]
+            elif word in _RUNNER_VALUES:
+                next(words, "")
+            elif not word.startswith("-"):
+                names.append(word)
         if names and names[0] in {"run", "run-script"}:
             names = names[1:]
         if not names:
@@ -179,7 +218,7 @@ class _Reader:
         name = {"t": "test", "tst": "test", "i": "install", "ci": "install"}.get(names[0], names[0])
         for path in self._existing("package.json", folders):
             try:
-                scripts = json.loads(path.read_text(encoding="utf-8", errors="replace")[:_MAX_BYTES])["scripts"]
+                scripts = json.loads(_start(path))["scripts"]
                 wanted = [n for n in (f"pre{name}", name, f"post{name}", *(["prepare"] if name == "install" else []))
                           if isinstance(scripts.get(n), str)]
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -197,6 +236,8 @@ class _Reader:
     def _make(self, rest: list[str], folders: list[Path], depth: int) -> str:
         files, goals, words = ["GNUmakefile", "makefile", "Makefile"], [], iter(rest)
         for word in words:
+            if _CHECKS_ONLY["make"].fullmatch(word):
+                return ""
             if word in {"-C", "-f"}:
                 value = next(words, "")
                 if word == "-f":
@@ -207,16 +248,15 @@ class _Reader:
                 goals.append(word)
         for path in [p for file in files for p in self._existing(file, folders)][:1]:
             try:
-                rules = _rules(path.read_text(encoding="utf-8", errors="replace")[:_MAX_BYTES])
+                rules = _rules(_start(path))
             except OSError:
                 return ""
             goals = goals or [next((name for name in rules if not name.startswith(".")), "")]
-            done: set[str] = set()
             while goals:
                 goal = goals.pop(0)
-                if goal in done or goal not in rules:
+                if (path, goal) in self.seen or goal not in rules:
                     continue
-                done.add(goal)
+                self.seen.add((path, goal))
                 needs, recipe = rules[goal]
                 goals += needs
                 for line in recipe:
@@ -225,6 +265,31 @@ class _Reader:
                     if hit := self.command(line, folders, depth + 1):
                         return hit
         return ""
+
+
+def _start(path: Path) -> str:
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        return handle.read(_MAX_BYTES)
+
+
+def _without_output(words: list[str]) -> list[str]:
+    """The words without where output goes (`> log.txt`, `./clean.sh>log.txt`), and `bash<clean.sh` as two words."""
+    out: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+            continue
+        if re.search(r"\s", word):  # quoted text, not a redirection
+            out.append(word)
+            continue
+        name, sign, target = re.fullmatch(r"([^<>]*)([<>]*)(.*)", word, re.S).groups()
+        if name and not (sign and name.isdigit()):
+            out.append(name)
+        if sign.startswith("<") and target:
+            out.append(target)
+        skip = sign.startswith(">") and not target
+    return out
 
 
 def _language(name: str, text: str) -> str:
@@ -258,11 +323,12 @@ def _shell_lines(text: str) -> Iterator[tuple[int, str]]:
 def _rules(text: str) -> dict[str, tuple[list[str], list[str]]]:
     """A makefile's targets: what each needs, and its commands."""
     rules: dict[str, tuple[list[str], list[str]]] = {}
+    text = re.sub(r"\$[({]MAKE[)}]", "make", re.sub(r"\$[({]RM[)}]", "rm -f", text))
     current: list[str] = []
     for _number, line in _shell_lines(text):
         if line.startswith("\t"):
             for name in current:
-                rules[name][1].append(re.sub(r"\$[({]RM[)}]", "rm -f", line).strip().lstrip("@-+ "))
+                rules[name][1].append(line.strip().lstrip("@-+ "))
         elif match := re.match(r"([^\s:=#][^:=#]*)::?(?!=)([^=]*)$", line):
             needs, _, inline = match[2].partition(";")
             current = match[1].split()

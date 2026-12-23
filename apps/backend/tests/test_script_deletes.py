@@ -35,6 +35,10 @@ FILES = {
     "other_rm.py": "import subprocess\nsubprocess.run(['docker', 'rm', 'box'])\n",
     "app.js": "// fs.rmSync('data')\nconst rows = new Map()\nrows.delete('a')\nel.remove()\n",
     "run.sh": "# rm -rf data would be wrong here\necho \"rm is not used\"\npython3 app.py\n",
+    "tests/test_store.py": "import os\n\ndef test_it(tmp_path):\n    os.remove(tmp_path / 'x')\n",
+    "clean.ts": "import { rmSync } from 'node:fs'\nrmSync('data', { recursive: true })\n",
+    "fe/package.json": json.dumps({"scripts": {"clean": "rm -rf data"}}),
+    "sub/Makefile": "all:\n\t$(MAKE) wipe\n\nwipe:\n\trm -rf data\n",
     "notes.txt": "rm -rf data\n",
 }
 ASKS = ["sh clean.sh", "bash clean.sh", "./clean.sh", "bash -e clean.sh", "bash -o pipefail clean.sh", "source clean.sh", ". ./clean.sh",
@@ -43,9 +47,19 @@ ASKS = ["sh clean.sh", "bash clean.sh", "./clean.sh", "bash -e clean.sh", "bash 
         "python3 -m tools", "echo hi && python3 clean.py", "cd tools && ./wipe.sh", "bash tools/wipe.sh", "bash calls.sh",
         "node clean.js", "node clean.mjs", "ruby clean.rb", "perl clean.pl", "python shell_out.py", "python shell_text.py",
         "python from_os.py", "bash reset.sh", "bash folded.sh", "bash code.sh", "make clean", "make all", "make -C . clean",
-        "npm run clean", "yarn clean", "pnpm run clean", "npm run bundle", "bash /work/project/clean.sh"]
+        "npm run clean", "yarn clean", "pnpm run clean", "npm run bundle", "bash /work/project/clean.sh",
+        "./clean.sh>log.txt", "./clean.sh 2>&1", "bash<clean.sh", "cat clean.sh | bash -s", "make -j4 clean", "make -j$(nproc) clean",
+        "make -C sub", "npm --prefix fe run clean", "npm run clean --prefix fe", "yarn --cwd fe clean", "pnpm --dir fe run clean",
+        "sudo -u me ./clean.sh", "sudo -n ./clean.sh", "time -p bash clean.sh", "uv run -p python3.12 clean.py", "xargs -n 1 bash clean.sh", "uv run --with rich python clean.py", "uv run --frozen clean.py", "timeout -k 5 60 bash clean.sh",
+        "npx tsx clean.ts", "npx ts-node clean.ts", "env A=1 ./clean.sh", "nice -n 5 python3 clean.py", "time ./clean.sh"]
 QUIET = ["python app.py", "python other_rm.py", "node app.js", "bash run.sh", "make", "make build", "npm run build", "npm test", "cat clean.sh", "grep -c data clean.sh",
-         "python missing.py", "python app.py clean.py", "ls tools", "git status", "cat notes.txt", "chmod +x clean.sh", "wc -l clean.py"]
+         "python missing.py", "python app.py clean.py", "ls tools", "git status", "cat notes.txt", "chmod +x clean.sh", "wc -l clean.py",
+         # Checking, testing or formatting a file doesn't run it as a script.
+         "pytest tests/test_store.py", "uv run pytest tests/test_store.py", "uv run --frozen pytest tests/test_store.py",
+         "uv run ruff check clean.py", "uv run mypy clean.py", "npx eslint clean.js", "npx --yes prettier --check clean.js",
+         "yarn eslint clean.js", "pnpm exec eslint ./clean.js", "timeout 60 pytest tests/test_store.py", "time cat ./clean.sh",
+         "bash -n clean.sh", "node --check clean.js", "python3 -m py_compile clean.py", "python3 -m pytest tests/test_store.py",
+         "make -n clean", "make --dry-run clean", "python3 app.py > clean.py"]
 
 
 @pytest.fixture
@@ -143,6 +157,11 @@ def test_scripts_that_call_each_other_end(project):
     assert script_deletes.found("bash a.sh", project) == ""
 
 
+def test_a_home_folder_of_nobody_is_no_error(project):
+    assert script_deletes.found("cd ~nobody-here && ls", project) == ""
+    assert script_deletes.found("cd ~nobody-here; bash clean.sh", project)
+
+
 def test_a_compiled_program_is_not_read_as_text(project):
     (project / "tool").write_bytes(b"\x7fELF\0\0rm -rf data\n")
     assert script_deletes.found("./tool", project) == ""
@@ -169,4 +188,23 @@ def test_a_very_long_line_is_checked_quickly(project):
     (project / "bundle.js").write_text("{exec(['subprocess',{rm:" * 60_000)
     started = time.monotonic()
     script_deletes.found("node bundle.js", project)
+    assert time.monotonic() - started < 5
+
+
+def test_makefiles_that_call_each_other_end_quickly(project):
+    import time
+
+    names = [f"t{n}" for n in range(30)]
+    (project / "Makefile").write_text("".join(f"{n}:\n" + "".join(f"\t$(MAKE) {m}\n" for m in names) + "\n" for n in names))
+    started = time.monotonic()
+    assert script_deletes.found("make t0", project) == ""
+    assert time.monotonic() - started < 5
+
+
+def test_a_very_long_shell_script_asks_instead_of_holding_the_card_up(project):
+    import time
+
+    (project / "long.sh").write_text("echo 'one more line' | cat\n" * 80_000)
+    started = time.monotonic()
+    assert "too long to check" in script_deletes.found("bash long.sh", project)
     assert time.monotonic() - started < 5
