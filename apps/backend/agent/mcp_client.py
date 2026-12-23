@@ -310,9 +310,11 @@ class MCPSession:
     @property
     def connected(self) -> bool:
         """Running, and the server is still there: ``running`` alone stays true after the server's process exits,
-        while the SDK closes the connection."""
+        while the SDK closes the connection. A hosted server that restarted no longer knows the session; the SDK then
+        fails every call with "Session terminated"."""
         dispatcher = getattr(self._session, "_dispatcher", None)
-        return bool(self.state.running and self._session is not None and not getattr(dispatcher, "_closed", False))
+        return bool(self.state.running and self._session is not None and not getattr(dispatcher, "_closed", False)
+                    and self.state.last_error != "Session terminated")
 
     def _task_status(self, text: str) -> None:
         self.state.last_progress = {"message": str(text)[:300], "at": time.time()}

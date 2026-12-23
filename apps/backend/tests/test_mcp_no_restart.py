@@ -5,6 +5,8 @@ import sys
 import textwrap
 import threading
 import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -139,3 +141,72 @@ def test_a_server_that_cannot_start_does_not_hold_up_every_new_chat(monkeypatch,
     manager._tried["two"] -= mcp_client.RETRY_SECONDS   # later, the next new chat tries it again
     _open_chat(servers)
     assert starts == ["one", "two", "two"]
+
+
+class _OldHostedServer(BaseHTTPRequestHandler):
+    """Gives each client a session id, and answers 404 for one it no longer knows (as after its own restart)."""
+
+    known: set = set()
+
+    def log_message(self, *_args):
+        pass
+
+    def _reply(self, code, body=None, session=""):
+        data = json.dumps(body).encode() if body is not None else b""
+        self.send_response(code)
+        if body is not None:
+            self.send_header("Content-Type", "application/json")
+        if session:
+            self.send_header("Mcp-Session-Id", session)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self._reply(405)
+
+    def do_DELETE(self):
+        self._reply(200)
+
+    def do_POST(self):
+        message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method, ident, session = message.get("method"), message.get("id"), self.headers.get("Mcp-Session-Id")
+        if method == "initialize":
+            new = uuid.uuid4().hex
+            self.known.add(new)
+            result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "old", "version": "1"}}
+            self._reply(200, {"jsonrpc": "2.0", "id": ident, "result": result}, new)
+        elif session is None:
+            self._reply(400, {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "no"}})
+        elif session not in self.known:
+            self._reply(404)
+        elif ident is None:
+            self._reply(202)
+        else:
+            result = ({"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]}
+                      if method == "tools/list" else {"content": [{"type": "text", "text": "HEARD"}]})
+            self._reply(200, {"jsonrpc": "2.0", "id": ident, "result": result})
+
+
+def test_a_hosted_server_that_forgot_its_session_is_connected_again_by_a_new_chat(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_trust, "_path", lambda: tmp_path / "trust.json")
+    reset_mcp_manager()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _OldHostedServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    servers = {"old": {"url": f"http://127.0.0.1:{server.server_port}/mcp", "transport": "streamable_http", "timeout_s": 5}}
+    manager = get_mcp_manager()
+    try:
+        manager.initialize_servers(servers)
+        assert "HEARD" in manager.call("mcp__old__echo", {})
+        _OldHostedServer.known.clear()
+        assert "HEARD" not in manager.call("mcp__old__echo", {})
+        manager.initialize_servers(servers, force=False)
+        assert "HEARD" in manager.call("mcp__old__echo", {})
+        # And from then on it is left alone again.
+        session = manager.sessions["old"]
+        manager.initialize_servers(servers, force=False)
+        assert manager.sessions["old"] is session
+    finally:
+        reset_mcp_manager()
+        server.shutdown()
