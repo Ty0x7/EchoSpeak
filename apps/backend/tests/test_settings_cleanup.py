@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -64,7 +65,8 @@ def webhook(monkeypatch):
         payloads.append((event_id, payload))
         return True
 
-    manager = SimpleNamespace(get_routine_by_webhook=lambda path: routine if path == "/build" else None, run_routine=run_routine)
+    manager = SimpleNamespace(get_routine_by_webhook=lambda path: routine if path == "/build" else None, run_routine=run_routine,
+                              accept_event=lambda routine_id, event: event)
     runs.payloads = payloads  # read by the signed-webhook test
     monkeypatch.setattr(routines, "get_routine_manager", lambda: manager)
     monkeypatch.setattr(server.config, "webhook_enabled", True, raising=False)
@@ -73,7 +75,11 @@ def webhook(monkeypatch):
 
 
 def _call(server, request):
-    return asyncio.run(channels_routes.webhook_trigger("build", request))
+    answer = asyncio.run(channels_routes.webhook_trigger("build", request))
+    for thread in threading.enumerate():
+        if thread.name == "webhook-run":  # the routine runs in its own thread
+            thread.join(5)
+    return answer
 
 
 def test_webhooks_are_refused_while_switched_off(webhook, monkeypatch):

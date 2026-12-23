@@ -1,8 +1,10 @@
 """Inbound channels: signed webhooks, heartbeat, Twitch EventSub, Twitter, and A2A."""
 
+import asyncio
 import json
 import hmac
 import hashlib
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -87,10 +89,18 @@ async def webhook_trigger(path: str, request: Request):
     except Exception:
         body = {}
     
-    # Run the routine with the body as this occurrence's data. The same body is the same event,
-    # so a re-sent webhook doesn't run the routine twice.
+    # Run the routine with the body as this occurrence's data. The same body is the same event for a while
+    # (routines.SAME_EVENT), so a re-sent webhook doesn't run the routine twice. Only the body is signed: a
+    # delivery ID in a header could be changed by whoever replays the request, so it isn't used.
     from agent.coordination import digest
-    manager.run_routine(routine.id, event_id="signed-webhook:" + digest([routine.id, body]), payload=body)
+    event = "signed-webhook:" + digest([routine.id, body or raw_body.decode("utf-8", "replace")])
+    run_id = manager.accept_event(routine.id, event)
+    if not run_id:
+        return {"ok": True, "duplicate": True, "detail": f"This same webhook already started {routine.name} in the last hour, so it was not run again."}
+    # In its own thread, like Run now: a whole agent turn here would stop every other request, and the
+    # sender would give up waiting and send the webhook again.
+    threading.Thread(target=manager.run_routine, args=(routine.id,), kwargs={"event_id": run_id, "payload": body},
+                     name="webhook-run", daemon=True).start()
     
     return {"ok": True, "triggered": routine.name}
 
@@ -315,7 +325,7 @@ async def a2a_rpc(request: Request):
         if not text:
             return {"jsonrpc": "2.0", "error": {"code": -32602, "message": "No text content in message"}, "id": rpc_id}
         task = tm.create_task(A2AMessage(role="user", parts=[TextPart(text=text)]), metadata=params.get("metadata"))
-        task = tm.process_task(task)
+        task = await asyncio.to_thread(tm.process_task, task)  # an agent turn: off the event loop
         return {"jsonrpc": "2.0", "result": {"task": task.to_v1()}, "id": rpc_id}
 
     # ── tasks/send ──────────────────────────────────────
@@ -328,7 +338,7 @@ async def a2a_rpc(request: Request):
 
         message = A2AMessage(role="user", parts=[TextPart(text=text)])
         task = tm.create_task(message, metadata=params.get("metadata"))
-        task = tm.process_task(task)
+        task = await asyncio.to_thread(tm.process_task, task)  # an agent turn: off the event loop
         return {"jsonrpc": "2.0", "result": task.to_dict(), "id": rpc_id}
 
     # ── tasks/get ───────────────────────────────────────

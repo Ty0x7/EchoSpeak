@@ -10,7 +10,7 @@ import uuid
 import threading
 import time
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any, Callable
 from pathlib import Path
 from pydantic import BaseModel, Field
@@ -21,6 +21,9 @@ try:
 except Exception:
     croniter = None
 
+
+# The same webhook within this time is a sender's retry or a replay of an old request, not a new event.
+SAME_EVENT = timedelta(hours=1)
 
 ROUTINES_DIR = Path(__file__).parent.parent / "routines"
 
@@ -45,6 +48,7 @@ class Routine(BaseModel):
     # "once": the moment it fires (ISO 8601 with its UTC offset). After it fires it's disabled, not deleted.
     run_at: Optional[str] = None
     webhook_path: Optional[str] = None  # URL path for webhook routines
+    webhook_seen: Dict[str, str] = Field(default_factory=dict)  # webhooks that ran in the last SAME_EVENT -> when
     action_type: str = "query"  # "query" (run an agent) | "remind" (post a message, no model call) | "tool" | "skill"
     action_config: Dict[str, Any] = Field(default_factory=dict)  # Query text, tool name/args, etc.
     last_run: Optional[str] = None
@@ -132,6 +136,28 @@ class RoutineManager:
                 return routine
         return None
     
+    def accept_event(self, routine_id: str, event: str) -> str:
+        """The run ID for a webhook's event, or "" when the same event already ran in the last SAME_EVENT.
+
+        It is remembered here, before the run starts and on disk, so neither two copies at once nor a restart
+        in between runs it twice."""
+        routine = self._cache.get(routine_id)
+        now = datetime.now(timezone.utc)
+        seen = {k: at for k, at in routine.webhook_seen.items() if now - datetime.fromisoformat(at) < SAME_EVENT}
+        if event in seen:
+            return ""
+        routine.webhook_seen = {**seen, event: now.isoformat()}
+        self._save_routine(routine)
+        # The time makes it a run of its own: the work ledger never repeats a run it already knows.
+        return f"{event}@{now.isoformat()}"
+
+    def _forget_event(self, routine: Routine, run_id: str) -> None:
+        """The event's run never started, so sending it again is not a repeat."""
+        event = run_id.partition("@")[0]
+        if event in routine.webhook_seen:
+            routine.webhook_seen = {k: at for k, at in routine.webhook_seen.items() if k != event}
+            self._save_routine(routine)
+
     def create_routine(
         self,
         name: str,
@@ -410,6 +436,8 @@ class RoutineManager:
             return False
         
         if isinstance(result, dict) and result.get("deferred"):
+            if not result.get("work_id"):
+                self._forget_event(routine, event_id)
             return False  # keep the same occurrence due, including approval waits
         success = isinstance(result, dict) and bool(result.get("success", False))
         self.mark_run(
