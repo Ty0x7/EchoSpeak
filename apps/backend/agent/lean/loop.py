@@ -36,7 +36,7 @@ from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
 from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
-from agent.lean import cloud_spend, drift
+from agent.lean import cloud_spend, drift, stop
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -1770,7 +1770,7 @@ class LeanTurn:
         empty = bool(self._handed_off and not visible and error in {"", "cancelled"})
         if not visible and not empty:
             if error == "cancelled":
-                visible = "Stopped."
+                visible = stop.CLOSED_REASON + "." if stop.closing() else "Stopped."
             elif error:
                 visible = _friendly_error(error)
             else:
@@ -1789,7 +1789,7 @@ class LeanTurn:
             # Every way a turn ends leaves the list finished or stopped with the reason (SPEC §3.4, §3.6).
             if success and not error and not self.cancel.is_set() and not stop_reason:
                 self.task_list.on_answer()
-            reason = ("stopped by you" if self.cancel.is_set() else
+            reason = (("EchoSpeak closed" if stop.closing() else "stopped by you") if self.cancel.is_set() else
                       {"max_steps": "step limit", "repeat_reads": "the same reads again", "stuck": "going in circles",
                        "cloud_limit": "saving paid-model tokens", "refusals": "refused actions",
                        "held": "held by an earlier action",

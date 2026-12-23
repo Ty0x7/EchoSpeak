@@ -1,0 +1,257 @@
+"""Quitting or updating while a reply is being written: the turn saves what it has, the streams end, and the
+server is gone before the desktop app's 5-second kill. A turn a kill left "running" is closed at the next start."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent import state
+from agent.lean import runtime, stop
+from agent.lean.provider import Endpoint, ModelTurn, ToolCall
+from agent.lean.toolbox import NativeTool
+from agent.query_journal import QueryJournal
+from api import deps, stream_shutdown
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    from agent.lean import settings
+
+    fresh = state.StateStore(tmp_path / "state")
+    monkeypatch.setattr(state, "_state_store", fresh)
+    monkeypatch.setattr(settings, "learning_mode", lambda: "off")
+    return fresh
+
+
+@pytest.fixture
+def journal(tmp_path, monkeypatch):
+    import agent.query_journal as module
+
+    book = QueryJournal(tmp_path / "streams.db")
+    monkeypatch.setattr(module, "get_query_journal", lambda: book)
+    return book
+
+
+@pytest.fixture
+def shutdown(monkeypatch):
+    """The server's shutdown flags, fresh for one test."""
+    monkeypatch.setattr(stream_shutdown, "SHUTTING_DOWN", threading.Event())
+    monkeypatch.setattr(stream_shutdown, "TURNS_CLOSED", threading.Event(), raising=False)
+    monkeypatch.setattr(stop, "_closing", threading.Event(), raising=False)
+    monkeypatch.setattr(stop, "_running", set())
+    monkeypatch.setattr(deps, "_ACTIVE_QUERY_CANCELLATIONS", {})
+    monkeypatch.setattr(deps, "_QUERY_WORKERS", {})
+    return stream_shutdown
+
+
+async def _drain(response, limit: float) -> bytes:
+    async def read():
+        return b"".join([c if isinstance(c, bytes) else c.encode() async for c in response.body_iterator])
+
+    return await asyncio.wait_for(read(), limit)
+
+
+# ── the streams ─────────────────────────────────────────────────────────
+
+def test_the_settings_stream_ends_when_the_server_stops(shutdown):
+    from api.routes import settings
+
+    class Request:
+        async def is_disconnected(self):
+            return False
+
+    async def scenario():
+        response = await settings.settings_events_route(Request(), after=-1)
+        shutdown.SHUTTING_DOWN.set()
+        return await _drain(response, 3)
+
+    assert b"revision" in asyncio.run(scenario())
+
+
+def test_a_chat_stream_ends_when_its_turn_could_not_be_stopped_in_time(shutdown, journal):
+    from api.routes import chat
+
+    journal.claim("request-12345", "chat", "f")
+    journal.append("request-12345", {"type": "agent_token", "data": "half"})
+
+    async def scenario():
+        response = chat._journal_response("request-12345", "chat", 0)
+        shutdown.SHUTTING_DOWN.set()
+        shutdown.TURNS_CLOSED.set()
+        return await _drain(response, 3)
+
+    body = asyncio.run(scenario())
+    # No "journal_done": the run's end isn't known, so a client asks again once EchoSpeak is back.
+    assert b"half" in body and b"journal_done" not in body
+
+
+def test_a_chat_stream_stays_open_while_nothing_is_shutting_down(shutdown, journal):
+    from api.routes import chat
+
+    journal.claim("request-12345", "chat", "f")
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(_drain(chat._journal_response("request-12345", "chat", 0), 1))
+
+
+def test_the_server_gives_up_waiting_before_the_desktop_kills_it(monkeypatch):
+    import uvicorn
+
+    from api import server
+
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(server, "_SERVE_ADDRESS", None)
+    server.start_server("127.0.0.1", 1)
+    source = Path(__file__).resolve().parents[2] / "desktop/src-tauri/src/backend.rs"
+    kill_after = int(re.search(r"GRACEFUL_STOP_MS: u64 = ([\d_]+);", source.read_text(encoding="utf-8")).group(1)) / 1000
+    assert server.TURN_SAVE_SECONDS < seen["timeout_graceful_shutdown"] <= kill_after - 1.5
+
+
+# ── the turns ───────────────────────────────────────────────────────────
+
+class HalfWritten:
+    """A model that wrote half a reply and is still going."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+
+    def stream_turn(self, messages, *, on_content=None, cancel=None, **_):
+        on_content("The first half of the answer.")
+        self.started.set()
+        cancel.wait(20)
+        return ModelTurn(content="The first half of the answer.", finish_reason="cancelled")
+
+    def close(self):
+        pass
+
+
+class Asks:
+    """A model whose first step needs the owner's approval."""
+
+    def stream_turn(self, messages, **_):
+        return ModelTurn(tool_calls=[ToolCall("c1", "send_it", "{}")])
+
+    def close(self):
+        pass
+
+
+def _start(monkeypatch, client, events=None, cancel=None):
+    monkeypatch.setattr(runtime.LeanSession, "_endpoint_for", lambda *a, **k: Endpoint(
+        provider="fixture", model="m", base_url="http://127.0.0.1:1", api_key="", local=True))
+    monkeypatch.setattr(runtime.LeanSession, "_recall", lambda *a, **k: [])
+    monkeypatch.setattr(runtime.LeanSession, "_client_for", lambda self, persona, routing=False: client)
+    cancel = cancel or threading.Event()
+    out: dict = {}
+    thread = threading.Thread(daemon=True, target=lambda: out.update(runtime.run_lean_query(
+        SimpleNamespace(memory=None), message="Write the long answer.", session_id="chat", request_id="request-12345",
+        emit=(events if events is not None else []).append, cancel=cancel, source="web")))
+    thread.start()
+    return thread, cancel, out
+
+
+def test_quitting_saves_the_half_written_reply_and_says_why_it_ended(store, shutdown, monkeypatch):
+    client = HalfWritten()
+    thread, _, _ = _start(monkeypatch, client)
+    assert client.started.wait(20)
+    began = time.monotonic()
+    assert stop.close_turns(10) is True
+    assert time.monotonic() - began < 5
+    turn = store.session_timeline("chat")["turns"][0]
+    assert turn["status"] == "canceled"
+    assert [m["text"] for m in turn["messages"] if m["role"] == "assistant"] == ["The first half of the answer."]
+    assert turn["execution"]["metadata"]["outcome"] == {"status": "stopped", "reason": stop.CLOSED_REASON}
+    assert "you" not in stop.CLOSED_REASON.lower().split()
+    thread.join(5)
+
+
+def test_a_normal_stop_still_reads_as_the_owners(store, shutdown, monkeypatch):
+    client = HalfWritten()
+    thread, cancel, out = _start(monkeypatch, client)
+    assert client.started.wait(20)
+    cancel.set()
+    thread.join(10)
+    assert out["outcome"] is None and stop.stopped_reason() == "you stopped it"
+
+
+def test_quitting_keeps_a_waiting_approval_for_after_the_restart(store, shutdown, monkeypatch):
+    """The card outlives a kill today (it comes back as recovered); a clean stop must not throw it away."""
+    native = runtime.LeanSession._native_tools
+    monkeypatch.setattr(runtime.LeanSession, "_native_tools", lambda self, *a, **k: native(self, *a, **k) + [NativeTool(
+        "send_it", "send", {"type": "object", "properties": {}}, lambda _: pytest.fail("ran without approval"),
+        always=True)])
+    from agent.lean import loop
+
+    monkeypatch.setattr(loop, "tool_needs_approval", lambda *a, **k: (True, "it sends something"))
+    thread, _, _ = _start(monkeypatch, Asks())
+    deadline = time.monotonic() + 20
+    while not store.coordination.view("approvals") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [a["status"] for a in store.coordination.view("approvals")] == ["pending"]
+    assert stop.close_turns(10) is True
+    assert [a["status"] for a in store.coordination.view("approvals")] == ["pending"]
+    assert store.coordination.view("works")[0]["status"] == "waiting_approval"
+    thread.join(5)
+
+
+def test_a_chat_turn_is_stopped_and_its_follow_ups_wait(store, shutdown):
+    event = threading.Event()
+    store.update_thread_state("chat", execution_status="in_progress")
+    deps._register_query_cancellation("request-12345", "chat", event)
+    threading.Thread(daemon=True, target=lambda: (event.wait(5), deps._release_query_cancellation("request-12345", event))).start()
+    assert stop.close_turns(4) is True
+    assert event.is_set() and store.queue_paused("chat")
+    assert not stop.paused()  # quitting is not "Stop everything": routines run again after the restart
+
+
+def test_a_turn_that_does_not_stop_is_not_waited_for_longer_than_the_limit(shutdown):
+    began = time.monotonic()
+    with stop.tracking(threading.Event()):
+        assert stop.close_turns(0.4) is False
+    assert time.monotonic() - began < 2
+
+
+# ── the next start ──────────────────────────────────────────────────────
+
+def _execution(store, chat, status="running", **extra):
+    return store.create_execution(request_id=f"r-{chat}", kind="query", thread_id=chat, source="web", status="running",
+                                  query="build it", user_message="build it", intent="lean", **extra)
+
+
+def test_a_turn_left_running_by_a_kill_is_closed_at_the_next_start(tmp_path, monkeypatch):
+    before = state.StateStore(tmp_path / "state")
+    killed = _execution(before, "killed")
+    before.create_tool_run(turn_id=killed.id, tool_name="terminal", session_id="killed", run_id="t1")
+    done = _execution(before, "done")
+    before.update_execution(done.id, status="completed", success=True)
+    before._db.close()
+
+    after = state.StateStore(tmp_path / "state")
+    assert after.interrupt_running_executions() == 1
+    turn = after.session_timeline("killed")["turns"][0]
+    assert turn["status"] == "canceled" and turn["execution"]["phase"] == "interrupted"
+    assert turn["success"] is False
+    assert "EchoSpeak closed" in turn["error"] and "you stopped" not in turn["error"]
+    assert turn["execution"]["metadata"]["outcome"]["reason"] == stop.CLOSED_REASON
+    assert turn["progress"]["open_tool_runs"] == 0
+    thread = after.get_thread_state("killed")
+    assert (thread.execution_status, thread.current_execution_id, thread.active_turn_id) == ("cancelled", "", "")
+    assert after.get_execution(done.id).status == "completed" and not after.get_execution(done.id).error
+    # Nothing was started again, and a second start finds nothing to do.
+    assert len(after.list_executions("killed")) == 1
+    assert after.interrupt_running_executions() == 0
+
+
+def test_the_next_turn_is_told_that_the_last_one_was_cut_off(tmp_path):
+    from agent.lean import work_record
+
+    store = state.StateStore(tmp_path / "state")
+    _execution(store, "killed")
+    store.interrupt_running_executions()
+    assert "EchoSpeak closed" in work_record.unfinished(store.session_timeline("killed")["turns"][0])

@@ -792,6 +792,7 @@ async def settings_events_route(req: Request, after: int = Query(default=-1)):
     The first message is the current state, so a client that just connected learns the revision it missed.
     """
     from fastapi.responses import StreamingResponse
+    from api.stream_shutdown import SHUTTING_DOWN
     from settings_events import current, events_after
 
     async def body():
@@ -800,7 +801,7 @@ async def settings_events_route(req: Request, after: int = Query(default=-1)):
         yield f"data: {json.dumps(first)}\n\n"
         seen = first["revision"]
         idle = 0
-        while not await req.is_disconnected():
+        while not SHUTTING_DOWN.is_set() and not await req.is_disconnected():
             await asyncio.sleep(0.5)
             fresh = events_after(seen)
             if not fresh and current()["revision"] != seen:   # restarted counter, or a gap

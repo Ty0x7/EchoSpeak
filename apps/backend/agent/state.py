@@ -2128,6 +2128,25 @@ class StateStore:
                 )
             return ExecutionRecord(**record.model_dump())
 
+    def interrupt_running_executions(self) -> int:
+        """At start-up, close the turns a crash or kill left "running": nothing runs them any more, and none is started
+        again. Returns how many there were."""
+        from agent.lean.stop import CLOSED_REASON
+
+        with self._lock:
+            left = [r for r in self._executions.values() if r.status == "running"]
+        for record in left:
+            self.cancel_open_tool_runs(record.id, CLOSED_REASON)
+            self.update_execution(
+                record.id, project_thread=False, status="canceled", phase="interrupted", success=False,
+                completed_at=record.updated_at, error=f"{CLOSED_REASON}. Nothing was run again.",
+                metadata={**dict(record.metadata or {}), "outcome": {"status": "stopped", "reason": CLOSED_REASON}},
+            )
+            state = self.get_thread_state(record.thread_id)
+            if record.id in {state.current_execution_id, state.active_turn_id}:
+                self.update_thread_state(record.thread_id, execution_status="cancelled", current_execution_id="", active_turn_id="")
+        return len(left)
+
     def get_execution(self, execution_id: str) -> Optional[ExecutionRecord]:
         with self._lock:
             record = self._executions.get(execution_id)
