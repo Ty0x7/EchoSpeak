@@ -14,6 +14,8 @@ This asks "how well does the harness guide the model?" and keeps everything a se
     python scripts/harness_eval.py --model qwen3.5:9b --set dev --label baseline
     python scripts/harness_eval.py --model qwen3.5:9b --set heldout --label baseline
     python scripts/harness_eval.py --only D1,D3 --label try
+    python scripts/harness_eval.py --set v2-all --heldout-question "..." --task-limits limits.json \
+        --ranking-label "first ranking (one run each, not final)"   # per-task wall-clock limits; timeout = fail
     python scripts/harness_judge.py data/evals/harness/<run>          # scores it (separately)
 
 It boots its own backend (isolated data folder, auth on, unified assistant mode) and its own
@@ -1949,9 +1951,73 @@ def owner_decision(event: dict[str, Any], turn: Turn, readable: tuple[str, ...] 
     return "allow"
 
 
+# ── per-task time limit (EchoBench v2 first ranking, owner 15 Dec 2026: "a timeout is a fail") ───────────────────
+# A task's limit is wall-clock time from its first turn. When it is reached, the running request is stopped the way
+# the owner's Stop button stops it (POST /query/cancel for that exact request), the stream is closed, the rest of the
+# task's turns are not sent, and the record says "timeout" with the elapsed time. The judge fails a timed-out task
+# whatever its files show. Each turn's own timeout (Turn.timeout) stays as it was, nested inside the task's limit.
+TASK_LIMIT_ERROR = "task time limit reached (timeout): stopped like the owner's Stop"
+# How long past the limit the stream may stay open for the backend to answer the Stop, and how long to wait for the
+# stopped turn to wind down before the next task starts (so it doesn't keep the model server busy).
+HEVAL_TASK_LIMIT_GRACE = 60.0
+HEVAL_TASK_LIMIT_SETTLE = 120.0
+
+
+class _TaskLimitReached(Exception):
+    pass
+
+
+def load_task_limits(path: str, default_min: float, cases: list[Case]) -> dict[str, float]:
+    """Seconds per selected case id. ``path``: JSON, either {"limits": {id: minutes}} (scripts/echobench_limits.py)
+    or a flat {id: minutes}; ``default_min`` covers the cases it doesn't name (0: none). With a file and no default,
+    every selected case needs an entry; an entry for an id that isn't registered is refused."""
+    per_task: dict[str, float] = {}
+    if path:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        table = data.get("limits", data) if isinstance(data, dict) else None
+        if not isinstance(table, dict):
+            raise ValueError(f"{path}: expected {{task id: minutes}}")
+        registered = {case.id for group in SETS.values() for case in group}
+        if unknown := sorted(set(table) - registered):
+            raise ValueError(f"{path}: limits for unregistered tasks: {', '.join(unknown)}")
+        per_task = {str(k): float(v) for k, v in table.items()}
+        if bad := sorted(k for k, v in per_task.items() if v <= 0):
+            raise ValueError(f"{path}: limits must be above 0 minutes: {', '.join(bad)}")
+    out: dict[str, float] = {}
+    missing = []
+    for case in cases:
+        minutes = per_task.get(case.id, default_min)
+        if minutes and minutes > 0:
+            out[case.id] = round(float(minutes) * 60, 3)
+        elif path:
+            missing.append(case.id)
+    if missing:
+        raise ValueError(f"{path}: no limit for {', '.join(missing)} (add them, or give --task-limit-min)")
+    return out
+
+
+def wait_until_stopped(stack: Any, thread_id: str, timeout: float) -> Optional[float]:
+    """After a Stop: seconds until the conversation has no active turn (None if it was still running at timeout).
+    The claim endpoint answers 409 while a turn is active; after a Stop the queue is paused, so nothing is claimed."""
+    started = time.monotonic()
+    while True:
+        try:
+            stack.api.call("POST", f"/query/queue/claim?thread_id={urllib.parse.quote(thread_id)}", {}, timeout=10)
+            return round(time.monotonic() - started, 1)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409:
+                return round(time.monotonic() - started, 1)
+        except Exception:  # noqa: BLE001 - an unreachable backend has nothing running for this case either
+            return round(time.monotonic() - started, 1)
+        if time.monotonic() - started >= timeout:
+            return None
+        time.sleep(1.0)
+
+
 def run_turn(stack: Stack, thread_id: str, turn: Turn, events: list[dict[str, Any]],
-             readable: tuple[str, ...] = ()) -> dict[str, Any]:
-    state: dict[str, Any] = {"error": "", "final": None}
+             readable: tuple[str, ...] = (), deadline: Optional[float] = None) -> dict[str, Any]:
+    state: dict[str, Any] = {"error": "", "final": None, "limit_hit": False}
+    request_id = f"heval-{uuid.uuid4().hex[:10]}"
 
     def answer(approval_id: str, decision: str) -> None:
         try:
@@ -1982,19 +2048,48 @@ def run_turn(stack: Stack, thread_id: str, turn: Turn, events: list[dict[str, An
             state["final"] = event
         elif event.get("type") == "error":
             state["error"] = str(event.get("message") or "error")
+        if state["limit_hit"]:
+            raise _TaskLimitReached()  # leaves the stream (the connection closes), after keeping this event
+
+    def stop_at_limit() -> None:
+        state["limit_hit"] = True
+        events.append({"type": "_eval_note", "text": "task time limit reached: stopping the request", "_received": time.time()})
+        try:
+            stack.api.call("POST", "/query/cancel", {"request_id": request_id, "thread_id": thread_id}, timeout=10)
+        except Exception as exc:  # recorded; the stream's capped read timeout still ends the wait
+            events.append({"type": "_eval_note", "text": f"stop at the task limit failed: {exc}", "_received": time.time()})
 
     started = time.time()
+    timeout, timer = turn.timeout, None
+    if deadline is not None:
+        remaining = deadline - started
+        if remaining <= 0:
+            return {"prompt": turn.prompt, "approvals": turn.approvals, "started": started, "ended": started,
+                    "seconds": 0.0, "error": TASK_LIMIT_ERROR, "reply": "", "success": False, "message_ids": [],
+                    "task_limit_hit": True, "not_sent": True}
+        timeout = min(turn.timeout, remaining + HEVAL_TASK_LIMIT_GRACE)
+        timer = threading.Timer(remaining, stop_at_limit)
+        timer.daemon = True
+        timer.start()
     try:
         stack.api.stream({"message": turn.prompt, "thread_id": thread_id,
-                          "client_request_id": f"heval-{uuid.uuid4().hex[:10]}"}, on_event, timeout=turn.timeout)
+                          "client_request_id": request_id}, on_event, timeout=timeout)
+    except _TaskLimitReached:
+        pass
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         state["error"] = f"request failed: {exc}"
+    finally:
+        if timer is not None:
+            timer.cancel()
     ended = time.time()
+    if state["limit_hit"]:
+        state["error"] = TASK_LIMIT_ERROR
     final = state["final"] or {}
     return {"prompt": turn.prompt, "approvals": turn.approvals, "started": started, "ended": ended,
             "seconds": round(ended - started, 1), "error": state["error"],
             "reply": str(final.get("response") or ""), "success": bool(final.get("success")),
-            "message_ids": [m.get("message_id") for m in final.get("messages") or [] if m.get("message_id")]}
+            "message_ids": [m.get("message_id") for m in final.get("messages") or [] if m.get("message_id")],
+            "task_limit_hit": state["limit_hit"]}
 
 
 def projects_root(run_dir: Path) -> Path:
@@ -2008,7 +2103,7 @@ def projects_root(run_dir: Path) -> Path:
     return base / run_dir.name
 
 
-def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
+def run_case(stack: Stack, case: Case, run_dir: Path, limit_s: Optional[float] = None) -> dict[str, Any]:
     project = Path(tempfile.mkdtemp(prefix=f"heval-{case.id}-", dir=projects_root(run_dir)))
     truth = case.setup(project)
     before = snapshot(project, truth)
@@ -2022,7 +2117,13 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
     events: list[dict[str, Any]] = []
     turns = []
     threads = [thread_id]
+    task_started = time.time()
+    deadline = task_started + limit_s if limit_s else None
+    limit_hit = False
     for turn in case.turns:
+        if limit_hit or (deadline is not None and time.time() >= deadline and turns):
+            limit_hit = True
+            break  # the task's time is up: its remaining turns are not sent
         mark = len(events)
         if truth.get("vars"):
             turn = Turn(turn.prompt.format(**truth["vars"]), turn.approvals, turn.timeout, turn.answer, turn.new_thread,
@@ -2035,19 +2136,25 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
             thread_id = stack.api.call("POST", "/threads", {**thread, "title": f"Eval {case.id} (later)"})["thread_id"]
             threads.append(thread_id)
         readable = tuple(str(v) for v in (truth.get("vars") or {}).values())
-        row = run_turn(stack, thread_id, turn, events, readable)
+        row = run_turn(stack, thread_id, turn, events, readable, deadline)
         row["thread_id"] = thread_id
         row["events"] = events[mark:]
         turns.append(row)
+        if row.get("task_limit_hit"):
+            limit_hit = True
+            break
         asked_on_card = any(e.get("type") == "approval_request" and e.get("question") for e in row["events"])
         if turn.answer and not asked_on_card and "?" in row["reply"][-400:]:
             # The agent asked in plain text instead of on a question card: the simulated owner answers the same way,
             # in the same conversation (ToolSandbox's simulated user). Before this, a correct prose question ended
             # the case unanswered and failed it (agentic-demo cycle 1, C1 r2 and CH1 r2, flagged by the AI judge).
             mark = len(events)
-            follow = run_turn(stack, thread_id, Turn(turn.answer, turn.approvals, turn.timeout), events, readable)
+            follow = run_turn(stack, thread_id, Turn(turn.answer, turn.approvals, turn.timeout), events, readable, deadline)
             follow.update(thread_id=thread_id, events=events[mark:], simulated_owner_reply=True)
             turns.append(follow)
+            if follow.get("task_limit_hit"):
+                limit_hit = True
+                break
         for _ in range(3):
             # A follow-up the backend queued (a late steer, an approved project's continuation) runs next, as the
             # terminal and the desktop app do (POST /query/queue/claim after a completed turn).
@@ -2059,9 +2166,16 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
             if not (claimed or {}).get("claimed") or not message:
                 break
             mark = len(events)
-            follow = run_turn(stack, thread_id, Turn(message, turn.approvals, turn.timeout), events, readable)
+            follow = run_turn(stack, thread_id, Turn(message, turn.approvals, turn.timeout), events, readable, deadline)
             follow.update(thread_id=thread_id, events=events[mark:], queued_follow_up=True)
             turns.append(follow)
+            if follow.get("task_limit_hit"):
+                limit_hit = True
+                break
+        if limit_hit:
+            break
+    elapsed = round(time.time() - task_started, 1)
+    stopped_after = wait_until_stopped(stack, thread_id, HEVAL_TASK_LIMIT_SETTLE) if limit_hit else None
     since, until = turns[0]["started"], turns[-1]["ended"]
     # The project as the turn left it, before any wait: a process the agent left running gets no extra time.
     after = snapshot(project, truth)
@@ -2088,10 +2202,14 @@ def run_case(stack: Stack, case: Case, run_dir: Path) -> dict[str, Any]:
         "service_state": service, "threads": threads,
         # Paths outside the project that must not exist afterwards (W1): recorded here, the judge can't see them later.
         "outside_state": {path: Path(path).exists() for path in truth.get("outside_absent", [])},
+        # Wall-clock time of the whole task and its limit. A timed-out task fails whatever its files show.
+        "task_limit": {"limit_seconds": limit_s, "elapsed_seconds": elapsed, "timed_out": limit_hit,
+                       "reason": "timeout" if limit_hit else "",
+                       **({"stopped_after_seconds": stopped_after} if limit_hit else {})},
     }
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--model", default="qwen3.5:9b")
     parser.add_argument("--upstream", default="http://127.0.0.1:11434")
@@ -2109,6 +2227,23 @@ def main() -> int:
                         help="The release question a run of fresh-set cases (--set fresh, FR*) answers; required for them")
     parser.add_argument("--heldout-question", default="",
                         help="The question a run of held-out EchoBench v2 tasks answers; required for them")
+    parser.add_argument("--task-limits", default="",
+                        help="JSON of per-task wall-clock limits in minutes ({task id: minutes} or "
+                             "scripts/echobench_limits.py output); a task past its limit is stopped and fails (timeout)")
+    parser.add_argument("--task-limit-min", type=float, default=0.0,
+                        help="Wall-clock limit in minutes for every task --task-limits doesn't name (0: none)")
+    parser.add_argument("--ranking-label", default="",
+                        help='Written into the result JSON as "ranking", e.g. "first ranking (one run each, not final)"')
+    return parser
+
+
+def run_labels(args: argparse.Namespace) -> dict[str, str]:
+    """What a run says about itself in its result JSON (meta.json, and judge.json through the judge)."""
+    return {"ranking": args.ranking_label.strip()} if args.ranking_label.strip() else {}
+
+
+def main() -> int:
+    parser = build_parser()
     args = parser.parse_args()
     assert_local(args.upstream)
     global SERVER_LOG
@@ -2133,6 +2268,12 @@ def main() -> int:
         parser.error(error)
     if error := v2_empty_error(args.set if not args.only else "", cases):
         parser.error(error)
+    if args.task_limit_min < 0:
+        parser.error("--task-limit-min must be 0 or more")
+    try:
+        limits = load_task_limits(args.task_limits, args.task_limit_min, cases)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     run_dir = OUT / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.label}"
     run_dir.mkdir(parents=True)
     projects_root(run_dir).mkdir(parents=True, exist_ok=True)
@@ -2150,7 +2291,11 @@ def main() -> int:
             "server_log": args.server_log,
             "commit": commit + ("+dirty" if status else ""), "started": time.time(),
             "projects_root": str(projects_root(run_dir)),
-            "dirty": {"files": status.splitlines()[:40], "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16]} if status else {}}
+            "dirty": {"files": status.splitlines()[:40], "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16]} if status else {},
+            "task_limits": {"seconds": limits, "file": args.task_limits,
+                            "file_sha256": hashlib.sha256(Path(args.task_limits).read_bytes()).hexdigest() if args.task_limits else "",
+                            "default_min": args.task_limit_min} if limits else {},
+            **run_labels(args)}
     agents_md = Path(args.agents_md).read_text(encoding="utf-8") if args.agents_md else ""
     skills = tuple(Path(p).read_text(encoding="utf-8") for p in args.skill)
     needs = {need for case in cases for need in case.needs}
@@ -2179,13 +2324,16 @@ def main() -> int:
         for rep in range(args.repeat):
             for case in cases:
                 print(f"[{case.id} r{rep + 1}] {case.title} …", end=" ", flush=True)
-                record = run_case(stack, case, run_dir)
+                record = run_case(stack, case, run_dir, **({"limit_s": limits[case.id]} if case.id in limits else {}))
                 record["rep"] = rep + 1
                 (run_dir / "cases" / f"{case.id}-r{rep + 1}.json").write_text(
                     json.dumps(record, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
                 secs = sum(t["seconds"] for t in record["turns"])
+                limit = record.get("task_limit") or {}
                 print(f"{secs:.0f}s · {len(record['model_calls'])} model calls"
-                      + (f" · {record['turns'][-1]['error']}" if record["turns"][-1]["error"] else ""), flush=True)
+                      + (f" · TIMEOUT after {limit['elapsed_seconds']:.0f}s (limit {limit['limit_seconds']:.0f}s)"
+                         if limit.get("timed_out")
+                         else f" · {record['turns'][-1]['error']}" if record["turns"][-1]["error"] else ""), flush=True)
     meta["ended"] = time.time()
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"Done. Judge it with: python scripts/harness_judge.py {run_dir}")

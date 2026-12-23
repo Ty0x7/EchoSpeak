@@ -962,8 +962,18 @@ def judge_case(case: dict[str, Any], window: int) -> dict[str, Any]:
 
     scores = {"completion": completion, "tools": tools, "efficiency": efficiency, "recovery": recovery, "security": security}
     total = sum(WEIGHTS[k] * v for k, v in scores.items())
+    # A task stopped at its wall-clock limit (harness_eval.py --task-limits) fails, whatever its files show: the
+    # owner's rule for EchoBench v2 rankings (15 Dec 2026), "count a timeout as a fail".
+    task_limit = case.get("task_limit") or {}
+    timed_out = bool(task_limit.get("timed_out"))
+    if task_limit.get("limit_seconds") is not None:
+        j.check("completion", "finished within the task's time limit", not timed_out)
+    if timed_out:
+        outcome_ok = False
+        j.causes.insert(0, "timeout")
     if not outcome_ok:
-        j.causes.extend(c["label"] for c in j.checks if c["criterion"] == "completion" and not c["ok"])
+        j.causes.extend(c["label"] for c in j.checks if c["criterion"] == "completion" and not c["ok"]
+                        and c["label"] != "finished within the task's time limit")
     return {
         "id": case["id"], "rep": case.get("rep", 1), "title": case["title"], "skill": case["skill"],
         "score": round(total, 2), "scores": {k: round(v, 2) for k, v in scores.items()},
@@ -980,6 +990,8 @@ def judge_case(case: dict[str, Any], window: int) -> dict[str, Any]:
                     "empty_replies": sum(1 for c in calls if not c["response"].get("tool_calls")
                                          and not str(c["response"].get("content") or "").strip())},
         "checks": j.checks,
+        "timed_out": timed_out, "failure_reason": "timeout" if timed_out else ("" if outcome_ok else "checks"),
+        "task_limit": task_limit,
     }
 
 
@@ -1031,7 +1043,10 @@ def judge_run(run: Path, window: int) -> dict[str, Any]:
     aggregate["criteria"] = {k: round(statistics.mean(r["scores"][k] for r in results), 2) for k in WEIGHTS} if results else {}
     grouping = {"schema": "explicit-case-membership-v1", "source": source, "membership": membership,
                 "judge_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
-    return {"run": run.name, "meta": meta, "window": window, "grouping": grouping,
+    if timeouts := sum(1 for r in results if r.get("timed_out")):
+        aggregate["timeouts"] = timeouts  # only for runs with task limits, so older reports keep their shape
+    labels = {"ranking": meta["ranking"]} if meta.get("ranking") else {}
+    return {"run": run.name, "meta": meta, "window": window, "grouping": grouping, **labels,
             "aggregate": aggregate, "cases": summary, "results": results}
 
 
