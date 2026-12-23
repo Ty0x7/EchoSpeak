@@ -283,6 +283,18 @@ def claim_notifications() -> dict[str, Any]:
     return {"items": notifications.claim(), "close_to_tray": bool(getattr(config, "desktop_close_to_tray", False))}
 
 
+class WebClaim(BaseModel):
+    seqs: list[int] = []
+
+
+@router.post("/notifications/web-claim")
+def web_claim_notifications(body: WebClaim) -> dict[str, Any]:
+    """A browser page with notification permission takes the items it is about to show; the OS then skips them."""
+    from agent import notifications
+
+    return {"seqs": notifications.web_claim(body.seqs)}
+
+
 def _check_cron(expr: Optional[str]) -> None:
     if not expr:
         return
