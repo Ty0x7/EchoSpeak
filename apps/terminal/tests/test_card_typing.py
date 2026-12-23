@@ -345,6 +345,41 @@ def test_typing_on_into_the_model_question_at_start_up_chooses_nothing(monkeypat
     session(go)
 
 
+@pytest.mark.parametrize("count", [2, 12])
+@pytest.mark.parametrize("keys, chosen", [([Keys.Down, Keys.Enter], "model 1"), ([Keys.Up, Keys.Enter], "last"),
+                                          (["2", Keys.Enter], "model 2")])         # a number, or the filter
+def test_enter_after_a_pause_does_not_choose_the_model_at_start_up(monkeypatch, count, keys, chosen):
+    async def go(tui):
+        desk = Desk(tui)
+        saved = _start_up(tui, monkeypatch, count)
+        await desk.type("hello")
+        asking = await _until_asked(tui)
+        assert tui.dialog.selected == -1 and "❯" not in "".join(t for _s, t in tui._dialog_text())
+        for _ in range(2):
+            await desk.key(Keys.Enter, after=2)                 # to send the message
+        assert tui.dialog is not None and saved == [] and tui.buffer.text == "hello"
+        for key in keys:                                        # on purpose, one key at a time
+            if tui.dialog is not None:
+                await desk.key(key, after=2)
+        await A.asyncio.wait([asking], timeout=2)
+        assert saved == [f"model {count}" if chosen == "last" else chosen]
+    session(go)
+
+
+def test_the_model_list_you_open_yourself_starts_on_the_current_model(monkeypatch):
+    async def go(tui):
+        desk = Desk(tui)
+        _start_up(tui, monkeypatch, 3)
+        for current, chosen in ((("ollama", "model 2"), "model 2"), (("", ""), "model 1")):
+            picking = A.asyncio.ensure_future(tui._pick_model(A.control.connected_models()[0], current))
+            for _ in range(20):
+                await A.asyncio.sleep(0)
+            desk.clock += 0.35
+            press(tui, Keys.Enter)
+            assert (await A.asyncio.wait_for(picking, 2)).name == chosen
+    session(go)
+
+
 def test_the_model_list_you_open_yourself_keeps_the_short_wait(monkeypatch):
     async def go(tui):
         desk = Desk(tui)

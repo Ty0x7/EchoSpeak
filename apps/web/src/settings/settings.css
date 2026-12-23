@@ -106,9 +106,10 @@
 .st-head-right { display: flex; align-items: center; gap: 10px; }
 .st-save { min-width: 70px; text-align: right; color: var(--es-faint); font: 500 11.5px var(--es-font); transition: opacity 0.2s ease; }
 .st-save[data-state="saved"] { color: var(--es-ok); }
-.st-save[data-state="error"] { color: var(--es-err); cursor: help; }
+.st-save[data-state="error"], .st-save[data-state="unused"] { color: var(--es-err); cursor: help; }
 .st-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 28px 32px; scrollbar-width: thin; }
 .st-scroll > * { max-width: 760px; }
+.st-alert { margin: 8px 0 14px; padding: 10px 14px; border: 1px solid var(--es-line-2); border-radius: var(--es-r); background: var(--es-surface-1); color: var(--es-err-text); font-size: 12.5px; overflow-wrap: anywhere; }
 .st-empty { padding: 40px 0; color: var(--es-faint); font-size: 13px; }
 
 /* Groups and rows */

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { noteOwnRevision, watchSettings } from "./settingsLive";
+import { noteOwnRevision, saveProblem, watchSettings } from "./settingsLive";
 
 /** First run after the upgrade, for a setting that used to live in this window's localStorage: what to save once, if
  * anything. Read aloud is on only when it was on in both places (the terminal's old key moved into the saved value,
@@ -40,12 +40,13 @@ export function useSavedSetting<T>(apiBase: string, key: string, initial: T, par
     fetch(`${apiBase}/settings`, {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [key]: next }),
     }).then(async (r) => {
-      if (!r.ok) throw new Error((await r.text().catch(() => "")) || `HTTP ${r.status}`);
+      if (!r.ok) throw await saveProblem(r);
       noteOwnRevision(apiBase, (await r.json()).revision);
     }).catch((err) => {
       setValue(previous);
       mirrorRef.current?.(previous);
-      errorRef.current?.(`Couldn't save that setting: ${err instanceof Error ? err.message : String(err)}`);
+      const message = err?.message || String(err);
+      errorRef.current?.(err?.saved ? message : `Couldn't save that setting: ${message}`);
     });
   }, [apiBase, key]);
 
