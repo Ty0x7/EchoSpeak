@@ -51,6 +51,15 @@ export function setVisiting(host: string, here: boolean) {
   if (here) hosts.add(host); else hosts.delete(host);
   listeners.forEach((tell) => tell());
 }
+/** The same, for a component: while `ref` is on screen, the follower steps aside. */
+export function useOwnEcho(ref: React.RefObject<HTMLElement>, host: string) {
+  useEffect(() => {
+    if (!ref.current) return;
+    const watch = new IntersectionObserver(([entry]) => setVisiting(host, entry.isIntersecting));
+    watch.observe(ref.current);
+    return () => { watch.disconnect(); setVisiting(host, false); };
+  }, [ref, host]);
+}
 const useVisiting = () => useSyncExternalStore(subscribe, () => hosts.size > 0, () => false);
 
 const WIDTH = 48; // 12 pixels of 4
