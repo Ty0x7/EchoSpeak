@@ -265,7 +265,7 @@ class Progress:
         churn = bool(removed) and all(s in record.own for s in removed)
         record.lines = now
         record.ever |= set(now)
-        record.own |= set(fresh)
+        record.own |= set(added)                            # also a line it took out and put back
         done, added_at = record.carry(keys, cut)
         exact = [_exact(line, prose) for line in written]
         own = {t for t, before in zip(exact, record.theirs) if t and not before}
