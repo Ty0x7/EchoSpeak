@@ -35,10 +35,11 @@ class SlowBackend(RecordingClient):
     def thread(self, thread_id):
         return {"thread_id": thread_id, "title": "t", "environment": "chat"}
 
-    def steer(self, thread_id, message):
+    def steer(self, thread_id, message, request_id=""):
         if self.steer_refused:
             raise ApiError(409, "no active run")
         self.steered.append((thread_id, message))
+        self.steered_for = request_id
 
     def queue(self, thread_id, message):
         self.queued.append((thread_id, message))
@@ -74,6 +75,7 @@ def test_two_quick_messages_in_a_new_chat_share_one_conversation(monkeypatch):
         c = tui.client
         assert c.created == ["first question"] and c.sent == [("new-1", "first question")]
         assert c.steered == [("new-1", "second line"), ("new-1", "third line")]        # added to the running answer
+        assert c.steered_for == tui.run.request_id
         assert len(followed) == 1 and tui.run.request_id == followed[0]                # the one whose answer is shown
         assert [b.text for b in tui.transcript if isinstance(b, B.UserLine)] == ["first question"]
         assert [p.text for p in tui.pending] == ["second line", "third line"]
