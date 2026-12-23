@@ -214,6 +214,55 @@ def test_errors_are_clean_and_partial_folder_is_marked(data, tmp_path, monkeypat
         backup.restore_backup(left[0], tmp_path / "r", live_data_dir=data)
 
 
+def _unreadable(monkeypatch, folder):
+    """Listing that folder is refused (a mode of 000 would not stop a test run as root)."""
+    real = os.scandir
+
+    def scandir(path):
+        if str(path) == str(folder):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+def test_a_folder_that_cannot_be_read_stops_the_backup_and_is_named(data, tmp_path, monkeypatch, capsys):
+    (data / "chats" / "old").mkdir(parents=True)
+    (data / "chats" / "old" / "one.json").write_text("precious")
+    monkeypatch.setenv("ECHOSPEAK_DATA_DIR", str(data))
+    with monkeypatch.context() as refused:
+        _unreadable(refused, data / "chats" / "old")
+        with pytest.raises(backup.BackupError, match=r"cannot read the folder chats/old: Permission denied.*INCOMPLETE"):
+            backup.create_backup(data, tmp_path / "bk", "1")
+        assert cli.main(["backup", "--to", str(tmp_path / "bk2")]) == 1
+    said = capsys.readouterr()
+    assert "chats/old" in said.err and "written and verified" not in said.out
+    folder = next((tmp_path / "bk").iterdir())
+    assert (folder / backup.INCOMPLETE_NAME).exists()           # it can't be mistaken for a good one
+    folder = backup.create_backup(data, tmp_path / "bk3", "1")  # readable again: complete
+    assert (folder / "data" / "chats" / "old" / "one.json").read_text() == "precious"
+
+
+def test_a_data_folder_that_cannot_be_read_at_all_is_an_error(data, tmp_path, monkeypatch):
+    _unreadable(monkeypatch, data)
+    with pytest.raises(backup.BackupError, match="cannot read the folder"):
+        backup.create_backup(data, tmp_path / "bk", "1")
+
+
+def test_a_folder_deleted_while_listing_is_skipped_with_a_note(data, tmp_path, monkeypatch):
+    (data / "zz-temp").mkdir()
+    real = os.scandir
+
+    def scandir(path):
+        if str(path).endswith("zz-temp") and "live" in str(path):
+            (data / "zz-temp").rmdir()
+        return real(path)
+    monkeypatch.setattr(os, "scandir", scandir)
+    lines = []
+    folder = backup.create_backup(data, tmp_path / "bk", "1", log=lines.append)
+    assert any("vanished while listing: zz-temp" in line for line in lines)
+    assert backup.verify_backup(folder) == []
+
+
 def test_vanished_files_are_skipped_with_a_note(data, tmp_path, monkeypatch):
     (data / "tmp.json.tmp.123").write_text("x")
     real = backup.shutil.copy2

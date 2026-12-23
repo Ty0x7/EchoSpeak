@@ -97,8 +97,19 @@ class _Walk:
     def __init__(self, root: Path, notes: Optional[list] = None):
         self.root, self.notes = Path(root), notes
 
+    def _unlisted(self, exc: OSError) -> None:
+        """os.walk leaves out a folder it cannot list without a word; a backup must not."""
+        if self.notes is None:
+            return   # checking a finished backup: its manifest already says what is missing
+        rel = os.path.relpath(exc.filename or self.root, self.root)
+        if isinstance(exc, FileNotFoundError) and rel != ".":
+            self.notes.append(f"vanished while listing: {rel}")
+            return
+        raise BackupError(f"cannot read the folder {rel if rel != '.' else self.root}: {exc.strerror}; "
+                          "the backup would be incomplete") from None
+
     def __iter__(self):
-        for dp, dirs, files in os.walk(self.root, followlinks=False):
+        for dp, dirs, files in os.walk(self.root, onerror=self._unlisted, followlinks=False):
             rootp = Path(dp)
             keep = []
             for d in sorted(dirs):
