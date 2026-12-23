@@ -86,7 +86,7 @@
 :root[data-es-theme="light"] .echo-root.echo-root .es-new-chat:hover,
 :root[data-es-theme="light"] .es-btn-primary:hover:not(:disabled),
 :root[data-es-theme="light"] .echo-root.echo-root .send-button:hover:not(:disabled) {
-  background: linear-gradient(180deg, #5aa0ff 0%, #2f78ee 100%) !important;
+  background: linear-gradient(180deg, #1f62e0 0%, #1650c4 100%) !important;
   color: #ffffff !important;
 }
 :root[data-es-theme="light"] .echo-root.echo-root .es-new-chat svg { stroke: currentColor; }
@@ -156,7 +156,7 @@
 :root[data-es-theme="light"] .provider-picker,
 :root[data-es-theme="light"] .model-picker,
 :root[data-es-theme="light"] .mode-picker {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='rgba(14,34,64,0.55)' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='rgba(27,95,224,0.8)' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
 
 /* Selection and focus in the accent. */
@@ -248,7 +248,7 @@
 .es-theme-preview-face.is-mate b { background: #ffffff; }
 
 /* ── light: a heavier text weight ────────────────────────────────────── */
-/* Dark text on white reads thinner than light text on black, so light mode
+/* Blue text on white reads thinner than light text on black, so light mode
    sets the inherited weight one step up. Explicit weights (headings, buttons) keep theirs. */
 :root[data-es-theme="light"] body,
 :root[data-es-theme="light"] .echo-root,
@@ -257,24 +257,76 @@
   font-weight: 500;
 }
 /* Settings sets its own secondary text by transparency; on white that is too pale. */
-:root[data-es-theme="light"] .st-root { --es-dim: #275aa3; --es-faint: #4a76b8; }
+:root[data-es-theme="light"] .st-root { --es-dim: #2b57bf; --es-faint: #3e66c4; }
 
-/* ── light: blue text, except inside the chat ────────────────────────── */
-/* The tokens make the app's text blue; messages and the composer keep a
-   neutral ink so long answers stay easy to read. */
+/* ── light: blue text in the chat too ────────────────────────────────── */
+/* Messages and the composer use the deepest blue, so long answers stay easy to read. */
 :root[data-es-theme="light"] .echo-root .chat-scroll,
 :root[data-es-theme="light"] .echo-root .composer-input-stack {
-  --es-ink-rgb: 10, 30, 60;
-  --es-text-strong: #071a33;
-  --es-text: #0e2240;
-  --es-text-soft: #24395a;
-  --es-text-2: #3b5274;
-  --es-text-3: #4c6182;
-  --es-text-4: #74869e;
-  --es-dim: #3c5171;
-  --es-faint: #5d7090;
+  --es-text-strong: #0a2c88;
+  --es-text: #113795;
+  --es-text-soft: #1c45a8;
   color: var(--es-text);
 }
+
+/* ── light: the glow ─────────────────────────────────────────────────── */
+/* What can be pressed or is open gives off a little blue light. */
+:root[data-es-theme="light"] .echo-root.echo-root .composer-card {
+  border-color: #a9c6fb;
+  box-shadow: 0 0 0 1px rgba(64, 145, 255, 0.14), 0 0 26px -4px rgba(64, 145, 255, 0.34) !important;
+}
+:root[data-es-theme="light"] .echo-root.echo-root .composer-card:focus-within {
+  border-color: #4f97ff;
+  box-shadow: 0 0 0 3px rgba(64, 145, 255, 0.2), 0 0 34px -2px rgba(64, 145, 255, 0.5) !important;
+}
+:root[data-es-theme="light"] .echo-root.echo-root .send-button:not(:disabled) {
+  background: var(--es-emph-fill) !important;
+  box-shadow: 0 0 14px rgba(64, 145, 255, 0.7) !important;
+}
+:root[data-es-theme="light"] .echo-root.echo-root .es-new-chat,
+:root[data-es-theme="light"] .echo-root.echo-root .es-nav-item.es-nav-new {
+  background: var(--es-emph-fill) !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 16px -2px rgba(64, 145, 255, 0.65) !important;
+}
+:root[data-es-theme="light"] .echo-root.echo-root .es-nav-item.es-nav-new svg { color: #ffffff !important; stroke: #ffffff; opacity: 1; }
+:root[data-es-theme="light"] .echo-root.echo-root .es-nav-item.is-active:not(.es-nav-new),
+:root[data-es-theme="light"] .echo-root.echo-root .echo-side-button.is-active {
+  background: #ffffff !important;
+  box-shadow: 0 0 0 1px rgba(64, 145, 255, 0.35), 0 0 16px -4px rgba(64, 145, 255, 0.55);
+}
+:root[data-es-theme="light"] .echo-root .chat-user-bubble-wrap .chat-line-user {
+  background: var(--es-emph-fill) !important;
+  border-color: transparent;
+  color: #ffffff !important;
+  box-shadow: 0 0 20px -5px rgba(64, 145, 255, 0.7);
+}
+:root[data-es-theme="light"] .echo-root .chat-user-bubble-wrap .chat-line-user :is(p, li, strong, em, a, h1, h2, h3, h4) { color: #ffffff !important; }
+:root[data-es-theme="light"] .echo-root .es-page-card,
+:root[data-es-theme="light"] .echo-root .wg { box-shadow: 0 0 22px -8px rgba(64, 145, 255, 0.45); }
+
+/* Echo is the white one, with a blue line and glow; Jarvis, Glados and every other agent are blue. */
+:root[data-es-theme="light"] .echo-root.echo-root .echo-sidebar .lm-face[data-tone="light"],
+:root[data-es-theme="light"] .lm-face[data-tone="light"] {
+  background: #ffffff;
+  border-color: #4f97ff;
+  box-shadow: 0 0 0 1px rgba(47, 125, 242, 0.7), 0 0 12px 1px rgba(64, 145, 255, 0.65);
+}
+:root[data-es-theme="light"] .lm-face[data-tone="light"] i { background: #0c3399; }
+:root[data-es-theme="light"] .echo-root.echo-root .echo-sidebar .lm-face[data-tone="dark"] { border-color: #2c73e8; box-shadow: 0 0 10px rgba(64, 145, 255, 0.55); }
+
+/* The terminal panel: deep blue, not black. Its text colours are in workbench/Terminal.tsx. */
+:root[data-es-theme="light"] .wb-terminal-dock {
+  --es-text-strong: #ffffff; --es-text: #ffffff; --es-text-soft: #dbe7ff; --es-text-2: #dbe7ff; --es-text-3: #b4cbfa; --es-text-4: #a9c2f7;
+  --es-dim: #dbe7ff; --es-faint: #b4cbfa; --es-ink-rgb: 255, 255, 255; --es-wash-rgb: 255, 255, 255; --es-edge-rgb: 180, 203, 250;
+  --es-border: #2d5cc7; --es-line-2: #2d5cc7; --es-glass: #1a45ab; --es-glass-2: #2453c0; --es-surface-1: #1a45ab; --es-surface-2: #1a45ab; --es-surface-3: #2453c0;
+  background: #0b2a78; color: #dbe7ff;
+}
+:root[data-es-theme="light"] :is(.wb-terminal-dock > header > button, .wb-terminal-tabs > button) { color: #b4cbfa; }
+:root[data-es-theme="light"] :is(.wb-terminal-dock > header > button:hover, .wb-terminal-tabs > button[aria-selected="true"]) { background: #1a45ab; color: #ffffff; }
+:root[data-es-theme="light"] .wb-terminal-panes.is-split > div + div:not([hidden]) { border-left-color: #2d5cc7; }
+:root[data-es-theme="light"] .wb-terminal-status { color: #a9c2f7; }
+:root[data-es-theme="light"] .wb-shell-select { background: #1a45ab; color: #ffffff; border-color: #2d5cc7; }
 
 /* ── light: blue sidebar page icons ──────────────────────────────────── */
 :root[data-es-theme="light"] .es-nav-item svg { color: var(--es-accent); opacity: 1; }

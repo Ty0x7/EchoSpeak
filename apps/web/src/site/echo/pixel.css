@@ -1,0 +1,73 @@
+/* Pixel Echo (PixelEcho.tsx): a square, twelve pixels a side. One of them is 4 screen pixels, and it moves in whole ones. */
+:root { --px-line: #10286e; --px-eye: #0a1020; }
+:root[data-es-theme="dark"] { --px-line: #7ea4ff; }
+.px-sprite { display: block; width: 48px; height: 48px; }
+.px-w { fill: #fff; } .px-o { fill: var(--px-line); } .px-eyes, .px-shut { fill: var(--px-eye); }
+.px-shut { visibility: hidden; }
+
+.px { width: 48px; height: 48px; }
+.px-echo { position: fixed; left: 0; bottom: 8px; z-index: 90; pointer-events: none; will-change: transform; }
+.px-echo .px-jump { pointer-events: auto; cursor: pointer; }
+.px-jump { position: relative; display: block; transform-origin: 50% 100%; }
+.px-eyes, .px-shut { transform: translate(calc(var(--lx, 0) * 1px), calc(var(--ly, 0) * 1px)); }
+.px-shadow { position: absolute; left: 0; right: 0; bottom: -4px; height: 4px; background: var(--px-line); opacity: .28; }
+
+/* Asleep: it settles, closes its eyes and snores a few times. */
+.px[data-mood="sleep"] .px-jump { transform: scale(1.1667, .8334); }
+.px[data-mood="sleep"] .px-eyes { visibility: hidden; }
+.px[data-mood="sleep"] .px-shut { visibility: visible; transform: none; }
+.px-zzz { position: absolute; left: 50px; bottom: 34px; display: none; font: 700 16px/1 ui-monospace, monospace; }
+.px-zzz b { position: absolute; padding: 0 4px 2px; background: #fff; color: #1b53d6; opacity: 0; }
+.px[data-mood="sleep"]:not([data-gone]) .px-zzz { display: block; }
+
+/* Pressed: a high jump, and two square echoes. */
+.px-ring { position: absolute; inset: 0; border: 4px solid #6f9bff; opacity: 0; pointer-events: none; }
+
+.px-toggle { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 10px; padding: 0; border: 0; background: none; color: var(--dim); cursor: pointer; }
+.px-toggle:hover { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
+.px-toggle .px-sprite { width: 24px; height: 24px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .px-echo .px-jump { transition: transform .35s steps(6); }
+  .px[data-mood="walk"] .px-jump { animation: px-bounce .46s steps(1) infinite; }
+  .px[data-mood="walk"] .px-shadow { animation: px-ground .46s steps(1) infinite; }
+  .px[data-mood="stand"] .px-jump { animation: px-bob .92s steps(1) infinite; }
+  .px[data-hop] .px-jump { animation: px-leap .78s steps(1) both; }
+  .px[data-hop] .px-shadow { animation: px-ground .78s steps(1) both; }
+  .px[data-hop] .px-ring { animation: px-ring .8s steps(8) both; }
+  .px[data-hop] .px-ring + .px-ring { animation-delay: .1s; }
+  .px:not([data-mood="sleep"]) .px-eyes { animation: px-blink 3.8s steps(1) infinite; }
+  .px:not([data-mood="sleep"]) .px-shut { animation: px-shut 3.8s steps(1) infinite; }
+  .px-zzz b { animation: px-snore 2.4s steps(8) 4 both; }
+  .px-zzz b + b { animation-delay: 1.2s; }
+  .px-echo[data-peek]:not([data-hop], [data-gone]) .px-jump { transform: translateY(28px); animation: none; }
+  .px-echo[data-peek] :is(.px-shadow, .px-zzz) { visibility: hidden; }
+  /* While another section has it (setVisiting) this one is below the edge of the window. */
+  .px-echo[data-gone] .px-jump { transform: translateY(64px); animation: none; }
+  .px-echo[data-gone] .px-shadow { visibility: hidden; }
+}
+/* Landing, it is one pixel wider on each side and one shorter; leaving the ground, the other way round. */
+@keyframes px-bounce {
+  0%, 100% { transform: scale(1.1667, .8334); } 12% { transform: scale(.8334, 1.0834); } 22% { transform: translateY(-12px); }
+  34% { transform: translateY(-20px); } 46% { transform: translateY(-24px); } 60% { transform: translateY(-20px); } 72% { transform: translateY(-12px); } 84% { transform: translateY(-4px); }
+}
+@keyframes px-bob {
+  0%, 100% { transform: scale(1.1667, .9167); } 14% { transform: none; } 24% { transform: translateY(-4px); } 34% { transform: translateY(-8px); }
+  56% { transform: translateY(-4px); } 66%, 80% { transform: none; }
+}
+@keyframes px-leap {
+  0% { transform: scale(1.1667, .75); } 12% { transform: scale(.8334, 1.0834) translateY(-12px); } 22% { transform: translateY(-32px); } 34% { transform: translateY(-44px); }
+  46% { transform: translateY(-48px); } 58% { transform: translateY(-40px); } 70% { transform: translateY(-20px); } 80% { transform: scale(1.1667, .75); } 90%, 100% { transform: none; }
+}
+@keyframes px-ground { 0%, 84%, 100% { transform: none; } 22% { transform: scaleX(.8334); } 34% { transform: scaleX(.6667); } 72% { transform: scaleX(.8334); } }
+@keyframes px-blink { 0%, 100% { visibility: visible; } 44% { visibility: hidden; } 47% { visibility: visible; } 93% { visibility: hidden; } 96% { visibility: visible; } }
+@keyframes px-shut { 0%, 100% { visibility: hidden; } 44% { visibility: visible; } 47% { visibility: hidden; } 93% { visibility: visible; } 96% { visibility: hidden; } }
+@keyframes px-ring { 0% { opacity: .9; transform: none; } 100% { opacity: 0; transform: scale(2.6); } }
+@keyframes px-snore { 0% { opacity: 0; transform: none; } 25%, 60% { opacity: 1; } 100% { opacity: 0; transform: translate(12px, -32px); } }
+
+/* One that moves starts off screen; one that stands still waits in the corner. */
+@media (prefers-reduced-motion: no-preference) { .px-echo { transform: translateX(-56px); } }
+@media (prefers-reduced-motion: reduce) { .px-echo { left: auto; right: 16px; } .px-echo .px-jump { cursor: auto; } .px-echo[data-gone] { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) and (hover: none) { .px-echo .px-jump { transform: translateY(28px); } .px-echo .px-shadow { display: none; } }
+@media (max-width: 520px) { .px-echo { transform-origin: 0 100%; scale: .75; } }
+@media print { .px-echo { display: none; } }

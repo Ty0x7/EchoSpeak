@@ -1,4 +1,4 @@
-"""Echo's face in the terminal, and its entrance: pure functions of elapsed time, no I/O.
+"""Echo as big pixels: the sprite, the face in the start banner and its entrance. Pure functions of elapsed time.
 
 Echo is a square with two tall pill eyes (``apps/web/src/components/EchoFace.tsx``). Here it is a solid
 14 × 6 bitmap drawn with quadrant block characters (one terminal cell holds 2 × 2 "pixels"). A cell is
@@ -6,21 +6,29 @@ about twice as tall as it is wide, so 14 half-cells by 6 half-rows is about 63 �
 13.5 pt: square, with straight sides and no corner notches (the earlier face's notched top and bottom rows
 made its middle row stick out at the sides).
 
-The face fills a fixed canvas of 7 cells × 3 rows, so every frame is exactly that size and the text
-beside it never moves. The entrance slides Echo in from the left edge to its resting place in half-cell
-steps (about 4.5 px), easing out, then Echo blinks once. ``frame(t)`` after the entrance, and always under
-reduced motion, is the resting face.
+The banner face fills a fixed canvas of 7 cells × 3 rows, so every frame is exactly that size and the text
+beside it never moves. The entrance drops Echo in from above the banner: it squashes as it lands, bounces
+twice, settles and blinks. ``frame(t)`` after the entrance, and always under reduced motion, is the resting
+face. ``alive(t)`` is what the start screen shows after that: a blink now and then, and a glance at the text.
+
+Echo beside the input (tui/pet.py) is drawn with the same ``sprite``.
 """
 from __future__ import annotations
 
+# The face in the start banner. False takes it out: the banner is then text only, and Echo bounces straight into
+# the corner beside the input (tui/pet.py), where he already lives once a conversation has started.
+BANNER_FACE = True
+
 CANVAS_W = 14          # half-cells (7 cells)
 CANVAS_H = 6           # half-rows (3 rows)
-EYES = ((3, 4), (9, 10))       # eye columns: three half-cells from each side, four apart
-EYE_ROWS = (2, 3)              # the middle row: 2 half-rows (one cell) tall
-SLIDE_MS = 520                 # in from the left
-BLINK_AT, BLINK_MS = 820, 90   # one blink once Echo has arrived
-ENTRANCE_MS = 1000
-HOLD_MS = 0                    # nothing waits on the entrance: the banner is printed when output needs it
+FALL_MS = 240          # in from above, faster and faster
+LANDINGS = ((240, 330, 4), (600, 660, 5), (820, 870, 5))   # (from, to, height): squashed, a little less each time
+BOUNCES = ((330, 600, 3), (660, 820, 1))                   # (from, to, half-rows up)
+BLINK_AT, BLINK_MS = 1000, 110   # one blink once Echo has settled
+ENTRANCE_MS = 1200               # nothing waits for it: the banner is printed as soon as output needs it
+LIFE_MS = 7400                   # what alive() repeats
+LIFE_BLINKS = ((2300, 2430), (2560, 2690), (6100, 6230))
+LIFE_GLANCE = (3700, 4900)       # toward the text beside it
 
 # Quadrant characters by (top-left, top-right, bottom-left, bottom-right).
 _QUAD = {
@@ -29,45 +37,79 @@ _QUAD = {
     (1, 1, 0, 1): "▜", (0, 1, 1, 1): "▟", (1, 0, 0, 1): "▚", (0, 1, 1, 0): "▞",
 }
 
+# The left eye's pixels in a 2 × 2 box, (column, row); the right eye is its mirror image.
+EYES = {
+    "open": ((0, 0), (1, 0), (0, 1), (1, 1)),
+    "blink": ((0, 1), (1, 1)),                                     # a lid closing: the lower half stays
+    "shut": ((-1, 1), (0, 1), (1, 1)),                             # asleep: a flat line
+    "wide": ((0, -1), (1, -1), (0, 0), (1, 0), (0, 1), (1, 1)),    # it wants your attention
+    "happy": ((0, 0), (1, 0), (-1, 1), (2, 1)),                    # ^ ^
+    "smile": ((0, 0), (1, 0)),                                     # the same where there is no room for ^
+    "sad": ((1, 0), (-1, 1), (0, 1), (1, 1)),                      # the outer corners hang down
+}
 
-def _face(blink: bool = False) -> list[str]:
-    """The square face: solid, with two eyes (a blink keeps only each eye's lower half, like a lid closing)."""
-    rows = [["#"] * CANVAS_W for _ in range(CANVAS_H)]
-    for y in (EYE_ROWS[1:] if blink else EYE_ROWS):
-        for c0, c1 in EYES:
-            rows[y][c0] = rows[y][c1] = "."
+
+def sprite(w: int, h: int, eyes: str = "open", dx: int = 0, dy: int = 0, apart: int = 2) -> list[str]:
+    """Echo as ``h`` rows of ``w`` half-cells, '#' and '.'; the eyes sit ``apart`` half-cells from the middle and look
+    ``dx`` half-cells and ``dy`` half-rows away from straight ahead, and never touch his top or bottom edge."""
+    rows = [["#"] * w for _ in range(h)]
+    room = h - 2 - max(y for _x, y in EYES[eyes])      # pressed flat, the upper half of the eyes goes first
+    top = max(min(1, room), min((h - 1) // 2 + dy, room))
+    for x, y in EYES[eyes]:
+        for col in (w // 2 - apart - 2 + x, w // 2 + apart + 1 - x):
+            if 0 < col + dx < w - 1 and 0 < top + y < h - 1:
+                rows[top + y][col + dx] = "."
     return ["".join(r) for r in rows]
 
 
-def _shifted(rows: list[str], dx: int) -> list[str]:
-    """The face moved ``dx`` half-cells (negative: still partly beyond the left edge), clipped to the canvas."""
-    out = []
-    for row in rows:
-        cells = ["."] * CANVAS_W
-        for x, ch in enumerate(row):
-            if 0 <= x + dx < CANVAS_W and ch == "#":
-                cells[x + dx] = "#"
-        out.append("".join(cells))
-    return out
+def place(rows: list[str], width: int, height: int, x: int, up: int) -> list[str]:
+    """The sprite on a ``width`` × ``height`` canvas, ``up`` half-rows off its floor. What sticks out is cut off."""
+    out = [["."] * width for _ in range(height)]
+    for i, row in enumerate(rows):
+        y = height - len(rows) - up + i
+        if 0 <= y < height:
+            for j, ch in enumerate(row):
+                if ch == "#" and 0 <= x + j < width:
+                    out[y][x + j] = "#"
+    return ["".join(r) for r in out]
 
 
-def _ease_out(t: float) -> float:
-    t = max(0.0, min(1.0, t))
-    return 1 - (1 - t) ** 3
+def arc(t: float, start: float, end: float, peak: int) -> int:
+    """How many half-rows up a jump from ``start`` to ``end`` is at ``t``: whole ones, so every frame is a real position."""
+    s = (t - start) / (end - start)
+    return max(0, round(4 * peak * s * (1 - s)))
 
 
-REST = _face()
+REST = sprite(CANVAS_W, CANVAS_H)
 
 
 def bitmap(t_ms: float, reduced_motion: bool = False) -> list[str]:
     if reduced_motion or t_ms >= ENTRANCE_MS or t_ms < 0:
         return REST
-    if t_ms < SLIDE_MS:
-        # Whole half-cell steps: every frame is a real position, so nothing shimmers between two.
-        dx = -round(CANVAS_W * (1 - _ease_out(t_ms / SLIDE_MS)))
-        return _shifted(REST, dx) if dx else REST
+    if t_ms < FALL_MS:
+        # Longer and narrower while it falls, as in the website's pixel Echo.
+        up = round(CANVAS_H * (1 - (t_ms / FALL_MS) ** 2))
+        return place(sprite(CANVAS_W - 2, CANVAS_H + 1), CANVAS_W, CANVAS_H, 1, up)
+    for start, end, height in LANDINGS:
+        if start <= t_ms < end:
+            return place(sprite(CANVAS_W, height), CANVAS_W, CANVAS_H, 0, 0)
+    for start, end, peak in BOUNCES:
+        if start <= t_ms < end:
+            return place(REST, CANVAS_W, CANVAS_H, 0, arc(t_ms, start, end, peak))
     if BLINK_AT <= t_ms < BLINK_AT + BLINK_MS:
-        return _face(blink=True)
+        return sprite(CANVAS_W, CANVAS_H, "blink")
+    return REST
+
+
+def alive(t_ms: float, reduced_motion: bool = False) -> list[str]:
+    """The entrance, and after it the signs of life on the start screen."""
+    if reduced_motion or t_ms < ENTRANCE_MS:
+        return bitmap(t_ms, reduced_motion)
+    t = (t_ms - ENTRANCE_MS) % LIFE_MS
+    if any(a <= t < b for a, b in LIFE_BLINKS):
+        return sprite(CANVAS_W, CANVAS_H, "blink")
+    if LIFE_GLANCE[0] <= t < LIFE_GLANCE[1]:
+        return sprite(CANVAS_W, CANVAS_H, dx=1)
     return REST
 
 
@@ -84,10 +126,14 @@ def cells(bm: list[str]) -> list[str]:
     return out
 
 
+def _three(bm: list[str]) -> tuple[str, str, str]:
+    rows = cells(bm)
+    return rows[0], rows[1], rows[2]
+
+
 def frame(t_ms: float, reduced_motion: bool = False) -> tuple[str, str, str]:
     """The three rows of the face at ``t_ms`` into the entrance (7 cells each)."""
-    rows = cells(bitmap(t_ms, reduced_motion))
-    return rows[0], rows[1], rows[2]
+    return _three(bitmap(t_ms, reduced_motion))
 
 
 def done(t_ms: float, reduced_motion: bool = False) -> bool:
@@ -97,5 +143,19 @@ def done(t_ms: float, reduced_motion: bool = False) -> bool:
 FACE_REST = frame(ENTRANCE_MS)
 
 
-def terminal_face(caps, elapsed: float = ENTRANCE_MS) -> tuple[str, str, str]:
-    return caps.glyphs.face if caps.ascii else frame(elapsed, caps.reduced_motion)
+def ascii_frame(face: tuple[str, str, str], t_ms: float) -> tuple[str, str, str]:
+    """The same drop in whole rows, for terminals without block characters."""
+    up = 0
+    if t_ms < FALL_MS:
+        up = round(3 * (1 - (t_ms / FALL_MS) ** 2))
+    elif BOUNCES[0][0] <= t_ms < BOUNCES[0][1]:
+        up = arc(t_ms, *BOUNCES[0][:2], 1)
+    rows = (*face, *([" " * len(face[0])] * up))[up:]
+    return rows[0], rows[1], rows[2]
+
+
+def terminal_face(caps, elapsed: float = ENTRANCE_MS, *, live: bool = False) -> tuple[str, str, str]:
+    """The banner's face. ``live`` (the start screen) also blinks and looks around after the entrance."""
+    if caps.ascii:
+        return caps.glyphs.face if done(elapsed, caps.reduced_motion) else ascii_frame(caps.glyphs.face, elapsed)
+    return _three(alive(elapsed, caps.reduced_motion)) if live else frame(elapsed, caps.reduced_motion)

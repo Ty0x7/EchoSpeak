@@ -60,7 +60,7 @@ function parse(raw: string): Post {
 }
 
 /** Reading order for a newcomer. */
-const ORDER = ["same-model-better-harness", "bonsai-27b-on-8gb", "evidence-based-execution", "research-methodology"];
+const ORDER = ["same-model-better-harness", "bonsai-27b-on-8gb", "evidence-based-execution", "facts-that-look-alike", "one-harness-five-models", "research-methodology"];
 
 const ALL: Post[] = Object.values(files)
   .map(parse)

@@ -97,8 +97,19 @@ class _Walk:
     def __init__(self, root: Path, notes: Optional[list] = None):
         self.root, self.notes = Path(root), notes
 
+    def _unlisted(self, exc: OSError) -> None:
+        """os.walk leaves out a folder it cannot list without a word; a backup must not."""
+        if self.notes is None:
+            return   # checking a finished backup: its manifest already says what is missing
+        rel = os.path.relpath(exc.filename or self.root, self.root)
+        if isinstance(exc, FileNotFoundError) and rel != ".":
+            self.notes.append(f"vanished while listing: {rel}")
+            return
+        raise BackupError(f"cannot read the folder {rel if rel != '.' else self.root}: {exc.strerror}; "
+                          "the backup would be incomplete") from None
+
     def __iter__(self):
-        for dp, dirs, files in os.walk(self.root, followlinks=False):
+        for dp, dirs, files in os.walk(self.root, onerror=self._unlisted, followlinks=False):
             rootp = Path(dp)
             keep = []
             for d in sorted(dirs):
@@ -184,9 +195,18 @@ def _mkdirs(root: Path, rel: str) -> None:
         os.chmod(cur, 0o700)
 
 
+def _plain_target(path) -> Path:
+    """A --to with `..` in it is refused: after a symlink the shell and a text-only resolve disagree about where it
+    goes, so EchoSpeak could write somewhere the user didn't mean, without a word."""
+    raw = Path(os.path.expanduser(path))
+    if ".." in raw.parts:
+        raise BackupError(f"refusing: the target {path} contains '..'; name the folder without '..'")
+    return Path(os.path.abspath(raw))
+
+
 def create_backup(data_dir: Path, dest_root: Path, app_version: str,
                   log: Callable[[str], None] = lambda _m: None) -> Path:
-    data_dir, dest_root = Path(os.path.realpath(data_dir)), Path(os.path.abspath(os.path.expanduser(dest_root)))
+    data_dir, dest_root = Path(os.path.realpath(data_dir)), _plain_target(dest_root)
     if not data_dir.is_dir():
         raise BackupError(f"data folder not found: {data_dir}")
     for guard in (app_folder(data_dir), data_dir):
@@ -404,7 +424,7 @@ def _open_dir(name: str, dir_fd: int) -> int:
 
 def restore_backup(folder: Path, dest: Path, live_data_dir: Path,
                    log: Callable[[str], None] = lambda _m: None) -> Path:
-    folder, dest = Path(folder), Path(os.path.abspath(os.path.expanduser(dest)))
+    folder, dest = Path(folder), _plain_target(dest)
     if not dest.name:
         raise BackupError("refusing: the target cannot be the top of the file system")
     if live_data_dir is None:
