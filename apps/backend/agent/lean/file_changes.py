@@ -337,6 +337,27 @@ def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
         return src, None
 
 
+def replaced_file(name: str, args: dict[str, Any], root: str = "") -> str:
+    """The existing file this file_move or file_copy would replace, or "" when it replaces nothing or will be refused."""
+    if name not in {"file_move", "file_copy"}:
+        return ""
+    from agent.tools import (FileMoveArgs, _candidate_file_path, _file_tool_root, _landing_path, _landing_refusal,
+                             _safe_file_path, _safe_item_path)
+
+    call = FileMoveArgs.model_validate(args)  # as the tool reads them: overwrite="false" is not an overwrite
+    move = name == "file_move"
+    item = (_safe_item_path if move else _safe_file_path)(call.src)
+    if not call.overwrite or item is None:
+        return ""
+    # The name it lands under is the tool's own: a copied link's contents go under the link's name.
+    given = item.name if move else _candidate_file_path(call.src, _file_tool_root()).name
+    final = _landing_path(item.name if given in {"", ".."} else given, call.dst, move=move)
+    # A move onto a link replaces the link, and the file it leads to stays.
+    if final is None or not item.exists() or not final.is_file() or (move and final.is_symlink()):
+        return ""
+    return "" if _landing_refusal(item, final, True, "move") else display_path(final, root)
+
+
 def call_path(name: str, args: dict[str, Any]) -> Optional[Path]:
     """The path a proposed change records for this call, as it resolves now. Call inside the tool context."""
     if name == "file_move":
@@ -388,30 +409,40 @@ def applied(snap: Optional[Snapshot], root: str = "") -> Optional[dict[str, Any]
 
 
 # ── proposed changes: a dry run for the approval card ────────────────
-def _proposed_edit(text: str, args: dict[str, Any]) -> tuple[Optional[str], str]:
+_ENCODING = ("the file isn't UTF-8 and its encoding can't be told for certain, so the edit will fail without changing "
+             "the file")
+_NOTHING = "the new text is the same as what the file already has, so the edit will change nothing"
+
+
+def _proposed_edit(text: str, args: dict[str, Any], unknown_encoding: bool = False) -> tuple[Optional[str], str]:
+    from agent.lean.coding import _loose_match, _safe_in_any_encoding, as_in_file
+
     old = str(args.get("old_text") if args.get("old_text") is not None else args.get("old_string") or "")
     new = str(args.get("new_text") if args.get("new_text") is not None else args.get("new_string") or "")
     if not old:
         return None, "the edit names no text to replace"
-    if old not in text and re.search(r"^\s*\d+\| ", old, re.M):
-        old = re.sub(r"(?m)^\s*\d+\| ", "", old)
-        new = re.sub(r"(?m)^\s*\d+\| ", "", new)
-    if old not in text and "\r\n" in text:
-        crlf_old = old.replace("\r\n", "\n").replace("\n", "\r\n")
-        if crlf_old in text:
-            old, new = crlf_old, new.replace("\r\n", "\n").replace("\n", "\r\n")
+    if old == new:
+        return None, _NOTHING
+    old, new = as_in_file(text, old, new)
     count = text.count(old)
     if count == 1 or (count > 1 and args.get("replace_all")):
-        return (text.replace(old, new) if args.get("replace_all") else text.replace(old, new, 1)), ""
+        updated = text.replace(old, new) if args.get("replace_all") else text.replace(old, new, 1)
+        if updated == text:
+            return None, _NOTHING
+        if unknown_encoding and not _safe_in_any_encoding(text, old, new):
+            return None, _ENCODING
+        return updated, ""
     if count > 1:
         return None, f"the text to replace appears {count} times; the edit will ask for a unique match"
     try:
-        from agent.lean.coding import _loose_match
-
         updated, _how, places = _loose_match(text, old, new)
     except Exception:
         updated, places = None, 0
     if updated is not None:
+        if updated == text:
+            return None, _NOTHING
+        if unknown_encoding and not _safe_in_any_encoding(text, text, updated):
+            return None, _ENCODING
         return updated, ""
     if places > 1:
         return None, "the text to replace matches several places"
@@ -483,8 +514,14 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
             return build(path=path, op="edit", before=before, after=Side(), root=root, secret=secret, status="proposed",
                          withheld_reason="the file doesn't exist, so the edit will fail")
         if before.text is None:
-            return build(path=path, op="edit", before=before, after=Side(), root=root, secret=secret, status="proposed")
-        updated, problem = _proposed_edit(before.text, args)
+            return build(path=path, op="edit", before=before, after=Side(), root=root, secret=secret, status="proposed",
+                         withheld_reason="the file is larger than 2 MB or can't be read, so the edit will fail without "
+                                         "changing it" if before.too_large else "")
+        from agent.lean.coding import _UNKNOWN, _read_encoded
+
+        _text, encoding, unreadable = _read_encoded(path)
+        updated, problem = ((None, "the file can't be read as text, so the edit will fail without changing it") if unreadable
+                            else _proposed_edit(before.text, args, encoding == _UNKNOWN))
         if updated is None:
             return build(path=path, op="edit", before=before, after=before, root=root, secret=secret, status="proposed",
                          withheld_reason=problem)

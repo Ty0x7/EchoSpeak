@@ -213,7 +213,8 @@ def routine_and_message(monkeypatch):
     def run(self, message, *, persona_id):
         running.set()
         assert go_on.wait(20)
-        read[message] = [row["text"] for row in steering.take(self.session_id)]
+        # Like the real loop, a stopped turn ends before it reads its steers.
+        read[message] = [] if self.cancel.is_set() else [row["text"] for row in steering.take(self.session_id)]
         return {"response": "ok", "success": True, "messages": [], "execution_id": ""}
 
     monkeypatch.setattr(runtime.LeanSession, "_run_locked", run)
@@ -270,6 +271,47 @@ def test_a_follow_up_to_a_message_stopped_while_it_waited_is_queued(routine_and_
     while "mine" not in read and time.monotonic() < deadline:
         time.sleep(0.05)
     assert read["routine"] == [] and _queued(thread) == ["in French, please"]
+
+
+def test_a_stopped_message_that_runs_before_its_follow_up_is_queued_does_not_take_it(monkeypatch, busy_chat):
+    """The stream ends just before the held follow-up is queued. Here the other turn ends in between, so the stopped
+    message's own turn, the real one, comes first."""
+    thread, release = busy_chat
+    order, queue_held, real_turn = [], steering.request_over, runtime.LeanSession._run_turn
+
+    def turn(self, message, **kwargs):
+        try:
+            return real_turn(self, message, **kwargs)
+        finally:
+            order.append(message)
+
+    def late(session_id, request_id):
+        release.set()
+        deadline = time.monotonic() + 10
+        while not order and time.monotonic() < deadline:
+            time.sleep(0.02)
+        queued = queue_held(session_id, request_id)
+        order.append("queued")
+        return queued
+
+    monkeypatch.setattr(runtime.LeanSession, "_run_turn", turn)
+    monkeypatch.setattr(steering, "request_over", late)
+
+    async def scenario():
+        response = await chat.query_stream(chat.QueryRequest(message="mine", thread_id=thread, client_request_id="req-late"))
+
+        async def on_event(event):
+            if event["type"] == "session_wait":
+                await _steer(thread, "in French, please")
+                await chat.cancel_query(chat.QueryCancelRequest(thread_id=thread, request_id="req-late"))
+        return await _collect(response, on_event)
+
+    asyncio.run(asyncio.wait_for(scenario(), 15))
+    deadline = time.monotonic() + 12
+    while len(order) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert order == ["mine", "queued"]
+    assert _queued(thread) == ["in French, please"]
 
 
 def test_a_follow_up_to_the_users_own_run_is_not_kept_for_a_waiting_routine(monkeypatch):

@@ -247,6 +247,7 @@ def test_backups_that_fell_out_of_the_index_are_removed(folder, work, monkeypatc
     kept = [] if leftovers else [str(item) for item in left_behind]
     assert len(entries) == 50
     assert [str(item) for item in _backups(folder)] == kept + [entry["backup_path"] for entry in entries]
+    path.write_text("last")
     for number in range(119, 69, -1):
         assert cp.undo_last_change("legacy").startswith("Successfully reverted")
         assert path.read_text() == str(number)

@@ -35,7 +35,7 @@ from agent.coordination import HOLD_MARK
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
+from agent.lean import file_access, quoted_code, read_ledger, repeat_guard, stuck, task_note
 from agent.lean import cloud_spend, drift, stop
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope, secret_files
@@ -347,6 +347,8 @@ HOLD_STOP = 2
 REREAD_VIEWS = 2
 # Terminal tools whose read-only commands count as reads for the re-read guard (agent/lean/read_commands.py).
 TERMINAL_READERS = frozenset({"terminal", "terminal_run"})
+# How a card's result begins when the owner stopped it or didn't answer: nothing the agent did (_judge_progress).
+_OWNERS_SILENCE = ("The user didn't answer.", "The user stopped this request.")
 # Tools whose identical repeat is judged by its (normalised) output, not only by what was changed in between.
 MAX_OUTPUT_RESETS = 2
 OUTPUT_REPEAT_TOOLS = frozenset({"terminal", "terminal_run", "process_start", "process_output", "read_output"})
@@ -508,6 +510,7 @@ class LeanTurn:
         # What the last identical call saw, so only a changed file or a changed output restarts its count
         # (agent/lean/repeat_guard.py).
         self._repeat_seen: dict[str, tuple] = {}
+        self._polled: dict[str, Optional[tuple[bool, str]]] = {}   # process polls: (running, digest of its output)
         # The last failed test run (what failed, and how many file changes had been made) for _red_test_moved_on.
         self._red_seen: tuple = (None, {})
         self._changes_made = 0
@@ -701,6 +704,7 @@ class LeanTurn:
         # says it is going in circles (agent/lean/stuck.py). Helpers and unattended runs keep their limits.
         self.open_ended = False
         self.progress: Optional[stuck.Progress] = None
+        self._waiting_for = ""          # what the last waiting call waited for, for the note about it
         # Record only: what a check for busywork would have said (agent/lean/drift.py). Nothing reads it in a turn.
         self.drift: Optional[drift.Recorder] = None
         self._ticks_seen = 0
@@ -1071,6 +1075,7 @@ class LeanTurn:
         self._edited_files = set()
         self._pre_states, self._post_states = {}, {}
         self._calls_total = {}
+        self._polled = {}
         self._forget_read_coverage()
         self._ledger = read_ledger.ReadLedger()
         for carried in self.carried_reads:
@@ -2203,6 +2208,10 @@ class LeanTurn:
                     self._test_sigs.add(signature)
             if name == "file_read" and self._file_changed_since_last(signature):
                 call_counts[signature] = 0   # its contents changed, however it was changed: not a repeat
+            if name == "process_output" and self._process_moved(signature, args):
+                call_counts[signature] = 0   # it ended or printed something: refusing the check would hide that
+            if name in TERMINAL_READERS and self._job_slept_for(args, servers=True):
+                call_counts[signature] = 0   # refused, it would not sleep: the wait became a spin, and its end was hidden
             call_counts[signature] = call_counts.get(signature, 0) + 1
             self._calls_total[signature] = self._calls_total.get(signature, 0) + 1
             problem = arg_error or ("" if call_counts[signature] < 3 or name in {"creation_status", "take_screenshot", "vision_qa", "computer_action"} | computer_names else "repeat")
@@ -3256,11 +3265,8 @@ class LeanTurn:
             raw = [str(args.get(k) or "") for k in ("path", "file_path", "src", "source", "dst", "destination")]
         elif name in {"terminal", "terminal_run", "process_start"}:
             command = str(args.get("command") or args.get("cmd") or "")
-            try:
-                tokens = shlex.split(command)
-            except ValueError:
-                tokens = command.split()
-            raw = [token.lstrip("<>|&;") for token in tokens if not token.startswith("-")]
+            # And the files named inside quoted code that writes: `python3 -c "open('notes.md','w')"`.
+            raw = [*quoted_code.named(command), *quoted_code.changed(command)]
             base = Path(os.path.expanduser(str(args.get("cwd") or root)))
             if not base.is_dir():
                 # A made-up folder ("cwd": "/heval-D4-…", live 12 December): the names still mean the project's
@@ -3335,14 +3341,13 @@ class LeanTurn:
 
     def _after_denial(self, name: str, args: dict[str, Any], targets: Optional[set[str]] = None) -> str:
         """The refused target this call would change (shown to the owner), or ""."""
-        from agent.learning.episodes import command_kind
         from agent.lean.file_changes import TRACKED
 
         if name not in TRACKED:
             if name not in {"terminal", "terminal_run", "process_start"}:
                 return ""
-            if command_kind(str(args.get("command") or args.get("cmd") or "")) == "read":
-                return ""
+            if quoted_code.plain_read(str(args.get("command") or args.get("cmd") or "")):
+                return ""  # a read may name the file
         hit = sorted(self._touched(name, args) & (self._denied_targets if targets is None else targets))
         if not hit:
             return ""
@@ -3476,6 +3481,15 @@ class LeanTurn:
         if not seen or seen[0] != "file":
             return False
         return read_ledger.content_stamp(seen[1]) != seen[2]
+
+    def _process_moved(self, signature: str, args: dict[str, Any]) -> bool:
+        """Whether the process a poll asks about ended or printed something since the last identical poll."""
+        from agent.lean import terminal
+
+        state = terminal.process_state(args.get("process_id") or args.get("id"), self.session_id)
+        now = state and (state[0], repeat_guard.output_digest(state[1]))
+        before, self._polled[signature] = self._polled.get(signature), now
+        return now is not None and now != before
 
     def _note_repeat_evidence(self, name: str, args: dict[str, Any], output: str, call_id: str = "") -> None:
         """After a call ran: remember what it saw. A terminal command or process poll whose output (times, durations,
@@ -3759,8 +3773,20 @@ class LeanTurn:
             self.cloud.judged(self._paid_as, progress=self.progress.last == "progress",
                               waiting=self.progress.last == "waiting")
             note = self.cloud.warn(self._paid_as)
+        waits = self.progress.waits if self.progress.last == "waiting" else 0
         if not self.open_ended:
             verdict = ""                # a helper or an automation keeps its own limits
+        elif waits and waits % stuck.WAIT_NOTE == 0:
+            verdict = "waiting"         # never a stop: only the process itself, or the owner, knows how long it may take
+            note = (f"{self._waiting_for} is still running and has shown nothing new in the last {waits} checks. Checking "
+                    "again doesn't speed it up. If it is a server it is up, so go on with the work. If it is a long job, "
+                    "do something else meanwhile; if there is nothing else, tell the user it is still running and end "
+                    "your reply. If it hangs, stop it with process_stop.")
+            if waits == 3 * stuck.WAIT_NOTE:
+                text = (f"I'm still waiting: {self._waiting_for} is running and has shown nothing new in {waits} checks. "
+                        "Stop me if it shouldn't take this long.")
+                self.timeline.append({"kind": "note", "step": step, "text": text, "at": time.time()})
+                self.emit({"type": "answer_note", "step": step, "note": text})
         elif verdict == "note":
             note = (f"Progress check: {stuck.summary(self.progress)}. Don't try another variation. Use what you already "
                     "know to take a different kind of step (make the change, run the check that would tell), or tell "
@@ -3778,7 +3804,16 @@ class LeanTurn:
     def _judge_progress(self, call: Any, name: str, args: dict[str, Any], ok: bool, output: str, outcome: str,
                         effects: list[dict[str, Any]]) -> None:
         """One finished call, as evidence for the stuck check: what it changed on disk and what it showed."""
-        if self.progress is None or name == "task_list" or outcome == "skipped":
+        if self.progress is None or (outcome == "skipped" and output.startswith(_OWNERS_SILENCE)):
+            return
+        waiting, ends = self._waits(name, args, output)
+        if name == "task_list" or outcome == "skipped":
+            what = " ".join(describe_call(name, args).split())
+            self.progress.call(name, args, False, "", waiting=waiting, ends=ends, skipped=(
+                "checklist updates with no work in between" if name == "task_list"
+                else f"the same call again and again ({what})" if output.startswith("You already called")
+                else f"calls to {name} whose arguments could not be read" if output.startswith("Error:")
+                else f"calls that were not run ({what})"))
             return
         files: dict[str, str] = {}
         paths = [str(e["path"]) for e in effects if e.get("kind") == "file" and e.get("exists")
@@ -3794,16 +3829,46 @@ class LeanTurn:
                 continue
         tree = self._post_states.get(call.id) if name in OUTPUT_REPEAT_TOOLS else None
         command = str(args.get("command") or args.get("cmd") or "")
-        changed = bool(tree and self._tree_seen and not _shell_read(command) and self._state_changed(self._tree_seen, tree))
+        changed = bool(tree and self._tree_seen and not waiting and not _shell_read(command)
+                       and self._state_changed(self._tree_seen, tree))
         if tree or files:
             self._tree_seen = tree      # after a file tool the state is unknown until the next command
         new = self.progress.call(name, args, ok, output, files=files, check=name in CHECK_TOOLS,
-                                 refused=outcome in evidence.NOT_RUN, tree_changed=changed,
-                                 waiting=name == "process_output" and "still running" in output[:400])
+                                 refused=outcome in evidence.NOT_RUN, tree_changed=changed, waiting=waiting,
+                                 ends=ends)
         if self.drift is not None and outcome not in evidence.NOT_RUN:
             made = getattr(self, "_provenance", None)
             self.drift.call(args, ok, output, files, new=new, check=name in CHECK_TOOLS and not _shell_read(command),
                             created=[path for path in files if made is not None and made.created(Path(path))])
+
+    def _job_slept_for(self, args: dict[str, Any], servers: bool = False) -> str:
+        """The background job of this chat that a command waits for by sleeping and then looking; '' when it does
+        anything else, or nothing is running. A server never ends: sleeping beside one (`servers`) really sleeps each
+        time, so that one still starting gets the time, but it isn't waiting."""
+        from agent.lean import terminal
+
+        if not stuck.sleeps_then_looks(str(args.get("command") or args.get("cmd") or "")):
+            return ""
+        return terminal.job_running(self.session_id, servers=servers)
+
+    def _waits(self, name: str, args: dict[str, Any], output: str) -> tuple[bool, bool]:
+        """(whether a call only waits for something still running, whether that also covers a useless call beside it):
+        a check on a process that is alive, or a command that sleeps and looks while a background job of this chat runs.
+        Only a check on a job that will end covers another call."""
+        from agent.lean import terminal
+
+        if name == "process_output":
+            known = self._polled.get(self._sig(name, args))
+            self._waiting_for = f"Process {args.get('process_id') or args.get('id') or ''}".strip()
+            if command := terminal.process_command(args.get("process_id") or args.get("id")):
+                self._waiting_for = f"`{' '.join(command.split())[:160]}`"
+            waits = "still running" in output[:400] or bool(known and known[0] and output.startswith("You already called"))
+            return waits, bool(waits and command and terminal.job_running(
+                self.session_id, str(args.get("process_id") or args.get("id"))))
+        if name in TERMINAL_READERS and (job := self._job_slept_for(args)):
+            self._waiting_for = f"`{' '.join(job.split())[:160]}`"
+            return True, False
+        return False, False
 
     def _paid_stop(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
         """Why the next paid call must not be made; '' for a local model, or with no limit set."""
@@ -3881,6 +3946,12 @@ class LeanTurn:
         """A visible line in the message for an approval that didn't need the owner this time."""
         self.timeline.append({"kind": "note", "step": step, "text": text, "at": time.time()})
         self.emit({"type": "auto_approved", "step": step, "note": text})
+
+    def _note_hold(self, step: int, note: str) -> None:
+        """Tell the owner that later changes now wait for them, when it starts and not at the next refusal."""
+        if note:
+            self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
+            self.emit({"type": "answer_note", "step": step, "note": note, "check": "hold"})
 
     def _retry_transient(self, exc: BaseException, step: int, attempt: int) -> bool:
         """Wait and say so when ``exc`` is a passing failure worth one more try (see TRANSIENT_RETRIES)."""
@@ -4081,6 +4152,10 @@ class LeanTurn:
             reason = note if reason == "action tool" else f"{reason}; {note}"
         scope = (approvals.Scope(grant, file_access.describe_grant(folder)) if folder is not None
                  else approvals.scope_for(name, args, reason, rule, device_change=approvals.changes_a_device(entry, args)))
+        # A move or copy onto a file says so on its card (an unseen-lines note already does).
+        replaced = "" if unseen or not hasattr(self.toolbox, "replaced_file") else self.toolbox.replaced_file(name, args)
+        if replaced:
+            reason = f"{reason}; it replaces the existing file {replaced}" if reason else f"it replaces the existing file {replaced}"
         # Grants were made on an approval card in the app and cover chats there. Channels
         # (Discord, Telegram) and unattended routines keep refusing below: a grant must not
         # widen what a channel message, or a routine nobody watches, can do on this PC.
@@ -4402,11 +4477,13 @@ class LeanTurn:
                 result.output = whole_text(result.output or "")
             except BaseException:
                 if action_id:
-                    context.coordinator.action_result(action_id, ok=False, outcome="interrupted", launched=launched)
+                    self._note_hold(step, context.coordinator.action_result(
+                        action_id, ok=False, outcome="interrupted", launched=launched, label=describe_call(name, args)))
                 raise
             if action_id:
-                context.coordinator.action_result(action_id, ok=result.ok, outcome=result.outcome, effects=result.effects,
-                                                  uncertain=result.uncertain, launched=launched)
+                self._note_hold(step, context.coordinator.action_result(
+                    action_id, ok=result.ok, outcome=result.outcome, effects=result.effects,
+                    uncertain=result.uncertain, launched=launched, label=describe_call(name, args)))
             if context and result.ok and name in {"process_output", "process_stop"}:
                 process_id = str(args.get("process_id") or args.get("id") or "")
                 line = (result.output or "").split("\n", 1)[0]
