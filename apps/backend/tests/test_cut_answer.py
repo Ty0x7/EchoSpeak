@@ -142,20 +142,21 @@ def test_an_answer_continued_to_its_end_has_no_note():
     assert result.text == "It costs $499." == _shown(events) and _notes(result) == [] and not result.stop_reason
 
 
-@pytest.mark.parametrize("before, after, whole", [
-    ("total = pri", "ce * 2", "total = price * 2"),                    # inside a word
-    ("total = pri", "price * 2", "total = price * 2"),                 # the model wrote the cut word again
-    ("Run the", "the migration", "Run the migration"),
-    ("Run the", "migration", "Run the migration"),                     # the space was left out
-    ("Run the ", "migration", "Run the migration"),
-    ("Run the", " migration", "Run the migration"),
-    ("The parser is slow. Rewrite the parser", "in Rust", "The parser is slow. Rewrite the parser in Rust"),
-    ("def area(w, h):\n", "    return w * h", "def area(w, h):\n    return w * h"),
-    ("items.for", "Each(run)", "items.forEach(run)"),
-    ("Done.", "\n\nNext, restart.", "Done.\n\nNext, restart."),
+@pytest.mark.parametrize("before, after", [
+    ("total = pri", "ce * 2"),                 # inside a word
+    ("Now run the in", "stall script."),       # the piece before the cut is itself a word: no space is added
+    ("if x > in", "dex:"),
+    ("Use for", "mat()"),
+    ("x = 1", "1"),                            # the rest begins like the piece before it: nothing is dropped
+    ("He is a bar", "barian."),
+    ("Run the", "the migration"),              # a small repeat is shown, not guessed away
+    ("Run the ", "migration"),
+    ("Run the", " migration"),
+    ("def area(w, h):\n", "    return w * h"),
+    ("Done.", "\n\nNext, restart."),
 ])
 @pytest.mark.parametrize("size", [1, 3, 1000])
-def test_pieces_join_the_same_way_however_they_are_streamed(before, after, whole, size):
+def test_the_pieces_join_exactly_as_they_were_written(before, after, size):
     class Streams(Model):
         def _reply(self, turn, kwargs):
             for at in range(0, len(turn.content), size):
@@ -165,7 +166,7 @@ def test_pieces_join_the_same_way_however_they_are_streamed(before, after, whole
     replies = [ModelTurn(content=before, finish_reason="length"), ModelTurn(content=after, finish_reason="stop")]
     turn, events = turn_for(Streams(lambda n: replies[n - 1]), [WORK])
     result = turn.run("Go on")
-    assert result.text == whole == _shown(events)
+    assert result.text == before + after == _shown(events)
 
 
 def test_a_model_that_thinks_before_going_on_still_writes_one_answer():
@@ -209,6 +210,25 @@ def test_a_call_that_was_lost_with_the_stream_is_made_and_its_lead_in_is_not_the
     result, model, _ = _play(_broken("I'll build it now"), call(2, "work", part="a"),
                              ModelTurn(content="It is built.", finish_reason="stop"))
     assert result.text == "It is built." and model.n == 3 and _notes(result) == []
+
+
+def test_a_half_answer_from_the_output_limit_stays_when_a_tool_call_follows():
+    half = ModelTurn(content="Step one is backup. Step two: ", finish_reason="length")
+    done = ModelTurn(content="Done.", finish_reason="stop")
+    result, _, events = _play(half, call(2, "work", part="a"), done)
+    assert result.text == "Step one is backup. Step two:\n\nDone." == _shown(events)
+    # The same when the rest ends early once more, by a broken stream, before the call.
+    result, _, _ = _play(half, _broken("restart. "), call(3, "work", part="a"), done)
+    assert result.text == "Step one is backup. Step two: restart.\n\nDone."
+
+
+def test_a_false_claim_beside_the_next_call_takes_back_only_itself():
+    beside = call(2, "work", part="a")
+    beside.content = "I've written notes.md. "
+    result, _, events = _play(ModelTurn(content="Step one is backup. ", finish_reason="length"), beside,
+                              ModelTurn(content="Step two is next.", finish_reason="stop"), promise_guard=True)
+    assert any(e["type"] == "claim_nudge" for e in events)
+    assert result.text == "Step one is backup.\n\nStep two is next." == _shown(events)
 
 
 def test_each_answer_of_a_long_turn_gets_its_own_second_try():
