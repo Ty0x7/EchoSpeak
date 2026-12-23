@@ -426,7 +426,11 @@ class LeanSession:
             if active is not None and active.owner == name:
                 active.attempts += 1
                 active.actions += 1 if ok else 0
-        if self.work_context:
+        self._save_plan()
+
+    def _save_plan(self) -> None:
+        """Keep the saved work record's task list as it stands on the board now."""
+        if self.work_context and self.job is not None:
             self.work_context.coordinator.progress(self.work_context, [
                 {"id": s.id, "owner": s.owner, "task": s.task, "status": s.status, "summary": s.summary}
                 for s in self.job.subtasks])
@@ -498,6 +502,11 @@ class LeanSession:
             response = str(result.get("response", ""))
             if undelivered:
                 response = delivered["note"] + "\n\n" + response
+            # A task is closed after its owner's reply is saved, so the last one still read "open" here.
+            self._save_plan()
+            if status == "completed" and self._is_group() and (result.get("outcome") or {}).get("status") == "stopped":
+                # The chat says "Stopped: …" (out of turns, no progress): the record must not say it was completed.
+                status = "failed"
             work = coordinator.finish(self.work_context, status=status, result=response, evidence=evidence,
                                       verification=(undelivered or (verification.STATUS_LABELS[lead["status"]].lower() if lead
                                                     else "verified" if memory_verified else "observed" if checked else "unverified")))
@@ -1135,6 +1144,7 @@ class LeanSession:
 
         # 3–6. Execute -> Observe -> Verify -> Continue, until verified or a backstop trips.
         while not self.cancel.is_set():
+            self._save_plan()  # the task just closed, or the one the check added
             item = next(iter(job.open_subtasks()), None)
             if item is not None:
                 stop = out_of_budget()
