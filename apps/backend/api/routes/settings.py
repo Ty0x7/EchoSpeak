@@ -152,6 +152,13 @@ def _check_provider_readiness(
 
     if p in (ModelProvider.OLLAMA, ModelProvider.LM_STUDIO, ModelProvider.LOCALAI, ModelProvider.VLLM):
         base_url = _provider_configured_base_url(p)
+        if p != ModelProvider.OLLAMA:
+            # A model on another known local server (Qwen4 beside Bonsai) is ready when that server lists it.
+            from agent.lean.provider import profile_base_url
+            from agent.model_runtime import model_server_url
+            wanted = str(model_id or getattr(getattr(config, "local", None), "model_name", "") or "").strip()
+            if wanted and wanted != "default":
+                base_url = profile_base_url(p.value, wanted) or model_server_url(p.value, wanted, base_url) or base_url
         url = _local_provider_models_url(p, base_url)
         try:
             req = UrlRequest(url, headers={"Accept": "application/json"})
@@ -1321,6 +1328,64 @@ async def set_preset_context_window(req: Request):
         raise HTTPException(status_code=500, detail=f"The preset changed, but saving the setting failed: {exc}")
     context_windows.forget()
     return {"success": True, **result}
+
+
+@router.get("/provider/connected")
+async def connected_models():
+    """Every model that can be used right now, in one list, whichever server runs it: local servers that answer,
+    then cloud providers with a saved key. Nothing is loaded and no model is asked anything."""
+    from agent import context_windows
+    from agent.model_runtime import _endpoint_key, list_available_providers, local_model_rows
+
+    if not _local_setup_chosen():
+        await asyncio.to_thread(_autoconfigure_local_provider)
+    names = {str(row["id"]): str(row["name"]) for row in list_available_providers()}
+    http_local = [ModelProvider.LM_STUDIO, ModelProvider.LOCALAI, ModelProvider.OLLAMA, ModelProvider.VLLM]
+    if _is_lmstudio_only_enabled():
+        http_local = [ModelProvider.LM_STUDIO]
+    http_local.sort(key=lambda p: p != config.local.provider)
+    # With a custom address every provider resolves to it: ask it once, as the provider the owner chose.
+    targets, seen = [], set()
+    for p in http_local:
+        base = _provider_configured_base_url(p)
+        if base and _endpoint_key(base) not in seen:
+            seen.add(_endpoint_key(base))
+            targets.append((p, base))
+
+    def _local(p: ModelProvider, base: str) -> list[dict[str, Any]]:
+        found = local_model_rows(p, base, 4.0)
+        shown = list(found)
+        if p == ModelProvider.OLLAMA:
+            shown = context_windows.visible_models(shown)
+            saved = str(config.local.model_name or "")
+            if config.local.provider == p and saved in found and saved not in shown:
+                shown.append(saved)
+        return [{"provider": p.value, "provider_name": names.get(p.value, p.value), "model": name, "local": True,
+                 **found[name]} for name in shown]
+
+    def _cloud(provider_id: str) -> list[dict[str, Any]]:
+        if not str(cloud_config(provider_id).api_key or "").strip():
+            return []
+        result = list_cloud_models(provider_id)
+        return [{"provider": provider_id, "provider_name": names.get(provider_id, provider_id), "model": str(name),
+                 "local": False, "size": 0, "loaded": False} for name in result.get("models") or []]
+
+    async def _ask(work, *args) -> list[dict[str, Any]]:
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(work, *args), 6.0)
+        except Exception:
+            return []          # one slow or failing server never hides the others
+
+    jobs = [_ask(_local, p, base) for p, base in targets]
+    if not _is_lmstudio_only_enabled():
+        jobs += [_ask(_cloud, provider_id) for provider_id in CLOUD_PROVIDERS]
+    rows = [row for part in await asyncio.gather(*jobs) for row in part]
+    rows.sort(key=lambda row: (not row["local"], not row["loaded"], row["model"].casefold()))
+    default = {"provider": "", "model": ""}
+    if config.use_local_models:
+        default = {"provider": str(getattr(config.local.provider, "value", config.local.provider)),
+                   "model": str(config.local.model_name or "")}
+    return {"models": rows, "default": default}
 
 
 @router.get("/provider/models")
