@@ -195,6 +195,12 @@ def cloud_task_tokens() -> int:
     return _int("lean_cloud_task_tokens", 0, 0, 1_000_000_000)
 
 
+def busywork_record() -> bool:
+    """Write down what a check for busywork would have said, for the owner to judge (agent/lean/drift.py). It changes
+    nothing in a turn and ends by itself."""
+    return _as_bool(_setting("lean_busywork_record", True))
+
+
 def group_max_rounds() -> int:
     """Backstop: rounds of work per message in a group chat or handed-off job."""
     try:

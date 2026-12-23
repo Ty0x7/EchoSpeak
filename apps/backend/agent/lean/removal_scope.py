@@ -54,6 +54,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from agent.lean import delete_check
+
 REMOVAL_TOOLS = frozenset({"file_delete"})
 COMMAND_TOOLS = frozenset({"terminal", "terminal_run"})
 
@@ -288,6 +290,9 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         return None
     command = str(args.get("command") or args.get("cmd") or "")
     direct, indirect = bool(_DIRECT.search(command)), bool(_INDIRECT.search(command))
+    if not direct:  # /bin/rm, r''m (#452)
+        direct = any(os.path.basename(words[0]) in {"rm", "rmdir", "unlink", "shred"}
+                     for words in delete_check.simple_commands(command))
     if not (direct or indirect):
         return None
     cwd = Path(str(args.get("cwd") or root)).expanduser()

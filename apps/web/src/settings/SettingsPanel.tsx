@@ -562,7 +562,7 @@ function AgentBehavior({ s, save }: { s: SettingsMap; save: Save }) {
           options={[20, 40, 60, 100, 150, 250].map((n) => ({ value: String(n), label: `${n} steps` }))}
         />
       </Row>
-      <Row label="Paid model limit per task" help="The most tokens one task may use on paid cloud models, counting context that is sent again on every step and any helpers. It also stops early when a quarter of the limit goes out without progress. Local models never count. The count is always shown under the reply.">
+      <Row label="Paid model limit per task" help="The most tokens one task may use on paid cloud models, counting context that is sent again on every step and any helpers. With or without a limit, a task stops when large context keeps being sent again without progress; with one, already at a quarter of it. Local models never count. The count is always shown under the reply.">
         <Select
           value={String(s.lean_cloud_task_tokens || 0)}
           onChange={(v) => save({ lean_cloud_task_tokens: Number(v) })}
