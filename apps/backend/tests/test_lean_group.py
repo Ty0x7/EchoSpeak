@@ -345,6 +345,35 @@ def test_work_together_stops_at_its_turn_budget(monkeypatch):
     assert len(out["messages"]) == 15 and len(written) == 11  # 3 views + the decision + 11 task turns
 
 
+def test_everyone_in_an_ordinary_sentence_is_not_a_call_to_the_whole_group():
+    from agent.lean.rooms import mentioned_agents
+
+    team = [type("P", (), {"name": n, "id": n.lower()})() for n in ("Echo", "Jarvis", "Glados")]
+    for message in ("Write an email to everyone on the guest list", "Does everybody need a visa for Peru?",
+                    "Plan a dinner everyone will like.", "Everyone on the list needs a seat, make a plan",
+                    "Remind me to thank everybody.", "I want everyone to get a ticket", "Tell everyone, politely, that we moved",
+                    "Make it simple so everyone can read it", "Everyone who comes needs a seat, make a list",
+                    "Let everyone know we moved", "Say hello to everyone in the choir", "How is everyone on the team paid?"):
+        assert mentioned_agents(message, team) == [], message
+    for message in ("Hi everyone, what should we cook?", "Everybody: one tip", "What does everyone think?",
+                    "What should we cook, everyone?", "Pick a name. Everyone please vote.", "I'd like everybody to weigh in",
+                    "Everyone introduce yourself", "Hello everyone", "@everyone hello", "Hey everyone what do you think of pizza",
+                    "Can everyone introduce themselves?", "Everyone what do you think?", "what's everyone's opinion?",
+                    "how is everyone doing", "good afternoon everyone", "Everyone help", "ok everyone let's start"):
+        assert len(mentioned_agents(message, team)) == 3, message
+
+
+def test_a_message_of_empty_lines_is_read_quickly():
+    import time
+
+    from agent.lean.rooms import mentioned_agents
+
+    team = [type("P", (), {"name": n, "id": n.lower()})() for n in ("Echo", "Jarvis")]
+    began = time.perf_counter()
+    assert mentioned_agents("\n" * 30_000 + "x", team) == []
+    assert time.perf_counter() - began < 1
+
+
 def test_room_mode_and_cap_are_validated():
     from agent.lean import rooms
 
