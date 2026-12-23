@@ -671,9 +671,7 @@ class ChatClient:
         # low/medium/high set its depth. Dropped automatically if rejected.
         self.reasoning_effort = reasoning_effort
         self._live = None
-        # What the current call has cost so far ("prompt" and "completion" as the provider reports them, "chars" that
-        # arrived), for a call that ends without a reply. None until the provider accepts it: a refusal costs nothing.
-        self.partial: Optional[dict[str, int]] = None
+        self._costs = threading.local()
         self.on_audio = None
         timeout = settings.request_timeout_seconds()
         self._http = httpx.Client(
@@ -681,6 +679,17 @@ class ChatClient:
             timeout=httpx.Timeout(timeout, connect=15.0),
             headers=(cloud_headers("anthropic", endpoint.api_key) if endpoint.provider == "anthropic" else {"Authorization": f"Bearer {endpoint.api_key or 'not-needed'}"}) | {"Content-Type": "application/json"},
         )
+
+    @property
+    def partial(self) -> Optional[dict[str, int]]:
+        """What this thread's current call has cost so far ("prompt" and "completion" as the provider reports them,
+        "chars" that arrived), for a call that ends without a reply. None until the provider accepts it: a refusal
+        costs nothing. Per thread, because agents answering side by side in a group share one client."""
+        return getattr(self._costs, "partial", None)
+
+    @partial.setter
+    def partial(self, value: Optional[dict[str, int]]) -> None:
+        self._costs.partial = value
 
     def error_arrived(self) -> None:
         """The stream sent an error. If nothing came before it, the provider never began a reply and bills nothing."""

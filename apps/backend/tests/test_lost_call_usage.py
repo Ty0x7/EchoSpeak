@@ -202,3 +202,40 @@ def test_a_stream_that_is_only_an_error_costs_nothing(monkeypatch, name, model, 
 def test_an_error_after_the_reply_began_still_counts(monkeypatch, name, model, bad):
     _, meter, _, _, asked = _serve(monkeypatch, bad, provider=name, model=model)
     assert meter.calls == len(asked) and meter.sent > 8_500 * len(asked)
+
+
+def test_two_agents_on_one_client_each_read_the_cost_of_their_own_call(monkeypatch):
+    from agent import privacy
+    monkeypatch.setattr(privacy, "require", lambda *_a, **_k: None)
+    began, other_done = threading.Event(), threading.Event()
+
+    class Drops(httpx.SyncByteStream):
+        def __iter__(self):
+            yield _row({"content": "y" * 340}).encode()
+            began.set()
+            other_done.wait(5)
+            raise httpx.ReadError("connection dropped")
+
+    def respond(request):
+        return httpx.Response(503, text="no") if b"second" in request.content else httpx.Response(200, stream=Drops())
+
+    client = ChatClient(Endpoint("https://simulated.invalid/v1", "k", "simulated", "xai", False))
+    client._http.close()
+    client._http = httpx.Client(base_url=client.endpoint.base_url, transport=httpx.MockTransport(respond))
+    cost = {}
+
+    def ask(name):
+        with pytest.raises((httpx.ReadError, ProviderError)):
+            client.stream_turn([{"role": "user", "content": name}])
+        cost[name] = client.partial and dict(client.partial)
+
+    first = threading.Thread(target=ask, args=("first",))
+    first.start()
+    assert began.wait(5)
+    second = threading.Thread(target=ask, args=("second",))
+    second.start()
+    second.join(5)
+    other_done.set()
+    first.join(5)
+    # Before: the second call wiped what the first had received, so the first was never counted.
+    assert cost == {"first": {"prompt": 0, "completion": 0, "chars": 340}, "second": None}
