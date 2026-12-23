@@ -1114,6 +1114,7 @@ class Config:
         # Forwarded client-IP headers are attacker-controlled unless a trusted
         # reverse proxy strips and rewrites them.
         self.api_trust_proxy_headers = os.getenv("API_TRUST_PROXY_HEADERS", "false").lower() == "true"
+        self.api_trusted_proxy_hops = max(1, int(os.getenv("API_TRUSTED_PROXY_HOPS", "1") or 1))
 
         self.skills_dir = os.getenv("SKILLS_DIR", str(SKILLS_DIR)).strip() or str(SKILLS_DIR)
         self.workspaces_dir = os.getenv("WORKSPACES_DIR", str(WORKSPACES_DIR)).strip() or str(WORKSPACES_DIR)

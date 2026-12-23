@@ -4,6 +4,7 @@ host check and the allowed browser origins.
 
 import os
 import hmac
+import re
 from typing import Any
 
 from fastapi import Request
@@ -130,8 +131,15 @@ def _local_request_guard(method: str, host_header: str, origin: str, client_ip: 
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extract client IP, trusting proxy headers only when explicitly configured."""
-    forwarded = request.headers.get("X-Forwarded-For")
+    """The caller's address: the connection's own, or with the proxy setting on, the one the proxy reports.
+
+    Each proxy adds the address it saw at the end of X-Forwarded-For, so the entries are counted from there. A
+    forwarded address is never this computer: it keeps a mark, so the localhost bypass doesn't apply to it."""
+    forwarded = ",".join(request.headers.getlist("X-Forwarded-For"))
     if forwarded and bool(getattr(config, "api_trust_proxy_headers", False)):
-        return forwarded.split(",")[0].strip()
+        entries = [entry.strip() for entry in forwarded.split(",")]
+        address = entries[-min(config.api_trusted_proxy_hops, len(entries))]
+        if port := re.fullmatch(r"\[(.+)\](?::\d+)?|([^:]+):\d+", address):
+            address = port[1] or port[2]  # some proxies add the port, which changes with every connection
+        return address if address and not _is_local_client(address) else f"forwarded {address}"
     return request.client.host if request.client else "unknown"
