@@ -317,11 +317,13 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         words: list[str] = []
         take = False
         remover = ""
-        group = False
+        depth = opened = 0  # brackets open now, and when the remover started
+        quoted = re.search(r"""(['"])[()]+\1|\\[()]""", command)  # `rm ')' x`: a name that looks like a group's end
         for token in tokens:
             if token and set(token) <= {"(", ")"}:  # `(rm -rf src)`: the group's end is the command's end
-                take = take and not (group and ")" in token)
-                group = group or "(" in token
+                for bracket in token:
+                    depth = depth + 1 if bracket == "(" else max(depth - 1, 0)
+                    take = take and (depth >= opened or bool(quoted))
                 continue
             if token in {";", "&&", "||", "|", "&"}:
                 take = False
@@ -330,7 +332,7 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
             base = os.path.basename(word)
             if base in {"rm", "rmdir", "unlink", "shred"}:
                 take = True
-                remover = base
+                remover, opened = base, depth
             elif word != "sudo" and take and word and not word.startswith("-"):
                 words.append(word)
             elif take and remover == "rm" and _RECURSIVE_FLAG.fullmatch(word):
@@ -577,16 +579,22 @@ def problem(call: Removal, request: Intent, provenance: Provenance, already: set
         # A recursive removal takes everything inside a folder: each of the user's files in it is checked, unless
         # the user named the folder itself. An incomplete or oversized listing isn't checked; it isn't run.
         for folder in [t for t in users if t.is_dir() and not t.is_symlink()]:
+            named_folder = mentioned(folder, request.named_text) or exact_named(folder, request.selected_text)
+            if named_folder and not request.protected_text.strip():
+                continue  # all of it was asked for and nothing is to be kept, however much there is
             try:
                 contents = []
                 for count, entry in enumerate(folder.rglob("*")):
                     if count >= _EXPAND_LIMIT:
-                        return (f"Not run: {show([folder])} holds more than {_EXPAND_LIMIT} entries, too many to "
-                                "check against the request." + ask), set()
+                        large = f"Not run: {show([folder])} holds more than {_EXPAND_LIMIT} entries, too many to check "
+                        if named_folder:
+                            return (large + "for what the user asked to keep. Tell the user. It can be deleted when "
+                                    "they send a message that asks for this folder and names nothing to keep."), set()
+                        return (large + "one by one, and the user didn't name this folder. Ask the user whether to "
+                                "delete it. It can be deleted when their answer has the folder's name."), set()
                     contents.append(entry)
             except OSError:
                 return f"Not run: the contents of {show([folder])} couldn't be listed completely." + ask, set()
-            named_folder = mentioned(folder, request.named_text) or exact_named(folder, request.selected_text)
             for entry in contents:
                 if provenance.created(entry):
                     continue

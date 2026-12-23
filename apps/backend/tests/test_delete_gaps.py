@@ -174,3 +174,51 @@ def test_a_named_folder_or_a_link_to_one_is_still_deleted_by_both(build):
     assert not _tool_refused("build", build, "Delete the build folder", recursive=True)
     (build / "latest").symlink_to("build")  # only the link goes, not what is inside the folder
     assert not _tool_refused("latest", build, "Delete latest but keep out.js")
+
+
+# ── folders with more in them than is checked one by one ──
+
+@pytest.fixture()
+def large(project, monkeypatch):
+    monkeypatch.setattr(removal_scope, "_EXPAND_LIMIT", 5)
+    for number in range(8):
+        path = project / "node_modules" / "pkg" / f"f{number}.js"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    return project
+
+
+def _both(root, *asked):
+    record = removal_scope.Provenance.snapshot(root)
+    calls = [("file_delete", {"path": "node_modules", "recursive": True}), ("terminal", {"command": "rm -rf node_modules"})]
+    return [removal_scope.problem(removal_scope.removal(name, args, root), removal_scope.intent(*asked), record, set(), root)[0]
+            for name, args in calls]
+
+
+@pytest.mark.parametrize("asked", [
+    ("delete node_modules",), ("Please remove the node_modules folder and reinstall",), ("run `rm -rf node_modules`",),
+    ("clean this up", [("Which folder should I delete?", ["node_modules", "dist"], "node_modules")]),
+    ("node_modules", [], "delete the big folder"),
+])
+def test_a_large_folder_the_user_named_or_chose_is_deleted_by_both(large, asked):
+    assert _both(large, *asked) == ["", ""]
+
+
+def test_a_large_folder_nobody_named_says_what_would_allow_it(large):
+    for why in _both(large, "delete the big folder"):
+        assert "didn't name this folder" in why and "their answer has the folder's name" in why
+    # And that is true.
+    assert _both(large, "delete the big folder", [("Delete it?", ["node_modules", "Cancel"], "node_modules")]) == ["", ""]
+
+
+def test_a_large_folder_with_something_to_keep_says_what_would_allow_it(large):
+    for why in _both(large, "delete node_modules but keep f3.js"):
+        assert "asked to keep" in why and "names nothing to keep" in why
+    assert _both(large, "delete node_modules", [], "delete node_modules but keep f3.js") == ["", ""]
+
+
+@pytest.mark.parametrize("command", ["rm <(true) keep.py", "rm notes.md <(true) keep.py", "(rm <(true) keep.py)", "rm ')' keep.py",
+                                     "(cd . && rm ')' keep.py)", "rm \\) keep.py"])
+def test_brackets_inside_a_delete_do_not_end_it(project, command):
+    (project / "keep.py").write_text("x", encoding="utf-8")
+    assert _refused(command, project, "Fix the failing test")
