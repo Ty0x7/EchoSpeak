@@ -168,6 +168,8 @@ def test_command_kinds():
     assert command_kind("cd app && npm test") == "test"
     assert command_kind("python hello.py") == "run"
     assert command_kind("git status") == "read"
+    assert command_kind("cat notes.md") == "read"  # ".md" is a file ending, not the md command
+    assert command_kind("md build") == "change"
     assert command_kind("pip install requests") == "change"
     assert command_kind("echo hi > out.txt") == "change"
     assert command_kind("curl https://example.com") == "change"

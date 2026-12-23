@@ -35,7 +35,7 @@ from agent.coordination import HOLD_MARK
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
+from agent.lean import file_access, quoted_code, read_ledger, repeat_guard, stuck, task_note
 from agent.lean import cloud_spend, drift
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
@@ -3174,7 +3174,9 @@ class LeanTurn:
                 tokens = shlex.split(command)
             except ValueError:
                 tokens = command.split()
-            raw = [token.lstrip("<>|&;") for token in tokens if not token.startswith("-")]
+            # And the files named inside quoted code that writes: `python3 -c "open('notes.md','w')"`.
+            raw = [token.lstrip("<>|&;") for token in [*tokens, *quoted_code.changed(command)]
+                   if not token.startswith("-")]
             base = Path(str(args.get("cwd") or root)).expanduser()
             if not base.is_dir():
                 # A made-up folder ("cwd": "/heval-D4-…", live 12 December): the names still mean the project's
@@ -3255,8 +3257,10 @@ class LeanTurn:
         if name not in TRACKED:
             if name not in {"terminal", "terminal_run", "process_start"}:
                 return ""
-            if command_kind(str(args.get("command") or args.get("cmd") or "")) == "read":
-                return ""
+            command = str(args.get("command") or args.get("cmd") or "")
+            if command_kind(command) == "read":
+                # A read may name the file. Only what quoted code in it changes counts (`python3 -c "…" | tail -1`).
+                args = {**args, "command": shlex.join(quoted_code.changed(command)), "cmd": ""}
         hit = sorted(self._touched(name, args) & (self._denied_targets if targets is None else targets))
         if not hit:
             return ""

@@ -119,7 +119,7 @@ def classify(goal: str, tools: list[dict[str, Any]]) -> str:
 
 # ── checks and tampering ────────────────────────────────────────────────
 
-_MUTATING_CMD = re.compile(r"(?i)(\s>{1,2}\s?\S|\b(rm|del|erase|rmdir|rd|mv|move|cp|copy|xcopy|robocopy|mkdir|md|touch|"
+_MUTATING_CMD = re.compile(r"(?i)(\s>{1,2}\s?\S|\b(rm|del|erase|rmdir|rd|mv|move|cp|copy|xcopy|robocopy|mkdir|(?<!\.)md|touch|"
                            r"sed\s+-i|pip3?\s+(install|uninstall)|npm\s+(i|install|uninstall|ci)|yarn\s+add|"
                            r"git\s+(commit|checkout|reset|restore|push|merge|rebase|apply|stash|rm|mv)|"
                            r"set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item)\b)")
