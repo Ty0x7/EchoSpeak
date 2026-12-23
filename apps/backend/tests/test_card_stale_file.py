@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -90,7 +91,7 @@ def play(tmp_path, monkeypatch):
                 threading.Timer(0.01, answer, [event]).start()
 
         turn._emit = emit
-        turn.run("Update plan.md: add a line, or delete plan.md, the folder drafts and the folder new")
+        turn.run("Update plan.md and link.md: add a line, or delete plan.md, the folder drafts and the folder new")
         output = next(e["output"] for e in events if e["type"] == "tool_end")
         return root, str(output), errors
 
@@ -243,3 +244,50 @@ def test_a_very_large_file_is_not_hashed(tmp_path, monkeypatch):
     with big.open("ab") as handle:
         handle.write(b"x")
     assert before and file_changes.content_mark(big) != before
+
+
+LINK_CALLS = [("file_write", {"path": "link.md", "content": NEW}),
+              ("file_write", {"path": "link.md", "content": "three\n", "append": True}),
+              ("file_edit", {"path": "link.md", "old_text": "two", "new_text": "2"})]
+
+
+@pytest.mark.parametrize("work", [False, True])
+@pytest.mark.parametrize("tool, args", LINK_CALLS, ids=["write", "append", "edit"])
+def test_a_link_pointed_at_another_file_while_the_card_was_open(play, monkeypatch, tool, args, work):
+    make = _project
+    monkeypatch.setattr("tests.test_card_stale_file._project", lambda tmp, files: _linked(make(tmp, files)))
+
+    def during(root):
+        (root / "link.md").unlink()
+        (root / "link.md").symlink_to(root / "b.md")
+
+    root, output, errors = play(tool, args, during, files={"plan.md": OLD, "b.md": OWNER}, work=work)
+    assert (root / "b.md").read_text() == OWNER and (root / "plan.md").read_text() == OLD
+    assert "stale" in errors[0] if work else "leads to another file" in output
+
+
+@pytest.mark.parametrize("work", [False, True])
+@pytest.mark.parametrize("tool, args", LINK_CALLS, ids=["write", "append", "edit"])
+def test_a_link_that_stays_as_it_was_still_works(play, monkeypatch, tool, args, work):
+    make = _project
+    monkeypatch.setattr("tests.test_card_stale_file._project", lambda tmp, files: _linked(make(tmp, files)))
+    root, output, errors = play(tool, args, lambda root: None, work=work)
+    assert not errors and (root / "plan.md").read_text() != OLD and output.startswith(("Wrote", "Edited"))
+
+
+def _linked(root: Path) -> Path:
+    (root / "link.md").symlink_to(root / "plan.md")
+    return root
+
+
+def test_a_very_large_file_changed_with_its_save_time_put_back_is_noticed(tmp_path, monkeypatch):
+    from agent.lean import file_changes
+
+    monkeypatch.setattr(file_changes, "MAX_HASH_BYTES", 4)
+    big = tmp_path / "model.gguf"
+    big.write_text("before")
+    stat, before = big.stat(), file_changes.content_mark(big)
+    time.sleep(0.02)
+    big.write_text("after!")
+    os.utime(big, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert big.stat().st_mtime_ns == stat.st_mtime_ns and file_changes.content_mark(big) != before
