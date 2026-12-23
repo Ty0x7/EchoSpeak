@@ -223,6 +223,7 @@ _FAILURE_PREFIXES = (
     # The rest of agent/tools.py (review R5: 93 failure messages in 36 tools counted as success,
     # among them "Email send failed: …"). Exact starts, never a keyword anywhere: file and page
     # content returned by a tool can begin with any word.
+    "destination already exists", "path is a directory. set recursive",  # file_move, file_copy, file_delete
     "file not found", "path not found", "source path not found", "workspace path not found",
     "cwd not found", "original email", "email send failed", "email reply failed", "email read failed",
     "email search failed", "email get_thread failed", "discord bot client not available",
@@ -1061,6 +1062,32 @@ class Toolbox:
         except Exception:
             logger.debug("Proposed file_change for {} failed", name, exc_info=True)
             return None
+
+    def script_delete(self, name: str, args: dict[str, Any]) -> str:
+        """What a command's card says when it runs a saved file that deletes files, or "". Nothing is run."""
+        from agent.lean import script_deletes, terminal
+
+        name = self.resolve_name(name)
+        if name not in {"terminal", "terminal_run", "process_start"} or not isinstance(args, dict):
+            return ""
+        root = str(self.project_root or "")
+        try:
+            folder, _error = self._in_tool_context(lambda: terminal.working_folder(root, args.get("cwd")))
+            return script_deletes.found(str(args.get("command") or args.get("cmd") or ""), folder,
+                                        lambda path: terminal.to_host_path(path, root), terminal._WORKSPACE_DESTRUCTIVE) if folder else ""
+        except Exception:
+            # A check that fails must not pass for a check that found nothing.
+            logger.warning("Could not check the files a command runs", exc_info=True)
+            return "the files this command runs couldn't be checked, and could delete or overwrite files"
+
+    def leads_to(self, name: str, args: dict[str, Any], path: str) -> bool:
+        """Whether this file call still acts on ``path``, the one its card shows: a link can be pointed elsewhere."""
+        from agent.lean import file_changes
+
+        try:
+            return str(self._in_tool_context(lambda: file_changes.call_path(self.resolve_name(name), args))) == path
+        except Exception:
+            return False
 
     def _unavailable(self, name: str) -> ToolResult:
         """A call to a tool this turn doesn't have: the owner's setting (refused) or a name that doesn't exist (skipped)."""

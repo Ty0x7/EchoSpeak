@@ -173,9 +173,11 @@ async def show_companion():
 @router.post("/presentation/{action}")
 async def control_presentation(action: str):
     from config import config
+    from api.deps import _look_up_keys
     from api.routes.settings import _apply_settings_patch
 
     if action in {"on", "off"}:
+        await _look_up_keys()
         _apply_settings_patch({"companion_enabled": action == "on"})
     elif action in {"show", "hide"}:
         if not config.companion_enabled:

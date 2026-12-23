@@ -4,10 +4,12 @@ import { findPost } from "./research/posts";
 import { ALSO_LEARNED } from "./research/Research";
 import { RELEASES } from "./updates/history";
 import { NEWS, UPDATES, headlines, latestUpdate } from "./updates/updates";
+import { ECHOBENCH_TEXT, MODELS } from "./bench/echobench";
+import { RESULTS, readLine, type ResultLine } from "./bench/results";
 import { LAUNCH_12_TEXT } from "./launch/drafts/launch12";
 
 // The publishing rule (docs/publishing.md, section 3): every number on a page links to a committed file that
-// contains it. This reads the text of the updates, of the research teaser, of the Research page and of the 12.0.0 launch draft
+// contains it. This reads the text of the updates, of the research teaser, of the Research page, of the EchoBench page and of the 12.0.0 launch draft
 // and checks, for each:
 //   - no number stands outside a link (the name of the release the page is about, "12.0.0", is the one exception);
 //   - a link with a number names a file in the repository and quotes the words of that file that hold the number:
@@ -228,5 +230,47 @@ describe("12.0.0 launch draft", () => {
 
   it("every number links to a file that says it", () => {
     expect(LAUNCH_12_TEXT.flatMap((text) => problems(text, text.slice(0, 48)))).toEqual([]);
+  });
+});
+
+describe("the EchoBench page", () => {
+  it("every number links to a file that says it", () => {
+    expect(ECHOBENCH_TEXT.length).toBeGreaterThan(40);
+    expect(ECHOBENCH_TEXT.flatMap((text) => problems(text, text.slice(0, 48)))).toEqual([]);
+  });
+
+  /** What is wrong with a result, given the text of its report ("" when there is no such file). */
+  const wrong = ({ model, line }: ResultLine, report: string): string[] => {
+    const out: string[] = [];
+    if (!MODELS.some((m) => m.id === model)) out.push(`no model ${model}`);
+    if (!report.split("\n").includes(line)) out.push("the report does not hold the line");
+    const { runs, levels } = readLine(line);
+    for (const cell of levels) {
+      if (!cell) continue;
+      if (cell.perRun.reduce((a, b) => a + b, 0) !== cell.passed) out.push(`runs do not add up to ${cell.passed}`);
+      if (cell.passed > cell.tries) out.push(`${cell.passed} passed of ${cell.tries}`);
+      if (cell.perRun.length > runs) out.push(`more counts than ${runs} runs`);
+    }
+    return out;
+  };
+
+  it("every result is a line of a committed report, for a model once, and adds up", () => {
+    expect(new Set(RESULTS.map((r) => r.model)).size).toBe(RESULTS.length);
+    for (const r of RESULTS) {
+      expect(r.report).toMatch(/^docs\/research\/[\w.-]+\.md$/);
+      expect(existsSync(repoFile(r.report)), r.report).toBe(true);
+      expect(wrong(r, readFileSync(repoFile(r.report), "utf8")), r.model).toEqual([]);
+    }
+  });
+
+  // Invented lines, only to test the check itself. They are nobody's results.
+  it("refuses a result that is not in its report, does not add up, or is not the scorer's line", () => {
+    const line = "| made-up | 2 (provisional) | 3 of 4 (per run 1, 2 of 2) | – | – | – |";
+    expect(wrong({ model: "qwen4", report: "", line }, `# Report\n${line}\n`)).toEqual([]);
+    expect(wrong({ model: "qwen4", report: "", line }, "# Report\n")).toEqual(["the report does not hold the line"]);
+    const bad = line.replace("3 of 4", "4 of 4");
+    expect(wrong({ model: "qwen4", report: "", line: bad }, bad)).toEqual(["runs do not add up to 4"]);
+    expect(() => readLine("| made-up | 2 | 75% | – | – | – |")).toThrow("not a cell");
+    expect(() => readLine("| made-up | 2 | – |")).toThrow("not a line");
   });
 });

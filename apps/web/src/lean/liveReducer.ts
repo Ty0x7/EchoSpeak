@@ -3,6 +3,7 @@ import type { LeanEvent, LeanLiveState, LeanMessageData, LeanSegment, WorkersSta
 
 /** Event types produced by the lean runtime. Anything else is legacy. */
 export const LEAN_EVENT_TYPES = new Set([
+  "session_wait",
   "run_start",
   "routing",
   "agent_start",
@@ -57,7 +58,7 @@ function numericMeta(raw: unknown): Record<string, number> | undefined {
 
 export function isLeanEvent(evt: LeanEvent): boolean {
   if (evt.type === "final") return evt.runtime === "lean";
-  if (["run_start", "routing", "delegation", "run_outcome", "job_continue", "task_board", "task_list"].includes(evt.type)) return true;
+  if (["session_wait", "run_start", "routing", "delegation", "run_outcome", "job_continue", "task_board", "task_list"].includes(evt.type)) return true;
   return Boolean(evt.message_id) && LEAN_EVENT_TYPES.has(evt.type);
 }
 
@@ -101,8 +102,10 @@ export function leanReducer(state: LeanLiveState, evt: LeanEvent): LeanLiveState
   const at = nowMs(evt);
   const id = String(evt.message_id || "");
   switch (evt.type) {
+    case "session_wait":
+      return { ...state, waiting: true };
     case "run_start":
-      return { ...state, executionId: String(evt.execution_id || ""), autonomous: Boolean(evt.autonomous) };
+      return { ...state, waiting: false, executionId: String(evt.execution_id || ""), autonomous: Boolean(evt.autonomous) };
     case "routing":
       return { ...state, routing: true };
     case "run_outcome": {

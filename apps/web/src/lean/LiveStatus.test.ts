@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { describeLive } from "./LiveStatus";
-import { emptyLive, leanReducer, messageFromTimeline } from "./liveReducer";
+import { emptyLive, isLeanEvent, leanReducer, messageFromTimeline } from "./liveReducer";
 import type { LeanEvent } from "./types";
 
 const run = (events: LeanEvent[]) => events.reduce(leanReducer, emptyLive("r1"));
 const ev = (message_id: string, agent_id: string, rest: Record<string, any>): LeanEvent => ({ request_id: "r1", message_id, agent_id, ...rest }) as LeanEvent;
 
 describe("multi-agent live state", () => {
+  it("says a message is waiting for the chat's other run, until its own run starts", () => {
+    const waiting = { type: "session_wait", request_id: "r1" } as LeanEvent;
+    expect(isLeanEvent(waiting)).toBe(true);
+    expect(describeLive(run([waiting])).activity).toBe("Waiting for this chat's other run to finish");
+    expect(describeLive(run([waiting, { type: "run_start", request_id: "r1" } as LeanEvent])).activity).toBe("Connecting to the model");
+  });
+
   it("keeps parallel agents' interleaved events in their own messages", () => {
     const state = run([
       ev("s1", "scout", { type: "agent_start", agent: { id: "scout", name: "Scout" }, parallel: true }),

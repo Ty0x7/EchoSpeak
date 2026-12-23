@@ -13,7 +13,7 @@ from loguru import logger
 import anyio
 
 from config import config
-from api.auth import _api_auth_ok, _get_client_ip, _local_request_guard
+from api.auth import _get_client_ip, _local_request_guard, _socket_sign_in_ok
 from api.deps import (
     _metric_inc,
     _register_query_cancellation,
@@ -207,7 +207,7 @@ async def gateway_ws(websocket: WebSocket):
         logger.warning("Refused gateway websocket: {} (client {})", problem, client_host)
         await websocket.close(code=1008, reason="Origin not allowed")
         return
-    if not _api_auth_ok(websocket.headers, client_host):
+    if not _socket_sign_in_ok(websocket.headers, client_host):
         await websocket.close(code=1008, reason="EchoSpeak API auth required")
         return
     offered_protocols = {
@@ -283,21 +283,21 @@ async def gateway_ws(websocket: WebSocket):
         q: queue.Queue = queue.Queue()
         cancel_event = threading.Event()
         _register_query_cancellation(request_id, thread_id or "default", cancel_event)
-        _metric_inc("requests", 1)
-        _start_agent_thread(
-            agent=agent,
-            message=message,
-            include_memory=include_memory,
-            thread_id=thread_id,
-            workspace=payload.get("workspace"),
-            request_id=request_id,
-            q=q,
-            cancel_event=cancel_event,
-            thinking_enabled=thinking_enabled,
-            reasoning_effort=reasoning_effort,
-        )
-
         try:
+            _metric_inc("requests", 1)
+            _start_agent_thread(
+                agent=agent,
+                message=message,
+                include_memory=include_memory,
+                thread_id=thread_id,
+                workspace=payload.get("workspace"),
+                request_id=request_id,
+                q=q,
+                cancel_event=cancel_event,
+                thinking_enabled=thinking_enabled,
+                reasoning_effort=reasoning_effort,
+            )
+
             first = True
             startup_timeout = max(
                 1.0,

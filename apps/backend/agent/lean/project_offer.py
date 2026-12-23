@@ -18,6 +18,7 @@ under a running turn.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import uuid
 from dataclasses import dataclass
@@ -69,7 +70,7 @@ def offer(raw: str) -> Offer:
     text = str(raw or "").strip().strip("`\"'")
     if not text:
         return Offer(problem="Give the folder's full path.")
-    path = Path(text).expanduser()
+    path = Path(os.path.expanduser(text))
     if not path.is_absolute():
         return Offer(problem=f"Give the full path of {text!r} (for example ~/Work/{text}), after checking where it is.")
     from agent.lean import file_access

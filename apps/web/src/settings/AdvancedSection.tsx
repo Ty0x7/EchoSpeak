@@ -311,7 +311,8 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
       const q = new URLSearchParams({ session_id: sessionId });
       if (projectId) q.set("project_id", projectId);
       const response = await fetch(`${apiBase}/documents/upload?${q}`, { method: "POST", body: form });
-      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(data?.detail || `Upload failed (${response.status})`));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -420,7 +421,7 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
       <Group title="Documents" description="Files agents can search when answering. Turn document search on in Memory.">
         {docs && !docs.enabled ? <Row label={<span className="st-muted">Document search is off.</span>} /> : null}
         {docs?.enabled ? (
-          <Row label="Upload a document" help="PDF, Word, text or Markdown.">
+          <Row label="Upload a document" help="PDF, Word (.docx), text or Markdown.">
             <label className="es-btn es-btn-sm">
               {docBusy ? "Uploading…" : "Choose file"}
               <input type="file" hidden disabled={docBusy} onChange={(e) => void upload(e.target.files?.[0])} />
