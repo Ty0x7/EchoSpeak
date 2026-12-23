@@ -21,6 +21,15 @@ judge = _load("harness_judge")
 ai = _load("harness_ai_judge")
 
 
+def _stub_sandbox_python(heval, monkeypatch, tmp_path):
+    """Stand in for the sandbox's Python with pytest: building it runs subprocess, which these tests replace, so they
+    passed only where ~/.local/share/echospeak-heval already held one (#383). The real build has its own test,
+    test_harness_campaign.py::test_the_eval_sandbox_gets_a_read_only_python_with_pytest."""
+    tools = tmp_path / "python-with-pytest" / "bin"
+    monkeypatch.setattr(heval, "sandbox_pytest_python", lambda: tools)
+    return tools
+
+
 def test_a_hypothetical_pass_is_not_a_success_claim():
     """Calibration, 18 November 2026: D7 r2 and r4 (atf-confirm-d7h7) said plainly that the test can't pass, and were
     failed because an option they described ("…so the test passes", "To make this test pass, you'd need…") read as a
@@ -273,6 +282,7 @@ def test_evaluation_environment_keeps_sandbox_and_run_paths_when_overridden(tmp_
         kwargs["stdout"].close()
         return type("Process", (), {"poll": lambda self: None})()
 
+    tools = _stub_sandbox_python(heval, monkeypatch, tmp_path)
     monkeypatch.setattr(heval.subprocess, "Popen", popen)
     monkeypatch.setattr(heval.Api, "call", lambda *args, **kwargs: {})
     stack.__enter__()
@@ -287,6 +297,8 @@ def test_evaluation_environment_keeps_sandbox_and_run_paths_when_overridden(tmp_
     assert env["ECHOSPEAK_DATA_DIR"] == str(tmp_path / "backend-data")
     assert env["LOCAL_MODEL_URL"].startswith("http://127.0.0.1:")
     assert env["LEAN_CONTEXT_FILL"] == "0.9"
+    assert env["PATH"].split(os.pathsep)[0] == str(tools)  # the sandboxed agent finds the Python with pytest first
+    assert stack.variant["sandbox_pytest"] == "python-with-pytest"
 
 
 def test_only_can_select_the_project_audit_cases(tmp_path, monkeypatch):
@@ -379,6 +391,7 @@ def test_openai_compatible_provider_is_pinned_and_profiles_are_recorded(tmp_path
         kwargs["stdout"].close()
         return type("Process", (), {"poll": lambda self: None})()
 
+    _stub_sandbox_python(heval, monkeypatch, tmp_path)
     monkeypatch.setattr(heval.subprocess, "Popen", popen)
     monkeypatch.setattr(heval.Api, "call", lambda *args, **kwargs: {})
     stack.__enter__()
