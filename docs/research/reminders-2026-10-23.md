@@ -115,5 +115,5 @@ This release adds reminders on the existing Routines infrastructure, Windows not
 - **The app must be running.** Reminders fire only while EchoSpeak runs. With the tray setting on, closing the window doesn't stop it. Shutting down or signing out does, and there is no start-with-Windows yet. A missed reminder arrives, marked late, at the next start.
 - **Up to a minute late.** The scheduler checks every 60 seconds, and the desktop notification follows within about 5 seconds.
 - **Clicking a notification doesn't open its chat.** On Windows, notification actions aren't available through the plugin. Use the tray icon; the reminder is in its chat.
-- **Times are local.** A reminder set before a time-zone change fires at the stored moment (it keeps its UTC offset).
+- **Times are local.** A reminder keeps its clock time when the clocks change (`agent/local_time.py`). One set before you move to another time zone fires at the stored moment (it keeps its UTC offset).
 - **Editing.** Reminders can't be edited on the Routines page (only cancelled). Ask Echo to cancel and set a new one.
