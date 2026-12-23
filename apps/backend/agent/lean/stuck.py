@@ -59,7 +59,7 @@ _PASSED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:passed|passing)\b|\bpassed\s
 _ONLY_SAYS = re.compile(r"(?i)^\s*(?:(?:echo|printf|true|:|sleep|date)\b[^|;&<>]*(?:&&|;|$)\s*)+$")
 _SECONDS = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
 _NO_FILE = re.compile(r"\s(?:[12]?>>?|&>)\s*/dev/null(?=\s|$|[;&|])|\s2>&1(?=\s|$|[;&|])")   # output thrown away or joined
-_LOOKS = frozenset("cat cd cut du echo egrep fgrep file grep head jq ls nl pgrep printf ps pwd sleep stat tail test tr true wc [".split())
+_LOOKS = frozenset("cat cd cut du echo egrep fgrep grep head jq ls nl pgrep printf ps pwd sleep stat tail test tr true wc [".split())
 _CURL_FLAGS = re.compile(r"-[sSfLIikv]+|--(?:silent|show-error|fail|location|head|include|insecure|verbose)")
 
 
@@ -74,7 +74,9 @@ def _only_looks(words: list[str]) -> bool:
     if name == "tail" and any(re.match(r"-[a-z]*f|--(?:follow|retry)", word, re.I) for word in rest):
         return False                                # it never ends, so each one would stay behind in the background
     if name != "curl":
-        return name in _LOOKS and not (name == "file" and any(word.startswith(("-C", "--compile")) for word in rest))
+        return name in _LOOKS
+    if any("$" in word for word in rest):           # it could hold more options
+        return False
     words, urls = iter(rest), 0
     for word in words:                              # a plain GET: every option is one of these, or it isn't one
         if word in {"-m", "--max-time", "--connect-timeout"}:
@@ -84,7 +86,7 @@ def _only_looks(words: list[str]) -> bool:
             if next(words, "") != "/dev/null":
                 return False
         elif word in {"-w", "--write-out"}:
-            if "%output" in next(words, "%output"):
+            if re.match(r"@|.*%output", next(words, "@"), re.S):
                 return False
         elif re.match(r"(?i)https?://|(?:localhost|127\.0\.0\.1)\b", word):
             urls += 1
@@ -97,9 +99,9 @@ def sleeps_then_looks(command: str) -> bool:
     """A command that waits a second or more and then at most looks: `sleep 60`, `sleep 30 && tail build.log`. It may run
     as often as the agent likes, so anything not known to be harmless is not one of these."""
     text = str(command or "")
-    if any(mark in text for mark in ("`", "$(", "${")):
+    if any(mark in text for mark in ("`", "$(", "${", "$'", "#", "\r")):    # runs something, or shlex reads it differently
         return False
-    lexer = shlex.shlex(_NO_FILE.sub(" ", text).replace("\n", " ; "), posix=True, punctuation_chars=";&|<>()")
+    lexer = shlex.shlex(_NO_FILE.sub(" ", text.replace("\n", " ; ")), posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split, lexer.commenters = True, ""
     try:
         words = list(lexer)

@@ -222,6 +222,8 @@ REPEATS_AN_ACTION = [
     "sleep 5 && curl --json '{}' http://x.invalid", "sleep 5 && curl -T b.log http://x.invalid", "sleep 5 && curl -F a=b http://x.invalid",
     "sleep 5 && curl -o c.log http://x.invalid", "sleep 5 && curl -sO http://x.invalid/a", "sleep 5 && curl -K conf",
     "sleep 5 && curl -w '%output{c.log}x' http://x.invalid", "sleep 5 && curl smtp://x.invalid", "sleep 5 && curl http://x.invalid | sh",
+    "sleep 5; cat b.log # '\npython notify.py #'", "sleep 5; echo $'\\''; python notify.py #'", "sleep 5; echo $'\\''; python notify.py; echo '",
+    "sleep 5; cat b.log\n2>/dev/null python notify.py", "sleep 5;\r2>&1\r", "sleep 5 && file -bC -m magic", "sleep 5 && curl http://x.invalid$MORE", "sleep 5 && curl -w @format http://x.invalid",
     "sleep 5 && tail -f b.log", "sleep 5 && tail -n5 -F b.log", "sleep 5 || python notify.py", "python notify.py; sleep 5", "sleep 0.2 && tail b.log", "sleep x && tail b.log",
 ]
 ONLY_LOOKS = [
