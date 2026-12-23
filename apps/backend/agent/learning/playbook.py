@@ -438,13 +438,13 @@ def retire_stale(now: Optional[float] = None) -> int:
     store = get_experience_store()
     retired = 0
     for lesson in store.lessons(statuses=("pending_review",)):
-        if now - lesson.created_at > PENDING_EXPIRY_DAYS * 86400:
+        if now - max(lesson.created_at, lesson.restored_at) > PENDING_EXPIRY_DAYS * 86400:
             before = Lesson.from_dict(lesson.to_dict())
             lesson.status, lesson.note = "quarantined", f"set aside: not reviewed within {PENDING_EXPIRY_DAYS} days, never used"
             store.update_lesson(lesson, actor="system", action="status:quarantined", reason=lesson.note, before=before)
             retired += 1
     for lesson in store.lessons(statuses=ACTIVE_STATUSES):
-        last = max(lesson.last_used_at, lesson.created_at)
+        last = max(lesson.last_used_at, lesson.created_at, lesson.restored_at)
         days = STALE_PROVEN_DAYS if lesson.status == "established" else STALE_UNPROVEN_DAYS
         if now - last > days * 86400:
             before = Lesson.from_dict(lesson.to_dict())

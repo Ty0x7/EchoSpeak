@@ -155,6 +155,7 @@ class Lesson:
     last_used_at: float = 0.0
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    restored_at: float = 0.0  # when the owner last put it back: unused time counts from here again
     edited: bool = False
     note: str = ""  # why it has its status (shown to the owner)
     # Set when it was learned about one project: only read in that project.

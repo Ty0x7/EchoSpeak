@@ -333,6 +333,8 @@ def lesson_action(lesson_id: str, action: str) -> Lesson:
     lesson.status, lesson.note = status, note
     if action in {"approve", "promote"}:
         lesson.trusted = True  # the owner vouched for it
+    if action == "restore":
+        lesson.restored_at = time.time()  # or the next upkeep retires it again as long unused
     return store.update_lesson(lesson, actor="owner", action=action, reason=note, before=before)
 
 
@@ -371,6 +373,7 @@ def rollback_lesson(lesson_id: str, event_id: int) -> Optional[Lesson]:
                                    before=before)
     restored = Lesson.from_dict(snapshot)
     restored.note = f"rolled back to before: {event['action']}"
+    restored.restored_at = time.time()
     if current is None:
         return store.add_lesson(restored, actor="owner", reason=f"restored from event {event_id}")
     return store.update_lesson(restored, actor="owner", action="rollback", reason=f"to before event {event_id}",
