@@ -24,6 +24,7 @@ from .client import ApiError, Client, ConnectError
 
 RECORD = "terminal-backend.json"
 LOG_NAME = "terminal-backend.log"
+LOG_LIMIT = 10_000_000  # bytes; a longer log is set aside at the next start
 
 
 class BackendError(Exception):
@@ -117,6 +118,7 @@ def start_detached(env: Mapping[str, str] = os.environ, wait: float = 180.0,
     key = secrets.token_urlsafe(32)
     child_env = discovery.serve_env(port, key, env)
     log_path = Path(child_env["ECHOSPEAK_LOGS_DIR"]) / LOG_NAME
+    rotate_log(log_path)
     with open(log_path, "ab") as log:
         os.chmod(log_path, 0o600)
         log.write(f"\n=== echospeak terminal: starting backend on 127.0.0.1:{port} at {time.ctime()} ===\n".encode())
@@ -153,6 +155,15 @@ def start_detached(env: Mapping[str, str] = os.environ, wait: float = 180.0,
     except (ConnectError, ApiError):
         pass
     return discovery.Endpoint(f"http://127.0.0.1:{port}", key, "started", version=version, pid=child.pid)
+
+
+def rotate_log(path: Path) -> None:
+    """Before a start, move a log that grew past LOG_LIMIT to ``<name>.1`` (one is kept), so it can't grow for ever."""
+    try:
+        if path.stat().st_size > LOG_LIMIT:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except OSError:
+        pass  # no log yet, or it is held open: keep appending
 
 
 def _tail(path: Path, lines: int = 6) -> str:

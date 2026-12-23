@@ -161,7 +161,7 @@ def docker_network() -> str:
 
 # In the sandbox the workspace folders are still your real files.
 _WORKSPACE_DESTRUCTIVE = re.compile(
-    r"(?ix)(^|[\s;&|(])(rm\s|rmdir|unlink\s|shred\s|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--|"
+    r"(?ix)(^|[\s;&|(])(rm\s|rmdir|unlink\s|shred\s|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--(?!track|orphan|detach)|"
     r"git\s+push|git\s+rebase|git\s+restore|git\s+branch\s+-D|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|"
     r"gh\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|gh\s+api|"
     r"find\s+.*-delete|truncate\s)"
