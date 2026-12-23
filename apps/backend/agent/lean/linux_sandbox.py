@@ -11,8 +11,10 @@ docs/research/provider-and-isolation.md):
 - Files: the whole system is read-only. Only the session's workspace folders, a private
   /tmp and the package caches (~/.cache, ~/.npm) are writable.
 - Credentials: credential folders and files in your home (ssh, gpg, cloud CLIs, keyrings,
-  browser profiles), EchoSpeak's own data folder and your session's runtime folder
-  (/run/user/<uid>: D-Bus, ssh-agent, keyring and Wayland sockets) are hidden.
+  browser profiles) and EchoSpeak's own data folder are hidden.
+- Services on this PC: /run is empty in there, because a read-only mount doesn't stop a command from
+  connecting to a socket file (D-Bus, Docker, virtual machines, ssh-agent, keyring, Wayland). Only the
+  name server file, USB drives and NixOS's programs are put back (``RUN_KEEP``).
 - Network: none unless the command asked and was allowed. A chat's commands share one network of
   their own with only a loopback device (``network_holder``), so a dev server one command starts
   answers on 127.0.0.1 to the next one. That network has no route to this PC's ports or the internet.
@@ -20,10 +22,11 @@ docs/research/provider-and-isolation.md):
   (no typing into your terminal), no new privileges (sudo and setuid don't work) and no
   capabilities.
 
-What it doesn't do: other files in your home stay readable (as in Claude Code's and Codex's
-defaults), it's no defense against kernel bugs, and commands you approve to run outside it
-aren't confined. When the sandbox can't start, commands are refused or ask; they never
-silently run unconfined.
+What it doesn't do: a service that keeps its socket file outside /run and /tmp can still be reached, and
+with ``network`` so can one on an abstract socket; other files in your home stay readable (as in Claude
+Code's and Codex's defaults), it's no defense against kernel bugs, and commands you approve to run outside
+it aren't confined. When the sandbox can't start, commands are refused or ask; they never silently run
+unconfined.
 """
 
 from __future__ import annotations
@@ -51,6 +54,11 @@ CACHE_DIRS = (".cache", ".npm")
 # Variables that point a command at a socket outside the sandbox.
 _SOCKET_VARS = ("DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "WAYLAND_DISPLAY", "DISPLAY",
                 "XDG_RUNTIME_DIR", "DOCKER_HOST")
+
+# Where services keep their sockets, and what a command needs from there: USB drives, and on NixOS every program.
+RUN_DIR = Path("/run")
+RUN_KEEP = ("media", "current-system", "opengl-driver", "opengl-driver-32")
+RESOLV_CONF = Path("/etc/resolv.conf")
 
 _CHECK: dict[str, object] = {"at": 0.0, "ok": False, "detail": "not checked"}
 
@@ -100,6 +108,27 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def _hidden_run() -> list[str]:
+    """An empty /run with the few things commands need put back, read-only."""
+    args = ["--tmpfs", str(RUN_DIR)]
+    for name in RUN_KEEP:
+        args += ["--ro-bind-try", str(RUN_DIR / name), str(RUN_DIR / name)]
+    # /etc/resolv.conf is usually a link into /run (systemd-resolved, NetworkManager). The file alone is put back, at
+    # the place where the link enters /run: the folder beside it holds the resolver's own socket.
+    try:
+        real, link = RESOLV_CONF.resolve(strict=True), RESOLV_CONF
+        for _ in range(16):
+            link = link.parent.resolve() / link.name
+            if _inside(link, RUN_DIR):
+                return [*args, "--ro-bind-try", str(real), str(link)]
+            if not link.is_symlink():
+                break
+            link = link.parent / os.readlink(link)
+    except (OSError, RuntimeError):
+        pass  # no name server file: nothing to put back
+    return args
+
+
 def network_holder(info_fd: int) -> list[str]:
     """A process that only holds a loopback-only network (and the user namespace that owns it) for a chat.
 
@@ -132,7 +161,7 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     """The bwrap command line that runs ``argv`` confined as described in the module docstring.
 
     Order matters, because bwrap applies mounts in order:
-    1. the read-only system;
+    1. the read-only system, with /tmp and /run emptied;
     2. the writable folders;
     3. the hidden ones, so a workspace set to your home folder still can't read ~/.ssh;
     4. workspaces that lie inside a hidden folder are mounted again, so they stay usable
@@ -146,13 +175,15 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
     exe = bwrap_path() or "bwrap"
     home = (home or Path.home()).resolve()
     roots = _existing(Path(p).resolve() for p in writable if str(p))
-    args = [exe, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    # The whole computer as the workspace is mounted first: mounted later, it would bring back /run, /tmp and /proc.
+    whole = "--bind" if Path("/") in roots else "--ro-bind"
+    roots = [root for root in roots if root != Path("/")]
+    args = [exe, whole, "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", *_hidden_run()]
     for path in _existing(home / rel for rel in CACHE_DIRS):
         args += ["--bind", str(path), str(path)]
     for root in roots:
         args += ["--bind", str(root), str(root)]
     hide_dirs = [home / rel for rel in HIDDEN_DIRS] + [Path(p).resolve() for p in hidden if str(p)]
-    hide_dirs.append(Path(f"/run/user/{os.getuid()}"))
     masked = [path for path in _existing(hide_dirs) if path.is_dir()]
     for path in masked:
         args += ["--tmpfs", str(path)]
