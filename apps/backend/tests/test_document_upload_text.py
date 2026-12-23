@@ -304,3 +304,23 @@ def test_words_in_other_old_encodings_are_refused(upload, encoding, words, befor
 def test_old_cyrillic_text_is_refused_beside_a_drawn_line(upload):
     text = "\u2014" * 60 + "\n\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440"
     refused(upload("notes.txt", text.encode("cp1251")), 415, "UTF-8")
+
+
+def test_one_endless_row_of_letters_is_judged_in_little_memory():
+    import tracemalloc
+
+    from agent.document_text import _not_western
+
+    data = b"\xe9\x9c\xea\x8c" * 25_000
+    tracemalloc.start()
+    try:
+        assert _not_western(data)
+        assert tracemalloc.get_traced_memory()[1] < 20 * len(data)
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_long_western_text_is_judged_as_a_whole(upload):
+    plain = "More plain English text here.\n" * 40_000
+    text = "Vowels: \u00c1\u00c9\u00cd\u00d3\u00da\n" + plain + "Informaci\u00f3n m\u00e1s r\u00e1pida, a\u00f1o pr\u00f3ximo.\n" * 100
+    assert upload("notes.txt", text.encode("cp1252"))[1] == text.strip()

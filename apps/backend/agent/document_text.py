@@ -153,7 +153,8 @@ def _not_western(data: bytes) -> bool:
     # Shift-JIS katakana puts an ASCII byte in every letter, so it makes no rows; two kana together settle it.
     if re.search("[\u3040-\u30ff]{2}", data.decode("cp932", errors="ignore")):
         return True
-    rows = list(itertools.islice(re.finditer(rb"[\x80-\xff]{3,}", data), 20_000))
+    # In pieces of 64 at most: one endless row would otherwise become a huge list below.
+    rows = list(itertools.islice(re.finditer(rb"[\x80-\xff]{3,64}", data), 20_000))
     if len(rows) == 20_000:
         data = data[:rows[-1].end()]  # plenty to judge by
     letters = len(data) - len(data.translate(None, bytes(set(range(128, 256)) - set(_WESTERN_SIGNS))))
