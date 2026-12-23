@@ -189,7 +189,7 @@ def read_authority(turn: dict[str, Any]) -> str:
 def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tuple[Path, int, int]]:
     """(file, first, last) line ranges the turn displayed with file_read or a plain terminal read, newest first,
     merged per file; only files inside the project that aren't secrets (#248: a "continue" turn re-opened them)."""
-    from agent.lean import file_access, quarantine, read_ledger, read_outline
+    from agent.lean import downloads, file_access, quarantine, read_ledger, read_outline
     from agent.lean.secret_files import is_secret_path
 
     base = Path(root)
@@ -230,7 +230,8 @@ def carried_ranges(turn: dict[str, Any], root: str, project_id: str) -> list[tup
         except (OSError, RuntimeError):
             continue
         if (not target.is_relative_to(base.resolve()) or is_secret_path(str(target)) or not target.is_file()
-                or file_access.sensitive(target, [base]) or (screened and quarantine.is_document(str(target)))):
+                or file_access.sensitive(target, [base]) or (screened and quarantine.is_document(str(target)))
+                or downloads.holds(target, base)):   # outside text too, when the project is a folder above Downloads
             continue
         found.setdefault(target, []).append((first, last))
     out: list[tuple[Path, int, int]] = []

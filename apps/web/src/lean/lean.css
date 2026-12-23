@@ -680,8 +680,6 @@
   box-shadow: var(--es-sheen), 0 0 0 4px rgba(var(--es-edge-rgb), calc(0.04 * var(--es-edge-k)));
 }
 .echo-root.echo-root .input-field::placeholder { color: var(--es-faint); }
-.echo-root.echo-root .session-folder-strip { border-radius: 10px 10px 0 0; border-color: var(--es-line); background: rgba(var(--es-wash-rgb), calc(0.025 * var(--es-wash-k))); }
-.echo-root.echo-root .session-folder-strip + .input-field { border-top-left-radius: 0 !important; }
 .echo-root.echo-root .send-button {
   width: 46px;
   height: 46px;
@@ -781,14 +779,6 @@
   font-weight: 600 !important;
 }
 .echo-root.echo-root .es-new-chat:hover { background: var(--es-glass-2) !important; border-color: var(--es-line-3) !important; }
-.echo-root.echo-root .session-folder-strip {
-  gap: 10px;
-  padding: 4px 11px;
-  font: 500 10.5px/1.3 var(--es-font);
-  color: var(--es-faint);
-  letter-spacing: 0;
-}
-.echo-root.echo-root .session-folder-strip b { color: var(--es-dim) !important; font-weight: 600; }
 .echo-root.echo-root .context-meter-wrap { border-radius: 14px; }
 .echo-root.echo-root .chat-scroll { gap: 6px; }
 

@@ -41,7 +41,10 @@
 @keyframes ef-arrive { from { scale: .55; opacity: 0; } }
 @keyframes ef-say { from { scale: .6; opacity: 0; } }
 @media (max-width: 760px) {
-  /* Echo stands over the words; the opening's padding (home.css) keeps the words below it on every screen height. */
-  .ef { --f: var(--hero-f); --ef-dy: 8px; --ef-x: 50%; --ef-y: calc(var(--header-h) + 52px + var(--f) / 2); }
-  .ef-line { font-size: .9375rem; padding: 8px 13px; }
+  /* Echo leans over the bottom right edge, as on the list pages, and looks up at the words. The opening's padding
+     (home.css) keeps the words above it on every screen height. */
+  .ef { --f: var(--hero-f); --ef-dy: 8px; --ef-x: calc(100% - var(--site-gutter) - var(--f) / 2); --ef-y: calc(100% - var(--f) * .2); }
+  .ef-face { translate: calc(-50% + var(--gx) * 12px) calc(-50% + var(--gy) * var(--ef-dy)); }
+  .ef .face > i { translate: calc((var(--gx) - .35) * var(--s) * .1) calc((var(--gy) * .7 - 1.9) * var(--s) * .1); }
+  .ef-line { left: auto; top: auto; right: calc(var(--site-gutter) + var(--f) + 12px); bottom: calc(var(--f) * .42); translate: none; padding: 8px 13px; border-radius: 16px 16px 4px 16px; font-size: .9375rem; transform-origin: 100% 100%; }
 }

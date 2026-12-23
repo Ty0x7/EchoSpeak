@@ -13,6 +13,7 @@
 .t-window { position: relative; padding-top: 58px; }
 .t-frame { position: relative; z-index: 1; height: 100%; min-height: 552px; border-radius: 14px 14px 0 0; background: #fff; box-shadow: 0 30px 70px -34px rgba(12, 34, 96, .5); overflow: hidden; }
 .t-screen { display: flex; flex-direction: column; gap: 12px; height: 100%; padding: 22px clamp(14px, 2vw, 26px) 18px; color: #10182b; font: 500 .875rem/1.55 var(--mono); }
+.t-log { display: contents; }
 .t-screen p { margin: 0; overflow-wrap: anywhere; }
 .t-screen b { font-weight: 750; }
 .t-banner { display: grid; grid-template-columns: 62px 1fr; align-items: center; gap: 16px; color: #56607a; }
@@ -55,4 +56,33 @@
   .t-panel { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .t-copy { padding-bottom: 18px; }
 }
-@media (max-width: 520px) { .t-diff { margin-left: 0 !important; padding-inline: 8px; } .t-screen { font-size: .75rem; gap: 10px; } .t-banner { grid-template-columns: 48px 1fr; gap: 12px; } .t-frame { min-height: 0; } .t-foot span + span { display: none; } }
+/* On a phone the window is square. The log scrolls up as the job goes on, and Echo has the corner beside the input. */
+@media (max-width: 640px) {
+  .t-window { padding-top: 0; }
+  .t-frame { aspect-ratio: 1; height: auto; min-height: 0; max-height: 460px; width: 100%; }
+  .t-frame .t-screen { gap: 0; padding: 14px 14px 12px; }
+  .t-screen { font-size: .75rem; }
+  .t-log { display: flex; flex: 1 1 0; flex-direction: column; justify-content: flex-end; gap: 9px; min-height: 0; padding-bottom: 10px; overflow: hidden; }
+  .t-log > * { flex: none; } .t-log::after { content: ""; flex: 1 0 0; margin-top: -9px; }
+  .t-banner { grid-template-columns: 34px 1fr; gap: 11px; line-height: 1.4; }
+  .t-frame .t-ask { padding: 3px 0; } .t-diff { margin-left: 0 !important; padding-inline: 8px; }
+  .t-frame :is(.t-input, .t-foot) { margin-right: 58px; } .t-frame .t-input { margin-top: 0; padding: 7px 0; } .t-frame .t-input span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .t-frame .t-foot { padding-top: 7px; font-size: .75rem; } .t-foot span + span { display: none; }
+  .t-panel[data-stage="0"] [data-at], .t-panel[data-stage="1"] [data-at]:not([data-at="1"]),
+  .t-panel[data-stage="2"] [data-at]:not([data-at="1"], [data-at="2"]), .t-panel[data-stage="3"] :is([data-at="4"], [data-at="5"], [data-at="6"]),
+  .t-panel[data-stage="4"] :is([data-at="5"], [data-at="6"]), .t-panel[data-stage="5"] [data-at="6"] { display: none; }
+
+  /* The client's own faces: down at the page while it reads, bouncing while it works, happy when the checks pass. */
+  .t-panel .t-echo { --px-line: #1b53d6; --px-eye: #fff; z-index: 2; left: auto; right: 14px; top: auto; bottom: 14px; scale: .9167; transform-origin: 100% 100%; }
+  .t-echo .px-w { fill: #1b53d6; } .t-echo .px-shadow { display: none; }
+  .t-panel[data-stage="1"] .t-echo .px-eyes { transform: translate(-1px, 0); }
+  .t-panel[data-stage="2"] .t-echo .px-eyes { transform: translate(0, 2px); }
+  .t-panel[data-stage="6"] .t-echo .px-eyes { visibility: hidden; animation: none; } .t-panel[data-stage="6"] .t-echo .px-shut { animation: none; }
+  .t-panel[data-stage="6"] .t-echo .px-happy { visibility: visible; }
+}
+@media (max-width: 640px) and (prefers-reduced-motion: no-preference) {
+  .t-panel:is([data-stage="1"], [data-stage="2"]) .t-echo[data-mood="walk"] .px-jump { animation: px-bob .92s steps(1) infinite; }
+  .t-panel[data-stage="2"] .t-echo .px-eyes { animation: t-read 1.2s steps(1) infinite; }
+  .t-panel[data-stage="2"] .t-echo .px-shut { animation: none; } /* so both start again together: a blink needs the two */
+}
+@keyframes t-read { 0%, 100% { transform: translate(-1px, 2px); } 33% { transform: translate(0, 2px); } 66% { transform: translate(1px, 2px); } }

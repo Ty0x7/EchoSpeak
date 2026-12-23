@@ -64,6 +64,22 @@ export function watchSettings(apiBase: string, listener: SettingsListener): () =
   };
 }
 
+/** Why PUT /settings was refused, in the backend's words. ``saved`` when the change is stored all the same, only not
+ * in use yet. */
+export async function saveProblem(response: Response): Promise<{ message: string; saved: boolean }> {
+  const text = await response.text().catch(() => "");
+  try {
+    const body = JSON.parse(text);
+    if (typeof body?.detail === "string") return { message: body.detail, saved: body.saved === true };
+  } catch { /* not JSON: as it came */ }
+  return { message: text || `HTTP ${response.status}`, saved: false };
+}
+
+/** What the owner must know about their settings file itself (damaged, or not loaded), or "". */
+export function settingsNotice(data: { issues?: { key: string; message: string }[] } | null): string {
+  return data?.issues?.find((issue) => issue.key === "settings_file")?.message || "";
+}
+
 /** After this window saved a change itself: skip its own revision so the watcher doesn't report it back, but only
  * when it is exactly the next one. Any other jump means someone else saved in between, and the next poll re-reads. */
 export function noteOwnRevision(apiBase: string, revision: unknown): void {

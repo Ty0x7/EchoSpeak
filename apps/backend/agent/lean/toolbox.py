@@ -223,6 +223,7 @@ _FAILURE_PREFIXES = (
     # The rest of agent/tools.py (review R5: 93 failure messages in 36 tools counted as success,
     # among them "Email send failed: …"). Exact starts, never a keyword anywhere: file and page
     # content returned by a tool can begin with any word.
+    "destination already exists", "path is a directory. set recursive",  # file_move, file_copy, file_delete
     "file not found", "path not found", "source path not found", "workspace path not found",
     "cwd not found", "original email", "email send failed", "email reply failed", "email read failed",
     "email search failed", "email get_thread failed", "discord bot client not available",
@@ -351,6 +352,7 @@ class ToolResult:
     effects: list[dict[str, Any]] = field(default_factory=list)
     uncertain: bool = False  # execution lost its receipt; unsafe to repeat automatically
     own_words: bool = False  # a failure in EchoSpeak's own words: nothing from the tool's source is in it
+    outside: bool = False  # a sandbox command that fetched with "Always on" internet: what it printed is outside text
 
     def __post_init__(self) -> None:
         if not self.outcome:
@@ -942,6 +944,8 @@ class Toolbox:
                 from agent.lean.terminal import BoundPlace
 
                 args["where"] = BoundPlace(terminal.effective_where(args))
+                if args["where"] != "host" and self._asks_internet_plainly(args):
+                    args["network"] = True
         if resolved == "terminal_run":
             args.pop("where", None)  # it runs where the setting says and has no such argument: the checks and card neither
         if resolved == "create_media":
@@ -949,6 +953,15 @@ class Toolbox:
             args["provider"], args["model"] = resolve_selection(str(args.get("kind") or "image"),
                 str(args.get("provider") or ""), str(args.get("model") or ""))
         return resolved, args
+
+    def _asks_internet_plainly(self, args: dict[str, Any]) -> bool:
+        """curl or wget of a web address, once "Always on" waits for a call to ask (terminal._outside_text_read): its
+        card is shown anyway (policy._downloads_unflagged), so the internet it needs is on the card and granted by it."""
+        from agent.lean import web_commands
+        from agent.lean.terminal import network_policy
+
+        return (bool(getattr(self, "taint", None)) and network_policy() == "on"
+                and web_commands.downloads(str(args.get("command") or args.get("cmd") or "")))
 
     def tool_context(self) -> dict[str, Any]:
         root = str(self.project_root or "").strip()
@@ -964,6 +977,8 @@ class Toolbox:
             "project_root": root,
             # Folders the owner allowed for reading only (set by the loop per call, agent/lean/file_access.py).
             "read_roots": list(getattr(self, "read_roots", None) or []),
+            # The request already holds text from outside (set by the loop: LeanTurn.taint).
+            "outside_text": bool(getattr(self, "taint", None)),
             "lean_runtime": True,
         }
 
@@ -976,6 +991,10 @@ class Toolbox:
             return ToolResult(False, f"Blocked by the user's privacy setting: {blocked} This is intended, not a fault: "
                               "don't retry it or look for another way around it. Continue without it, or tell the "
                               "user what it would need.", 0, outcome="refused")
+        from agent.lean.secret_files import refuse_marker_write
+        marker = self._in_tool_context(lambda: refuse_marker_write(name, args))
+        if marker:
+            return ToolResult(False, marker, 0, outcome="refused")
         snap = self._file_snapshot(name, args)
         # Connections the tool makes count as its component's (agent/privacy.py backstop).
         with privacy.scope(privacy.tool_component(name, args)):
@@ -1009,6 +1028,12 @@ class Toolbox:
         from agent.lean import evidence
 
         return self._in_tool_context(lambda: evidence.file_removal_state(answer, timeline))
+
+    def recorded_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        """A call's arguments for the event stream and the saved turn (agent/lean/secret_files.py)."""
+        from agent.lean.secret_files import recorded_args
+
+        return self._in_tool_context(lambda: recorded_args(args))
 
     def _file_snapshot(self, name: str, args: dict[str, Any]):
         from agent.lean import file_changes
@@ -1058,6 +1083,32 @@ class Toolbox:
             logger.debug("Proposed file_change for {} failed", name, exc_info=True)
             return None
 
+    def script_delete(self, name: str, args: dict[str, Any]) -> str:
+        """What a command's card says when it runs a saved file that deletes files, or "". Nothing is run."""
+        from agent.lean import script_deletes, terminal
+
+        name = self.resolve_name(name)
+        if name not in {"terminal", "terminal_run", "process_start"} or not isinstance(args, dict):
+            return ""
+        root = str(self.project_root or "")
+        try:
+            folder, _error = self._in_tool_context(lambda: terminal.working_folder(root, args.get("cwd")))
+            return script_deletes.found(str(args.get("command") or args.get("cmd") or ""), folder,
+                                        lambda path: terminal.to_host_path(path, root), terminal._WORKSPACE_DESTRUCTIVE) if folder else ""
+        except Exception:
+            # A check that fails must not pass for a check that found nothing.
+            logger.warning("Could not check the files a command runs", exc_info=True)
+            return "the files this command runs couldn't be checked, and could delete or overwrite files"
+
+    def leads_to(self, name: str, args: dict[str, Any], path: str) -> bool:
+        """Whether this file call still acts on ``path``, the one its card shows: a link can be pointed elsewhere."""
+        from agent.lean import file_changes
+
+        try:
+            return str(self._in_tool_context(lambda: file_changes.call_path(self.resolve_name(name), args))) == path
+        except Exception:
+            return False
+
     def _unavailable(self, name: str) -> ToolResult:
         """A call to a tool this turn doesn't have: the owner's setting (refused) or a name that doesn't exist (skipped)."""
         from agent.lean import capabilities
@@ -1106,8 +1157,10 @@ class Toolbox:
         if name in self.native:
             from agent.tools import _tool_execution_context
 
+            context = self.tool_context()
+
             def invoke_native():
-                token = _tool_execution_context.set(self.tool_context())
+                token = _tool_execution_context.set(context)
                 try:
                     return self.native[name].func(args)
                 finally:
@@ -1133,7 +1186,8 @@ class Toolbox:
                 output, ok = f"Error: {exc}", False
                 uncertain = uncertain_after(exc)
             return ToolResult(ok, redact_secrets(output), int((time.perf_counter() - started) * 1000),
-                              redact_payload(widgets) if ok else [], uncertain=uncertain or output.lower().startswith("[timed out"))
+                              redact_payload(widgets) if ok else [], uncertain=uncertain or output.lower().startswith("[timed out"),
+                              outside=bool(context.get("brought_outside_text")))
         if name == "web_search" and name in self.entries:
             return self._search_and_read(args)
         return self._run_entry(name, args)

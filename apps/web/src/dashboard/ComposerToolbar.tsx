@@ -19,6 +19,8 @@ type ComposerToolbarProps = {
   thinkingEnabled: boolean; setThinkingEnabled(value: boolean): void;
   voiceReadAloud: boolean; toggleReadAloud(): void; voiceConversationMode: boolean; toggleVoiceMode(): void;
   wakeWordEnabled: boolean; toggleWakeWord(): void; onPermissions?(): void; onProviderSettings?(): void;
+  /** Where the chat works (ProjectChip), beside effort and permissions. */
+  project?: React.ReactNode;
 };
 const EFFORTS: ReasoningEffort[] = ["minimal", "low", "medium", "high", "extra_high", "max", "ultra"];
 const effortLabel = (effort: string) => effort.replace(/_/g, " ").replace(/\b\w/g, letter => letter.toUpperCase());
@@ -43,6 +45,7 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
         disabled={!thinking?.effort || p.switchingProvider} onClick={() => setOpen(open === "effort" ? null : "effort")}><ActionIcon name="think" /><span>{effortLabel(p.reasoningEffort)}</span><Chevron /></button>
       {p.onPermissions ? <button type="button" className="composer-tool composer-permissions" aria-label="Open Echo permissions" onClick={p.onPermissions} title="Echo's current permission settings">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg><span>Permissions</span></button> : null}
+      {p.project}
       {!p.voiceConversationMode ? <button type="button" className={`composer-tool ${p.listening ? "is-on" : ""}`} aria-label={p.listening ? "Finish dictation" : "Dictate a message"} title={p.listening ? "Finish dictation (Ctrl+M)" : "Dictate a message (Ctrl+M)"} disabled={p.voicePhase === "transcribing"} onClick={p.listening ? p.stopMic : p.startMic}><ActionIcon name="mic" /></button> : null}
       <button type="button" className={`composer-tool composer-voice ${p.voiceConversationMode ? "is-on" : ""}`} aria-label="Voice conversation" aria-pressed={p.voiceConversationMode} onClick={p.toggleVoiceMode} title="Talk with Echo using your selected model"><ActionIcon name="voice" /></button>
       <button ref={optionsButton} type="button" className="composer-tool" aria-label="Conversation options" aria-haspopup="dialog" aria-expanded={open === "options"} onClick={() => setOpen(open === "options" ? null : "options")}><ActionIcon name="more" /></button>

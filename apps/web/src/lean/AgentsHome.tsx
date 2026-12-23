@@ -2,9 +2,13 @@ import React from "react";
 import { AgentAvatar } from "./LeanMessage";
 import type { LeanPersona, LeanRoom } from "./types";
 
-/** The agent's one-to-one conversation (its "contact"), if it has one yet. */
+/**
+ * The chat where an agent writes to you by itself (check-ins, notes): the first one that was used. An agent can have
+ * more chats; those are in the left bar and on its page. The same rule as `direct` in the backend's rooms.py.
+ */
 export function directRoom(rooms: LeanRoom[], agentId: string): LeanRoom | undefined {
-  return rooms.find(room => room.kind === "direct" && room.agent_ids.length === 1 && room.agent_ids[0] === agentId);
+  return rooms.filter(room => room.kind === "direct" && room.agent_ids.length === 1 && room.agent_ids[0] === agentId)
+    .sort((a, b) => Number(!a.last_message_at) - Number(!b.last_message_at) || Number(a.created_at || 0) - Number(b.created_at || 0))[0];
 }
 
 /** Echo first (it coordinates), then specialists; most recently messaged first within each. */
