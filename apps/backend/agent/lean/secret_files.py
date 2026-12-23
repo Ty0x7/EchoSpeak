@@ -34,8 +34,8 @@ _ASSIGNMENT = re.compile(r"^(?P<prefix>\s*(?:\d+[|:-]\s?)?[{\[,\s]*(?:export\s+)
                          r"(?:=|:(?!//))\s*)(?P<value>[^\s{\[].*?)(?P<tail>\s*,?\s*)$")
 # A line that is one base64 or base32 value, padded with "=": `c2VjcmV0…Q==` read as a setting with nothing in it.
 _PADDED = re.compile(r"(?P<prefix>\s*(?:\d+[|:-]\s?)?[\"']?)(?P<value>[A-Za-z0-9+/_-]{20,}={1,6})(?P<rest>[\"']?,?\s*$|\s.*)")
-# What such a line can be instead: an empty setting (NEXT_PUBLIC_ANON_KEY=, one case, in words) or a checksum.
-_SETTING_NAME = re.compile(r"(?:[A-Z][A-Z0-9]*[_-][A-Z0-9_-]*|[a-z][a-z0-9]*[_-][a-z0-9_-]*|[A-Z]+|[a-z]+)=|sha\d+-.*")
+# What such a line can be instead: an empty setting (NEXT_PUBLIC_ANON_KEY= or nextPublicAnonKey=, in words) or a checksum.
+_SETTING_NAME = re.compile(r"(?:[A-Za-z][a-z]+(?:[A-Z][a-z]{2,})+|[A-Z][A-Z0-9]*[_-][A-Z0-9_-]*|[a-z][a-z0-9]*[_-][a-z0-9_-]*|[A-Z]+|[a-z]+)=|sha\d+-.*")
 # The credential in a link: `https://user:TOKEN@github.com` (a .git-credentials line) or `https://TOKEN@github.com`.
 # Only it is hidden; the rest of the link stays readable.
 _URL_PASSWORD = re.compile(r"(?P<head>\b[A-Za-z][\w+.\-]*://(?:[^\s/:@]*:)?)[^\s/:@]+(?=@)")
@@ -564,6 +564,54 @@ def _named_paths(args: dict[str, Any]) -> list[str]:
     found = [str(args.get(key) or "") for key in _TARGET_KEYS]
     found.append(str(args.get("path") or args.get("file") or ""))
     return [path for path in dict.fromkeys(found) if path.strip()]
+
+
+# The markers EchoSpeak shows, also escaped for sed or in other capitals; and what a model may shorten them to.
+_MARK = re.compile(r"\\?\[hidden: (?:secret value|key material)\\?\]", re.I)
+_MARK_LIKE = re.compile(r"\\?\[(?:hidden\b[^\]\n]*|redacted secret\\?)\]", re.I)
+_WRITES_CONTENT = frozenset({"file_write", "file_edit", "self_edit", "artifact_write", "notepad_write"})
+_REPLACED_TEXT = frozenset({"old_text", "old_string", "old_content"})
+# Commands that can name a marker without writing it: a search, a printed line, a commit message.
+_ONLY_SHOWS = re.compile(r"\s*(?:git\s+(?:log|grep|commit)|[ef]?grep|rg|echo|printf|cat|head|tail|wc)\s[^<>|;&\n`$]*")
+_ERRORS_AWAY = re.compile(r"\s2>(?:/dev/null|&1)(?=\s|$)")
+
+
+def _only_shows(command: str) -> bool:
+    return all(_ONLY_SHOWS.fullmatch(part) for part in _ERRORS_AWAY.sub(" ", command).split("|"))
+
+
+def refuse_marker_write(name: str, args: dict[str, Any]) -> str:
+    """Why this call isn't run, or "". A model that reads a secrets file sees a marker instead of each value. Written
+    back, the marker would replace the real value, which nobody could recover. A file that isn't a secrets file and
+    already has the marker as its own text (EchoSpeak's code) can still be changed."""
+    args = args or {}
+    if name in {"terminal", "terminal_run", "process_start"}:
+        command = str(args.get("command") or args.get("cmd") or "")
+        if not _MARK.search(command) or _only_shows(command):
+            return ""
+        where = "a file"
+    elif name in _WRITES_CONTENT:
+        path = str(args.get("path") or args.get("file_path") or args.get("filename") or "")
+        secret = bool(path) and _secret_target(path)
+        mark = _MARK_LIKE if secret else _MARK
+        new = sum(len(mark.findall(str(value))) for key, value in args.items() if key not in _REPLACED_TEXT)
+        if not new:
+            return ""
+        target = _resolved(path) if path else None
+        try:
+            if (target is not None and not secret and target.is_file()
+                    and target.stat().st_size <= 2_000_000
+                    and new <= len(mark.findall(target.read_text(encoding="utf-8", errors="replace")))):
+                return ""
+        except OSError:
+            pass
+        where = PurePath(path).name or "a file"
+    else:
+        return ""
+    return (f"Not run: this would write “{HIDDEN}” into {where}. EchoSpeak shows that text in place of a real value you "
+            "can't see, so the real value would be lost. Nothing was changed. Change only the other lines with "
+            "file_edit, leaving out every line with a hidden value. If a hidden value itself must change, ask the user "
+            "to do it.")
 
 
 def guard_output(name: str, args: dict[str, Any], output: str) -> str:
