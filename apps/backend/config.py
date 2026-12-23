@@ -543,14 +543,29 @@ def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: 
         # Successful DPAPI migration removes the plaintext authority. The
         # durable values are preserved by the opaque credential reference.
         _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
-    public_payload.pop(_CREDENTIAL_REFS_KEY, None)
+    refs = public_payload.pop(_CREDENTIAL_REFS_KEY, None)
     if include_secrets:
         return _deep_merge(public_payload, secret_payload)
+    # Marks a payload whose secrets were left out, so writing it back can't be read as "delete them".
+    public_payload[_CREDENTIAL_REFS_KEY] = refs if isinstance(refs, dict) else {}
     return public_payload
 
 
+def _with_saved_secrets(payload: dict[str, Any]) -> dict[str, Any]:
+    """A payload that was read without its secrets, with the saved ones put back under its own changes."""
+    saved = _extract_secret_overrides(read_runtime_override_payload(include_secrets=True, migrate_legacy=False))
+    if "mcp_servers" in saved:   # a server taken out of the payload takes its secrets with it
+        kept = payload.get("mcp_servers") if isinstance(payload.get("mcp_servers"), dict) else {}
+        saved["mcp_servers"] = {name: row for name, row in saved["mcp_servers"].items() if name in kept}
+    return _deep_merge(saved, {key: value for key, value in payload.items() if key != _CREDENTIAL_REFS_KEY})
+
+
 def write_runtime_override_payload(overrides: dict[str, Any]) -> None:
+    """Replace the saved settings. A secret missing from a full payload is deleted; one missing from a payload read
+    with include_secrets=False is kept."""
     payload = overrides if isinstance(overrides, dict) else {}
+    if _CREDENTIAL_REFS_KEY in payload:
+        payload = _with_saved_secrets(payload)
     existing_public = _read_json_dict(SETTINGS_PATH)
     refs = existing_public.get(_CREDENTIAL_REFS_KEY)
     refs = dict(refs) if isinstance(refs, dict) else {}
