@@ -223,7 +223,7 @@ _FAILURE_PREFIXES = (
     # The rest of agent/tools.py (review R5: 93 failure messages in 36 tools counted as success,
     # among them "Email send failed: …"). Exact starts, never a keyword anywhere: file and page
     # content returned by a tool can begin with any word.
-    "destination already exists", "path is a directory. set recursive",  # file_move, file_copy, file_delete
+    "destination already exists", "path is a directory", "path is not a directory",
     "file not found", "path not found", "source path not found", "workspace path not found",
     "cwd not found", "original email", "email send failed", "email reply failed", "email read failed",
     "email search failed", "email get_thread failed", "discord bot client not available",
@@ -235,13 +235,30 @@ _FAILURE_PREFIXES = (
     "desktop automation is disabled", "execution_status=error", "browse failed", "invalid discord",
     "discord contact discovery failed", "could not find user", "discord web read failed", "discord web send failed",
     "no content provided", "search error", "invalid youtube url", "youtube transcript is not available",
+    # Found on 22 December 2026: refusals and faults that still counted as done.
+    "no checkpoints found", "no checkpoint exists for", "invalid checkpoint entry", "checkpoint path is outside",
+    "checkpoint scope could not be verified", "the undo history can't be read",
+    "timed out sending message to", "timed out reading messages from", "message content is required", "message is empty",
+    "discord bot is not enabled", "discord bot is not running", "discord bot is still connecting",
+    "discord bot event loop is unavailable", "discord bot loop is not running", "the bot is not connected to any discord",
+    "unknown discord recipient", "discord recipient '", "discord web is not logged in", "discord ui did not load",
+    "no messages found (discord ui not loaded", "email integration is not enabled",
+    "playwright browsers not available", "desktop automation is only supported", "notepad_write is only supported",
+    "open_chrome is only supported", "binary file detected", "command is empty", "give a query.", "[stopped after",
+    "not a file:", "not a directory:", "path must be within project root", "search timed out.", "skill review blocked",
     # Not failures, so not listed: empty results ("No emails found.", "No matches found …").
 )
 # Structured failure lines some tools print instead of a sentence: "[WEATHER_LIVE] ok=false …",
 # "ExitCode=1 Status=fail …", "Channel 'x' not found in server 'y'".
-_FAILURE_LINE = re.compile(r"^(?:\[[A-Z_]+\]\s+ok=false\b|\[exited with code (?!0\b)-?\d+\b|exitcode=-?\d+\s+status=fail\b|channel '[^'\n]*' not found in server\b"
-                           r"|server '[^'\n]*' not found\.)",
+_FAILURE_LINE = re.compile(r"^(?:\[[A-Z_]+\]\s+ok=false\b|\[exited with code (?!0\b)-?\d+\b|exitcode=-?\d+\s+status=(?:fail|timeout)\b|channel '[^'\n]*' not found in server\b"
+                           r"|server '[^'\n]*' not found\.|'[^'\n]*' is not a text channel\.|file has \d+ lines\. start line \d+ is out of range"
+                           r"|found user '[^'\n]*' but no messages in dm\b|discovered dm url \S+ but failed to save\b"
+                           r"|notepad opened and artifact saved to [^\n]*, but typing failed\b|backup file [^\n]* not found\. re-run undo|[^\n]* was left as it is\. its backup was made by an older version"
+                           r"|skill '[^'\n]*' (?:already exists at|was not found\.)|skill \*\*[^*\n]*\*\* (?:is still experimental|failed activation validation)"
+                           r"|🤖 \*\*remote agent response\*\* \(task: `[^`\n]*`, status: (?:failed|rejected|cancell?ed)\))",
                            re.IGNORECASE)
+# Failures of an action that had already started: it may have taken effect, so it is never repeated blindly.
+_EFFECT_UNKNOWN = re.compile(r"^(?:\[timed out|\[stopped after|timed out sending message to\b|exitcode=124\s+status=timeout\b)", re.IGNORECASE)
 
 
 def looks_failed(output: str) -> bool:
@@ -1083,6 +1100,17 @@ class Toolbox:
             logger.debug("Proposed file_change for {} failed", name, exc_info=True)
             return None
 
+    def replaced_file(self, name: str, args: dict[str, Any]) -> str:
+        """The existing file a move or copy would replace, for its approval card, or ""."""
+        from agent.lean import file_changes
+
+        try:
+            return self._in_tool_context(
+                lambda: file_changes.replaced_file(self.resolve_name(name), args, str(self.project_root or "")))
+        except Exception:
+            logger.debug("Replaced file for {} failed", name, exc_info=True)
+            return ""
+
     def script_delete(self, name: str, args: dict[str, Any]) -> str:
         """What a command's card says when it runs a saved file that deletes files, or "". Nothing is run."""
         from agent.lean import script_deletes, terminal
@@ -1186,7 +1214,7 @@ class Toolbox:
                 output, ok = f"Error: {exc}", False
                 uncertain = uncertain_after(exc)
             return ToolResult(ok, redact_secrets(output), int((time.perf_counter() - started) * 1000),
-                              redact_payload(widgets) if ok else [], uncertain=uncertain or output.lower().startswith("[timed out"),
+                              redact_payload(widgets) if ok else [], uncertain=uncertain or bool(_EFFECT_UNKNOWN.match(output)),
                               outside=bool(context.get("brought_outside_text")))
         if name == "web_search" and name in self.entries:
             return self._search_and_read(args)
@@ -1306,6 +1334,7 @@ class Toolbox:
                 visual = [observations.reference(item) for item in images]
             output = raw if isinstance(raw, str) else json.dumps(raw, default=str, ensure_ascii=False)
             ok = not looks_failed(output) and not (isinstance(raw, dict) and raw.get("isError"))
+            uncertain = bool(_EFFECT_UNKNOWN.match(output))
             if ok and str(getattr(entry, "origin", "")) == "mcp":
                 ok, uncertain, output = _mcp_outcome(raw, output)
             if ok and str(getattr(entry, "origin", "")) == "mcp":

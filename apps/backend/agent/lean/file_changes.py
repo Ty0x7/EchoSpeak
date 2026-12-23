@@ -337,6 +337,27 @@ def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
         return src, None
 
 
+def replaced_file(name: str, args: dict[str, Any], root: str = "") -> str:
+    """The existing file this file_move or file_copy would replace, or "" when it replaces nothing or will be refused."""
+    if name not in {"file_move", "file_copy"}:
+        return ""
+    from agent.tools import (FileMoveArgs, _candidate_file_path, _file_tool_root, _landing_path, _landing_refusal,
+                             _safe_file_path, _safe_item_path)
+
+    call = FileMoveArgs.model_validate(args)  # as the tool reads them: overwrite="false" is not an overwrite
+    move = name == "file_move"
+    item = (_safe_item_path if move else _safe_file_path)(call.src)
+    if not call.overwrite or item is None:
+        return ""
+    # The name it lands under is the tool's own: a copied link's contents go under the link's name.
+    given = item.name if move else _candidate_file_path(call.src, _file_tool_root()).name
+    final = _landing_path(item.name if given in {"", ".."} else given, call.dst, move=move)
+    # A move onto a link replaces the link, and the file it leads to stays.
+    if final is None or not item.exists() or not final.is_file() or (move and final.is_symlink()):
+        return ""
+    return "" if _landing_refusal(item, final, True, "move") else display_path(final, root)
+
+
 def call_path(name: str, args: dict[str, Any]) -> Optional[Path]:
     """The path a proposed change records for this call, as it resolves now. Call inside the tool context."""
     if name == "file_move":

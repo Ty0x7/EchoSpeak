@@ -2093,7 +2093,8 @@ class Terminal:
             others = ", ".join(f"{p.id} ({p.command[:40]})" for p in running if p.session_id == proc.session_id)
             return (f"[stopped after {wait}s · {label} · {cwd}]\n{_clip(so_far, 3000) or '(no output)'}\n"
                     f"It was stopped because {len(running)} background processes are already running: {others}. "
-                    "Stop ones you no longer need with process_stop, then try again.")
+                    "It ran part way, so check what it did first. Then stop ones you no longer need with process_stop "
+                    "and try again.")
         proc.server = server  # servers outlive a Stop and are reported; other background work stops with its turn
         _PROCESSES[proc.id] = proc
         so_far = _clip(_tail(proc, 4000), 4000) or "(no output yet)"

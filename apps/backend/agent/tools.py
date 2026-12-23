@@ -3870,7 +3870,8 @@ def discord_send_channel(channel: str, message: str, server: Optional[str] = Non
                 fut.result(timeout=30)
             except concurrent.futures.TimeoutError:
                 fut.cancel()
-                return f"Timed out sending message to #{target_channel.name} on '{guild.name}'."
+                return (f"Timed out sending message to #{target_channel.name} on '{guild.name}'. It may still have been "
+                        "sent: check the channel before sending it again.")
             except Exception as e:
                 logger.error(f"Discord send channel coroutine error: {e}")
                 err = str(e) or ""
