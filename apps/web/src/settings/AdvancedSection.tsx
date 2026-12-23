@@ -311,7 +311,8 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
       const q = new URLSearchParams({ session_id: sessionId });
       if (projectId) q.set("project_id", projectId);
       const response = await fetch(`${apiBase}/documents/upload?${q}`, { method: "POST", body: form });
-      if (!response.ok) throw new Error(await response.text());
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(data?.detail || `Upload failed (${response.status})`));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -420,7 +421,7 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
       <Group title="Documents" description="Files agents can search when answering. Turn document search on in Memory.">
         {docs && !docs.enabled ? <Row label={<span className="st-muted">Document search is off.</span>} /> : null}
         {docs?.enabled ? (
-          <Row label="Upload a document" help="PDF, Word, text or Markdown.">
+          <Row label="Upload a document" help="PDF, Word (.docx), text or Markdown.">
             <label className="es-btn es-btn-sm">
               {docBusy ? "Uploading…" : "Choose file"}
               <input type="file" hidden disabled={docBusy} onChange={(e) => void upload(e.target.files?.[0])} />
@@ -486,9 +487,37 @@ function MemoryText({ memory, onSave }: { memory: Memory; onSave(text: string): 
 
 // ── Connections, skills, MCP ────────────────────────────────────────────
 
-type McpApproval = { name: string; approval: string; detail: string; message: string };
+export type McpApproval = { name: string; approval: string; detail: string; message: string };
 
-/** MCP servers waiting for review (backend: agent/mcp_trust.py): new, launch settings changed, or tools changed. */
+type McpVerb = "approve" | "reconnect";
+
+export async function sendMcpAction(apiBase: string, name: string, verb: McpVerb): Promise<void> {
+  const res = await fetch(`${apiBase}/lean/mcp/${encodeURIComponent(name)}/${verb}`, { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.detail || `${verb === "approve" ? "Approval" : "Starting it"} failed (${res.status})`));
+}
+
+export function McpServerRow({ item, busy, onAct }: { item: McpApproval; busy: boolean; onAct(verb: McpVerb): void }) {
+  const why: Record<string, string> = { new: "New server", changed: "How it starts changed", tools_changed: "Its tools changed", stopped: "Stopped by itself" };
+  return (
+    <Row
+      label={<span><b>{item.name}</b> · {why[item.approval] || "Needs review"}</span>}
+      help={item.approval === "stopped" ? item.message : item.detail}>
+      {item.approval === "stopped" ? (
+        <button type="button" className="es-btn es-btn-sm es-btn-primary" disabled={busy} onClick={() => onAct("reconnect")}>
+          {busy ? "Starting…" : "Start again"}
+        </button>
+      ) : (
+        <button type="button" className="es-btn es-btn-sm es-btn-primary" disabled={busy} onClick={() => onAct("approve")}>
+          {busy ? "Approving…" : "Approve"}
+        </button>
+      )}
+    </Row>
+  );
+}
+
+/** MCP servers waiting for the owner (backend: agent/mcp_trust.py): new, launch settings changed, tools changed, or
+ *  stopped by themselves too often to be started again without asking. */
 function McpApprovals({ apiBase }: { apiBase: string }) {
   const [items, setItems] = useState<McpApproval[]>([]);
   const [busy, setBusy] = useState("");
@@ -503,13 +532,11 @@ function McpApprovals({ apiBase }: { apiBase: string }) {
     }
   }, [apiBase]);
   useEffect(() => { void load(); }, [load]);
-  const approve = async (name: string) => {
+  const act = async (name: string, verb: McpVerb) => {
     setBusy(name);
     setError("");
     try {
-      const res = await fetch(`${apiBase}/lean/mcp/${encodeURIComponent(name)}/approve`, { method: "POST" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(String(data?.detail || `Approval failed (${res.status})`));
+      await sendMcpAction(apiBase, name, verb);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -518,17 +545,10 @@ function McpApprovals({ apiBase }: { apiBase: string }) {
     }
   };
   if (!items.length && !error) return null;
-  const why: Record<string, string> = { new: "New server", changed: "How it starts changed", tools_changed: "Its tools changed" };
   return (
     <>
       {items.map((item) => (
-        <Row key={item.name}
-          label={<span><b>{item.name}</b> · {why[item.approval] || "Needs review"}</span>}
-          help={item.detail}>
-          <button type="button" className="es-btn es-btn-sm es-btn-primary" disabled={busy === item.name} onClick={() => void approve(item.name)}>
-            {busy === item.name ? "Approving…" : "Approve"}
-          </button>
-        </Row>
+        <McpServerRow key={item.name} item={item} busy={busy === item.name} onAct={(verb) => void act(item.name, verb)} />
       ))}
       {error ? <Row label={<span className="st-muted">{error}</span>} /> : null}
     </>

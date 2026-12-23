@@ -91,7 +91,11 @@ def observe(name: str, args: dict[str, Any], output: str, meta: dict[str, Any] |
             if not effect["exists"]:
                 return effects, f"{name} reported success, but {effect['path']} isn't there"
     elif name in {"file_copy", "file_move"}:
-        target = _file(_resolve(args.get("dst") or args.get("destination")), action="wrote")
+        place = _resolve(args.get("dst") or args.get("destination"))
+        inside = place / Path(str(args.get("src") or args.get("source") or "")).name if place is not None else None
+        if inside is not None and f" -> {inside}" in str(output or ""):
+            place = inside  # dst was a folder: the item went into it
+        target = _file(place, action="wrote")
         if target:
             effects.append(target)
             if not target["exists"]:

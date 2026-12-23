@@ -62,7 +62,7 @@ from typing import Any, Iterable
 
 from agent.lean import removal_scope
 from agent.lean.removal_scope import (_FILLER, _WORD, COMMAND_TOOLS, Intent, Provenance, describing_words,
-                                      exact_named, mentioned)
+                                      exact_named, mentioned, real_path)
 
 WRITE_TOOLS = frozenset({"file_write"})
 PLACE_TOOLS = frozenset({"file_move", "file_copy"})
@@ -102,12 +102,14 @@ class Overwrite:
     fresh: set[Path] = field(default_factory=set)  # targets that don't exist yet: the call creates them
 
 
-def _path(raw: str, cwd: Path) -> Path | None:
+def _path(raw: str, cwd: Path, *, cd: bool = False) -> Path | None:
     raw = str(raw or "").strip()
     if not raw or _UNRESOLVED.search(raw):
         return None
     expanded = os.path.expanduser(raw)
-    path = Path(os.path.normpath(expanded if os.path.isabs(expanded) else str(cwd / expanded)))
+    expanded = expanded if os.path.isabs(expanded) else str(cwd / expanded)
+    # The shell's cd drops the name before "..", even a link's; everything else follows the link first.
+    path = Path(os.path.normpath(expanded)) if cd else real_path(expanded)
     return None if str(path).startswith(_SYSTEM) else path
 
 
@@ -295,7 +297,7 @@ def _segments(command: str, cwd: Path) -> list[tuple[list[str], list[tuple[str, 
         if words or redirects:
             out.append((words, redirects, piped, where))
         if words and words[0] == "cd" and len(words) == 2 and not piped:
-            moved = _path(words[1], where)
+            moved = _path(words[1], where, cd=True)
             where = moved if moved is not None else where
         words, redirects, piped = [], [], next_piped
 

@@ -223,6 +223,7 @@ _FAILURE_PREFIXES = (
     # The rest of agent/tools.py (review R5: 93 failure messages in 36 tools counted as success,
     # among them "Email send failed: …"). Exact starts, never a keyword anywhere: file and page
     # content returned by a tool can begin with any word.
+    "destination already exists", "path is a directory. set recursive",  # file_move, file_copy, file_delete
     "file not found", "path not found", "source path not found", "workspace path not found",
     "cwd not found", "original email", "email send failed", "email reply failed", "email read failed",
     "email search failed", "email get_thread failed", "discord bot client not available",
@@ -1032,6 +1033,19 @@ class Toolbox:
         if change:
             result.meta = {**(result.meta or {}), "file_change": change}
 
+    def replaces_existing(self, name: str, args: dict[str, Any]) -> bool:
+        """A copy or move with overwrite, onto something that is there: it would be replaced."""
+        if self.resolve_name(name) not in {"file_copy", "file_move"} or not isinstance(args, dict):
+            return False
+        from agent.tools import FileMoveArgs, _safe_file_path
+
+        try:
+            call = FileMoveArgs.model_validate(args)  # as the tool reads them: overwrite="false" is not an overwrite
+            target = self._in_tool_context(lambda: _safe_file_path(call.dst)) if call.overwrite else None
+            return target is not None and target.exists()
+        except Exception:
+            return bool(args.get("overwrite"))
+
     def file_change_preview(self, name: str, args: dict[str, Any]) -> Optional[dict[str, Any]]:
         """The change a file tool call would make, for its approval card. A dry run: nothing is written."""
         from agent.lean import file_changes
@@ -1048,7 +1062,14 @@ class Toolbox:
     def _unavailable(self, name: str) -> ToolResult:
         """A call to a tool this turn doesn't have: the owner's setting (refused) or a name that doesn't exist (skipped)."""
         from agent.lean import capabilities
+        from agent.tool_registry import ToolRegistry
 
+        entry, now = self.entries.get(name), ToolRegistry.get(name)
+        if entry is not None and now is not None and now is not entry and now.origin == "mcp":
+            # Its server stopped, or came back, since this turn began: a fault, not a setting or an unknown name.
+            why = ("its server was started again; the tool can be used from the user's next message" if now.available
+                   else f"its server isn't running. {now.unavailable_reason}")
+            return ToolResult(False, f"Error: {name} didn't run: {why}", 0)
         message = capabilities.unavailable_message(name, self)
         return ToolResult(False, message, 0, outcome="skipped" if "unknown tool" in message[:40] else "refused")
 

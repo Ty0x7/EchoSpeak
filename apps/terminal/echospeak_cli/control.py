@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import subprocess
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -18,9 +17,9 @@ from typing import Any, Mapping, Optional
 from .client import ApiError, Client
 from .render import one_line
 
-DEFAULT_OLLAMA = "http://127.0.0.1:11434"
 DEFAULT_CONTEXT = 32768   # the standard window (backend agent/context_windows.py); 16K stays a choice
-LOCAL_PROVIDERS = {"ollama", "lmstudio", "localai", "vllm", "llama_cpp"}
+CLOUD_PROVIDERS = {"openai", "gemini", "anthropic", "xai", "cloud"}
+NO_MODELS = "No model is running on this computer. Start your model server, then use /model."
 
 # ── the shared settings list ─────────────────────────────────────────
 # Words for settings both looks show (permissions, approval mode, privacy, search, assistant mode, effort, read aloud)
@@ -274,16 +273,6 @@ def write_prefs(prefs: dict, env: Mapping[str, str] = os.environ) -> None:
     os.replace(tmp, path)
 
 
-def confirmed_model(data_dir: str, env: Mapping[str, str] = os.environ) -> str:
-    return str((read_prefs(env).get("confirmed_models") or {}).get(data_dir) or "")
-
-
-def confirm_model(data_dir: str, model_ref: str, env: Mapping[str, str] = os.environ) -> None:
-    prefs = read_prefs(env)
-    prefs.setdefault("confirmed_models", {})[data_dir] = model_ref
-    write_prefs(prefs, env)
-
-
 def folder_offer(cwd: str, env: Mapping[str, str] = os.environ) -> bool:
     """Whether to offer "work in this folder?" at start: a real folder, not / or the home folder itself,
     and not one the owner already said no to."""
@@ -317,11 +306,14 @@ def forget_folder_decline(cwd: str, env: Mapping[str, str] = os.environ) -> None
 # ── models ───────────────────────────────────────────────────────────
 @dataclass
 class ModelInfo:
+    """One model that can be used now. Which program serves it is a detail: ``server`` is shown only to tell two
+    models with the same name apart."""
     name: str
-    size: int = 0              # bytes on disk (Ollama)
-    params: str = ""
-    quant: str = ""
-    fits: Optional[bool] = None
+    provider: str
+    local: bool = True
+    size: int = 0              # bytes on disk, when the server says
+    loaded: bool = False
+    server: str = ""
     hint: str = ""
 
 
@@ -358,41 +350,40 @@ def fit_hint(size_bytes: int, vram_mib: int) -> tuple[Optional[bool], str]:
     return False, f"{size} · slow: spills to RAM"
 
 
-def ollama_base(settings: dict) -> str:
-    local = settings.get("local") if isinstance(settings.get("local"), dict) else {}
-    if str(local.get("provider") or "") == "ollama" and local.get("base_url"):
-        return str(local["base_url"]).rstrip("/")
-    host = os.environ.get("OLLAMA_HOST", "").strip()
-    if host:
-        return (host if host.startswith("http") else f"http://{host}").rstrip("/")
-    return DEFAULT_OLLAMA
+def connected_models(client: Client) -> tuple[list[ModelInfo], dict]:
+    """(every model that can be used now, the saved default) from GET /provider/connected."""
+    data = client.get("/provider/connected") or {}
+    rows = [ModelInfo(one_line(m["model"], 200), str(m.get("provider") or ""), bool(m.get("local")),
+                      int(m.get("size") or 0), bool(m.get("loaded")), one_line(m.get("provider_name"), 40))
+            for m in data.get("models") or [] if isinstance(m, dict) and m.get("model")]
+    return rows, data.get("default") if isinstance(data.get("default"), dict) else {}
 
 
-def ollama_models(base: str, timeout: float = 3.0) -> list[ModelInfo]:
-    """Models installed in Ollama (/api/tags), largest-first is not assumed: sorted by name."""
-    req = urllib.request.Request(base.rstrip("/") + "/api/tags", headers={"User-Agent": "echospeak-terminal"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - loopback/user-configured URL
-        data = json.loads(resp.read(4 * 1024 * 1024) or b"{}")
-    out = []
-    for m in data.get("models") or []:
-        if not isinstance(m, dict) or not m.get("name"):
-            continue
-        details = m.get("details") if isinstance(m.get("details"), dict) else {}
-        out.append(ModelInfo(one_line(m["name"], 120), int(m.get("size") or 0), one_line(details.get("parameter_size"), 20),
-                             one_line(details.get("quantization_level"), 20)))
-    return sorted(out, key=lambda x: x.name)
-
-
-def with_hints(models: list[ModelInfo], vram_mib: int) -> list[ModelInfo]:
+def with_hints(models: list[ModelInfo], vram_mib: int = 0, current: tuple[str, str] = ("", "")) -> list[ModelInfo]:
+    """The dim text beside each model: current, ready, where it runs, and its size when known."""
+    names = [m.name for m in models]
     for m in models:
-        m.fits, m.hint = fit_hint(m.size, vram_mib)
-        if m.params:
-            m.hint = f"{m.params} · {m.hint}" if m.hint else m.params
+        parts = ["current"] if (m.provider, m.name) == current else []
+        if m.loaded:
+            parts.append("ready")
+        parts.append("on this computer" if m.local else f"cloud · billed by {m.server}")
+        if m.local and names.count(m.name) > 1:
+            parts.append(m.server)
+        size = fit_hint(m.size, vram_mib)[1]
+        if size:
+            parts.append(size)
+        m.hint = " · ".join(parts)
     return models
 
 
 def settings_answer(client: Client) -> dict:
     return client.get("/settings") or {}
+
+
+def find_model(models: list[ModelInfo], name: str, provider: str = "", prefer: str = "") -> Optional[ModelInfo]:
+    """The connected model with this name (any case); the ``prefer`` provider's one when two servers have it."""
+    hits = [m for m in models if m.name.casefold() == name.casefold() and (not provider or m.provider == provider)]
+    return next((m for m in hits if m.provider == prefer), hits[0] if hits else None)
 
 
 def settings_of(client: Client) -> dict:
@@ -424,32 +415,22 @@ def current_model(settings: dict) -> tuple[str, str]:
     return "cloud", ""
 
 
-def model_setup_reason(settings: dict, installed: list[str], confirmed: str, saved: bool = False) -> str:
-    """Why the owner must pick a model now, or '' when the configured one is fine.
-
-    Only local Ollama setups are checked; a cloud provider is the owner's explicit choice. ``saved`` is True when
-    the model is written in settings.json (the app's Settings and the TUI both write it there): that is a choice
-    someone made, so it is not asked about again just because this terminal never confirmed it.
-    """
-    provider, model = current_model(settings)
-    if provider == "cloud":
-        return ""
-    if provider and provider != "ollama":
-        return ""
-    if not model or model in {"auto", "default"}:
+def model_setup_reason(default: dict, models: list[ModelInfo]) -> str:
+    """Why a model must be picked now, or '' when the saved one is connected (then nothing is asked)."""
+    name = str(default.get("model") or "")
+    if not name or name in {"auto", "default"}:
         return "No model is chosen yet."
-    if installed and model not in installed:
-        return f"The configured model {model} is not installed in Ollama."
-    if confirmed != f"ollama:{model}" and not saved:
-        return f"Echo is set to {model}, chosen automatically or elsewhere. Confirm it, or choose another."
+    if not any(m.provider == default.get("provider") and m.name == name for m in models):
+        return f"{name} isn't connected right now. These are:"
     return ""
 
 
-def save_default_model(client: Client, model: str, base_url: str, context_length: int = DEFAULT_CONTEXT) -> dict:
-    return client.request("PUT", "/settings", body={
-        "use_local_models": True,
-        "local": {"provider": "ollama", "base_url": base_url, "model_name": model, "context_length": int(context_length)},
-    })
+def save_default_model(client: Client, model: ModelInfo, context_length: int = 0) -> dict:
+    """Make this the model for new chats. The window is written only when the caller has one to set."""
+    local: dict[str, Any] = {"provider": model.provider, "model_name": model.name}
+    if context_length:
+        local["context_length"] = int(context_length)
+    return client.request("PUT", "/settings", body={"use_local_models": True, "local": local})
 
 
 def context_windows(client: Client) -> dict:

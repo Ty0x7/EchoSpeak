@@ -44,7 +44,11 @@ npm run dev                        # http://localhost:5174/app
 ```
 
 On Arch or CachyOS (PEP 668), install with `./.venv/bin/python -m pip install -r requirements.txt`.
-Don't use `scripts/install.sh`: it is an older installer, and the repository address in it is a placeholder.
+
+On Linux, `scripts/install.sh` does these steps for you. It needs git and a `python3` that is 3.11 or 3.12,
+installs into `~/.local/share/echospeak-app` (or the folder in `INSTALL_DIR`) and writes a `start` script there.
+Run it again and it moves the previous copy aside instead of deleting it. Chats and settings stay in that old
+copy; they are not carried over.
 
 ## 2. Pick a model
 
@@ -195,6 +199,14 @@ Dangerous commands ask first in every mode.
 - **Approvals** decide what asks first: **Risky only** (recommended), **Autonomous**, **Every action**, or **Never**.
   Risky means deleting files, dangerous commands, messages that leave the PC, desktop control,
   and MCP actions. An approval shows in the chat with **Allow once**, **For this chat** and **Decline**.
+  **For this chat** covers the ordinary calls of that tool. It never covers deleting, throwing away uncommitted work,
+  deleting tags, deleting or moving branches by force, rebasing (`git pull --rebase` too), pushing, changing things on
+  GitHub with `gh`, replacing something with a copy or move, or commands that could wipe the system. Those cards don't
+  offer it, and say so when you answered **For this chat** before. Amending the last commit is covered, because git
+  still keeps the old one.
+  A command is judged by what it says, not by what it starts. So the answer does cover a script or build step that
+  deletes files (`make clean`, `python cleanup.py`) and a command that writes over a file (`> file`, `mv`). An action of
+  a connected app (MCP) keeps its own answer, even when it deletes.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.
 - **Separate reader for outside content** (Settings › Agent; **Email and apps** by default): an email,
