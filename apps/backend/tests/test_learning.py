@@ -277,6 +277,7 @@ def test_a_false_claim_is_a_failure_at_v0(monkeypatch, store, tools):
     assert "unverified_claim" in episode.stop_reason
 
 
+@pytest.mark.usefixtures("web_fetch_unasked")
 def test_reading_the_web_makes_the_episode_untrusted(monkeypatch, store, tools):
     _run(monkeypatch, [
         ModelTurn(tool_calls=[_call("web_search", query="best tea")]),

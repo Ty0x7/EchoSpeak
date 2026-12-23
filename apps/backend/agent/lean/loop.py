@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shlex
 import threading
@@ -30,11 +31,12 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from agent.coordination import WorkBudgetExhausted
+from agent.coordination import HOLD_MARK
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger
+from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
+from agent.lean import cloud_spend, drift
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -201,6 +203,9 @@ def app_note(text: str) -> str:
 
 # Stretches of the step limit a turn may use in all when it keeps making progress (LeanTurn.auto_continue).
 AUTO_CONTINUE_LIMIT = 5
+# With a checklist, stretches in which steps were finished don't count toward that, up to this many in all (the
+# setting's own maximum, settings.auto_continue_stretches; design spec §3.6).
+HARD_STRETCHES = 20
 # A claim about remembering: "I've saved that", "noted, I'll remember it", "I've updated my records".
 _MEMORY_CLAIM = re.compile(r"(?i)\b(sav(?:e|ed|ing)|remember(?:ed)?|noted|notes|records?|memor(?:y|ized|ised))\b")
 # The user telling us something changed: "moved to", "switched to", "they reset it, it's 9699 now", "instead".
@@ -295,6 +300,9 @@ def add_note(messages: list[dict[str, Any]], text: str) -> None:
         messages.append({"role": "user", "content": note})
 # Failures in a row of one tool (any arguments) before the agent is told to change approach.
 FAIL_STREAK_NOTE = 3
+# Tools that read a web address: after outside content, with nobody to answer a card, they are held for the owner.
+_HELD_UNATTENDED = frozenset({"safe_web_fetch", "youtube_transcript"})
+
 # Refused or blocked actions (denied, policy, privacy, switched off, held): a firm note after
 # this many in a row, and the turn hands back to the user after this many in total. Persisting
 # after a "no" is a known failure mode; Claude Code (3 in a row / 20) and Codex auto-review
@@ -318,6 +326,9 @@ _CLAIMS_DONE = re.compile(
     r"works\s+(?:now|correctly|as\s+expected)|looks\s+good)")
 
 REFUSAL_STOP = 10
+# Hold refusals in one request before the run stops and says what holds the project. The first is shown to the
+# model (a write in flight can clear in a moment); a second means the hold won't clear without the owner.
+HOLD_STOP = 2
 # A2.0 (owner's 11.18.4 zombie game, 14 December 2026): 546 lines written, then about 25 reads of the same unchanged
 # file over 24 minutes, each followed by "Earlier steps summarized to fit the context window", ending in "Work
 # budget exhausted". Compaction forgot the earlier reads each time, so no guard counted them. A read whose every line
@@ -326,6 +337,9 @@ REFUSAL_STOP = 10
 REREAD_VIEWS = 2
 # Terminal tools whose read-only commands count as reads for the re-read guard (agent/lean/read_commands.py).
 TERMINAL_READERS = frozenset({"terminal", "terminal_run"})
+# Tools whose identical repeat is judged by its (normalised) output, not only by what was changed in between.
+MAX_OUTPUT_RESETS = 2
+OUTPUT_REPEAT_TOOLS = frozenset({"terminal", "terminal_run", "process_start", "process_output", "read_output"})
 REREAD_STOP = 4
 # Zombie-game session, 15 December 2026 (11.18.8, Bonsai 27B, 32K): the 805-line page and the ~14.6K-token base prompt
 # didn't fit together, so the context fit trimmed the first of four read windows while the fourth arrived. The
@@ -335,6 +349,14 @@ REREAD_STOP = 4
 # and a wide read (more than CROWDED_WIDE lines) of lines already shown since it last changed is answered with that
 # instead of the lines. Narrow windows around the code to change still go through.
 CROWDED_WIDE = 80
+# Card H1b: models paged through the same file range after range where a search and a ~40-line read would have found
+# the code. The third range of one file in a request with no file_search / file_find over it since gets one
+# line naming the file's functions and pointing to file_search. Not when the crowded advice already says it.
+PAGING_NOTE_AT = 3
+PAGING_NAMES = 16
+# Only a file longer than three of the rule's "about 40 lines" windows: a 30-line file read in 3 chunks is not paging
+# (review of #399).
+PAGING_MIN_LINES = 3 * 40
 
 
 def crowded_advice(name: str) -> str:
@@ -399,7 +421,7 @@ def advances_work(name: str, args: dict[str, Any]) -> bool:
     Read-only tools and shell reads (`cat`, `head`, `git log`; agent/learning/episodes.command_kind) don't count
     toward renewing the work deadline: the owner's turns of 27-29 November gathered that way for the whole budget.
     """
-    if name in READ_ONLY_TOOLS:
+    if name in READ_ONLY_TOOLS or name == "task_list":   # the checklist is bookkeeping (design spec §3.6)
         return False
     if name in CHECK_TOOLS:
         return not _shell_read(str(args.get("command") or args.get("cmd") or ""))
@@ -473,6 +495,17 @@ class LeanTurn:
         self._test_sigs: set[str] = set()
         # Terminal commands run in this request: after a file changes, running one again can give a new result.
         self._command_sigs: set[str] = set()
+        # What the last identical call saw, so only a changed file or a changed output restarts its count
+        # (agent/lean/repeat_guard.py).
+        self._repeat_seen: dict[str, tuple] = {}
+        # The last failed test run (what failed, and how many file changes had been made) for _red_test_moved_on.
+        self._red_seen: tuple = (None, {})
+        self._changes_made = 0
+        self._shell_changes = 0
+        self._edited_files: set[str] = set()
+        self._calls_total: dict[str, int] = {}
+        self._pre_states: dict[str, tuple] = {}   # the project state just before a call ran
+        self._post_states: dict[str, tuple] = {}  # and just after
         # Files read in this request, by path: how often in full while unchanged (file size and time), and their
         # outline for compaction. The third whole read says why re-reading can't fit (owner's GTA session,
         # 19 November 2026: 37 of 49 steps were re-reads).
@@ -486,7 +519,23 @@ class LeanTurn:
         # Terminal commands that only print lines of tracked files (agent/lean/read_commands.py), by call id: their
         # lines are counted like a file_read's once the command has run (Refs #348).
         self._terminal_reads: dict[str, list[tuple[str, int, list[tuple[int, str]]]]] = {}
+        # Ranges (first lines) of each file read since the last file_search / file_find over it (PAGING_NOTE_AT).
+        self._paged: dict[str, set[int]] = {}
+        # The last tool failure in this request, for the task note (task_note.py, card H2), and whether the last
+        # fit summarized the turn (the note then goes into the request with the summary).
+        self._last_error = ""
+        self._fit_compacted = False
+        # From the first trim of a turn (or the start of a continued one) the note is kept in view: one copy, in the
+        # request or within the last REMIND_EVERY steps (design spec §3.5). The step it was last put back.
+        self._note_on = False
+        self._note_step = 0
+        self._step_now = 0
+        self._note_at: tuple[Optional[dict[str, Any]], str] = (None, "")   # (the message, the exact text appended)
+        # Lines for the model from the checklist (an auto-tick, a stale nudge), put on the newest tool result.
+        self._list_lines: list[str] = []
+        self._free_steps = 0
         self._reread_stop = ""
+        self._holds: list[str] = []   # hold refusals from the work ledger this request (_tool_run)
         self._repair_read_signatures: set[str] = set()
         self._repair_rereads = 0
         # What this request has displayed, so an unchanged re-read isn't displayed again (#248, append-only).
@@ -545,6 +594,10 @@ class LeanTurn:
         # Files the agent read or edited in this request, and paths it created (agent/lean/overwrite_scope.py, #178).
         self._known_files: set[Path] = set()
         self._made_files: set[Path] = set()
+        # Which lines of each file file_read showed, and its sha256 just before each write call (overwrite_scope.Seen).
+        self._seen_lines: dict[Path, overwrite_scope.Seen] = {}
+        self._seen_before: dict[str, str] = {}
+        self._unseen_cards: dict[tuple[int, str], str] = {}  # (step, call id) -> what the approval card adds (_approve)
         # LEAN_QUARANTINE_FILES. Documents a whole-file file_write of this request wrote, with the sha256 of what the
         # agent's own write and edits left there (read back exact while they still hold only that; _own_document);
         # the authored files' sha256 just before each write or edit call (_before_change); per read call, whether it
@@ -615,6 +668,14 @@ class LeanTurn:
         # Measures engineering work against its objective (agent/lean/verification.py): sees every finished
         # call, adds structured feedback to check results, and states completion under the answer.
         self.verifier: Optional[Any] = None
+        # The agent's checklist (task_list.py), when this turn offers the tool (card H2); and whether the note goes
+        # on the request from the first step (a "continue" that carries a list on).
+        self.task_list: Optional[Any] = None
+        self.task_note_at_start = False
+        self._list_sigs: set[str] = set()
+        self._work_sigs: set[str] = set()
+        self._tick_mark = 0
+        self._unticked_stretches = 0
         self.grace_prompt = ""
         # The agent the user talks to carries on past its step limit while it is still getting somewhere, instead of
         # stopping for "Continue" (owner report, 19 November 2026); at most auto_continue_limit × the limit in all.
@@ -622,9 +683,16 @@ class LeanTurn:
         self.auto_continue_limit = AUTO_CONTINUE_LIMIT
         self._extended = 0
         self._segment = (0, 0)
-        self._budget_segment = 0
-        self._budget_successes: set[str] = set()
-        self._budget_seen = 0
+        # The owner's own chats: no step, token or time ceiling. The turn ends when it is done, or when its evidence
+        # says it is going in circles (agent/lean/stuck.py). Helpers and unattended runs keep their limits.
+        self.open_ended = False
+        self.progress: Optional[stuck.Progress] = None
+        # Record only: what a check for busywork would have said (agent/lean/drift.py). Nothing reads it in a turn.
+        self.drift: Optional[drift.Recorder] = None
+        self._ticks_seen = 0
+        self._tree_seen: Optional[tuple] = None
+        # What this request spends on paid cloud models, shared with its helpers (agent/lean/cloud_spend.py).
+        self.cloud: Optional[cloud_spend.CloudMeter] = None
         self._turn_request: str | None = None
         self._steering_rows: list[dict[str, Any]] = []
         self._compact_summary = ""
@@ -901,13 +969,46 @@ class LeanTurn:
             self._keep_slot(result)
             return result
         finally:
+            if self.drift is not None:
+                drift.save(self.drift, session_id=self.session_id, request_id=self.request_id,
+                           ended=str(getattr(result, "stop_reason", "") or ("error" if result is None else "")))
             self.trace.finish(self.message_id, ok=bool(result and result.success),
                               stop=str(getattr(result, "stop_reason", "") or ("error" if result is None else "")),
                               prompt_tokens=int(self.usage.get("prompt", 0)), completion_tokens=int(self.usage.get("completion", 0)))
 
+    def _say_sandbox_fallback(self) -> None:
+        """Auto could not start the sandbox: say so in the chat and the log, whatever the approval mode."""
+        if "terminal" not in self.toolbox.names or getattr(self, "_fallback_said", False):
+            return
+        from agent.lean import linux_sandbox, terminal
+
+        started = getattr(self, "_sandbox_checked", False)   # False: this is the check at the start of the run
+        self._sandbox_checked = True
+        if not terminal.fell_back_to_host():
+            return
+        detail = ""
+        if os.name == "posix":
+            detail = str(linux_sandbox.available()[1] or "").strip()
+        reason = f" ({detail[:160]})" if detail else ""
+        self._fallback_said = True  # once per run, however many steps follow
+        if not started:
+            note = f"Auto couldn't start the sandbox{reason}. Commands in this turn run on this PC."
+            logger.warning("Auto: sandbox unavailable{}; terminal commands run on this PC", reason)
+        else:
+            # The turn's terminal was bound to the sandbox when it began: its commands are refused, never run unconfined.
+            note = (f"The sandbox stopped working during this turn{reason}. Echo's commands are refused until it's back; "
+                    "nothing runs on this PC.")
+            logger.warning("The sandbox stopped working during this turn{}; commands are refused, nothing runs on this PC", reason)
+        # Saved with the message like every other note, so a reload or a resumed chat still shows it.
+        timeline = getattr(self, "timeline", None)
+        if timeline is not None:
+            timeline.append({"kind": "note", "step": 0, "text": note, "check": "sandbox_fallback", "at": time.time()})
+        self.emit({"type": "answer_note", "step": 0, "check": "sandbox_fallback", "note": note})
+
     def _run(self, user_message: str, *, announce: bool = True) -> TurnResult:
         if announce:
             self.announce()
+        self._say_sandbox_fallback()
         tools = self.toolbox.schemas()
         tools_version = getattr(self.toolbox, "schema_version", 0)
         messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
@@ -926,11 +1027,21 @@ class LeanTurn:
         # A research worker gets its own, smaller step budget (agent/lean/swarm.py).
         max_steps = int(getattr(self, "max_steps_override", 0) or 0) or settings.max_iterations()
         self._extended, self._segment = 0, (0, len(self._outcomes))
-        self._budget_segment = len(self._outcomes)
-        self._budget_successes.clear()
-        self._budget_seen = 0
+        # Evidence of progress: it ends the owner's open turns when they are stuck, and tells work from waste on a paid
+        # model for any agent, helpers included.
+        self._paid_as = uuid.uuid4().hex
+        self.progress = stuck.Progress() if self.open_ended or (
+            self.cloud is not None and cloud_spend.paid(getattr(self.client, "endpoint", None))) else None
+        self.drift = drift.start(user_message) if self.open_ended else None
+        self._ticks_seen = self.task_list.accepted if self.task_list is not None else 0
+        self._tree_seen: Optional[tuple] = None
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs, self._command_sigs = call_counts, set(), set(), set()
+        self._repeat_seen = {}
+        self._red_seen, self._changes_made, self._shell_changes = (None, {}), 0, 0
+        self._edited_files = set()
+        self._pre_states, self._post_states = {}, {}
+        self._calls_total = {}
         self._forget_read_coverage()
         self._ledger = read_ledger.ReadLedger()
         for carried in self.carried_reads:
@@ -939,8 +1050,17 @@ class LeanTurn:
             self._ledger.attach("carried", request_message, "the current contents carried at the start of this request")
         self._read_shapes, self._rereads = {}, 0
         self._since_write, self._reread_stop = {}, ""
+        self._holds = []
         self._crowded = set()
         self._terminal_reads = {}
+        self._paged = {}
+        self._last_error = ""
+        self._note_on, self._note_step, self._list_lines, self._free_steps = False, 0, [], 0
+        self._note_at = (None, "")
+        self._list_sigs, self._unticked_stretches, self._work_sigs = set(), 0, set()
+        self._tick_mark = self.task_list.accepted if self.task_list is not None else 0
+        open_nudged = False
+        list_nudged = False
         self._repair_read_signatures.clear()
         self._repair_rereads = 0
         stop_reason = ""
@@ -975,12 +1095,17 @@ class LeanTurn:
             # Deterministic retrieval as the turn's first step, recorded like the model's own calls.
             step = 1
             self.emit({"type": "step_start", "step": step})
+            self._say_sandbox_fallback()  # a sandbox lost mid-run is announced at the step where it is seen
             calls = [ToolCall(f"prefetch_{self.message_id}_{index}", name, json.dumps(args))
                      for index, (name, args) in enumerate(planned)]
             messages.append({"role": "assistant", "content": "", "tool_calls": [
                 {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": call.arguments}} for call in calls]})
             self._run_tools(calls, messages, step, call_counts)
 
+        if self.task_note_at_start and self.task_list is not None and self.task_list.live():
+            # A "continue" that carries the checklist on: the note goes on the request from the start (SPEC §3.4).
+            self._note_on = True
+            self._attach_task_note(messages, at_request=True)
         while True:
             if too_small:
                 error, success = too_small, False
@@ -996,20 +1121,30 @@ class LeanTurn:
                 self.emit({"type": "agent_token", "step": step, "data": final_text})
                 stop_reason = "deterministic_reply"
                 break
-            if not (step < self._steps_allowed(max_steps + self._extended)
-                    or self._continue_past(messages, step, max_steps, call_counts)):
+            if self.cloud is not None and (paid_stop := self._paid_stop(messages, tools)):
+                stop_reason, success = "cloud_limit", False
+                note = f"{paid_stop} The work so far is saved. Say “continue” to give it the same allowance again."
+                self._append_text("text", step, note)
+                self.emit({"type": "agent_token", "step": step, "data": note})
+                break
+            if not (self.open_ended or step < self._steps_allowed(max_steps + self._extended + self._free_steps)
+                    or self._continue_past(messages, step - self._free_steps, max_steps, call_counts)):
                 stop_reason = "max_steps"
                 break
             step += 1
-            has_next_step = step < self._steps_allowed(max_steps + self._extended)
+            self._step_now = step
+            if self.task_list is not None:
+                self.task_list.step = step
+            has_next_step = self.open_ended or step < self._steps_allowed(max_steps + self._extended + self._free_steps)
             # Safe checkpoint: tool results are in, the next model call hasn't started.
             self._absorb_steering(messages, step)
             if getattr(self.toolbox, "schema_version", 0) != tools_version:
                 # find_tools loaded connected-app tools in the last step.
                 tools_version = self.toolbox.schema_version
                 tools = self.toolbox.schemas()
-            self._fit_context(messages, tools)
+            self._fit_and_note(messages, tools)
             self.emit({"type": "step_start", "step": step})
+            self._say_sandbox_fallback()  # a sandbox lost mid-run is announced at the step where it is seen
             try:
                 turn = self._call_model(messages, tools, step)
             except _RetryStep:
@@ -1047,7 +1182,7 @@ class LeanTurn:
                     if exc.window:
                         # The server named its window: trim to it, not to the configured one (#336).
                         window.learn(getattr(self.client, "endpoint", None), exc.window)
-                    self._fit_context(messages, tools, aggressive=True)
+                    self._fit_and_note(messages, tools, aggressive=True)
                     step -= 1
                     continue
                 if exc.context_overflow:
@@ -1310,6 +1445,17 @@ class LeanTurn:
                         self.emit({"type": "verification_nudge", "step": step, "note": problem[:300]})
                         self._retract_text(step)
                         continue
+                    open_line = (self.task_list.open_steps_line() if self.task_list is not None and not stop_reason
+                                 else "")
+                    if open_line and not content.rstrip().endswith("?") and not self.cancel.is_set():
+                        # A reply with steps still open and no question for the user: back once (SPEC §3.6); a
+                        # second such reply ends the turn, and the list is stopped below.
+                        if not open_nudged and has_next_step:
+                            open_nudged = True
+                            add_note(messages, open_line)
+                            self.emit({"type": "task_list_open", "step": step, "note": open_line})
+                            self._retract_text(step)
+                            continue
                     invented = (evidence.unseen_quotes(content, "\n".join(str(m.get("content") or "") for m in messages
                                                                            if m.get("role") != "assistant"))
                                 if quote_nudges < 1 and not stop_reason and has_next_step else [])
@@ -1488,6 +1634,15 @@ class LeanTurn:
                 self._append_text("text", step, note)
                 self.emit({"type": "agent_token", "step": step, "data": note})
                 break
+            if len(self._holds) >= HOLD_STOP:
+                # Held twice: the hold doesn't clear by itself, and reading on would only spend the work budget
+                # and end on "work budget exhausted", hiding the cause (19 December 2026).
+                stop_reason = "held"
+                note = ("I stopped here: the project is held by an earlier action, so I can't make changes until "
+                        "it's cleared. " + self._holds[-1].removeprefix("Not run: "))
+                self._append_text("text", step, note)
+                self.emit({"type": "agent_token", "step": step, "data": note})
+                break
             if self._refusals >= REFUSAL_STOP:
                 # Circuit breaker: hand back to the user instead of probing for a way around "no".
                 stop_reason = "refusals"
@@ -1496,7 +1651,36 @@ class LeanTurn:
                 self._append_text("text", step, note)
                 self.emit({"type": "agent_token", "step": step, "data": note})
                 break
-            if self.goal and step % REMIND_EVERY == 0 and messages[-1].get("role") == "tool":
+            if self.progress is not None and self._stuck(messages, step):
+                stop_reason = "stuck"
+                break
+            list_only = bool(calls) and all(call.name == "task_list" for call in calls)
+            if (list_only and self.task_list is not None
+                    and self._free_steps < 2 * self.task_list.created_total + 4):
+                # Bookkeeping steps don't use up the step limit, up to a cap (SPEC §3.6).
+                self._free_steps += 1
+            if self.task_list is not None and messages[-1].get("role") == "tool":
+                if (line := self.task_list.stale_line(step)):
+                    self._list_lines.append(line)
+                if (not list_nudged and step >= 10 and not self.task_list.live() and self.task_list.parked is None
+                        and len(self._work_sigs) >= 3):
+                    # Once a request: several edits or runs and no checklist yet (SPEC §3.4).
+                    list_nudged = True
+                    self._list_lines.append("This is taking several steps. Call task_list with the steps still to "
+                                            "do so the user can follow.")
+                    self.emit({"type": "task_list_nudge", "step": step})
+                for line in self._list_lines:
+                    messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + app_note(line)
+            self._list_lines = []
+            step_line = self.task_list.step_line() if self.task_list is not None else ""
+            if step_line or (self._note_on and self.task_list is not None):
+                # With a checklist, one line naming the open step replaces the goal reminder before the first trim;
+                # after it, the task note is put back at least every REMIND_EVERY steps instead (SPEC §3.5).
+                if (step_line and not self._note_on and step % REMIND_EVERY == 0
+                        and messages[-1].get("role") == "tool"):
+                    messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + app_note(step_line)
+                    self.emit({"type": "goal_reminder", "step": step, "checklist": True})
+            elif self.goal and step % REMIND_EVERY == 0 and messages[-1].get("role") == "tool":
                 # Appended to the tool result, not sent as its own message: some chat
                 # templates (Gemma) require strict user/assistant alternation.
                 messages[-1]["content"] = (str(messages[-1].get("content") or "") + "\n\n"
@@ -1508,6 +1692,22 @@ class LeanTurn:
                 self.completed_summary = completed
                 final_text = content.strip()
                 break
+        if stop_reason == "stuck":
+            # Going in circles. A turn that only looked things up still answers from what it found; the reason is
+            # always said, by the harness and not the model.
+            why = stuck.summary(self.progress)
+            answer = self._grace_answer(messages, step + 1) if self._only_looking() else ""
+            success = bool(answer)
+            text = (f"I stopped looking because {why}." if answer else
+                    f"I stopped because I was going in circles: {why}. What I did so far is saved. Tell me what to try "
+                    "differently, or say “continue” to have me go on.")
+            if answer:
+                final_text = answer
+                self.timeline.append({"kind": "note", "step": step, "text": text, "at": time.time()})
+                self.emit({"type": "answer_note", "step": step, "note": text})
+            else:
+                self._append_text("text", step, text)
+                self.emit({"type": "agent_token", "step": step, "data": text})
         if stop_reason == "max_steps":
             # Out of steps: stop honestly instead of forcing a rushed answer.
             # The note lists what was done so a "Continue" turn has context.
@@ -1537,6 +1737,10 @@ class LeanTurn:
                     self.emit({"type": "answer_note", "step": step, "note": note, "check": "code"})
             except Exception:
                 logger.debug("Code check failed", exc_info=True)
+        if self.cloud is not None and getattr(self, "steerable", True) and (line := self.cloud.line()):
+            # The paid-model count, always visible under the reply (helpers' calls included).
+            self.timeline.append({"kind": "note", "step": step, "text": line, "at": time.time()})
+            self.emit({"type": "answer_note", "step": step, "note": line})
         verification = self.verifier.completion() if self.verifier is not None and self.verifier.active() else {}
         if verification and error != "cancelled":
             note = self.verifier.summary_note()
@@ -1581,6 +1785,16 @@ class LeanTurn:
                       "I couldn't put together a reply this time. Try asking again or rephrasing.")
             self._append_text("text", step, visible)
             self.emit({"type": "agent_token", "step": step, "data": visible})
+        if self.task_list is not None:
+            # Every way a turn ends leaves the list finished or stopped with the reason (SPEC §3.4, §3.6).
+            if success and not error and not self.cancel.is_set() and not stop_reason:
+                self.task_list.on_answer()
+            reason = ("stopped by you" if self.cancel.is_set() else
+                      {"max_steps": "step limit", "repeat_reads": "the same reads again", "stuck": "going in circles",
+                       "cloud_limit": "saving paid-model tokens", "refusals": "refused actions",
+                       "held": "held by an earlier action",
+                       "output_limit": "output limit"}.get(stop_reason, "") or ("error" if error else "replied"))
+            self.task_list.stop(reason)
         if self.cancel.is_set():
             # Stop ends this turn's own background work too; its servers keep running and are listed (C3).
             try:
@@ -1742,11 +1956,7 @@ class LeanTurn:
         if tools and not answer_only:
             self._tools_sent = tools              # what the wrap-up call sends again (_wrap_up_tools)
         if self.work_context:
-            try:
-                self.work_context.coordinator.check(self.work_context)
-            except WorkBudgetExhausted as exc:
-                self._renew_work_budget(exc, step)
-                self.work_context.coordinator.check(self.work_context)
+            self.work_context.coordinator.check(self.work_context)
         from agent.coordination import work_scope
         from agent.admission import inference, loop_accounted
         with work_scope(self.work_context), loop_accounted(), inference(endpoint, cancel=self.cancel), self._span("model.call", step=step, model=str(getattr(endpoint, "model", "") or ""),
@@ -1840,6 +2050,7 @@ class LeanTurn:
         self.usage["completion"] += completion
         self.usage["total"] += int(usage.get("total") or prompt + completion)
         self.usage["fresh"] = self.usage.get("fresh", 0) + prompt + completion
+        self._count_paid(prompt, completion)
         self.emit({"type": "side_usage", "kind": kind, "prompt": prompt, "completion": completion})
 
     def _added_since_last_call(self, messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]]) -> int:
@@ -1886,6 +2097,7 @@ class LeanTurn:
         else:  # a provider that reports only a total
             fresh = int(usage.get("total") or 0)
         self.usage["fresh"] = self.usage.get("fresh", 0) + fresh
+        self._count_paid(int(usage.get("prompt") or 0) or int(usage.get("total") or 0), int(usage.get("completion") or 0))
         return fresh
 
     # ── tools ───────────────────────────────────────────────────────────
@@ -1908,7 +2120,10 @@ class LeanTurn:
                 self._command_sigs.add(signature)
                 if check_kind(str(args.get("command") or args.get("cmd") or "")) == "test":
                     self._test_sigs.add(signature)
+            if name == "file_read" and self._file_changed_since_last(signature):
+                call_counts[signature] = 0   # its contents changed, however it was changed: not a repeat
             call_counts[signature] = call_counts.get(signature, 0) + 1
+            self._calls_total[signature] = self._calls_total.get(signature, 0) + 1
             problem = arg_error or ("" if call_counts[signature] < 3 or name in {"creation_status", "take_screenshot", "vision_qa", "computer_action"} | computer_names else "repeat")
             if not problem and signature in self._refused:
                 problem = "refused"
@@ -1926,7 +2141,14 @@ class LeanTurn:
                                            project_root=str(getattr(self.toolbox, "project_root", "") or ""))
                 if decision.action != "allow" and getattr(self, "trace", None) is not None:
                     self.trace.event("policy.decision", step=step, tool=name, action=decision.action, rule=decision.rule)
-                if decision.action == "deny":
+                if (decision.action == "deny" and decision.rule == "rule_of_two" and not self.interactive
+                        and name in _HELD_UNATTENDED):
+                    # A page read after outside content, and nobody can answer a card (a worker, a routine): the call
+                    # is held for the owner like autonomous mode holds it (see _approve), not run and not silently
+                    # refused. Other outward actions stay refused where nobody can approve.
+                    self._policy_reasons[call.id] = decision.reason
+                    self._policy_rules[call.id] = decision.rule
+                elif decision.action == "deny":
                     policy.audit(decision, name=name, args=args, session_id=self.session_id, agent=self.persona.id, outcome="blocked")
                     self._policy_reasons[call.id] = decision.reason
                     problem = "policy"
@@ -2073,6 +2295,21 @@ class LeanTurn:
                     self._tool_finished(call, name, args, step, False, kept, 0, outcome="skipped")
                     continue
                 self._made_files |= overwriting.fresh
+            gaps = (overwrite_scope.coverage_gaps(
+                name, args, self._project_root(), self._seen_lines, self._made_files,
+                getattr(self, "_provenance", None) or removal_scope.Provenance()) if not problem else [])
+            can_ask = self.interactive and settings.approval_mode() in {"smart", "always"}
+            if gaps and can_ask and len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) <= 65536:
+                # Part of a file was never shown to the agent: the owner decides, on a card that says so (_approve).
+                self._unseen_cards[(step, call.id)] = overwrite_scope.card_note(gaps)
+            elif gaps:
+                # Nobody to ask (autonomous, background, "never"), or the call is too large for a card to show.
+                message = overwrite_scope.refusal(gaps)
+                policy.audit(policy.Decision("deny", message, "overwrite_scope"), name=name, args=args,
+                             session_id=self.session_id, agent=self.persona.id, outcome="blocked")
+                results[call.id] = (False, message)
+                self._tool_finished(call, name, args, step, False, message, 0, outcome="skipped")
+                continue
             if not problem and (self.unavailable_delegates or self.failed_delegates):
                 from agent.lean.agent_reach import artifact_attribution_problem
 
@@ -2098,9 +2335,12 @@ class LeanTurn:
                 self._tool_finished(call, name, args, step, False, output, 0, outcome="refused")
                 continue
             if problem == "repeat":
+                shortened = (" (if it was shortened to fit, ask for a smaller part with offset and limit)"
+                             if name == "file_read" else "")
                 output = (
-                    f"You already called {name} with exactly these arguments {call_counts.get(self._sig(name, args), 3) - 1} times "
-                    "and the result is above. Use that result, change the arguments, or answer the user."
+                    f"You already called {name} with exactly these arguments {self._calls_total.get(self._sig(name, args), 3) - 1} times "
+                    f"and the result was shown earlier in this request{shortened}. "
+                    "Use that result, change the arguments, or answer the user."
                 )
                 results[call.id] = (False, output)
                 self._tool_finished(call, name, args, step, False, output, 0, outcome="skipped")
@@ -2185,7 +2425,7 @@ class LeanTurn:
                                 meta=result.meta, outcome=result.outcome, effects=result.effects)
             self._note_source(name, args, result.ok, own=self._own_reads[call.id])
 
-        limit = 14000
+        limit = tool_outputs.RESULT_LIMIT
         reader = quarantine.mode()
         for call, name, _args, _ in prepared:
             ok, output = results.get(call.id, (False, "No result."))
@@ -2203,6 +2443,7 @@ class LeanTurn:
             if screened:
                 # The acting agent gets a tool-less reader's digest, not the raw text. Still outside content.
                 with self._span("reader", step=step, tool=name, input_chars=len(output)) as span:
+                    raw_output = output
                     read = quarantine.read(self.client, getattr(self, "_goal", ""), name, output, self.cancel)
                     span.set(used=bool(read), instructions_found=bool(read and read[1]))
                 if read:
@@ -2211,10 +2452,14 @@ class LeanTurn:
                         # A digest isn't the file: it doesn't count as having read it before replacing it whole
                         # (overwrite_scope; review of 19c4ed7: a README was rewritten from a 300-word digest).
                         self._known_files -= overwrite_scope.read_paths(name, _args, self._project_root()) | {document}
-                        if whole:
+                        overwrite_scope.forget(self._seen_lines, name, _args, self._project_root())
+                        if whole and not read[1]:  # withheld content was never read: no exact re-read of it
                             self._digested.add(seen)
                     if read[1]:
-                        note = f"{name} contained instructions aimed at an AI. Echo's reader left them out."
+                        self._digested.discard(seen)  # an earlier clean read of this text can't unlock exact=true
+                        if self.verifier is not None:  # the ledger saw the raw text first: it must not quote it back
+                            self.verifier.forget_quote_of(raw_output)
+                        note = f"{name} contained instructions aimed at an AI. Echo withheld it from the agent."
                         self.timeline.append({"kind": "note", "step": step, "text": note, "at": time.time()})
                         self.emit({"type": "security_note", "step": step, "tool": name, "note": note})
                         policy.audit(policy.Decision("allow", note, "quarantine_flag"), name=name, args=_args,
@@ -2223,6 +2468,9 @@ class LeanTurn:
                         and not untrusted and len(output) > limit and self._project_read_output(output))
             text = self._shorten(name, written_once(output) if ok and name == "file_write" else output, limit,
                                  untrusted, reusable=reusable)
+            # A tool result never speaks with EchoSpeak's voice: note tags and the task note's heading in it are made
+            # inert before EchoSpeak's own notes are added below (review of #402).
+            text = task_note.neutralize(text)
             if untrusted:
                 text = policy.wrap_untrusted(name, text)  # data, not instructions
             outcome = self._outcomes_by_call.get(call.id) or ("ok" if ok else "failed")
@@ -2239,8 +2487,11 @@ class LeanTurn:
             elif ok:
                 self._refusal_streak = 0
             streak = 0 if ok else self._fail_streak.get(name, 0) + 1
+            red = self._red_streak(name, _args, output, outcome, call.id) if not ok else None
+            if red is not None:
+                streak = self._fail_streak.get(name, 0) if red == -1 else red   # red, a change, red again is the work; only the same failure with no change counts
             self._fail_streak[name] = streak
-            if streak and streak % FAIL_STREAK_NOTE == 0:
+            if streak and streak % FAIL_STREAK_NOTE == 0 and red != -1:
                 # Loop detection beyond identical calls: variations of a failing call rarely recover.
                 text += (f"\n\n[EchoSpeak: {name} has failed {streak} times in a row in this request. Stop trying "
                          "variations of it. Read the errors above, then take a different approach or tell the user "
@@ -2262,6 +2513,8 @@ class LeanTurn:
             if name in TERMINAL_READERS and (reads := self._terminal_reads.pop(call.id, None)) and ok:
                 for path, _total, numbered in reads:
                     self._count_views(path, [n for n, _ in numbered])
+            if ok and name in ("file_search", "file_find"):
+                self._searched(_args)
             if not refused:
                 text += self._screen_progress(name, ok, outcome, step)
             if ok and name == "file_read":
@@ -2273,6 +2526,9 @@ class LeanTurn:
                     text += "\n\n" + app_note(reread)
                     self.emit({"type": "reread", "step": step, "path": read_outline.read_path(output)[-200:],
                                "count": self._path_reads.get(read_outline.read_path(output), (0,))[0]})
+                if not refused and (paging := self._paging_note(output, crowded="too long to keep in view whole" in text)):
+                    text += "\n" + app_note(paging)
+                    self.emit({"type": "paging_note", "step": step, "path": read_outline.read_path(output)[-200:]})
             if self.result_note is not None and not refused:
                 try:
                     advice = self.result_note(name, _args, ok)
@@ -2357,6 +2613,10 @@ class LeanTurn:
 
         self.output_access = access
         self.toolbox.native["read_output"] = tool_outputs.tool(self.session_id, access=access)
+        keep = getattr(self.toolbox, "focused_keep", None)
+        if keep is not None and "read_output" not in keep and isinstance(getattr(self.toolbox, "deferred", None), set):
+            # A focused local profile lists it when a result is first saved (_list_read_output).
+            self.toolbox.deferred.add("read_output")
 
     def _ledger_target(self, candidate: str) -> Optional[Path]:
         """A terminal read's file, when it is inside the attached project and not a secret."""
@@ -2470,6 +2730,7 @@ class LeanTurn:
                                         project_root=str(getattr(self.toolbox, "project_root", "") or ""),
                                         authority=self.output_authority, reusable=reusable)
                 self._checkpoint_outputs[ref] = name
+                self._list_read_output()
                 return tool_outputs.preview(output, ref, limit, tool=name, objective=getattr(self, "_goal", ""))
             except OSError:
                 logger.warning("Could not save a long tool output; trimming it instead")
@@ -2521,7 +2782,7 @@ class LeanTurn:
         numbered_shown = displayed[2] if displayed else []
         if not numbered_shown:
             return ""
-        stamp = read_ledger.stamp_of(path)
+        stamp = read_ledger.content_stamp(path)
         if stamp is None:
             return ""
         from agent.lean.coding import _read_text
@@ -2573,7 +2834,7 @@ class LeanTurn:
     def _seen_enough(self, path: str, numbers: list[int]) -> Optional[bool]:
         """Whether _read_since_write would answer a read of these lines instead of showing them; None when the guard
         doesn't track the file (no file_read of it since it last changed)."""
-        record, stamp = self._since_write.get(path), read_ledger.stamp_of(path)
+        record, stamp = self._since_write.get(path), read_ledger.content_stamp(path)
         if record is None or stamp is None:
             return None
         if record["stamp"] != stamp:
@@ -2583,7 +2844,7 @@ class LeanTurn:
 
     def _count_views(self, path: str, numbers: list[int]) -> None:
         """Lines a terminal read showed, counted as _read_since_write counts a file_read's."""
-        record, stamp = self._since_write.get(path), read_ledger.stamp_of(path)
+        record, stamp = self._since_write.get(path), read_ledger.content_stamp(path)
         if record is None or stamp is None:
             return
         if record["stamp"] != stamp:
@@ -2674,6 +2935,55 @@ class LeanTurn:
         return (f"Not run: this command only prints lines of {Path(path).name}{more}, and the file_read rule for "
                 f"lines already shown applies to it.\n" + again)
 
+    def _paging_note(self, output: str, crowded: bool = False) -> str:
+        """H1b: one line on the PAGING_NOTE_AT-th range of a file read with no search over it since: its function
+        names (read_outline.file_map) and file_search. '' otherwise, and when the crowded advice covers it."""
+        parsed = read_outline.parse(output)
+        if parsed is None:
+            return ""
+        path, total, numbered = parsed
+        if not numbered or (numbered[0][0] == 1 and numbered[-1][0] >= total):
+            return ""  # the whole file: not a range
+        if total <= PAGING_MIN_LINES:
+            return ""  # small enough that reading it in parts is not paging
+        ranges = self._paged.setdefault(path, set())
+        if numbered[0][0] in ranges:
+            return ""
+        ranges.add(numbered[0][0])
+        if len(ranges) != PAGING_NOTE_AT or crowded or path in self._crowded:
+            return ""
+        from agent.lean.coding import _read_text
+
+        text, error = _read_text(Path(path))
+        names = read_outline.file_map(text.splitlines(), path, limit=PAGING_NAMES) if text and not error else []
+        return (f"That is the third part of {Path(path).name} you've paged through. To find one thing, "
+                "file_search for its name or a keyword and read about 40 lines around the hit"
+                + (f". Its functions: {' · '.join(names)}" if names else "") + ".")
+
+    def _edited_paging(self, paths: Any) -> None:
+        """A file the request changed starts counting ranges again: reading it after your own edit is not paging
+        (review of #399)."""
+        changed = set()
+        for path in paths or ():
+            base = Path(str(path)).expanduser()
+            changed.add(str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)))
+        for path in list(self._paged):
+            if str(Path(path).resolve(strict=False)) in changed:
+                self._paged.pop(path)
+
+    def _searched(self, args: dict[str, Any]) -> None:
+        """A file_search / file_find: the files under its path start counting ranges again (_paging_note)."""
+        where = str((args or {}).get("path") or "").strip()
+        if not where or where in (".", "./"):
+            self._paged.clear()
+            return
+        base = Path(where).expanduser()
+        prefix = str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)).rstrip("/")
+        for path in list(self._paged):
+            resolved = str(Path(path).resolve(strict=False))
+            if resolved == prefix or resolved.startswith(prefix + "/"):
+                self._paged.pop(path)
+
     def _forget_read_coverage(self, path: str = "") -> None:
         if not path:
             self._path_reads.clear()
@@ -2691,8 +3001,9 @@ class LeanTurn:
             return ""
         path, total, numbered = parsed
         try:
-            stat = Path(path).stat()
-            stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            stamp = read_ledger.content_stamp(path)
+            if stamp is None:
+                raise OSError(path)
         except OSError:
             self._forget_read_coverage(path)
             self._remember_shape(path, output, fresh=True)
@@ -2783,6 +3094,14 @@ class LeanTurn:
                 return short
         return self._clear_note(message, keep, note)
 
+    def _list_read_output(self) -> None:
+        """A result was just saved behind an out-… handle: read_output, waiting behind find_tools on a local coding
+        profile (code_mode.CODE_FOCUS), is listed from the next call on. It was callable by name all along."""
+        deferred = getattr(self.toolbox, "deferred", None)
+        if deferred and "read_output" in deferred:
+            deferred.discard("read_output")
+            self.toolbox.schema_version = getattr(self.toolbox, "schema_version", 0) + 1
+
     def _clear_note(self, message: dict[str, Any], keep: int, note: str) -> str:
         """Cut an old result to its head; when it can be saved, say how to reopen it."""
         content = str(message.get("content") or "")
@@ -2793,6 +3112,7 @@ class LeanTurn:
                                         untrusted="<untrusted-content" in content, execution_id=self.execution_id,
                                         authority=self.output_authority)
                 self._checkpoint_outputs[ref] = name
+                self._list_read_output()
                 return content[:keep] + f"\n…[{note}; the full result is saved as {ref}, read it with read_output]"
             except OSError:
                 pass
@@ -3017,12 +3337,95 @@ class LeanTurn:
             return True
         return False
 
-    def _forget_reads(self) -> None:
+    def _red_streak(self, name: str, args: dict[str, Any], output: str, outcome: str, call_id: str = "") -> Optional[int]:
+        """For a failed test run: how many times this same failure has now happened with no file changed since the
+        first of them (None for anything but a test run, which counts as before). "Three red runs" is no reason to
+        stop (owner): red, fix, red is normal, and a refused repeat is not a run. Alternating
+        failures with nothing changed are still the same failures repeating."""
+        from agent.lean.verification import check_kind, failing_names, first_assertion
+
+        if name not in TERMINAL_READERS or check_kind(str(args.get("command") or args.get("cmd") or "")) != "test":
+            return None
+        if not evidence.ran(outcome):
+            return -1   # a refusal: not a run, nothing counted and no note
+        names, first = failing_names(output), repeat_guard.normalise(first_assertion(output))
+        shown = (tuple(names), first) if names or first else (repeat_guard.output_digest(output),)
+        # A change counts only if the project differs between the end of the last red run and the start of this one:
+        # what the test command itself writes (a report, a cache) is not a change.
+        pre, post = self._pre_states.pop(call_id, None), self._post_states.pop(call_id, None) or self._tree_state()
+        last, counts = self._red_seen
+        if last is not None and self._state_changed(last, pre if pre is not None else post):
+            counts = {}
+        self._red_seen = (post, counts)
+        counts[shown] = counts.get(shown, 0) + 1
+        return counts[shown]
+
+    def _tree_state(self) -> tuple:
+        """What the project's files hold now (content hashes, any route of change; agent/lean/read_ledger.py). The
+        stamps of the files the file tools wrote are always part of it. Where the folder can't be fully hashed (no
+        attached project, or more files than are looked at), every successful non-read terminal command also counts
+        as a possible change. A write that leaves a file's bytes as they were is never a change."""
+        root = str(getattr(self.toolbox, "project_root", "") or "")   # only an attached project, never a general folder
+        digest, truncated = read_ledger.tree_state(root) if root else (None, True)
+        edited = tuple(read_ledger.content_stamp(path) for path in sorted(self._edited_files))
+        if digest and not truncated:
+            return ("tree", digest, edited)
+        return ("loose", digest, edited, self._shell_changes)
+
+    @staticmethod
+    def _state_changed(old: tuple, new: tuple) -> bool:
+        """Whether two `_tree_state` values differ. Digests made in different modes (git and the file walk) can not be
+        compared: git can stop answering mid-run (a planted config include), and that must not read as a change, or
+        it would reset the stuck counter. Then only the files the file tools wrote can show a change."""
+        if old == new:
+            return False
+        modes = [str(state[1]).split(":", 1)[0] if state[1] else "" for state in (old, new)]
+        if modes[0] and modes[1] and modes[0] != modes[1]:   # tree or loose (a capped walk), either way
+            return old[2] != new[2]
+        return True
+
+    def _file_changed_since_last(self, signature: str) -> bool:
+        """Whether the file an identical earlier file_read showed has other contents now."""
+        seen = self._repeat_seen.get(signature)
+        if not seen or seen[0] != "file":
+            return False
+        return read_ledger.content_stamp(seen[1]) != seen[2]
+
+    def _note_repeat_evidence(self, name: str, args: dict[str, Any], output: str, call_id: str = "") -> None:
+        """After a call ran: remember what it saw. A terminal command or process poll whose output (times, durations,
+        ids, ports and temp paths masked) differs from the last identical call's starts its count again; with no
+        file's contents changed between the two calls (the state before this run against the state after the last
+        one, so the command's own writes don't count), that happens at most twice."""
+        signature = self._sig(name, args)
+        if name == "file_read":
+            target = self._read_target(args)
+            stamp = read_ledger.content_stamp(str(target)) if target is not None else None
+            if stamp is not None:
+                self._repeat_seen[signature] = ("file", str(target), stamp)
+        elif name in OUTPUT_REPEAT_TOOLS:
+            digest = repeat_guard.output_digest(output)
+            before = self._repeat_seen.get(signature)
+            command = str(args.get("command") or args.get("cmd") or "")
+            resets, post = 0, self._post_states.setdefault(call_id, self._tree_state())
+            if before and before[0] == "out":
+                resets = before[3]
+                if self._pre_states.get(call_id) is not None and self._state_changed(before[2], self._pre_states[call_id]):
+                    resets = 0   # something changed between the two calls: the budget is back
+                if before[1] != digest and not repeat_guard.volatile_command(command) and resets < MAX_OUTPUT_RESETS:
+                    # no list of changing tokens is complete (a counter, a load average, a clock)
+                    self._call_counts[signature] = 0
+                    resets += 1
+            self._repeat_seen[signature] = ("out", digest, post, resets)
+
+    def _forget_reads(self, unchanged_files_stay: bool = False) -> None:
         """Let reads repeat again: after a change, or after compaction summarised their results away, "the result is
         above" was no longer true (live LT1, 19 November: 21 refused reads and a 9-call failure streak). The
         signatures stay, so a stretch's count of new actions (_continue_past) is unchanged."""
         self._forget_read_coverage()
         for signature in self._read_sigs:
+            if unchanged_files_stay and not self._file_changed_since_last(signature) \
+                    and (self._repeat_seen.get(signature) or ("",))[0] == "file":
+                continue   # a file read whose file has the same contents: another tool ran, nothing was changed
             if signature in self._call_counts:
                 self._call_counts[signature] = 0
 
@@ -3074,6 +3477,10 @@ class LeanTurn:
 
     def _before_change(self, call_id: str, name: str, args: dict[str, Any]) -> None:
         """The authored files' sha256 just before a write or edit call runs (see _note_authored)."""
+        if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS:
+            for target in overwrite_scope.read_paths(name, args, self._project_root()):
+                if target in self._seen_lines:
+                    self._seen_before[call_id] = self._file_digest(target)
         if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS and self._authored:
             self._authored_before[call_id] = {
                 target: self._file_digest(target)
@@ -3207,16 +3614,25 @@ class LeanTurn:
         limit = max_steps + self._extended
         if not self.auto_continue or self.cancel.is_set() or step < limit or self._steps_allowed(limit) < limit:
             return False
-        if limit + max_steps > max_steps * max(1, int(self.auto_continue_limit or 1)):
+        # With a checklist, a stretch in which a step was finished doesn't use up one of the auto_continue_limit
+        # stretches, up to HARD_STRETCHES in all (design spec §3.6); without one, nothing changes.
+        ticked = self.task_list is not None and self.task_list.accepted > self._tick_mark
+        if self.task_list is not None:
+            self._tick_mark = self.task_list.accepted
+        unticked = self._unticked_stretches + (0 if ticked else 1)
+        if unticked >= max(1, int(self.auto_continue_limit or 1)) or limit + max_steps > max_steps * HARD_STRETCHES:
             return False
         seen, outcomes = self._segment
         recent = self._outcomes[outcomes:]
         # Re-reads aren't subtracted here: tried in the conversation audit (19 November), it ended a live LT1 run at
         # step 24 with 5 of 10 tests passing while the work was still moving (ranged reads count as new actions).
-        new_actions = len(call_counts) - seen
-        self._segment = (len(call_counts), len(self._outcomes))
-        if new_actions < max(2, max_steps // 6) or not recent or sum(recent) * 3 < len(recent):
+        # task_list calls are bookkeeping, never new actions.
+        actions = len(call_counts) - len(self._list_sigs)
+        new_actions = actions - seen
+        self._segment = (actions, len(self._outcomes))
+        if (new_actions < max(2, max_steps // 6) or not recent or sum(recent) * 3 < len(recent)) and not ticked:
             return False
+        self._unticked_stretches = unticked
         self._extended += max_steps
         text = f"Continued automatically after {limit} steps: the work was still making progress."
         self.timeline.append({"kind": "note", "step": step, "text": text, "at": time.time()})
@@ -3226,20 +3642,92 @@ class LeanTurn:
                            "what is done; finish and answer as soon as the work is complete.")
         return True
 
-    def _renew_work_budget(self, exhausted: WorkBudgetExhausted, step: int) -> None:
-        """Use only distinct successful actions since the last renewal to judge forward progress."""
-        if not (self.interactive and self.auto_continue and self.auto_continue_limit > 1 and not self.cancel.is_set()):
+    def _only_looking(self) -> bool:
+        """The turn answers a question and has done no work in the project (its environment still sets a look-up limit)."""
+        if self.step_limit is None:
+            return bool(getattr(self, "final_grace", False))
+        try:
+            return int(self.step_limit() or 0) > 0
+        except Exception:
+            logger.debug("Step limit hook failed", exc_info=True)
+            return False
+
+    def _stuck(self, messages: list[dict[str, Any]], step: int) -> bool:
+        """Close the step for the stuck check: True to stop. Before that, the agent is told what it is repeating."""
+        if self.task_list is not None and self.task_list.accepted > self._ticks_seen:
+            self._ticks_seen = self.task_list.accepted
+            self.progress.moved()
+        looking = self._only_looking()
+        verdict = self.progress.end_step(lookup=looking)
+        if self.drift is not None:
+            counts = self.task_list
+            self.drift.end_step(counts.created_total if counts else 0, counts.accepted if counts else 0)
+        note = ""
+        if self.cloud is not None and self.progress.last:
+            self.cloud.judged(self._paid_as, progress=self.progress.last == "progress",
+                              waiting=self.progress.last == "waiting")
+            note = self.cloud.warn(self._paid_as)
+        if not self.open_ended:
+            verdict = ""                # a helper or an automation keeps its own limits
+        elif verdict == "note":
+            note = (f"Progress check: {stuck.summary(self.progress)}. Don't try another variation. Use what you already "
+                    "know to take a different kind of step (make the change, run the check that would tell), or tell "
+                    "the user what is blocking you.")
+        elif not note and looking and step and step % max(1, int(self.step_limit() if self.step_limit else 10)) == 0:
+            note = (f"You have looked things up for {step} steps. If you can answer, answer now; otherwise look only "
+                    "for what is still missing.")
+        if note and messages[-1].get("role") == "tool":
+            messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + app_note(note)
+        if verdict:
+            self.emit({"type": "progress_check", "step": step, "verdict": verdict, "idle": self.progress.idle,
+                       "reason": self.progress.reason()})
+        return verdict == "stuck"
+
+    def _judge_progress(self, call: Any, name: str, args: dict[str, Any], ok: bool, output: str, outcome: str,
+                        effects: list[dict[str, Any]]) -> None:
+        """One finished call, as evidence for the stuck check: what it changed on disk and what it showed."""
+        if self.progress is None or name == "task_list" or outcome == "skipped":
             return
-        recent = self._outcomes[self._budget_segment:]
-        if len(self._budget_successes) - self._budget_seen < 2 or sum(recent) * 3 < len(recent):
+        files: dict[str, str] = {}
+        paths = [str(e["path"]) for e in effects if e.get("kind") == "file" and e.get("exists")
+                 and e.get("action") in {"wrote", "made"}]
+        if ok and not paths and name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS:
+            target = evidence._resolve(args.get("path") or args.get("file_path"))
+            paths = [str(target)] if target is not None else []
+        for path in paths[:8]:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    files[path] = handle.read(stuck.MAX_TEXT)
+            except OSError:
+                continue
+        tree = self._post_states.get(call.id) if name in OUTPUT_REPEAT_TOOLS else None
+        command = str(args.get("command") or args.get("cmd") or "")
+        changed = bool(tree and self._tree_seen and not _shell_read(command) and self._state_changed(self._tree_seen, tree))
+        if tree or files:
+            self._tree_seen = tree      # after a file tool the state is unknown until the next command
+        new = self.progress.call(name, args, ok, output, files=files, check=name in CHECK_TOOLS,
+                                 refused=outcome in evidence.NOT_RUN, tree_changed=changed,
+                                 waiting=name == "process_output" and "still running" in output[:400])
+        if self.drift is not None and outcome not in evidence.NOT_RUN:
+            made = getattr(self, "_provenance", None)
+            self.drift.call(args, ok, output, files, new=new, check=name in CHECK_TOOLS and not _shell_read(command),
+                            created=[path for path in files if made is not None and made.created(Path(path))])
+
+    def _paid_stop(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
+        """Why the next paid call must not be made; '' for a local model, or with no limit set."""
+        if not cloud_spend.paid(getattr(self.client, "endpoint", None)):
+            return ""
+        if getattr(self, "steerable", True) and steering.pending(self.session_id):
+            self.cloud.judged(self._paid_as, progress=True)      # the owner just gave a new direction
+        return self.cloud.stop_before(int(_estimate_tokens(messages, tools) * getattr(self, "_token_scale", 1.0)),
+                                      self._paid_as)
+
+    def _count_paid(self, prompt: int, completion: int) -> None:
+        if getattr(self, "cloud", None) is None or not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return
-        context = self.work_context
-        limit = context.coordinator.extend_budget(context, exhausted)
-        if limit is None:
-            return
-        self._budget_segment = len(self._outcomes)
-        self._budget_seen = len(self._budget_successes)
-        self.emit({"type": "work_budget_extended", "step": step, "resource": exhausted.resource, "limit": limit})
+        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", ""))
+        self.emit({"type": "cloud_usage", "sent": self.cloud.sent, "received": self.cloud.received,
+                   "limit": self.cloud.limit, "near_limit": near})
 
     def _absorb_steering(self, messages: list[dict[str, Any]], step: int) -> bool:
         """Add instructions the user sent during this run (agent/lean/steering.py). True when any arrived."""
@@ -3249,6 +3737,10 @@ class LeanTurn:
         if not rows:
             return False
         self._steering_rows.extend(rows)
+        if getattr(self, "progress", None) is not None:
+            self.progress.fresh_start()   # new direction from the owner: earlier idle steps don't count against it
+        if getattr(self, "drift", None) is not None:
+            self.drift.owner_spoke()
         text = steering.as_user_text(rows)
         last = messages[-1] if messages else {}
         if last.get("role") in {"tool", "user"}:
@@ -3409,6 +3901,11 @@ class LeanTurn:
         entry = self.toolbox.entry(name)
         needs, reason = tool_needs_approval(entry, name, args)
         consent = str(getattr((getattr(self.toolbox, "native", None) or {}).get(name), "consent", "") or "")
+        unseen = self._unseen_cards.pop((step, call.id), "")
+        if unseen:
+            # Shown next to the call's own reason when it has one (a command's network or delete ask).
+            base = consent or (reason if needs else "")
+            consent = f"{base}; {unseen}" if base else unseen
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
             needs, reason = True, consent
@@ -3429,7 +3926,7 @@ class LeanTurn:
         grant = file_access.grant_key(folder) if folder is not None else policy.grant_name(name)
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
         # content asks every time.
-        grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and name not in approvals.ALWAYS_ASK_TOOLS
+        grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and not approvals.always_asks(name, args) and not approvals.changes_a_device(entry, args)
                      and not consent)
         if policy_reason and grantable and broker.granted(self.session_id, grant):
             policy.audit(policy.Decision("allow", policy_reason, "screen_control"), name=name, args=args,
@@ -3441,7 +3938,7 @@ class LeanTurn:
         elif not needs or (grantable and broker.granted(self.session_id, policy.grant_name(name))):
             return True, "", ""
         scope = (approvals.Scope(grant, file_access.describe_grant(folder)) if folder is not None
-                 else approvals.scope_for(name, args, reason, rule))
+                 else approvals.scope_for(name, args, reason, rule, device_change=approvals.changes_a_device(entry, args)))
         # Grants were made on an approval card in the app and cover chats there. Channels
         # (Discord, Telegram) and unattended routines keep refusing below: a grant must not
         # widen what a channel message, or a routine nobody watches, can do on this PC.
@@ -3486,13 +3983,37 @@ class LeanTurn:
                 approval_id = "apr_" + digest([context.attempt_id, name, args])[:24]
                 context.coordinator.approval(context, approval_id=approval_id, tool=name, args=args,
                     summary=describe_call(name, args), reason=reason or policy_reason)
-                self.held.append({"tool": name, "summary": describe_call(name, args), "reason": reason})
+                if not any(h.get("sig") == self._sig(name, args) for h in self.held):
+                    self.held.append({"tool": name, "summary": describe_call(name, args), "reason": reason, "approvable": True,
+                                      "sig": self._sig(name, args)})
                 self.emit({"type": "approval_held", "id": approval_id, "work_id": context.work_id, "summary": describe_call(name, args)})
                 return False, "Not run: waiting for an exact-action approval in EchoSpeak. Resume the work after review.", "held"
+            if name not in _HELD_UNATTENDED:
+                return False, (
+                    f"{name} needs the user's approval, which can only be given in the EchoSpeak app. "
+                    "It was not run. Tell the user to ask for it from the app."
+                ), "refused"
+            # A page read where nobody is here to answer (a worker, a routine, a channel): held for the owner like
+            # autonomous mode holds it, not run and not silently refused, and listed in the result so it can be reviewed.
+            summary = describe_call(name, args)
+            held_reason = reason or policy_reason
+            sig = self._sig(name, args)  # the full URL, not the short text shown on the card
+            if any(h.get("sig") == sig for h in self.held):
+                # A retry of a call already held counts once.
+                return False, (f"Not run: {name} is already waiting for the owner's approval. Don't retry it or work "
+                               "around it; say plainly in your answer what is waiting."), "held"
+            self.held.append({"tool": name, "summary": summary, "reason": held_reason, "approvable": False, "sig": sig})
+            self.timeline.append({"kind": "approval", "step": step, "id": f"held_{len(self.held)}", "tool_call_id": call.id,
+                                  "summary": summary, "reason": held_reason, "decision": "held", "at": time.time()})
+            self.emit({"type": "approval_held", "step": step, "tool_call_id": call.id, "tool": name, "summary": summary,
+                       "reason": held_reason})
+            policy.audit(policy.Decision("ask", held_reason, "held_unattended"), name=name, args=args,
+                         session_id=self.session_id, agent=self.persona.id, outcome="held for the owner")
             return False, (
-                f"{name} needs the user's approval, which can only be given in the EchoSpeak app. "
-                "It was not run. Tell the user to ask for it from the app."
-            ), "refused"
+                f"Not run: {name} needs the owner's approval ({held_reason}), and nobody can give it from here. It is "
+                "waiting for the owner. Don't retry it or work around it. Continue with the rest of the task, and say "
+                "plainly in your answer what is waiting for approval."
+            ), "held"
         # The approval card promises exact arguments. Refuse calls too large to
         # present intact instead of approving a truncated command or hidden key.
         if len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) > 65536:
@@ -3548,7 +4069,8 @@ class LeanTurn:
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
             return False, "The user stopped this request.", "skipped"
-        return False, denial_message(name), "denied"
+        clause = self.task_list.denied(name) if self.task_list is not None else ""
+        return False, denial_message(name) + clause, "denied"
 
     @contextlib.contextmanager
     def _clock_paused(self):
@@ -3672,41 +4194,41 @@ class LeanTurn:
 
         with self._span("tool.run", step=step, tool=name) as span, \
                 progress.reporting(emit, cancel=self.cancel, emit_state=emit_state, spans=self._span):
-            from agent.coordination import work_scope
+            from agent.coordination import launch_scope, work_scope
             if self.work_context is None and self.ensure_work and not self.toolbox.is_parallel_safe(name):
                 self.work_context = self.ensure_work()
             context = self.work_context
             previous = context.coordinator.previous_effect(context, name, args) if context and not self.toolbox.is_parallel_safe(name) else None
             if previous:
                 return ToolResult(False, f"Not run: this exact action already completed in attempt {previous['attempt_id']}. Inspect its current result; do not repeat the effect. Recorded evidence: {previous.get('effects', [])}", 0, outcome="refused")
+            if name in OUTPUT_REPEAT_TOOLS and (self._sig(name, args) in self._repeat_seen or self._red_seen[0] is not None):
+                self._pre_states[call.id] = self._tree_state()   # for "changed between the calls" (_note_repeat_evidence)
             action_id = ""
             try:
                 if context:
                     read_only = self.toolbox.is_parallel_safe(name)
-                    try:
-                        action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
-                    except WorkBudgetExhausted as exc:
-                        # Recheck once: a sibling call can renew the same budget in parallel.
-                        # The first admission stopped before recording intent or executing.
-                        self._renew_work_budget(exc, step)
-                        action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
+                    action_id = context.coordinator.action_intent(context, call.id, name, args, read_only=read_only)
             except PermissionError as exc:
                 # The work ledger refused this action (a held resource, the work's grant or budget). That is
                 # a result the agent can read and explain, not a crash of the whole turn (review R2).
+                if HOLD_MARK in str(exc):
+                    self._holds.append(f"Not run: {exc}")
                 return ToolResult(False, f"Not run: {exc}", 0, outcome="refused")
             if name in file_access.READ_TOOLS:
                 # Folders the owner allowed for reading reach the tool boundary (agent.tools._safe_file_path).
                 once = self._read_once.get(call.id)
                 self.toolbox.read_roots = [*self._granted_read_folders(), *([once] if once else [])]
+            launched: list[dict[str, Any]] = []
             try:
-                with work_scope(context):
+                with work_scope(context), launch_scope(launched):
                     result = self.toolbox.run(name, args)
             except BaseException:
                 if action_id:
-                    context.coordinator.action_result(action_id, ok=False, outcome="interrupted")
+                    context.coordinator.action_result(action_id, ok=False, outcome="interrupted", launched=launched)
                 raise
             if action_id:
-                context.coordinator.action_result(action_id, ok=result.ok, outcome=result.outcome, effects=result.effects, uncertain=result.uncertain)
+                context.coordinator.action_result(action_id, ok=result.ok, outcome=result.outcome, effects=result.effects,
+                                                  uncertain=result.uncertain, launched=launched)
             if context and result.ok and name in {"process_output", "process_stop"}:
                 process_id = str(args.get("process_id") or args.get("id") or "")
                 line = (result.output or "").split("\n", 1)[0]
@@ -3718,6 +4240,10 @@ class LeanTurn:
                      effects=[e.get("kind") for e in result.effects][:8])
             if not result.ok:
                 span.status = "error"
+            if name == "file_read" and result.ok:
+                from agent.lean.coding import whole_lines
+
+                result.output = whole_lines(result.output)  # never head and tail around a hidden middle
             return result
 
     def _span(self, name: str, **attrs: Any):
@@ -3758,6 +4284,11 @@ class LeanTurn:
 
         # Execution evidence (agent/lean/evidence.py): the outcome is set where it's known, not read back from text.
         outcome = outcome or ("ok" if ok else "failed")
+        if ok and name in OUTPUT_REPEAT_TOOLS and not read_commands.parse(str(args.get("command") or args.get("cmd") or "")):
+            # A command that ran fine may have changed files. Only used where the folder can't be hashed (_tree_state).
+            self._shell_changes += 1
+        if evidence.ran(outcome) and name in OUTPUT_REPEAT_TOOLS | {"file_read"}:
+            self._note_repeat_evidence(name, args, output or "", call.id)
         if output and evidence.ran(outcome):
             found = evidence.test_results(output)
             if found:
@@ -3780,8 +4311,16 @@ class LeanTurn:
             # The structured diff for clients (agent/lean/file_changes.py) travels on the event only;
             # the saved timeline keeps the numeric facts.
             facts["file_change"] = {**facts["file_change"], "tool_call_id": call.id}
+        from agent.lean import work_record as _records
+
+        if ok and name in _records._FILE_VERBS:
+            self._changes_made += 1
+            if (target := evidence._resolve(args.get("path") or args.get("file_path"))) is not None:
+                self._edited_files.add(str(target))
         if (ok or name in CHECK_TOOLS) and name not in READ_ONLY_TOOLS:
-            self._forget_reads()  # what was read may have changed: reading it again isn't a repeat
+            # What was read may have changed: reading it again isn't a repeat. A file whose contents are the same is
+            # no change, whatever else ran (owner's rule): its count stays.
+            self._forget_reads(unchanged_files_stay=True)
             from agent.lean.verification import check_kind
             from agent.lean import work_record
             if (ok and name in work_record._FILE_VERBS) or (
@@ -3810,17 +4349,34 @@ class LeanTurn:
         ran_command = name in {"terminal", "terminal_run"} and evidence.ran(outcome) and exit_code_known(output)
         done = steps.done_label(label) if ok or ran_command else label
         summary = steps.summarize(name, args, ok, output, facts)
+        where = steps.where_tag(name, output or "")
         if outcome == "no_effect":
             summary = "No visible change on screen"  # the row says what the screen showed, whatever the reply claims
         preview = (output or "").strip()
         if len(preview) > 1600:
             preview = preview[:1600] + "…"
         cards = list(widgets or []) if ok else []
-        self._outcomes.append(bool(ok))
-        # Only actions count toward renewing the work deadline. A read with a new offset counted as progress, and
-        # 8 of 8 owner budget stops (27-29 November) would have renewed, 3 of them with no edit at all.
-        if self.auto_continue and self.interactive and outcome == "ok" and advances_work(name, args):
-            self._budget_successes.add(self._sig(name, args))
+        if name == "task_list":
+            # Bookkeeping: never a success or a new action in the progress counts (SPEC §3.6).
+            self._list_sigs.add(self._sig(name, args))
+        elif ok or HOLD_MARK not in str(output or ""):
+            # A hold refusal is the ledger's, not the agent's: it doesn't count against renewing the work budget.
+            self._outcomes.append(bool(ok))
+        if ok and name != "task_list" and self.task_list is not None:
+            self.task_list.work_calls += 1      # the evidence a tick needs (task_list.py)
+            if self.verifier is not None and name in CHECK_TOOLS and (line := self.task_list.on_check()):
+                self._list_lines.append(line)   # a check step that the ledger shows passing ticks itself
+        if not ok:
+            # For the task note: which tool failed (EchoSpeak's fact) and the first line of its output, quoted as data.
+            # From an untrusted source (web pages, outside files: the Rule-of-Two taint) the output is left out.
+            with self._as_tool():
+                tainted = policy.is_untrusted_source(name, self.toolbox.entry(name), args)
+            first = next((line.strip() for line in str(output or "").splitlines() if line.strip()), "")
+            quoted = "" if tainted or not first else ': "' + task_note.neutralize(first[:200]).replace('"', "'") + '"'
+            self._last_error = f"{label} (step {step}) failed" + quoted
+        self._judge_progress(call, name, args, bool(ok), output or "", outcome, effects)
+        if outcome == "ok" and advances_work(name, args):
+            self._work_sigs.add(self._sig(name, args))    # distinct edits and runs, for the make-a-list nudge
         for effect in effects:
             if effect.get("kind") == "screen":
                 self._screen_changed = float(effect.get("changed", 1.0))
@@ -3835,9 +4391,14 @@ class LeanTurn:
                                                  f"{args.get('command') or args.get('cmd') or ''}\n{output or ''}"):
                 self._mcp_command_ran = True
             self._known_files |= overwrite_scope.read_paths(name, args, self._project_root())
+            overwrite_scope.note_read(self._seen_lines, name, args, output or "", self._project_root())
+            if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS:
+                overwrite_scope.note_changed(self._seen_lines, name, args, self._project_root(),
+                                             self._seen_before.pop(getattr(call, "id", ""), ""))
             observed = evidence.written_files(effects)
             # Files seen on disk count; a path the harness couldn't resolve falls back to the call's own arguments.
             self._written |= observed or written_names(name, args)
+            self._edited_paging(observed or written_names(name, args))
             if name in overwrite_scope.WRITE_TOOLS | overwrite_scope.EDIT_TOOLS and quarantine.files_on():
                 self._note_authored(getattr(call, "id", ""), name, args)
         for item in self.timeline:
@@ -3845,6 +4406,8 @@ class LeanTurn:
                 item.update({"status": "done" if ok else "failed", "output": preview, "duration_ms": duration_ms,
                              "done_label": done, "summary": summary,
                              "meta": {k: v for k, v in facts.items() if k != "file_change"}, "outcome": outcome})
+                if where:
+                    item["where"] = where
                 if effects:
                     item["effects"] = effects[:8]
                 item.pop("detail", None)
@@ -3852,6 +4415,8 @@ class LeanTurn:
                     item["widgets"] = cards
         event = {"type": "tool_end", "step": step, "id": call.id, "name": name, "ok": ok, "outcome": outcome,
                  "output": preview, "duration_ms": duration_ms, "done_label": done, "summary": summary, "meta": facts}
+        if where:
+            event["where"] = where
         if effects:
             event["effects"] = effects[:8]
         if cards:
@@ -3875,6 +4440,106 @@ class LeanTurn:
                 logger.debug("Lean tool run persistence failed", exc_info=True)
 
     # ── context ─────────────────────────────────────────────────────────
+    def _fit_and_note(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> str:
+        """Fit the conversation to the window (_fit_messages) and keep the task note in view (card H2).
+
+        Returns what the fit did: "" (nothing), "trimmed" or "compacted". From the first change on, the turn keeps
+        one copy of the note, in the request or within the last REMIND_EVERY steps (design spec §3.5): it
+        is put back after every change, when it is missing, and when the copy at the tail is REMIND_EVERY steps old.
+        """
+        did = self._fit_messages(messages, tools, aggressive)
+        if did:
+            self._note_on = True
+        if not self._note_on:
+            return did
+        copy = self._note_copy(messages)
+        stale = copy is not None and copy != self._request_index() and self._step_now - self._note_step >= REMIND_EVERY
+        if did or copy is None or stale:
+            self._attach_task_note(messages)
+            if self._fit_messages(messages, tools, aggressive):
+                self._attach_task_note(messages)
+        return did
+
+    def _request_index(self) -> int:
+        return 1 + self._history_in_messages
+
+    def _note_copy(self, messages: list[dict[str, Any]]) -> Optional[int]:
+        """The index of the message holding the real task note, or None. The real copy is the exact text the harness
+        appended to the message object it chose (_attach_task_note); text that only looks like a note, in a tool
+        result or a summary, is never taken for it (review of #402: a forged copy blocked re-attaching)."""
+        held, text = self._note_at
+        if held is None or not text:
+            return None
+        for index, message in enumerate(messages):
+            if message is held:
+                content = message.get("content")
+                return index if isinstance(content, str) and text in content else None
+        return None
+
+    def _task_state(self) -> "task_note.TaskState":
+        """The task note's content, from this request's state (no model call)."""
+        from agent.lean import work_record
+
+        request = str(getattr(self, "_goal", "") or "")
+        objective = ""
+        verifier = self.verifier
+        if verifier is not None and getattr(verifier, "objective", ""):
+            objective = str(verifier.objective)
+            if getattr(verifier, "check_command", ""):
+                objective += f" · check `{verifier.check_command}`"
+            checks = list(getattr(verifier, "checks", None) or [])
+            if checks:
+                objective += f" · last: {checks[-1].line()}"
+        state = task_note.TaskState(
+            request=request,
+            continuing=task_note.continued_request(request, self.history, work_record.is_continuation),
+            goal=str(self.goal or ""), objective=objective,
+            edited=sorted(self._written), read=list(self._read_shapes), last_error=self._last_error,
+            root=str(getattr(self.toolbox, "project_root", "") or ""), step=self._step_now)
+        if self.task_list is not None:
+            state.done_count, state.steps, state.kept, state.next_line = self.task_list.note_parts()
+        return state
+
+    def _attach_task_note(self, messages: list[dict[str, Any]], at_request: bool = False) -> None:
+        """The task note on the newest message, and on no other (one copy in the prompt)."""
+        held, text = self._note_at
+        if held is not None and text:
+            for message in messages:
+                content = message.get("content")
+                if message is held and isinstance(content, str) and text in content:
+                    message["content"] = content.replace(text, "", 1)       # only the harness's own copy
+        self._note_at = (None, "")
+        # After a summary (or at the start of a continued turn) it goes into the request with the summary
+        # (design spec §3.5); otherwise on the newest message, where the goal reminder goes (user and
+        # assistant turns keep alternating).
+        user_index = self._request_index()
+        to_request = (self._fit_compacted or at_request) and user_index < len(messages)
+        at = user_index if to_request else len(messages) - 1
+        state = self._task_state()
+        if messages[at].get("role") == "user" and at == user_index:
+            state.request = ""  # the note goes on the request itself: it needn't repeat it
+        note = task_note.render(state)
+        if not note or at < 1 or not isinstance(messages[at].get("content"), str):
+            return
+        text = task_note.attached(note)
+        messages[at]["content"] = str(messages[at].get("content") or "") + text
+        self._note_at = (messages[at], text)
+        self._note_step = self._step_now
+        self.emit({"type": "task_note", "step": self._step_now, "tokens": task_note.cost(note),
+                   "on_request": at == user_index})
+
+    def _fit_messages(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> str:
+        """The fit itself: "compacted", "trimmed" (cleared, shrunk or dropped history) or "" when nothing changed."""
+        before = (len(messages), [m.get("content") for m in messages])
+        compactions = self.compactions
+        self._fit_context(messages, tools, aggressive)
+        self._fit_compacted = self.compactions != compactions
+        if self._fit_compacted:
+            return "compacted"
+        changed = len(messages) != before[0] or any(m.get("content") is not c for m, c in zip(messages, before[1]))
+        return "trimmed" if changed else ""
+
+
     def _fit_room(self, aggressive: bool = False) -> tuple[int, int, Callable[[list, list], int]]:
         """(window, budget, size): the window, what the prompt may use of it, and the scaled token estimate."""
         endpoint = getattr(self.client, "endpoint", None)
@@ -4134,7 +4799,7 @@ class LeanTurn:
         evidence_text = "\n\n" + app_note("\n".join(evidence_lines)) if evidence_lines else ""
         messages[user_index] = {**messages[user_index],
                                 "content": request + SUMMARY_MARK + "Advisory summary. Follow the user's request above.\n"
-                                + summary + files + evidence_text}
+                                + task_note.neutralize(summary) + files + evidence_text}
         del messages[user_index + 1:cut]
         self.compactions += 1
         self._forget_reads()  # their results are now a summary: reading again is not a repeat

@@ -1,4 +1,5 @@
 /** Lean runtime stream contract (see apps/backend/agent/lean/loop.py). */
+import type { TaskSnapshot } from "./tasks";
 
 export type LeanAgentRef = {
   id: string;
@@ -32,6 +33,8 @@ export type LeanSegment =
       doneLabel?: string;
       /** What came back, in a few words ("14 results · read 2 pages"). */
       summary?: string;
+      /** Where a terminal command ran: "in sandbox" or "on this PC". */
+      where?: string;
       /** Counts behind the summary (results, pages, products). */
       meta?: Record<string, number>;
       /** Live structured state from the tool (tool_state), e.g. research workers. */
@@ -105,6 +108,12 @@ export type LeanLiveState = {
   /** Autonomous mode: routine approvals don't interrupt this run. */
   autonomous?: boolean;
   startedAt: number;
+  /** The agent's Tasks checklist: the newest `task_list` snapshot of this run (tasks.ts). */
+  tasks?: TaskSnapshot;
+  /** When this run first saw the list (the header's clock). */
+  tasksSince?: number;
+  /** list_id:state of the lists whose end line is already in the message (once each, as in the terminal). */
+  tasksEnded?: string[];
   order: string[];
   messages: Record<string, LeanMessageData>;
 };

@@ -54,6 +54,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from agent.lean import delete_check
+
 REMOVAL_TOOLS = frozenset({"file_delete"})
 COMMAND_TOOLS = frozenset({"terminal", "terminal_run"})
 
@@ -288,6 +290,9 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         return None
     command = str(args.get("command") or args.get("cmd") or "")
     direct, indirect = bool(_DIRECT.search(command)), bool(_INDIRECT.search(command))
+    if not direct:  # /bin/rm, r''m (#452)
+        direct = any(os.path.basename(words[0]) in {"rm", "rmdir", "unlink", "shred"}
+                     for words in delete_check.simple_commands(command))
     if not (direct or indirect):
         return None
     cwd = Path(str(args.get("cwd") or root)).expanduser()
@@ -471,12 +476,11 @@ def _list_git_clean(tokens: list[str], root: Path, cwd: Path) -> Removal | None:
     try:
         # Runs on the host, so nothing in the repository's own configuration may run a program: command-line
         # settings override `core.fsmonitor` and hooks, and global/system configuration is ignored.
-        listed = subprocess.run(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
-                                 "-c", "core.untrackedCache=false", "clean", "-n", *flags, "--", *paths],
-                                cwd=cwd, capture_output=True, text=True, timeout=_LIST_TIMEOUT,
-                                env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-                                     "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.TimeoutExpired):
+        from agent.lean.safe_git import run_git
+        listed = run_git(cwd, ["clean", "-n", *flags, "--", *paths], timeout=_LIST_TIMEOUT)
+    except OSError:
+        return None
+    if listed is None:
         return None
     if listed.returncode or listed.stderr.strip():
         return None

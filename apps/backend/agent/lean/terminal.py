@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -118,6 +119,25 @@ def resolved_mode() -> str:
     return mode
 
 
+def where_label(setting: str, resolved: str, *, probe_detail: str = "", usable: bool = True) -> str:
+    """The one wording for where commands run, shown the same in the TUI and the app."""
+    if resolved == "host":
+        if setting == "host":
+            return "This PC"
+        if setting == "auto":
+            return "Auto → This PC"
+        return "Sandbox (unavailable)"
+    if not usable and setting != "auto":
+        return "Sandbox (unavailable)"  # saved as the sandbox, but it can't start: every command is refused
+    kind = "bubblewrap" if resolved == "bwrap" else "Docker"
+    return f"Auto → Sandbox ({kind})" if setting == "auto" else f"Sandbox ({kind})"
+
+
+def fell_back_to_host() -> bool:
+    """Auto could not start a sandbox, so commands run on this PC."""
+    return execution_mode() == "auto" and resolved_mode() == "host"
+
+
 def network_policy() -> str:
     """Sandbox internet access: "ask" (off until a command needs it and you approve), "on" or "off"."""
     from agent import privacy
@@ -148,6 +168,7 @@ _WORKSPACE_DESTRUCTIVE = re.compile(
 
 def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
     """When a terminal command needs the user's OK. Called by approvals.py."""
+    from agent.lean import delete_check
     from agent.lean.approvals import dangerous_command
 
     command = str(args.get("command") or args.get("cmd") or "")
@@ -164,7 +185,7 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
         return True, "this runs directly on your PC, outside the sandbox"
     if args.get("network") and network_policy() == "ask":
         return True, "this command needs internet access"
-    if _WORKSPACE_DESTRUCTIVE.search(command):
+    if _WORKSPACE_DESTRUCTIVE.search(command) or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE):
         return True, "this can delete or overwrite files in your project"
     return False, ""
 
@@ -1237,8 +1258,11 @@ class ChatForwards:
         import sys
 
         user_fd, net_fd = self.fds
+        # The packaged backend is a PyInstaller program that can't run `-c`; it runs the helper behind its own
+        # flag (apps/desktop/backend/echospeak_backend.py), as it does --workbench-shell (review r2 of #428).
+        helper = ["--sandbox-port-helper"] if getattr(sys, "frozen", False) else ["-I", "-c", _HELPER]
         return ([shutil.which("nsenter") or "nsenter", f"--user=/proc/self/fd/{user_fd}",
-                 f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", sys.executable, "-I", "-c", _HELPER,
+                 f"--net=/proc/self/fd/{net_fd}", "--preserve-credentials", sys.executable, *helper,
                  str(child_fd)], (user_fd, net_fd, child_fd))
 
     def _ask(self, message: bytes, timeout: float = 5.0) -> tuple[bytes, list[int]]:
@@ -1846,6 +1870,9 @@ class Terminal:
             finally:
                 for fd in netns or ():
                     os.close(fd)
+            from agent.coordination import note_launch
+
+            note_launch(popen.pid, where=where, command=command, log=log, err=err, network=bool(network))
             # Wait in short slices, showing the newest output line under the step as it runs.
             from agent.lean import progress
 
@@ -2102,7 +2129,15 @@ def terminal_status() -> dict[str, Any]:
 
         ok, detail = linux_sandbox.available()
         info["bwrap"] = {"available": ok, "detail": detail}
+    info["platform"] = "win32" if os.name == "nt" else "linux" if sys.platform.startswith("linux") else sys.platform
     info["resolved"] = resolved_mode()  # where commands run right now: "bwrap", "docker" or "host"
+    if info["resolved"] == "bwrap":
+        usable = bool(info.get("bwrap", {}).get("available", True))
+    elif info["resolved"] == "docker":
+        usable = bool(info["docker"].get("docker_running"))
+    else:
+        usable = True
+    info["label"] = where_label(mode, info["resolved"], usable=usable)
     info["host_shell"] = "PowerShell 7" if shutil.which("pwsh") else "Windows PowerShell" if os.name == "nt" else "bash"
     info["git_bash"] = git_bash()
     info["host_programs"] = sorted(host_programs())

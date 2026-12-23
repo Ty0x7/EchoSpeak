@@ -52,7 +52,12 @@ def done_label(label: str) -> str:
 
 def short_url(url: str, limit: int = 48) -> str:
     """'https://www.rtings.com/microphone/reviews/best' -> 'rtings.com/microphone/reviews/best'."""
-    parsed = urlparse(str(url or "").strip())
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        # "http://{host}:{int(ep[" (a model's half-written f-string) raised "Invalid IPv6 URL" here, inside the
+        # progress label, and failed the whole turn before the tool ran (19 December 2026, five times in a row).
+        return str(url or "")[:limit]
     host = (parsed.netloc or "").removeprefix("www.")
     if not host:
         return str(url or "")[:limit]
@@ -107,6 +112,17 @@ def _test_counts(output: str) -> tuple[Optional[int], Optional[int]]:
     if go:
         return go.count("PASS"), go.count("FAIL")
     return None, None
+
+
+_WHERE = re.compile(r"\A\[[^\]\n]*· (sandbox|this PC) ·")
+
+
+def where_tag(name: str, output: str) -> str:
+    """Where a terminal command ran, from its result header: "in sandbox", "on this PC", or "" (not run / not a command)."""
+    if name not in {"terminal", "terminal_run"}:
+        return ""
+    found = _WHERE.match((output or "").lstrip())
+    return "" if not found else ("on this PC" if found.group(1) == "this PC" else "in sandbox")
 
 
 def _terminal_summary(output: str) -> str:
@@ -176,6 +192,22 @@ def _local_url(url: str) -> bool:
     return address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified
 
 
+def task_list_label(output: str) -> str:
+    """The checklist's tool row (design spec §3.8): "Planned 8 steps", "Step 3 done · 3 of 8"."""
+    text = str(output or "")
+    if planned := re.match(r"Checklist saved \((\d+) steps\)", text):
+        return f"Planned {planned.group(1)} steps"
+    ticks = re.findall(r"Step (\d+) done \((\d+) of (\d+)\)", text)
+    if ticks:
+        n, done, total = ticks[-1]
+        return f"Step {n} done · {done} of {total}"
+    if changed := re.match(r"Plan changed: (\d+) steps left", text):
+        return f"Plan changed · {changed.group(1)} steps left"
+    if text.startswith("Kept."):
+        return "Kept a note"
+    return _first_line(text, 80)
+
+
 def summarize(name: str, args: dict[str, Any], ok: bool, output: str, meta: dict[str, Any] | None = None) -> str:
     """One short line about what the step produced, or why it failed."""
     output = str(output or "")
@@ -194,6 +226,8 @@ def summarize(name: str, args: dict[str, Any], ok: bool, output: str, meta: dict
         return f"Failed: {reason}" if reason else "Failed"
     if name == "ask_user":
         return f"You chose: {_first_line(output.removeprefix('The user answered:').strip(), 80)}"
+    if name == "task_list":
+        return task_list_label(output)
     if name == "web_search":
         results = int(meta.get("results") or 0)
         pages = int(meta.get("pages") or 0)

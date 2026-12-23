@@ -74,6 +74,18 @@ def context_tokens(endpoint: Any = None) -> int:
     return max(local, 64000)
 
 
+def task_list_on() -> bool:
+    """The task_list tool and the checklist section of the task note (design spec §3.1). Off leaves the rest
+    of the task note (card H2) working."""
+    return _as_bool(_setting("lean_task_list", True))
+
+
+def task_order_on() -> bool:
+    """The checklist's order rules (task_list.order: read before edit on the same file, report last, a check after
+    the last change). Off keeps the model's order exactly."""
+    return _as_bool(_setting("lean_task_order", True))
+
+
 def read_outline_first() -> bool:
     """A long file read without a range answers with the file's map and opening lines (coding.file_read, #248)."""
     # On by default since the #248 measurement (RR1 + RR2, Bonsai and Qwen 3.5, 3 runs per arm): set 0 to restore pages.
@@ -175,6 +187,18 @@ def swarm_parallel(local: bool) -> int:
     if swarm_one_at_a_time():
         return 1
     return _int("lean_swarm_local_parallel", 6, 1, 6) if local else _int("lean_swarm_cloud_parallel", 6, 1, 6)
+
+
+def cloud_task_tokens() -> int:
+    """The most tokens one request may use on paid cloud models, helpers and re-sent context included. 0 (the
+    default) is no limit. Not a work budget: local models never count (agent/lean/cloud_spend.py)."""
+    return _int("lean_cloud_task_tokens", 0, 0, 1_000_000_000)
+
+
+def busywork_record() -> bool:
+    """Write down what a check for busywork would have said, for the owner to judge (agent/lean/drift.py). It changes
+    nothing in a turn and ends by itself."""
+    return _as_bool(_setting("lean_busywork_record", True))
 
 
 def group_max_rounds() -> int:

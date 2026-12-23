@@ -245,6 +245,15 @@ def _credential_argument(args: list[str], cwd: str = "", env_names: Optional[set
     return False
 
 
+from agent.lean.home_assistant import is_home_assistant_server  # noqa: E402  (recognition lives with the approval rules)
+
+
+# (server identity, tool) pairs known to only read, each verified from the server's real tool list in source we have.
+# The identity is home_assistant.server_identity(state): the package, image or address, not the local label.
+# Empty: none is checked in yet, so every MCP tool counts as changing things and as outward.
+KNOWN_READ_MCP_TOOLS: frozenset = frozenset()
+
+
 @dataclass
 class MCPServerState:
     name: str
@@ -842,14 +851,20 @@ class MCPManager:
         annotations = dict(definition.get("annotations") or {})
         if bool(annotations.get("destructiveHint") or annotations.get("destructive_hint")):
             return "destructive", True
-        if state.accept_server_read_only_hints and bool(
-            annotations.get("readOnlyHint") or annotations.get("read_only_hint")
-        ):
-            return "safe", False
-        if state.accept_server_read_only_hints and _session_only(annotations):
-            # Changes only the server's own session (e.g. REA recording Evidence):
-            # it says so explicitly with all three hints. MCP's defaults for missing
-            # hints are the risky ones, so a server that omits any still asks.
+        if is_home_assistant_server(state):
+            from agent.lean import home_assistant
+
+            if (home_assistant.server_identity(state), name) in home_assistant.KNOWN_READ_TOOLS:
+                return "safe", False  # reviewed by name, never by the server's own label
+            # Owner decision: a Home Assistant server's own "read-only" label is not trusted. Every tool asks unless
+            # its name is on the reviewed list (agent/lean/home_assistant.py), which is checked when it is called.
+            return "moderate", True
+        # Owner decision (#357): a server's own read-only label is not trusted, whatever accept_server_read_only_hints
+        # says. A tool is a read only when the owner set a read policy above, or its server and name are on the
+        # reviewed list.
+        from agent.lean.home_assistant import server_identity
+
+        if (server_identity(state), name) in KNOWN_READ_MCP_TOOLS:
             return "safe", False
         # Unknown remote code is action-capable until the user reviews this
         # exact capability. No server-wide "trusted" bypass exists.
@@ -915,6 +930,7 @@ class MCPManager:
                 input_schema=input_schema,
                 output_schema=output_schema,
                 approval_required=is_action,
+                device_control=bool(is_action and is_home_assistant_server(session.state)),
                 available=True,
                 project_ids=tuple(session.state.project_ids),
                 session_ids=tuple(session.state.session_ids),

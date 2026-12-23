@@ -276,23 +276,21 @@ def test_a_few_connected_app_tools_are_sent_as_before(monkeypatch):
     assert "find_tools" not in names and sum(n.startswith("mcp__") for n in names) == 5
 
 
-def test_trusted_hints_let_session_only_tools_run_without_asking():
-    """REA marks pure analysis readOnly=false (it records Evidence) but closed-world,
-    non-destructive and idempotent. With the owner trusting its hints, those run unasked."""
+def test_a_servers_own_hints_never_let_a_tool_run_without_asking():
+    """Owner decision (#357): REA's hints say a tool is session-only, but a server's own label is not trusted, with or
+    without accept_server_read_only_hints. A tool runs unasked only if the owner set a read policy or its server and
+    name are on the reviewed list (agent/mcp_client.py KNOWN_READ_MCP_TOOLS)."""
     from agent.mcp_client import MCPManager, MCPServerState
 
     trusted = MCPServerState(name="rea", accept_server_read_only_hints=True)
-    untrusted = MCPServerState(name="rea")
     session_only = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False, "idempotentHint": True}
     risk = MCPManager._capability_risk
-    assert risk(None, trusted, {"name": "procedure_pseudo_code", "annotations": session_only}) == ("safe", False)
-    assert risk(None, untrusted, {"name": "procedure_pseudo_code", "annotations": session_only}) == ("moderate", True)
-    launches = {**session_only, "openWorldHint": True}  # open_binary starts Ghidra
-    assert risk(None, trusted, {"name": "open_binary", "annotations": launches}) == ("moderate", True)
-    silent = {k: v for k, v in session_only.items() if k != "openWorldHint"}  # MCP's default is open-world
-    assert risk(None, trusted, {"name": "x", "annotations": silent}) == ("moderate", True)
+    assert risk(None, trusted, {"name": "procedure_pseudo_code", "annotations": session_only}) == ("moderate", True)
+    assert risk(None, trusted, {"name": "x", "annotations": {"readOnlyHint": True}}) == ("moderate", True)
     discards = {**session_only, "destructiveHint": True}
     assert risk(None, trusted, {"name": "close_binary", "annotations": discards}) == ("destructive", True)
+    owner_says_read = MCPServerState(name="rea", capability_policies={"procedure_pseudo_code": "read"})
+    assert risk(None, owner_says_read, {"name": "procedure_pseudo_code", "annotations": session_only}) == ("safe", False)
 
 
 def test_the_trust_pin_covers_tool_hints(monkeypatch, tmp_path):

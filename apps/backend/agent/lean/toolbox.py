@@ -87,6 +87,8 @@ CHAT_FOCUS = BUILDER_FOCUS | {
     "memory_save", "memory_search", "chat_search", "document_search",
     # Offered only when this request asks for deep research, so it stays when present.
     "spawn_workers",
+    # Saved long results: listed up front here; only the coding profile lists it on the first save (card H1b).
+    "read_output",
 }
 
 # Lean-native tools that change this PC, held to the same Settings › Permissions
@@ -524,6 +526,7 @@ class Toolbox:
         app that ``named_in`` (the request) names stay listed.
         """
         keep = set(keep) | (self.named_app_tools(named_in) if named_in else set())
+        self.focused_keep = set(keep)   # a native tool added later waits too unless it is in here (read_output, H1b)
         held = {name for name in self.entries if name not in keep}
         held |= {name for name, tool in self.native.items()
                  if name not in keep and name != "find_tools" and not tool.always and not tool.hidden}
@@ -1176,10 +1179,22 @@ class Toolbox:
 
 
 def describe_call(name: str, args: dict[str, Any]) -> str:
-    """One readable line for the chat timeline and approval cards."""
+    """One readable line for the chat timeline and approval cards. It never raises: the line is only a label, and
+    the run calls it before and after every tool and on every approval, so a model's odd arguments failing here
+    failed the whole turn (a malformed URL, as "Invalid IPv6 URL", five turns in a row on 19 December 2026)."""
+    try:
+        return _describe_call(name, args if isinstance(args, dict) else {})
+    except Exception:
+        logger.debug("Tool label failed for {}", name, exc_info=True)
+        return str(name)
+
+
+def _describe_call(name: str, args: dict[str, Any]) -> str:
     pick = lambda *keys: next((str(args[k]) for k in keys if args.get(k)), "")  # noqa: E731
     if name == "ask_user":
         return f"Asking you: {pick('question')[:90]}"
+    if name == "task_list":
+        return "Planning the steps" if any(args.get(k) for k in ("tasks", "todos", "plan", "steps")) else "Checklist"
     if name == "web_search":
         return f"Searching “{pick('query', 'q')}”"
     if name == "stock_history":

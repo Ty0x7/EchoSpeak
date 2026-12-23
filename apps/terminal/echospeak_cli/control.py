@@ -22,39 +22,99 @@ DEFAULT_OLLAMA = "http://127.0.0.1:11434"
 DEFAULT_CONTEXT = 32768   # the standard window (backend agent/context_windows.py); 16K stays a choice
 LOCAL_PROVIDERS = {"ollama", "lmstudio", "localai", "vllm", "llama_cpp"}
 
+# ── the shared settings list ─────────────────────────────────────────
+# Words for settings both looks show (permissions, approval mode, privacy, search, assistant mode, effort, read aloud)
+# come from the backend's list (GET /settings/schema), never from tables written here. ``settings_schema.json``
+# is the offline copy, kept equal to the backend's by tests/test_shared_settings_tui.py and the backend's test.
+_SCHEMA_FILE = Path(__file__).with_name("settings_schema.json")
+SCHEMA: dict = {}
+SCHEMA_ETAG = ""
+
+
+def _row(key: str) -> dict:
+    return next((r for r in SCHEMA.get("settings") or [] if r.get("key") == key), {})
+
+
+def schema_options(key: str) -> list[dict]:
+    """A select setting's options: [{value, label, description?, hint?}], in the list's order."""
+    return list(_row(key).get("options") or [])
+
+
+def option_label(key: str, value: str) -> str:
+    return next((o["label"] for o in schema_options(key) if o["value"] == value), str(value))
+
+
+def setting_label(key: str) -> str:
+    return str(_row(key).get("label") or key)
+
+
+def _described(key: str) -> dict:
+    return {o["value"]: o.get("description") or o["label"] for o in schema_options(key)}
+
+
+# Filled in place by apply_schema, so ``control.APPROVAL_MODES`` and the others stay the same objects.
+APPROVAL_MODES: dict = {}     # value -> "Ask first: every action waits for your OK."
+PERMISSIONS: list = []        # (key, label, help)
+PRIVACY_MODES: dict = {}      # value -> the privacy mode's description
+SEARCH_PROVIDERS: dict = {}   # value -> label
+ASSISTANT_MODES: dict = {}    # value -> label
+MASTER = "enable_system_actions"
+APPROVAL_MODE_ORDER = ("smart", "autonomous", "always", "never")
+
+
+def apply_schema(payload: dict, etag: str = "") -> None:
+    """Take the shared settings list (the backend's, or the offline copy) as the words every table below shows."""
+    global SCHEMA_ETAG
+    if not isinstance(payload, dict) or not payload.get("settings"):
+        return
+    SCHEMA.clear()
+    SCHEMA.update(payload)
+    SCHEMA_ETAG = etag
+    APPROVAL_MODES.clear()
+    APPROVAL_MODES.update(_described("lean_approval_mode"))
+    PERMISSIONS[:] = [(r["key"], r["label"], r.get("help", "")) for r in payload["settings"] if r.get("group") == "permissions"]
+    PRIVACY_MODES.clear()
+    PRIVACY_MODES.update(_described("privacy_mode"))
+    SEARCH_PROVIDERS.clear()
+    SEARCH_PROVIDERS.update({o["value"]: o["label"] for o in schema_options("web_search_provider")})
+    ASSISTANT_MODES.clear()
+    ASSISTANT_MODES.update({o["value"]: o["label"] + (f" · {o['hint'].lower()}" if o.get("hint") else "")
+                            for o in schema_options("assistant_mode")})
+
+
+def load_offline_schema() -> None:
+    try:
+        apply_schema(json.loads(_SCHEMA_FILE.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+
+
+def refresh_schema(client: Client) -> bool:
+    """Fetch the backend's list; keep the offline copy when it can't be reached. True when the list changed."""
+    try:
+        payload = client.get("/settings/schema")
+    except (ApiError, OSError, ValueError):
+        return False
+    before = json.dumps(SCHEMA, sort_keys=True)
+    apply_schema(payload if isinstance(payload, dict) else {})
+    return json.dumps(SCHEMA, sort_keys=True) != before
+
+
+load_offline_schema()
+
 # Approval modes (agent/lean/settings.py approval_mode). Shift+Tab cycles the first three; `never`
 # is never in the cycle and needs a typed confirmation.
 APPROVAL_CYCLE = ("smart", "autonomous", "always")
-APPROVAL_MODES = {
-    "always": "Ask first: every action waits for your OK",
-    "smart": "Ask for risky actions (default): deleting, sending, dangerous commands and desktop control wait for you",
-    "autonomous": "Work independently: routine steps don't interrupt; risky ones are held for you and listed at the end",
-    "never": "Don't ask: actions run without approval, except commands that could wipe the system, pull requests "
-             "and tasks for remote agents",
-}
 
 # What no approval mode changes (owner decision, #187): said wherever the modes are offered.
 APPROVAL_LIMITS = ("Approval modes only decide what waits for you. They never override privacy settings, folder access, "
                    "the sandbox, or capabilities switched off in Permissions.")
 
+
 def mode_name(mode: str) -> str:
-    """The approval mode's name as the owner sees it ("Ask first"), from its stored value ("always")."""
-    return APPROVAL_MODES.get(mode, mode).split(":", 1)[0].removesuffix(" (default)")
+    """The approval mode's name as the owner sees it (for example for "always")."""
+    return option_label("lean_approval_mode", mode)
 
-
-# Permission switches (config.py). Only ones with a real effect on agents are listed.
-PERMISSIONS = (
-    ("enable_system_actions", "Actions on this computer", "Master switch for anything that acts on this PC"),
-    ("allow_file_write", "Write files", "Create, edit, move and delete files"),
-    ("allow_terminal_commands", "Terminal commands", "Run shell commands"),
-    ("allow_open_application", "Open applications", "Launch desktop apps"),
-    ("allow_open_chrome", "Open the browser", "Open pages in Chrome"),
-    ("allow_playwright", "Browser automation", "Drive a browser with Playwright"),
-    ("allow_desktop_automation", "Desktop control", "Click and type on your desktop"),
-    ("allow_self_modification", "Self-modification", "Let EchoSpeak change its own code"),
-)
-
-MASTER = "enable_system_actions"
 
 # How people name a switch: "/permissions files on".
 SWITCH_NAMES = {
@@ -65,6 +125,7 @@ SWITCH_NAMES = {
     "browser": "allow_open_chrome", "chrome": "allow_open_chrome",
     "playwright": "allow_playwright", "automation": "allow_playwright",
     "desktop": "allow_desktop_automation",
+    "email": "allow_email", "mail": "allow_email",
     "self": "allow_self_modification", "self-modification": "allow_self_modification",
 }
 
@@ -92,19 +153,13 @@ TOOLSET_NEEDS = {
     "self": ("allow_self_modification",),
 }
 
-APPROVAL_MODE_ORDER = ("smart", "autonomous", "always", "never")
-PRIVACY_MODES = {
-    "standard": "Cloud models and web services are allowed",
-    "private": "Only services on your own machines: local models, your SearXNG",
-    "offline": "Nothing leaves this computer",
-}
-SEARCH_PROVIDERS = {
-    "auto": "Your configured services, then DuckDuckGo",
-    "duckduckgo": "DuckDuckGo only (no key needed)",
-    "searxng": "Your SearXNG (needs its address)",
-    "brave": "Brave Search (needs an API key)",
-    "tavily": "Tavily (needs an API key)",
-}
+
+def where_commands_run(terminal: Mapping[str, Any]) -> str:
+    """The /status row for where commands run: the backend's own wording, the same as the app's Settings."""
+    label = str(terminal.get("label") or "").strip()
+    if label:
+        return label
+    return {"bwrap": "Sandbox (bubblewrap)", "docker": "Sandbox (Docker)", "host": "This PC"}.get(str(terminal.get("resolved")), "")
 
 
 def switch_label(key: str) -> str:
@@ -183,13 +238,6 @@ def toolset_rows(agent_toolsets: list[str], available: list[str], settings: dict
         rows.append({"id": tid, "label": TOOLSET_INFO.get(tid, tid), "on": tid in agent_toolsets,
                      "needs": ", ".join(dict.fromkeys(needs))})
     return rows
-
-
-ASSISTANT_MODES = {
-    "unified": "Unified (recommended): one Echo for chat and code; a trusted project in the session gives Echo "
-               "engineering tools",
-    "environments": "Environments (legacy): separate Chat, Code and Agents environments, the app's classic layout",
-}
 
 
 def next_approval_mode(mode: str) -> str:
@@ -347,6 +395,18 @@ def settings_of(client: Client) -> dict:
     return (client.get("/settings") or {}).get("settings") or {}
 
 
+def model_saved(client: Client) -> tuple[bool, int]:
+    """(whether settings.json holds the default model, its saved context window) from GET /settings."""
+    data = client.get("/settings") or {}
+    local = (data.get("overrides") or {}).get("local") or {}
+    return bool(local.get("model_name")), int(((data.get("settings") or {}).get("local") or {}).get("context_length") or 0)
+
+
+def revision_of(client: Client) -> int:
+    """The settings revision (GET /settings/revision): changes whenever any look saves a setting."""
+    return int((client.get("/settings/revision") or {}).get("revision") or 0)
+
+
 def current_model(settings: dict) -> tuple[str, str]:
     """(provider, model) the global default uses."""
     if settings.get("use_local_models"):
@@ -355,10 +415,12 @@ def current_model(settings: dict) -> tuple[str, str]:
     return "cloud", ""
 
 
-def model_setup_reason(settings: dict, installed: list[str], confirmed: str) -> str:
+def model_setup_reason(settings: dict, installed: list[str], confirmed: str, saved: bool = False) -> str:
     """Why the owner must pick a model now, or '' when the configured one is fine.
 
-    Only local Ollama setups are checked; a cloud provider is the owner's explicit choice.
+    Only local Ollama setups are checked; a cloud provider is the owner's explicit choice. ``saved`` is True when
+    the model is written in settings.json (the app's Settings and the TUI both write it there): that is a choice
+    someone made, so it is not asked about again just because this terminal never confirmed it.
     """
     provider, model = current_model(settings)
     if provider == "cloud":
@@ -369,7 +431,7 @@ def model_setup_reason(settings: dict, installed: list[str], confirmed: str) -> 
         return "No model is chosen yet."
     if installed and model not in installed:
         return f"The configured model {model} is not installed in Ollama."
-    if confirmed != f"ollama:{model}":
+    if confirmed != f"ollama:{model}" and not saved:
         return f"Echo is set to {model}, chosen automatically or elsewhere. Confirm it, or choose another."
     return ""
 
@@ -405,6 +467,10 @@ def switch_session_model(client: Client, session_id: str, provider: str, model: 
     if base_url:
         body["base_url"] = base_url
     return client.post("/provider/switch", body)
+
+
+def chat_effort(settings: dict) -> str:
+    return str(settings.get("chat_reasoning_effort") or "medium")
 
 
 def put_setting(client: Client, key: str, value: Any) -> dict:

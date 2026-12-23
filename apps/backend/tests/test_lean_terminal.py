@@ -349,3 +349,47 @@ def test_a_command_argument_added_to_process_output_does_not_choose_the_mask(pro
         assert missing == "Error: no process with that process_id in this session."
     finally:
         Terminal(str(project)).process_stop({"process_id": pid})
+
+
+@pytest.mark.parametrize("setting,resolved,label", [
+    ("auto", "bwrap", "Auto → Sandbox (bubblewrap)"),
+    ("auto", "docker", "Auto → Sandbox (Docker)"),
+    ("auto", "host", "Auto → This PC"),
+    ("bwrap", "bwrap", "Sandbox (bubblewrap)"),
+    ("docker", "host", "Sandbox (unavailable)"),
+    ("host", "host", "This PC"),
+])
+def test_where_label_is_one_wording(setting, resolved, label):
+    assert term.where_label(setting, resolved) == label
+
+
+def test_terminal_status_carries_the_label(monkeypatch):
+    monkeypatch.setattr(term, "execution_mode", lambda: "auto")
+    monkeypatch.setattr(term, "resolved_mode", lambda: "bwrap")
+    assert term.terminal_status()["label"] == "Auto → Sandbox (bubblewrap)"
+
+
+def test_auto_fallback_to_this_pc_is_loud(monkeypatch):
+    from types import SimpleNamespace
+
+    from agent.lean import linux_sandbox
+    from agent.lean.loop import LeanTurn as Loop
+
+    monkeypatch.setattr(term, "execution_mode", lambda: "auto")
+    monkeypatch.setattr(term, "resolved_mode", lambda: "host")
+    monkeypatch.setattr(linux_sandbox, "available", lambda: (False, "user namespaces are blocked"))
+    events, logs = [], []
+    from loguru import logger
+    sink = logger.add(lambda m: logs.append(str(m)), level="WARNING")
+    try:
+        fake = SimpleNamespace(toolbox=SimpleNamespace(names={"terminal"}), emit=events.append)
+        Loop._say_sandbox_fallback(fake)
+    finally:
+        logger.remove(sink)
+    assert [e["type"] for e in events] == ["answer_note"]
+    assert "run on this PC" in events[0]["note"] and "user namespaces are blocked" in events[0]["note"]
+    assert any("sandbox unavailable" in line for line in logs)
+    monkeypatch.setattr(term, "resolved_mode", lambda: "bwrap")
+    events.clear()
+    Loop._say_sandbox_fallback(fake)
+    assert events == []

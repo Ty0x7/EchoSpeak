@@ -46,6 +46,7 @@ from . import diffview as DV
 from . import layout as L
 from . import motion as M
 from . import sessionpage
+from . import tasks as TK
 from .commands import COMMANDS, KEYS_HELP, SHORTCUTS, filter_commands, lookup, visible
 from .dialog import Action, Dialog, Option, approval_options, question_options
 from .sessions import SessionBrowser, from_thread, plain_recap  # noqa: F401 (plain_recap: re-exported)
@@ -281,12 +282,17 @@ class EchoTUI:
         self.model = ""
         self.provider = ""
         self.approval_mode = "smart"
+        self._schema_fetched = False
+        self._settings_revision = 0
+        self._settings_polled_at = 0.0
         self.agents: list[dict] = []
         self.agent_name = "Echo"
         self.agent_title = "Personal agent"
         self.project_name = ""
         self.features: set[str] = set()
         self.commands = COMMANDS
+        self.last_tasks: Optional[dict] = None   # the newest checklist this app saw (for /tasks after the run)
+        self.tasks_collapsed = False     # ctrl+t: the Tasks section as one row
         # live state
         self.run: Optional[Run] = None
         self.run_gen = 0
@@ -510,6 +516,8 @@ class EchoTUI:
                                  filter=shown("tail")),
             ConditionalContainer(Window(FormattedTextControl(self._steps_text), dont_extend_height=True),
                                  filter=shown("steps")),
+            ConditionalContainer(Window(FormattedTextControl(self._tasks_text), dont_extend_height=True),
+                                 filter=shown("tasks")),
             ConditionalContainer(Window(FormattedTextControl(self._status_text), height=1), filter=shown("status")),
             ConditionalContainer(Window(FormattedTextControl(self._pending_text), dont_extend_height=True),
                                  filter=shown("pending")),
@@ -576,6 +584,8 @@ class EchoTUI:
                 # One line per running step, plus a running command's newest output lines under it.
                 tail = sum(min(self._tail_cap(), len(t.tail)) for t in running[:3])
                 wants.append(L.Want("steps", min(3, tools) + (1 if tools > 3 else 0) + tail, 1, 4))
+            if self._tasks_live():
+                wants.append(L.Want("tasks", self._tasks_natural(), 1, 4))
             # A single running step already names the activity and shows its elapsed time. An open approval
             # or question says what it waits for in its own title, so the status line doesn't repeat it.
             asking = self.dialog is not None and self.dialog.kind in {"approval", "question"}
@@ -759,6 +769,57 @@ class EchoTUI:
         if more:
             lines.append([("class:dim", M.truncate(f"{indent}  +{more} more", w))])
         return self._join(lines)
+
+    # ── the Tasks section (SPEC 3.9; wording shared with the app, tui/tasks.py) ────────────
+    def _tasks_live(self) -> bool:
+        """The agent's checklist is on screen while the run goes and the list is still open."""
+        snap = self.run.tasks if self.run is not None else None
+        return bool(snap) and snap.get("state") == "active"
+
+    def _tasks_one_row(self) -> bool:
+        return self.tasks_collapsed or self.width() < L.MICRO
+
+    def _tasks_natural(self) -> int:
+        if self._tasks_one_row():
+            return 1
+        return 1 + TK.SLOTS
+
+    def _tasks_text(self) -> StyleAndTextTuples:
+        run = self.run
+        rows = self._rows("tasks")
+        snap = run.tasks if run is not None else None
+        if not snap or rows <= 0:
+            return []
+        w, g = self.width(), self.caps.glyphs
+        now = self.now()
+        item = TK.current(snap)
+        waiting = run.needs_ok()
+        if self._tasks_one_row() or rows == 1:
+            glyph = g.task_doing if item else g.task_open
+            return [("", " "), ("class:accent", glyph + " "),
+                    ("", M.truncate(TK.one_row(snap), max(1, w - 3)))]
+        spent = M.fmt_elapsed(now - run.tasks_since)
+        lines: list[StyleAndTextTuples] = [[("class:bold", M.truncate(" " + TK.header(snap), max(1, w - M.width_of(spent) - 3))),
+                                            ("class:dim", f" {g.sep} {spent}")]]
+        shown, more = TK.window(snap, rows - 1)
+        for entry in shown:
+            current = entry is item
+            clock = ""
+            if current:
+                clock = TK.NEEDS_OK if waiting else M.fmt_elapsed(now - run.task_step[1])
+            left = f" {TK.mark(entry, g)} {TK.row_text(entry)}"
+            narrow = w < L.NARROW or not clock
+            if narrow:
+                lines.append([("class:accent" if current else "class:dim" if entry.get("status") == "done" else "",
+                               M.truncate(left, max(1, w - 1)))])
+            else:
+                room = max(1, w - M.width_of(clock) - 3)
+                text = M.truncate(left, room)
+                pad = " " * max(1, w - M.width_of(text) - M.width_of(clock) - 1)
+                lines.append([("class:accent" if current else "", text), ("", pad), ("class:dim", clock)])
+        if more:
+            lines.append([("class:dim", M.truncate("   " + TK.more_text(more), w))])
+        return self._join(lines[:rows])
 
     def _tail_cap(self) -> int:
         """Output lines a running command may show under its step: more on a tall terminal, none on a tiny one."""
@@ -1314,6 +1375,12 @@ class EchoTUI:
         def _question(event) -> None:
             self.show_shortcuts = not self.show_shortcuts
 
+        @kb.add("c-t")
+        def _ctrl_t(event) -> None:
+            self.tasks_collapsed = not self.tasks_collapsed
+            self._forget_plan()
+            event.app.invalidate()
+
         @kb.add("c-o")
         def _ctrl_o(event) -> None:
             self._spawn(self._pager())
@@ -1817,6 +1884,9 @@ class EchoTUI:
             if kind == "event":
                 etype = str(payload.get("type") or "")
                 blocks = run.feed(payload, now)
+                if etype == "task_list" and run.tasks:
+                    self.last_tasks = run.tasks
+                    self._forget_plan()
                 # The run keeps its own full-detail transcript; it joins the session's when the run ends.
                 self.emit(*blocks, transcript=False)
                 if run.redraw:              # a line already on screen changed (the turn's trim line, card H3)
@@ -2207,7 +2277,7 @@ class EchoTUI:
         rows = [[c.name + (" " + c.args if c.args else ""), c.desc + ("" if c.live else "")] for c in self.commands]
         self.emit(B.Table(rows, title="Commands"))
         self.emit(B.Table([[k, v] for k, v in KEYS_HELP], title="Keys"))
-        self.emit(B.Note("", "During a task, /stop /status /usage /approvals /transcript /diff /preview /verbose /copy /help /detach /quit "
+        self.emit(B.Note("", "During a task, /stop /status /usage /tasks /approvals /transcript /diff /preview /verbose /copy /help /detach /quit "
                              "run at once; other commands wait for the turn to end. Start a message with // to send a "
                              "literal slash.", "dim", 2))
 
@@ -2302,7 +2372,7 @@ class EchoTUI:
         if getattr(self, "_read_aloud", None) is None:
             try:
                 settings = (await self.call(self.client.get, "/settings") or {}).get("settings") or {}
-                self._read_aloud = bool(settings.get("voice_read_aloud_terminal"))
+                self._read_aloud = bool(settings.get("voice_read_aloud"))
             except Exception:
                 self._read_aloud = False
         return bool(self._read_aloud)
@@ -2313,16 +2383,50 @@ class EchoTUI:
             result = await self.call(self.client.post, "/media-runtime/voice/speak",
                                      {"text": text[:6000], "channel": "echo", "source": "echo"})
             if (result or {}).get("status") not in {"queued", "skipped"}:
-                self.note("couldn't read that aloud · check /voice and Settings › Voice")
+                self.note("couldn't read that aloud · check /voice and Settings › Voice (the app's Voice page has the same switch)")
         except Exception as exc:
             self.note(f"couldn't read that aloud: {one_line(str(exc), 120)}")
+
+    def _effort_line(self) -> str:
+        effort = control.option_label("chat_reasoning_effort", control.chat_effort(self.settings))
+        return effort if self.settings.get("chat_thinking_enabled", True) else f"{effort} · thinking off"
+
+    async def cmd_effort(self, args) -> None:
+        """How hard the model thinks: the same saved setting the app's composer uses, for every chat."""
+        values = [o["value"] for o in control.schema_options("chat_reasoning_effort")]
+        word = (" ".join(args) if isinstance(args, (list, tuple)) else str(args or "")).strip().lower()
+        if word.startswith("thinking") and isinstance(args, (list, tuple)) and len(args) > 1 and args[1].lower() in {"on", "off"}:
+            await self.call(control.put_setting, self.client, "chat_thinking_enabled", args[1].lower() == "on")
+            await self._load_settings()
+            self.note(f"thinking {args[1].lower()}")
+            return
+        if not word:
+            await self._load_settings()
+            current = control.chat_effort(self.settings)
+            opts = [Option(o["label"], o["value"], hint=(o.get("hint") or "") + (" · current" if o["value"] == current else ""))
+                    for o in control.schema_options("chat_reasoning_effort")]
+            action = await self.ask(control.setting_label("chat_reasoning_effort"), opts,
+                                    body=[("class:dim", control._row("chat_reasoning_effort").get("help", ""))],
+                                    selected=values.index(current) if current in values else 0)
+            if action.kind != "choose":
+                return
+            word = action.value
+        word = word.replace(" ", "_").replace("-", "_")
+        if word == "xhigh":
+            word = "extra_high"
+        if word not in values:
+            raise LookupError("effort: " + ", ".join(values) + " · /effort thinking on|off")
+        await self.call(control.put_setting, self.client, "chat_reasoning_effort", word)
+        await self._load_settings()
+        self.note(f"reasoning effort: {control.option_label('chat_reasoning_effort', word)} · every chat, the app too",
+                  "bold", self.caps.glyphs.ok)
 
     async def cmd_voice(self, args) -> None:
         word = (args[0] if isinstance(args, (list, tuple)) and args else args if isinstance(args, str) else "").strip().lower()
         if word in {"on", "off"}:
             self._read_aloud = word == "on"
             try:
-                await self.call(self.client.request, "PUT", "/settings", {"voice_read_aloud_terminal": self._read_aloud})
+                await self.call(self.client.request, "PUT", "/settings", {"voice_read_aloud": self._read_aloud})
             except Exception as exc:
                 self.note(f"couldn't save that: {one_line(str(exc), 120)}")
                 return
@@ -2471,7 +2575,7 @@ class EchoTUI:
         try:
             terminal = await self.call(c.get, "/lean/terminal") or {}
             if terminal.get("resolved") in {"host", "docker", "bwrap"}:
-                rows.append(["command environment", terminal["resolved"] + " (when terminal access is allowed)"])
+                rows.append(["where commands run", control.where_commands_run(terminal)])
         except (ApiError, ConnectError):
             pass
         mode = str(self.settings.get("assistant_mode") or "")
@@ -2488,6 +2592,17 @@ class EchoTUI:
         if self.running:
             rows.append(["running", f"this session · {self.run.request_id}"])
         self.emit(B.Table(rows, title="Status"))
+
+    async def cmd_tasks(self, args) -> None:
+        """The agent's whole checklist, with notes and what was dropped (SPEC 3.9)."""
+        snap = self.run.tasks if self.run is not None and self.run.tasks else self.last_tasks
+        if snap is None and self.sid:
+            snap = TK.accept(None, await self.call(self.client.get, "/lean/task-list", thread_id=self.sid))
+        if not snap:
+            self.note("No checklist in this session.")
+            return
+        for line in TK.full_lines(snap, self.caps.glyphs):
+            self.note(line)
 
     async def cmd_usage(self, args) -> None:
         t = self.session_tokens
@@ -2685,7 +2800,8 @@ class EchoTUI:
             if choice not in control.ASSISTANT_MODES:
                 raise LookupError("modes: unified, environments")
         else:
-            opts = [Option(k, k, hint=v + (" (current)" if k == current else "")) for k, v in control.ASSISTANT_MODES.items()]
+            opts = [Option(v, k, hint=control.setting_label("assistant_mode") + (" (current)" if k == current else ""))
+                    for k, v in control.ASSISTANT_MODES.items()]
             action = await self.ask("Assistant mode (global: the app uses it too)", opts,
                                     selected=list(control.ASSISTANT_MODES).index(current) if current in control.ASSISTANT_MODES else 0)
             if action.kind != "choose":
@@ -2696,7 +2812,7 @@ class EchoTUI:
             return
         await self.call(control.put_setting, self.client, "assistant_mode", choice)
         await self._load_settings()
-        self.note(f"assistant mode: {choice} · {control.ASSISTANT_MODES[choice]}")
+        self.note(f"assistant mode: {control.option_label('assistant_mode', choice)}")
 
     # ── settings and permissions (cli-design.md §10) ──────────────────
     async def cmd_settings(self, args) -> None:
@@ -2712,14 +2828,16 @@ class EchoTUI:
             search = str(s.get("web_search_provider") or "auto")
             mode = str(s.get("assistant_mode") or "unified")
             sections = [
-                ("permissions", "Permissions", f"approval: {self.approval_mode} · {allowed} of {len(control.PERMISSIONS)} "
-                                               "action switches on"),
+                ("permissions", "Permissions", f"{control.mode_name(self.approval_mode)} · {allowed} of "
+                                               f"{len(control.PERMISSIONS)} switches on"),
                 ("agents", "Agents and their tools", "what " + (", ".join(one_line(x.get("name"), 20) for x in self.agents
                                                                    if x.get("name")) or "each agent") + " may use"),
                 ("model", "Model", model),
-                ("privacy", "Privacy", f"{privacy}: {control.PRIVACY_MODES.get(privacy, '')}"),
-                ("search", "Web search", f"{search}: {control.SEARCH_PROVIDERS.get(search, '')}"),
-                ("mode", "Assistant mode", mode),
+                ("privacy", "Privacy", control.option_label("privacy_mode", privacy)),
+                ("effort", control.setting_label("chat_reasoning_effort"), self._effort_line()),
+                ("voice", control.setting_label("voice_read_aloud"), "on" if s.get("voice_read_aloud") else "off"),
+                ("search", control.setting_label("web_search_provider"), control.option_label("web_search_provider", search)),
+                ("mode", control.setting_label("assistant_mode"), control.option_label("assistant_mode", mode)),
             ]
             opts = [Option(label, sid, hint=hint) for sid, label, hint in sections]
             action = await self.ask("Settings", opts, selected=selected,
@@ -2735,22 +2853,29 @@ class EchoTUI:
             elif action.value == "model":
                 await self.cmd_model([])
             elif action.value == "privacy":
-                await self._pick_setting("privacy_mode", "Privacy", control.PRIVACY_MODES, privacy)
+                await self._pick_setting("privacy_mode", "Privacy", privacy)
+            elif action.value == "effort":
+                await self.cmd_effort([])
+            elif action.value == "voice":
+                await self.cmd_voice(["off" if s.get("voice_read_aloud") else "on"])
             elif action.value == "search":
-                await self._pick_setting("web_search_provider", "Web search", control.SEARCH_PROVIDERS, search)
+                await self._pick_setting("web_search_provider", control.setting_label("web_search_provider"), search)
             elif action.value == "mode":
                 await self.cmd_mode([])
 
-    async def _pick_setting(self, key: str, title: str, choices: dict, current: str) -> None:
-        names = list(choices)
-        opts = [Option(name, name, hint=desc + (" · current" if name == current else "")) for name, desc in choices.items()]
+    async def _pick_setting(self, key: str, title: str, current: str) -> None:
+        """Pick one option of a select setting; the words are the shared list's, the same as the app shows."""
+        choices = control.schema_options(key)
+        names = [o["value"] for o in choices]
+        opts = [Option(o["label"], o["value"], hint=(o.get("description") or "") + (" · current" if o["value"] == current else ""))
+                for o in choices]
         action = await self.ask(title, opts, selected=names.index(current) if current in names else 0,
                                 footer=f"{self.caps.glyphs.arrow_up_down} choose · enter use it · esc back")
         if action.kind != "choose" or action.value == current:
             return
         await self.call(control.put_setting, self.client, key, action.value)
         await self._load_settings()
-        self.note(f"{title.lower()}: {action.value}", "bold", self.caps.glyphs.ok)
+        self.note(f"{title.lower()}: {control.option_label(key, action.value)}", "bold", self.caps.glyphs.ok)
 
     def _switch_row(self, key: str, label: str, desc: str) -> Option:
         state = control.switch_state(self.settings, key)
@@ -2772,14 +2897,14 @@ class EchoTUI:
             want = {"on": True, "off": False}.get(args[-1].lower())
             if key is None or want is None:
                 raise LookupError("usage: /permissions [smart|autonomous|always|never] · "
-                                  "/permissions <files|terminal|actions|apps|browser|desktop|self> on|off")
+                                  "/permissions <files|terminal|actions|apps|browser|desktop|email|self> on|off")
             await self._load_settings()
             await self._change_switch(key, want)
             return
         selected = 0
         while True:
             await self._load_settings()
-            opts = [Option(f"Approval mode: {self.approval_mode}", ("mode", None),
+            opts = [Option(f"{control.setting_label('lean_approval_mode')}: {control.mode_name(self.approval_mode)}", ("mode", None),
                            hint=control.APPROVAL_MODES.get(self.approval_mode, ""))]
             opts += [self._switch_row(key, label, desc) for key, label, desc in control.PERMISSIONS]
             action = await self.ask("Permissions", opts, selected=selected,
@@ -2794,7 +2919,7 @@ class EchoTUI:
             if kind == "mode":
                 modes = list(control.APPROVAL_MODES)
                 mopts = [Option(control.mode_name(m), m, hint=control.APPROVAL_MODES[m].split(": ", 1)[-1]) for m in modes]
-                act = await self.ask("Approval mode", mopts, body=[("class:dim", control.APPROVAL_LIMITS)],
+                act = await self.ask(control.setting_label("lean_approval_mode"), mopts, body=[("class:dim", control.APPROVAL_LIMITS)],
                                      selected=modes.index(self.approval_mode) if self.approval_mode in modes else 0)
                 if act.kind == "choose":
                     await self._set_approval_mode(act.value, confirm=True)
@@ -2819,7 +2944,7 @@ class EchoTUI:
         if not plan:
             self.note(f"{label} is already on")
             return
-        body = [("", f"{label}: {desc}.")]
+        body = [("", f"{label}: {desc.rstrip('.')}.")]
         if len(plan) > 1:
             body.append(("", f"It needs {control.switch_label(control.MASTER)}, which is off, so both will be turned on."))
         body.append(("class:dim", "Global: the desktop app and every agent use it. Agents still ask before risky actions."))
@@ -2927,7 +3052,7 @@ class EchoTUI:
             self.note(f"approval mode is already {control.mode_name(mode)}")
             return
         if mode == "never":
-            body = [("", control.APPROVAL_MODES["never"] + "."),
+            body = [("", control.APPROVAL_MODES["never"].rstrip(".") + "."),
                     ("class:dim", "Agents will act without asking you, everywhere (the app too). " + control.APPROVAL_LIMITS
                      + " Type don't ask to confirm.")]
             act = await self.ask("Turn approvals off?", [Option("Type don't ask to confirm", "never", text_entry=True),
@@ -2939,7 +3064,7 @@ class EchoTUI:
         elif confirm:
             act = await self.ask(f"Change the approval mode to {control.mode_name(mode)}?",
                                  [Option("No", False, "n"), Option("Yes, change it", True, "y")],
-                                 body=[("", control.APPROVAL_MODES[mode] + "."),
+                                 body=[("", control.APPROVAL_MODES[mode].rstrip(".") + "."),
                                        ("class:dim", "Global: the app uses it too.")],
                                  attention=mode != "always", selected=-1, kind="confirm",
                                  footer="y/n or ↑↓ then enter · esc cancel")
@@ -2948,9 +3073,13 @@ class EchoTUI:
                 return
         await self.call(control.put_setting, self.client, "lean_approval_mode", mode)
         await self._load_settings()
-        self.say_notice(f"approval mode: {self.approval_mode}", 2.5)
+        self.say_notice(f"approval mode: {control.mode_name(self.approval_mode)}", 2.5)
 
     async def _cycle_mode(self) -> None:
+        try:
+            await self._load_settings()    # step from what is saved now, not from the copy the last poll left
+        except (ApiError, ConnectError):
+            pass
         mode = control.next_approval_mode(self.approval_mode)
         try:
             await self.call(control.put_setting, self.client, "lean_approval_mode", mode)
@@ -3147,9 +3276,13 @@ class EchoTUI:
 
     # ── backend state ────────────────────────────────────────────────
     async def _load_settings(self) -> None:
+        if not self._schema_fetched:
+            self._schema_fetched = True
+            await self.call(control.refresh_schema, self.client)   # the backend's words; the offline copy otherwise
         self.settings = await self.call(control.settings_of, self.client)
         mode = str(self.settings.get("lean_approval_mode") or "smart").lower()
         self.approval_mode = mode if mode in control.APPROVAL_MODES else "smart"
+        self._read_aloud = bool(self.settings.get("voice_read_aloud"))
         self._sync_default_identity()
         self.app.invalidate()
 
@@ -3352,7 +3485,8 @@ class EchoTUI:
             self.note("Ollama is not reachable at " + base + "; start it, then use /model", "bold", "!")
             return
         confirmed = control.confirmed_model(self.data_dir, self.env)
-        reason = control.model_setup_reason(self.settings, [m.name for m in models], confirmed)
+        saved, saved_ctx = await self.call(control.model_saved, self.client)
+        reason = control.model_setup_reason(self.settings, [m.name for m in models], confirmed, saved)
         if not reason:
             return
         if not models:
@@ -3364,7 +3498,8 @@ class EchoTUI:
                        style="dim" if m.fits is False else "") for m in models]
         sel = next((i for i, m in enumerate(models) if m.name == model and m.fits is not False),
                    next((i for i, m in enumerate(models) if m.fits), 0))
-        ctx = int(self.env.get("ECHOSPEAK_CONTEXT_LENGTH") or control.DEFAULT_CONTEXT)
+        # Keep the window already saved (the app or /context may have set 64K); the default only when none is.
+        ctx = int(saved_ctx or self.env.get("ECHOSPEAK_CONTEXT_LENGTH") or control.DEFAULT_CONTEXT)
         body = [("", reason), ("class:dim", f"Saved for EchoSpeak (the app too) with a {ctx:,}-token context window. "
                                            "Change it later with /model.")]
         action = await self.ask("Choose Echo's model", opts, body=body, selected=sel, attention=True, kind="picker",
@@ -3390,6 +3525,9 @@ class EchoTUI:
                     and self.now() - self._sessions_refreshed_at >= 15):
                 self._sessions_refreshed_at = self.now()
                 self.app.create_background_task(self._load_sessions())
+            if self.now() - self._settings_polled_at >= 3:
+                self._settings_polled_at = self.now()
+                self.app.create_background_task(self._watch_settings())
             appearing = (self.welcome is not None and self.welcome_t0 is not None
                          and not A.done((self.now() - self.welcome_t0) * 1000, self.caps.reduced_motion))
             page_appearing = (self.browser is not None and self.browser.mode == "page"
@@ -3409,6 +3547,23 @@ class EchoTUI:
                     self.notice = ("", 0.0)
                     self.app.invalidate()
             await asyncio.sleep(interval)
+
+    async def _watch_settings(self) -> None:
+        """Hear about a setting the app (or another terminal) changed: the footer, Shift+Tab and read-aloud then
+        start from what is saved, not from what this terminal last saw."""
+        try:
+            revision = await self.call(control.revision_of, self.client)
+        except (ApiError, ConnectError, OSError, ValueError):
+            return
+        if not self._settings_revision:
+            self._settings_revision = revision
+            return
+        if revision != self._settings_revision:
+            self._settings_revision = revision
+            try:
+                await self._load_settings()
+            except (ApiError, ConnectError, OSError, ValueError):
+                pass
 
     async def _pager(self) -> None:
         width = self.width()

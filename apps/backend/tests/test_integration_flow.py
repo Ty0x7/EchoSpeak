@@ -65,6 +65,10 @@ def test_one_request_through_swarm_policy_and_learning(monkeypatch, store):
     ]
     monkeypatch.setattr(lean_runtime, "rich_tools", lambda: fake_web)
     monkeypatch.setattr(settings, "research_swarm", lambda: True)
+    # A page fetch after outside content asks (owner decision, #357) and nobody can answer a card from a worker, so
+    # after the first worker's page the other's is held for the owner. One worker at a time: which one is held is then
+    # fixed instead of a race.
+    monkeypatch.setattr(settings, "swarm_parallel", lambda local: 1)
     monkeypatch.setattr(provider, "ChatClient", WorkerModel)
     lead = ScriptedClient([
         ModelTurn(tool_calls=[ToolCall("w1", "spawn_workers", json.dumps({"tasks": [
@@ -88,9 +92,11 @@ def test_one_request_through_swarm_policy_and_learning(monkeypatch, store):
     assert any(t["function"]["name"] == "spawn_workers" for t in lead.tools[0])
     # Workers ran, live state was emitted under the lead's tool row, and the lead got their findings as outside content.
     states = [e["state"] for e in events if e.get("type") == "tool_state"]
-    assert states and [w["status"] for w in states[-1]["workers"]] == ["done", "done"]
+    assert states and [w["status"] for w in states[-1]["workers"]] == ["done", "partial"]
     findings = next(m["content"] for m in lead.calls[1] if m.get("role") == "tool")
     assert "<untrusted-content" in findings and "Pixel battery life: 30 hours" in findings
+    # The second worker's page was held, not read, and the lead is told plainly.
+    assert "1 page waits for your approval" in findings  # a work context exists here, so the owner can approve it
     # Rule of Two: what the workers read taints the whole request.
     assert {"safe_web_fetch", "spawn_workers"} <= set(session._taint)
     assert "Both last about 30 hours" in json.dumps(out)  # the lead's own synthesis is the reply
@@ -98,5 +104,6 @@ def test_one_request_through_swarm_policy_and_learning(monkeypatch, store):
     episodes = store.episodes(limit=20)
     workers = [e for e in episodes if e.source == "swarm"]
     leads = [e for e in episodes if e.source != "swarm"]
-    assert len(workers) == 2 and all(e.role == "worker" and e.verified_success for e in workers)
+    assert len(workers) == 2 and all(e.role == "worker" for e in workers)
+    assert sorted(e.verified_success for e in workers) == [False, True]  # the worker whose page was held is not verified
     assert len(leads) == 1 and leads[0].agent_id == "echo" and not leads[0].trusted  # it read outside content

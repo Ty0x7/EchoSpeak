@@ -16,6 +16,16 @@ type State = {
   toggleDetails(): void; setBottomHeight(value: number): void; refresh(): void;
   addTerminal(id: string, context?: WorkbenchContext, label?: string): void; removeTerminal(id: string, context?: WorkbenchContext): void;
   meter: ConversationMeter; setMeter(meter: ConversationMeter): void;
+  /** Conversations where the owner closed the side panel: nothing opens it there but the owner. */
+  closedIn: string[];
+  /** Something happened while the panel was closed: a dot on its button, never a panel that opens itself. */
+  unseen: boolean;
+  /** Show a surface nobody clicked for (a new artifact). Opens the panel unless the owner closed it in this conversation. */
+  present(kind: SurfaceKind): void;
+  /** Note new activity without opening anything. */
+  notice(): void;
+  /** The owner closed the panel. */
+  closeRight(): void;
 };
 
 function height(): number {
@@ -23,12 +33,16 @@ function height(): number {
   catch { return 260; }
 }
 
+/** The owner opened the panel: this conversation may present things again. */
+const opened = (state: State) => ({ rightOpen: true, unseen: false, closedIn: state.closedIn.filter(id => id !== state.meter.session_id) });
+
 export const useWorkbench = create<State>((set, get) => ({
   context: { project_id: "", external_session_id: "" }, tabs: [], active: "", rightOpen: false,
   bottomOpen: false, detailsOpen: false, bottomHeight: height(), terminalIds: {}, terminalLabels: {}, revision: 0,
-  meter: { session_id: "", used: 0, window: 0, model: "" },
+  meter: { session_id: "", used: 0, window: 0, model: "" }, closedIn: [], unseen: false,
   setMeter(meter) {
     const current = get().meter;
+    if (current.session_id !== meter.session_id) set({ unseen: false });
     if (current.session_id === meter.session_id && current.used === meter.used && current.window === meter.window && current.model === meter.model) return;
     set({ meter });
   },
@@ -40,9 +54,19 @@ export const useWorkbench = create<State>((set, get) => ({
   open(kind, props = {}) {
     const id = props.id || (props.path ? `${kind}:${props.path}` : kind);
     const tab = { id, kind, title: props.title || surfaceTitle[kind], ...props };
-    set(state => { const tabs = state.tabs.filter(item => kind === "surfaces" || item.kind !== "surfaces"); return { tabs: tabs.some(item => item.id === id) ? tabs : [...tabs, tab], active: id, rightOpen: true }; });
+    set(state => { const tabs = state.tabs.filter(item => kind === "surfaces" || item.kind !== "surfaces"); return { tabs: tabs.some(item => item.id === id) ? tabs : [...tabs, tab], active: id, ...opened(state) }; });
   },
-  select: active => set({ active, rightOpen: true }),
+  present(kind) {
+    const { tabs, rightOpen, closedIn, meter } = get();
+    const known = tabs.some(item => item.id === kind);
+    if (rightOpen && known) return; // already there: a new version never takes the owner off the tab they are reading
+    if (rightOpen || !closedIn.includes(meter.session_id)) { get().open(kind); return; }
+    // Closed by the owner: the surface waits behind the button.
+    set({ tabs: known ? tabs : [...tabs.filter(item => item.kind !== "surfaces"), { id: kind, kind, title: surfaceTitle[kind] }], active: kind, unseen: true });
+  },
+  notice: () => { if (!get().rightOpen && !get().unseen) set({ unseen: true }); },
+  closeRight: () => set(state => ({ rightOpen: false, closedIn: [...state.closedIn.filter(id => id !== state.meter.session_id), state.meter.session_id] })),
+  select: active => set(state => ({ active, ...opened(state) })),
   close(id) {
     set(state => {
       const tabs = state.tabs.filter(tab => tab.id !== id);
@@ -50,8 +74,9 @@ export const useWorkbench = create<State>((set, get) => ({
     });
   },
   toggleRight() {
-    if (!get().rightOpen && !get().tabs.length) get().open("surfaces");
-    else set({ rightOpen: !get().rightOpen });
+    if (get().rightOpen) get().closeRight();
+    else if (!get().tabs.length) get().open("surfaces");
+    else set(opened);
   },
   toggleBottom: () => set(state => ({ bottomOpen: !state.bottomOpen })),
   toggleDetails: () => set(state => ({ detailsOpen: !state.detailsOpen })),

@@ -76,6 +76,9 @@ html, body { margin: 0; background: var(--es-bg); scroll-behavior: smooth; }
 .platform-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .platform-actions .btn { justify-content: center; min-height: 48px; padding-inline: 15px; border-radius: 11px; }
 .platform-actions .btn svg { flex: none; }
+/* A platform that has no download yet: a label, not a button. */
+.platform-soon { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding-inline: 14px; border: 1px dashed var(--line-2); border-radius: 11px; color: var(--dim); font-size: .9375rem; font-weight: 600; white-space: nowrap; }
+.platform-soon svg { flex: none; }
 .site .text-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: .9375rem; font-weight: 700; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 4px; }
 .site .text-link:hover { text-decoration-color: currentColor; }
 

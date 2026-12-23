@@ -27,6 +27,8 @@ WAITING = {"waiting_input", "waiting_approval", "waiting_dependency", "retry_wai
 STATES = TERMINAL | WAITING | {"ready", "running", "verifying"}
 _CURRENT = contextvars.ContextVar("echo_work_context", default=None)
 WORK_BUDGET_DEFAULTS = {"tokens": 64000, "seconds": 900, "children": 6}
+# Helpers, automations and budgets the owner set on an agent. The owner's own chats have no token or time budget
+# (`open_budget`, owner decision 22 December 2026): agent/lean/stuck.py stops them when they go in circles.
 WORK_BUDGET_CAPS = {"tokens": 256000, "seconds": 3600, "children": 6}
 
 
@@ -49,6 +51,11 @@ def _credit(attempt: dict, now: float) -> float:
     waited = max(0.0, now - float(attempt["paused_since"]))
     room = max(0.0, PAUSE_CAP_S - float(attempt.get("paused_s") or 0.0))
     return min(waited, float(attempt["pause_at_most"]), room)
+
+
+def _open(row: dict) -> list:
+    """The resources with no limit on this work. Rows from before 11.19 name them `renewable_budget`."""
+    return row.get("open_budget", row.get("renewable_budget", []))
 
 
 class WorkBudgetExhausted(PermissionError):
@@ -101,6 +108,35 @@ def _resource(tool: str, work: dict) -> str:
     if work.get("project_id"):
         return "project:" + work["project_id"]
     return "session:" + (work.get("session_id") or "unscoped")
+
+
+# Bookkeeping that never touches the project: a hold refuses none of it, so a held run can still keep its list,
+# record what success means and ask the owner (19 December 2026: a stale unknown action refused even task_list).
+HOLD_FREE_TOOLS = frozenset({"task_list", "set_objective", "ask_user",
+                             # Artifacts live in EchoSpeak's data folder (agent/lean/artifacts.py), never the project:
+                             # a held run's patch or report should still reach the owner's side panel.
+                             "create_artifact", "update_artifact"})
+# Every hold refusal contains this, so the run (agent/lean/loop.py) can tell a hold from the agent's own failure.
+HOLD_MARK = " is held: "
+
+
+def hold_message(resource: str, held: dict, why: str, *, same_chat: bool) -> str:
+    """The refusal for a held resource: what holds it, from which chat, and the steps that actually clear it.
+    The old text pointed at "Activity › Agent work" only, which the terminal client doesn't have and which hides
+    another chat's work unless "All conversations" is ticked."""
+    from agent.lean.policy import redact_secrets
+    launched = held.get("launched") or [{}]
+    command = " ".join(str(launched[0].get("command") or "").split())
+    what = f"{held['tool']} {json.dumps(redact_secrets(command)[:120])}" if command else held["tool"]
+    where = "this chat" if same_chat else "another chat"
+    if held["status"] == "unknown":
+        steps = ("To clear it, record what happened: in the desktop app open the right side panel › Activity › "
+                 "Agent work" + ("" if same_chat else " (tick \"All conversations\")") + ", write what you checked "
+                 "in the item's box and click Resume after reconciliation. Without the desktop app, POST "
+                 f"/lean/work/{held['work_id']} with action \"ready\", its current revision and a reconciliation note.")
+    else:
+        steps = "Wait for it to finish, or stop it from Activity › Agent work in the desktop app."
+    return f"Resource {resource}{HOLD_MARK}{why} (work {held['work_id']}, {what}, from {where}). {steps}"
 
 
 def _tracked_pid(effects):
@@ -189,6 +225,100 @@ def _identity_state(identity: dict) -> str:
     pid = identity.get("pid")
     start = _proc_start_time(pid) if pid else None
     return "same" if start is not None and start == identity.get("start") else "gone"
+
+
+# Sandboxed commands a tool call started, noted at launch so a call that ends unknown (timeout, tool error) can
+# later be checked by the harness itself: the owner's rule is that inside the sandbox Echo sorts it out itself.
+_LAUNCHES = contextvars.ContextVar("echo_action_launches", default=None)
+
+
+@contextmanager
+def launch_scope(collected: list):
+    token = _LAUNCHES.set(collected)
+    try:
+        yield collected
+    finally:
+        _LAUNCHES.reset(token)
+
+
+def note_launch(pid, *, where: str, command: str = "", log="", err="", network=None) -> None:
+    """Called by the terminal right after it starts a process: who it is (pid, start time, boot id, pid namespace),
+    where it runs and whether it had network access (None: not known). Only the current tool call's list is touched;
+    outside a call nothing happens. More launches than fit are marked, never dropped silently."""
+    collected = _LAUNCHES.get()
+    if collected is None:
+        return
+    if len(collected) >= 8:
+        if not any(item.get("overflow") for item in collected):
+            collected.append({"overflow": True})
+        return
+    collected.append({"pid": int(pid), "where": where, "command": str(command)[:200], "log": str(log), "err": str(err),
+                      "network": network, "identity": process_identity(pid)})
+
+
+def _group_alive(pgid: int) -> bool:
+    """Whether any live process is still in this process group (a sandboxed command's children outlive its leader)."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return True
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            fields = Path(f"/proc/{name}/stat").read_text().rsplit(")", 1)[-1].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[0] != "Z" and fields[2] == str(pgid):
+            return True
+    return False
+
+
+_SELF_CLEAR_TOOLS = {"terminal", "terminal_run", "process_start"}
+
+
+def _tail_text(path: str, limit: int = 600) -> str:
+    """The end of a command's own log file, only when it lies in the terminal's process folder."""
+    if not path:
+        return ""
+    try:
+        from agent.lean.terminal import _PROC_DIR
+        target = Path(path).resolve()
+        if not target.is_relative_to(Path(_PROC_DIR).resolve()) or not target.is_file():
+            return ""
+        with open(target, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - limit))
+            return handle.read().decode("utf-8", "replace").strip()
+    except Exception:
+        return ""
+
+
+def self_check_unknown(action: dict) -> str:
+    """What the harness found when it checked a sandboxed command whose outcome was left unknown; '' when it
+    cannot confirm (then the action stays held for the owner, as before). Never the model's say-so: the process
+    identity recorded at launch must be gone (same boot and pid namespace, nothing left in its group), the command
+    must have run in the sandbox, and nothing outside the sandbox may be involved."""
+    if action.get("status") != "unknown" or action.get("read_only") or action.get("tool") not in _SELF_CLEAR_TOOLS:
+        return ""
+    launched = action.get("launched") or []
+    if not launched or any(item.get("overflow") or item.get("where") != "bwrap" or not item.get("identity")
+                           or item.get("network") is not False for item in launched):
+        return ""   # unknown or online (it could have sent data out): stays held for the owner
+    for item in launched:
+        if _identity_state(item["identity"]) != "gone" or _group_alive(int(item["pid"])):
+            return ""
+    from agent.lean.policy import redact_secrets
+    last = ""
+    for item in launched:
+        last = _tail_text(item.get("err")) or _tail_text(item.get("log")) or last
+    command = launched[0].get("command") or action["tool"]
+    from agent.lean.terminal import redirect_targets
+    files = ", ".join(redirect_targets(command)[:6]) if command != action["tool"] else ""
+    found = (f"Echo checked the sandbox command {json.dumps(command)}: its process has exited and nothing it started is "
+             "still running. " + ("Its last output: " + redact_secrets(last)[-400:] if last else "It left no output to read.")
+             + " Files it was writing may be half-written" + (f" ({files})" if files else "") + ": check them.")
+    return " ".join(found.split())[:900]
 
 
 def _legacy_pid(action: dict):
@@ -312,7 +442,7 @@ class Coordinator:
 
     def create(self, *, objective: str, agent_id: str, principal: str = "owner", session_id: str = "", project_id: str = "",
                key: str = "", parent_id: str = "", tools: Optional[list[str]] = None, acceptance: str = "", dependencies=(),
-               budget: Optional[dict] = None, renewable_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
+               budget: Optional[dict] = None, open_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
         if not objective.strip() or not agent_id or not principal:
             raise ValueError("Work requires an objective, agent and principal")
         work_id = "work_" + (digest([principal, key])[:24] if key else uuid.uuid4().hex[:24])
@@ -342,12 +472,12 @@ class Coordinator:
                     raise ValueError("Circular work dependency")
             limits = dict(WORK_BUDGET_DEFAULTS)
             limits.update({k: max(0, min(int(v), WORK_BUDGET_CAPS[k])) for k, v in (budget or {}).items() if k in limits})
-            renewable = [k for k in ("tokens", "seconds") if k not in (budget or {})] if renewable_budget and not parent_id else []
+            unlimited = [k for k in ("tokens", "seconds") if k not in (budget or {})] if open_budget and not parent_id else []
             row = {"id": work_id, "principal": principal, "agent_id": agent_id, "objective": objective[:16000],
                    "acceptance": (acceptance or objective)[:4000], "plan": [], "wake": {}, "session_id": session_id, "sessions": [session_id] if session_id else [],
                    "project_id": project_id, "parent_id": parent_id, "dependencies": list(dependencies), "status": "ready",
                    "revision": 1, "tools": sorted(set(tools_bound)) if tools_bound is not None else None, "taint": tainted,
-                   "budget": limits, "renewable_budget": renewable, "tokens": 0, "evidence": [], "result": "", "verification": "unverified",
+                   "budget": limits, "open_budget": unlimited, "tokens": 0, "evidence": [], "result": "", "verification": "unverified",
                    "created_at": time.time(), "updated_at": time.time(), "provenance": provenance or {}, "next_wake": None}
             data["works"][work_id] = row
             return row
@@ -411,27 +541,6 @@ class Coordinator:
                 row = data["works"].get(row.get("parent_id"))
         self._tx(change)
 
-    def extend_budget(self, context: WorkContext, exhausted: WorkBudgetExhausted) -> int | None:
-        """Renew an opted-in default at its boundary, on the same running attempt."""
-        resource = exhausted.resource
-        def change(data):
-            row = self._work(data, context.work_id, context.principal)
-            attempt = data["attempts"].get(context.attempt_id)
-            if (resource not in row.get("renewable_budget", []) or row["parent_id"] or row["status"] != "running"
-                    or not attempt or attempt["work_id"] != row["id"] or attempt["status"] != "running"):
-                return None
-            limit = row["budget"][resource]
-            if limit != exhausted.limit or limit >= WORK_BUDGET_CAPS[resource]:
-                return None
-            used = row["tokens"] if resource == "tokens" else work_seconds(attempt)
-            new_limit = min(WORK_BUDGET_CAPS[resource], limit + WORK_BUDGET_DEFAULTS[resource])
-            if used < limit or used >= new_limit:
-                return None
-            row["budget"][resource] = new_limit
-            row["updated_at"] = time.time()
-            return new_limit
-        return self._tx(change)
-
     def pause_clock(self, context: WorkContext, at_most: float) -> None:
         """An approval or question card is waiting for the owner. `at_most` is how long the card can wait (its
         timeout): an answer never credits more."""
@@ -465,7 +574,7 @@ class Coordinator:
         if row["status"] not in {"running", "waiting_approval"} or attempt["status"] != "running":
             raise PermissionError(f"Work is {row['status']}")
         for resource, used in (("tokens", row["tokens"]), ("seconds", work_seconds(attempt))):
-            if used >= row["budget"][resource]:
+            if resource not in _open(row) and used >= row["budget"][resource]:
                 raise WorkBudgetExhausted(resource, row["budget"][resource])
         if tool and (tool not in (row["tools"] or []) or (context.tools is not None and tool not in context.tools)):
             raise PermissionError("Tool is outside the original work grant")
@@ -474,7 +583,7 @@ class Coordinator:
             parent_row = self.get(parent, principal=context.principal)
             if parent_row["status"] in TERMINAL | {"paused", "unknown", "blocked"}:
                 raise PermissionError("Parent work is no longer active")
-            if parent_row["tokens"] >= parent_row["budget"]["tokens"]:
+            if "tokens" not in _open(parent_row) and parent_row["tokens"] >= parent_row["budget"]["tokens"]:
                 raise PermissionError("Parent work budget exhausted")
         return row
 
@@ -568,13 +677,19 @@ class Coordinator:
             work = self._work(data, context.work_id, context.principal)
             # Cooperative resource exclusion, not an OS sandbox. Unknown writes
             # retain their reservation until the owner records reconciliation.
-            bookkeeping = tool in {"delegate_to_agent", "spawn_workers", "complete_task", "assign_tasks", "work_status", "agent_notes", "propose_agent_change"}
+            # A checklist tick, an objective or a question to the owner touches nothing in the project, so a
+            # hold never refuses it (a stale unknown action used to refuse even task_list, 19 December 2026).
+            bookkeeping = tool in {"delegate_to_agent", "spawn_workers", "complete_task", "assign_tasks", "work_status",
+                                   "agent_notes", "propose_agent_change", *HOLD_FREE_TOOLS}
             own_process = tool == "process_stop" and any(any(e.get("running") == args.get("process_id") for e in a.get("effects", [])) for a in data["actions"].values())
             resource = "" if read_only or bookkeeping or own_process else _resource(tool, work)
             if resource:
                 blockers = []
                 for other in data["actions"].values():
                     if other.get("resource") != resource or other["status"] not in {"intent", "unknown", "background"}:
+                        continue
+                    if other["status"] == "unknown" and (found := self_check_unknown(other)):
+                        self._reconcile_self(data, other, found)
                         continue
                     if other["status"] == "background":
                         if not _process_running(other):
@@ -587,14 +702,19 @@ class Coordinator:
                             continue
                         if other["work_id"] == context.work_id:
                             continue  # review R3: a task's own dev server doesn't block its next edit
+                        # The chat that started the process (its attempt's), not the one that created the work.
+                        mine = data["attempts"].get(context.attempt_id, {}).get("session_id")
+                        if mine and data["attempts"].get(other.get("attempt_id"), {}).get("session_id") == mine:
+                            continue  # same chat, an earlier message: Echo's own dev server doesn't block its chat
                     blockers.append(other)
                 if blockers:
                     held = blockers[0]
                     why = {"intent": "another action is writing to it right now",
                            "unknown": "an earlier action's outcome is unknown and needs checking",
-                           "background": "a process another task started is still running"}[held["status"]]
-                    raise PermissionError(f"Resource {resource} is held: {why} (work {held['work_id']}, {held['tool']}). "
-                                          "Wait for it, or inspect and reconcile it in Activity › Agent work.")
+                           "background": "a process another chat started is still running"}[held["status"]]
+                    mine = data["attempts"].get(context.attempt_id, {}).get("session_id")
+                    theirs = data["attempts"].get(held.get("attempt_id"), {}).get("session_id")
+                    raise PermissionError(hold_message(resource, held, why, same_chat=bool(mine) and mine == theirs))
             data["actions"][action_id] = {"id": action_id, "work_id": context.work_id, "attempt_id": context.attempt_id,
                 "principal": context.principal, "agent_id": context.agent_id, "tool": tool, "snapshot": snapshot,
                 "read_only": read_only or bookkeeping, "resource": resource, "status": "intent", "created_at": time.time()}
@@ -609,12 +729,23 @@ class Coordinator:
                      and not r["read_only"] and r["status"] == "completed" and r["tool"] == tool
                      and r["snapshot"]["arguments_hash"] == digest(args)), None)
 
-    def action_result(self, action_id, *, ok: bool, outcome: str, effects=(), uncertain=True):
+    @staticmethod
+    def _reconcile_self(data, action, found: str) -> None:
+        """The harness checked a sandboxed command and records what it found; the lock is free (visible in Activity)."""
+        action.update(status="reconciled", reconciliation=found, reconciled_by="harness", checked_at=time.time())
+        work = data["works"].get(action["work_id"])
+        if work and work.get("status") == "unknown" and not any(
+                a["work_id"] == work["id"] and a["status"] == "unknown" for a in data["actions"].values()):
+            work.update(status="interrupted", revision=work["revision"] + 1, updated_at=time.time())
+
+    def action_result(self, action_id, *, ok: bool, outcome: str, effects=(), uncertain=True, launched=()):
         def change(data):
             row = data["actions"][action_id]
             background = ok and any(e.get("kind") == "process" and e.get("running") for e in effects)
             row.update(status="background" if background else "completed" if ok else "unknown" if uncertain and not row["read_only"] else "failed",
                        outcome=outcome, effects=list(effects)[:30], ended_at=time.time())
+            if row["status"] == "unknown" and launched:
+                row["launched"] = list(launched)[:9]
             if background:
                 pid = next((e.get("pid") for e in effects if e.get("running") and e.get("pid")), None) or _tracked_pid(effects)
                 identity = process_identity(pid) if pid else None
@@ -733,10 +864,13 @@ class Coordinator:
     def checked_results(self, *, principal="owner", limit=10) -> list[dict]:
         with self.store._lock:
             rows = [a for a in self._read()["actions"].values()
-                    if a["status"] == "ended_unseen" and a.get("checked_reason") and a.get("principal") == principal]
+                    if (a["status"] == "ended_unseen" and a.get("checked_reason")
+                        or a["status"] == "reconciled" and a.get("reconciled_by") == "harness")
+                    and a.get("principal") == principal]
         rows.sort(key=lambda a: a.get("checked_at", 0), reverse=True)
-        return [{"id": a["id"], "command": next((e.get("command") for e in a.get("effects", []) if e.get("command")), a["tool"]),
-                 "reason": a["checked_reason"]} for a in rows[:limit]]
+        return [{"id": a["id"], "command": next((e.get("command") for e in a.get("effects", []) if e.get("command")),
+                                                (a.get("launched") or [{}])[0].get("command") or a["tool"]),
+                 "reason": a.get("checked_reason") or a.get("reconciliation", "")} for a in rows[:limit]]
 
     def unseen_results(self, *, principal="owner") -> list[dict]:
         with self.store._lock:

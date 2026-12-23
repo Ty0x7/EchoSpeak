@@ -49,7 +49,7 @@ export function WorkbenchControls({ apiBase }: { apiBase: string }) {
   return <div className="wb-layout-controls" role="group" aria-label="Workspace layout">
     <button ref={anchor} aria-label="Workspace details" title="Workspace details" aria-expanded={store.detailsOpen} onClick={store.toggleDetails}><WorkbenchIcon kind="details" /></button>
     <button aria-label="Toggle bottom terminal" title="Toggle terminal (Ctrl+`)" aria-pressed={store.bottomOpen} onClick={store.toggleBottom}><WorkbenchIcon kind="bottom" /></button>
-    <button aria-label="Toggle workspace sidebar" title="Toggle workspace sidebar" aria-pressed={store.rightOpen} onClick={store.toggleRight}><WorkbenchIcon kind="right" /></button>
+    <button aria-label={store.unseen ? "Toggle workspace sidebar, new activity" : "Toggle workspace sidebar"} title={store.unseen ? "New activity: open the workspace sidebar" : "Toggle workspace sidebar"} aria-pressed={store.rightOpen} onClick={store.toggleRight}><WorkbenchIcon kind="right" />{store.unseen ? <span className="wb-unseen" aria-hidden /> : null}</button>
     {store.detailsOpen ? <WorkspacePopover anchor={anchor} label="Workspace details" width={380} onClose={() => useWorkbench.setState({ detailsOpen: false })}>
       <WorkspaceDetails apiBase={apiBase} />
     </WorkspacePopover> : null}

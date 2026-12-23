@@ -23,6 +23,8 @@ import workbenchCss from "./workbench/workbench.css?inline";
 import { CreationsPage } from "./creations/CreationsPage";
 import { FirstRunSetup } from "./setup/FirstRunSetup";
 import { SettingsPanel } from "./settings/SettingsPanel";
+import { parseBool, parseEffort, useSavedSetting } from "./settings/useSavedSetting";
+import { watchSettings } from "./settings/settingsLive";
 import { SystemCheckNotice } from "./settings/SystemCheck";
 import { PausedNotice, StopEverythingButton } from "./dashboard/StopEverything";
 import { LeanMessage } from "./lean/LeanMessage";
@@ -31,13 +33,14 @@ import { isLeanEvent } from "./lean/liveReducer";
 import { useLeanLive } from "./lean/useLeanLive";
 import { FollowUpQueue, useFollowUps } from "./lean/FollowUps";
 import { LiveStatusPill } from "./lean/LiveStatus";
+import { TaskStrip } from "./lean/TaskStrip";
 import { leanApi } from "./lean/api";
 import { AgentRows, CollapsedRoster } from "./lean/Roster";
 import { WidgetEnvProvider, type WidgetEnv } from "./widgets/env";
 import { AGENTS_CHANGED } from "./settings/DesktopControlOffer";
 import { COMPOSE_EVENT } from "./widgets/McpAppView";
 import type { ObservationRef } from "./widgets/types";
-import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, TERMINAL_TOOLS, clampPanelWidth, collectActivity, lastReplyId, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
+import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, clampPanelWidth, collectActivity, lastReplyId, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
 import { liveAudioPlayback, type LiveAudioPacket } from "./liveVoiceTransport";
 import { ArtifactsPage, GroupChatsPage, PageCloseContext, ProjectsPage, RoutinesPage, type ArtifactSummary } from "./lean/Pages";
 import { ProjectWorkspace } from "./projects/ProjectWorkspace";
@@ -128,11 +131,10 @@ export const Dashboard: React.FC<{
   const [codeQuery, setCodeQuery] = useState("");
   const workbench = useWorkbench();
   /** The artifact shown in the side panel. */
-  const [openArtifact, setOpenArtifact] = useState<{ id: string; version?: number } | null>(null);
+  const [openArtifact, setOpenArtifact] = useState<{ id: string; version?: number; auto?: boolean } | null>(null);
   const [openObservation, setOpenObservation] = useState<ObservationRef | null>(null);
   /** Shared right side panel: selected tab, open state and remembered width. */
   const [rightTab, setRightTab] = useState<RightTab>("artifact");
-  const [activityOpen, setActivityOpen] = useState(false);
   // The research & activity button stays out of the way until the pointer nears the chat's top-right corner.
   const [rpPeek, setRpPeek] = useState(false);
   const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
@@ -762,22 +764,19 @@ export const Dashboard: React.FC<{
     providerInfo, setProviderModels, providerDraft, setProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
     refreshProviderInfo, showModelPicker, modelPickerOptions, modelPickerValue, modelsLoading,
   } = useProviderSettings({ apiBase, activeThreadIdRef, cancelSessionTurn });
-  const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(
-    () => window.localStorage.getItem("echospeak.chat.thinking_enabled") !== "false",
+  // How hard the model thinks is a saved setting shared with the terminal (settings.json `chat_*`); localStorage
+  // only mirrors it for the Companion window, which reads it from there.
+  const [settingError, setSettingError] = useState("");
+  const [thinkingEnabled, setThinkingEnabled] = useSavedSetting<boolean>(
+    apiBase, "chat_thinking_enabled", window.localStorage.getItem("echospeak.chat.thinking_enabled") !== "false", parseBool,
+    (value) => window.localStorage.setItem("echospeak.chat.thinking_enabled", String(value)),
+    "echospeak.chat.thinking_enabled", setSettingError,
   );
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
-    const stored = window.localStorage.getItem("echospeak.chat.reasoning_effort");
-    return stored === "minimal" || stored === "low" || stored === "medium" || stored === "high" ||
-      stored === "extra_high" || stored === "max" || stored === "ultra"
-      ? stored
-      : "medium";
-  });
-  useEffect(() => {
-    window.localStorage.setItem("echospeak.chat.thinking_enabled", String(thinkingEnabled));
-  }, [thinkingEnabled]);
-  useEffect(() => {
-    window.localStorage.setItem("echospeak.chat.reasoning_effort", reasoningEffort);
-  }, [reasoningEffort]);
+  const [reasoningEffort, setReasoningEffort] = useSavedSetting<ReasoningEffort>(
+    apiBase, "chat_reasoning_effort", parseEffort(window.localStorage.getItem("echospeak.chat.reasoning_effort")) ?? "medium", parseEffort,
+    (value) => window.localStorage.setItem("echospeak.chat.reasoning_effort", value),
+    "echospeak.chat.reasoning_effort", setSettingError,
+  );
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   // The scroller is keyed by conversation, so it's replaced on every switch: observers follow the element
@@ -1649,10 +1648,8 @@ export const Dashboard: React.FC<{
     const project_id = mainPage === "code" && !codeConversationOpen ? codeProjectId : mainPage === "projects" ? workspaceProjectId : activeProjectId;
     workbench.setContext({ project_id, external_session_id: "" });
   }, [mainPage, codeConversationOpen, codeProjectId, workspaceProjectId, activeProjectId]);
-  useEffect(() => {
-    if (activityOpen) workbench.open(rightTab === "research" ? "research" : "activity");
-  }, [activityOpen, rightTab]);
-  useEffect(() => { if (openArtifact) workbench.open("artifact"); }, [openArtifact?.id]);
+  // A click opens the panel; an artifact that just arrived is only presented (store.present respects a closed panel).
+  useEffect(() => { if (openArtifact) { if (openArtifact.auto) workbench.present("artifact"); else workbench.open("artifact"); } }, [openArtifact]);
   useEffect(() => { if (currentObservation) workbench.open("screen"); }, [currentObservation?.id]);
   useEffect(() => {
     const folder = () => { void attachFolder(); };
@@ -1733,7 +1730,15 @@ export const Dashboard: React.FC<{
       void refreshRoster();
     };
     window.addEventListener("focus", onFocus);
-    return () => { alive = false; window.removeEventListener("focus", onFocus); };
+    // Another look (the terminal, the Settings window) changed a setting: follow it now, not at the next restart.
+    const stopWatching = watchSettings(apiBase, (saved) => {
+      if (!alive) return;
+      void loadAssistantMode(apiBase, fetchWithTimeout).then(mode => { if (alive) setAssistantMode(mode); });
+      void refreshApprovalMode();
+      if (saved.lean_approval_mode !== undefined) setApprovalMode(String(saved.lean_approval_mode));
+      void refreshProviderInfo();
+    });
+    return () => { alive = false; stopWatching(); window.removeEventListener("focus", onFocus); };
   }, [apiBase]);
   const unifiedLayout = assistantMode === "unified" && overviewRows !== null;
   const overviewKey = `${threads.length}:${threads.map(t => t.id + t.name + t.messageCount).join("|").length}:${rooms.length}:${[...inFlightSessionIds].join(",")}:${activeProjectId}`;
@@ -1794,17 +1799,16 @@ export const Dashboard: React.FC<{
     return collectActivity([...messages.map((m) => m.lean), ...live]);
   }, [messages, lean.live]);
   const replyId = useMemo(() => lastReplyId(messages.map((m) => m.lean)), [messages]);
-  const seenTerminalRef = useRef<Set<string>>(new Set());
+  const seenToolRef = useRef<Set<string>>(new Set());
   const seenArtifactsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const live = lean.live;
     if (!live) return;
     for (const id of live.order) {
       for (const seg of live.messages[id]?.segments || []) {
-        if (seg.kind === "tool" && TERMINAL_TOOLS.has(seg.name) && seg.status === "running" && !seenTerminalRef.current.has(seg.id)) {
-          seenTerminalRef.current.add(seg.id);
-          setActivityOpen(true);
-          if (!openArtifact && !activityOpen) setRightTab("activity");
+        if (seg.kind === "tool" && !seenToolRef.current.has(seg.id)) {
+          seenToolRef.current.add(seg.id);
+          workbench.notice(); // tracked in Activity, with a dot on the panel's button; it never opens the panel
         }
         if (seg.kind !== "tool" || !seg.widgets) continue;
         for (const widget of seg.widgets as { type?: string; data?: { id?: string; version?: number } }[]) {
@@ -1812,8 +1816,8 @@ export const Dashboard: React.FC<{
           const key = `${widget.data.id}@${widget.data.version}`;
           if (seenArtifactsRef.current.has(key)) continue;
           seenArtifactsRef.current.add(key);
-          setOpenArtifact({ id: widget.data.id });
-          if (!openArtifact && !activityOpen) setRightTab("artifact");
+          setOpenArtifact({ id: widget.data.id, auto: true });
+          if (!workbench.rightOpen) setRightTab("artifact");
         }
       }
     }
@@ -1832,7 +1836,7 @@ export const Dashboard: React.FC<{
       const source = book.sources?.find((item: any) => normalize(item.url) === normalize(url));
       if (!source || activeThreadIdRef.current !== session) return false;
       sessionStorage.setItem(`echospeak:research-source:${session}`, source.id);
-      setActivityOpen(true); setRightTab("research");
+      setRightTab("research"); useWorkbench.getState().open("research");
       window.dispatchEvent(new CustomEvent("echospeak:research-source", { detail: { session, sourceId: source.id } }));
       return true;
     } }),
@@ -2131,10 +2135,9 @@ export const Dashboard: React.FC<{
             measureRoom={measurePanelRoom}
             overlay={rightOverlay}
             onClose={() => {
-              useWorkbench.setState({ rightOpen: false });
+              useWorkbench.getState().closeRight();
               setOpenArtifact(null);
               setOpenObservation(null);
-              setActivityOpen(false);
             }}
           />
         ) : null}
@@ -2332,12 +2335,13 @@ export const Dashboard: React.FC<{
                   </WidgetEnvProvider>
                   {!voiceConversationMode || mainPage !== "chat" ? <div className="input-bar">
                     {emptyConversation ? <div className="conversation-welcome"><h1>{mainPage === "code" ? "What should we build" : environment === "agents" && activeRoom ? (activeRoom.kind === "direct" && roomMembers[0] ? `What should ${roomMembers[0].name} work on` : "What should the team work on") : "What can I help you with"}{mainPage === "code" && activeProjectId ? <> in <span>{projects.find(project => project.id === activeProjectId)?.name || "this project"}</span></> : null}?</h1><WelcomeTypewriter coding={mainPage === "code"} agents={environment === "agents"} /></div> : null}
+                    <TaskStrip live={lean.live} streaming={streaming} threadId={activeThreadId} apiBase={apiBase} />
                     <LiveStatusPill live={streaming ? lean.live : null} onStop={stopActiveTurn} />
                     {/* One card: session strip, the text box, then tools · context · send */}
                     <ComposerInput
                       coding={mainPage === "code"}
                       threads={threads} projects={projects} activeThreadId={activeThreadId}
-                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError}
+                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError || settingError}
                       folderPathFromDrop={folderPathFromDrop} attachFolder={attachFolder} onRemoveFolder={async () => {
                         const response = await fetch(`${apiBase}/projects/deactivate?thread_id=${encodeURIComponent(activeThreadId)}`, { method: "POST" });
                         if (!response.ok) return;

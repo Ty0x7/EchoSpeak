@@ -55,10 +55,17 @@ UNTRUSTED_SOURCES = {
 EXTERNAL_ACTIONS = {
     "email_send", "email_reply",
     "discord_send_channel", "discord_web_send", "discord_contacts_add",
-    "telegram_send", "whatsapp_send", "slack_send", "twitter_post", "tweet_post",
-    "calendar_create", "calendar_delete", "github_create_issue", "github_comment",
-    "notion_create_page", "spotify_control", "ask_remote_agent", "a2a_delegate",
+    "whatsapp_send",
+    # The registered skill-tool names (a list of shorter, guessed names once stood here and matched no tool).
+    "calendar_create_event", "calendar_delete_event", "github_create_issue", "github_comment_issue",
+    "github_create_pull_request", "notion_create_page", "notion_append_block", "ask_remote_agent", "a2a_delegate", "generation_submit",
     "desktop_click", "desktop_type_text", "desktop_send_hotkey", "notepad_write", "computer_action",
+    # A web fetch after outside content can carry data out in the URL (owner decision, #357).
+    "safe_web_fetch", "youtube_transcript",
+    # Owner decisions: a browser agent that can submit forms, cloud voice that can spend credit, Spotify playback,
+    # and the Discord search that types into the signed-in account.
+    "browse_task", "voice_synthesize_speech", "spotify_play", "spotify_pause", "spotify_next", "spotify_prev",
+    "spotify_queue", "discord_contacts_discover",
     # Saved memories and the soul are re-read in every future chat: writing one
     # from untrusted content would plant a persistent injection. A drafted skill too,
     # once approved; asking here keeps a web page from writing the draft the owner approves.

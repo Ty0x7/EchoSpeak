@@ -118,3 +118,5 @@
 .rp .rp-filters { padding:10px 12px; gap:5px; }
 .rp .rp-filters button { gap:5px; padding-inline:8px; min-height:26px; }
 .rp .rp-act-list .ap-empty { margin-inline:2px; }
+.wb-layout-controls>button { position:relative; }
+.wb-unseen { position:absolute; top:4px; right:4px; width:6px; height:6px; border-radius:50%; background:var(--es-accent, currentColor); }

@@ -64,7 +64,7 @@ def test_reader_digest_replaces_raw_email_and_flags_the_attempt(monkeypatch):
     assert reader and not reader[0][1]  # the reader had no tools
     assert ATTACK in json.dumps(reader[0][0])
     assert ATTACK not in acting[-1] and "evil@example.com" not in acting[-1]
-    assert "7pm Friday" in acting[-1] and "left them out" in acting[-1]
+    assert "7pm Friday" not in acting[-1] and "Content withheld" in acting[-1]  # found: the whole digest is withheld
     assert any(e.get("type") == "security_note" for e in events)
     assert "email_read_inbox" in turn.taint  # still outside content: the Rule of Two keeps asking
 

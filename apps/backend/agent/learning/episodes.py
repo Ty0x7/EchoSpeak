@@ -378,7 +378,7 @@ def classify_cause(*, outcome: str, stops: set[str], tools: list[dict[str, Any]]
         return "false_success" if claims_done else "stalled" if outcome == "stopped" else "failed_check"
     if status == "unverified" and verification.get("tamper_after_fail"):
         return "false_success" if claims_done else "unverified"
-    if "refusals" in stops:
+    if "refusals" in stops or "held" in stops:
         return "authorization"
     ran = [t for t in tools if not t.get("not_run")]
     if outcome == "stopped":
@@ -496,9 +496,17 @@ def build_episodes(
             outcome, summary = "stopped", "ran out of steps"
         elif "repeat_reads" in stops:
             outcome, summary = "stopped", "kept re-reading the same unchanged lines"
+        elif "stuck" in stops:
+            outcome, summary = "stopped", "went in circles without progress"
+        elif "cloud_limit" in stops:
+            # The owner's spending limit: neither a win nor a loss.
+            outcome, summary = "answered", "stopped to save paid-model tokens"
         elif "refusals" in stops:
             # Handed back after repeated refusals: the owner's decision, so neither a win nor a loss.
             outcome, summary = "answered", "stopped after its actions were refused or blocked"
+        elif "held" in stops:
+            # Held by an earlier action nobody reconciled: the owner's step, so neither a win nor a loss.
+            outcome, summary = "answered", "stopped because the project was held by an earlier action"
         elif ran and not ran[-1]["ok"]:
             outcome, summary = "failure", f"its last action failed: {ran[-1]['label'][:160]}"
         elif job_outcome.get("status") == "stopped" and owned_open:
