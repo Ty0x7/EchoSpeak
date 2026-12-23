@@ -12,6 +12,7 @@ import { ArtifactPanel, artifactSaved, type OpenArtifact } from "./ArtifactPanel
 let latest: number;
 let gets: string[];
 let edited: string;
+let offline: boolean;
 
 /** Every element the panel rendered, in order. */
 const elements = (node: any, out: any[] = []): any[] => {
@@ -38,15 +39,18 @@ const openPanel = async (opened: OpenArtifact) => {
     },
     heading: () => String(find((el) => el.type === "small").props.children).match(/v\d+( of \d+)?/)?.[0],
     copies: () => find((el) => el.props.text !== undefined && typeof el.type === "function").props.text,
+    button: (label: string) => find((el) => el.type === "button" && [el.props["aria-label"], el.props.children].includes(label)),
+    hasCopy: () => Boolean(find((el) => el.props.text !== undefined && typeof el.type === "function")),
     edits: () => { find((el) => /^Edit/.test(String(el.props.children))).props.onClick(); return edited; },
   };
 };
 
 beforeEach(() => {
-  latest = 1; gets = []; edited = "";
+  latest = 1; gets = []; edited = ""; offline = false;
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("fetch", async (url: string) => {
     gets.push(url);
+    if (offline) throw new TypeError("Failed to fetch");
     const n = Number(new URL(url).searchParams.get("version")) || latest;
     return new Response(JSON.stringify({
       id: "a1", title: "Notes", kind: "markdown", language: "", version: latest, versions: latest,
@@ -99,6 +103,22 @@ describe("an open artifact when Echo saves a new version", () => {
     await panel.pick(2);
     await panel.saved(3);
     expect(panel.heading()).toBe("v3 of 3");
+  });
+
+  it("when the new version can't be loaded, offers no copy or edit of the old one, and Try again loads it", async () => {
+    const panel = await openPanel(artifactSaved(null, "a1", 1));
+    offline = true;
+    await panel.saved(2);
+    expect(panel.heading()).toBeUndefined();
+    expect(panel.hasCopy()).toBe(false);
+    expect(panel.button("Download")).toBeUndefined();
+    expect(panel.button("Edit with Echo")).toBeUndefined();
+    offline = false;
+    panel.button("Try again").props.onClick();
+    await settle();
+    expect(panel.heading()).toBe("v2 of 2");
+    expect(panel.copies()).toBe("content 2");
+    expect(panel.edits()).toBe("v2");
   });
 
   it("opening it again by hand shows the version asked for", async () => {

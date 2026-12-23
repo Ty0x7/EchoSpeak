@@ -182,9 +182,10 @@ export function ArtifactPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [fullscreen]);
 
-  const current = detail?.current;
+  // After a failed load the loaded version is an old one: nothing may copy, save or edit it as if it were current.
+  const current = error ? undefined : detail?.current;
   const latest = detail?.version || 1;
-  const n = current?.n || 1;
+  const n = detail?.current.n || 1;
   const runnable = detail?.kind === "html" || detail?.kind === "svg";
   const hasPreview = detail ? detail.kind !== "code" : false;
   const restore = async () => {
@@ -210,7 +211,7 @@ export function ArtifactPanel({
         <div className="ap-title">
           <strong title={current?.title || detail?.title}>{current?.title || detail?.title || "Artifact"}</strong>
           <small>
-            {detail ? [
+            {error ? "Not loaded" : detail ? [
               detail.kind === "code" ? (detail.language || "code") : ARTIFACT_KIND_LABEL[detail.kind] || detail.kind,
               `v${n}${detail.versions > 1 ? ` of ${detail.versions}` : ""}`,
               agoSeconds(detail.history.find((item) => item.n === n)?.at || 0),
@@ -237,18 +238,18 @@ export function ArtifactPanel({
         <span className="ap-spacer" />
         {current ? <CopyButton text={current.content} /> : null}
         {current && detail ? <button type="button" className="ap-icon" onClick={() => download(fileNameFor(detail), current.content)} title={`Download ${fileNameFor(detail)}`} aria-label="Download"><svg {...TOOL_ICON}><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg></button> : null}
-        {runnable ? <button type="button" className="ap-icon" onClick={() => void openInBrowser()} title="Open in your browser (still sandboxed)" aria-label="Open in your browser"><svg {...TOOL_ICON}><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg></button> : null}
-        {runnable && view === "preview" ? <button type="button" className="ap-icon" onClick={() => setReloadKey((k) => k + 1)} title="Restart the app" aria-label="Reload"><svg {...TOOL_ICON}><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg></button> : null}
+        {runnable && current ? <button type="button" className="ap-icon" onClick={() => void openInBrowser()} title="Open in your browser (still sandboxed)" aria-label="Open in your browser"><svg {...TOOL_ICON}><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg></button> : null}
+        {runnable && current && view === "preview" ? <button type="button" className="ap-icon" onClick={() => setReloadKey((k) => k + 1)} title="Restart the app" aria-label="Reload"><svg {...TOOL_ICON}><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg></button> : null}
         {!embedded && <button type="button" className="ap-icon" onClick={() => setFullscreen((v) => !v)} aria-pressed={fullscreen} title={fullscreen ? "Exit full screen" : "Full screen"} aria-label={fullscreen ? "Exit full screen" : "Full screen"}><svg {...TOOL_ICON}>{fullscreen ? <path d="M8 3v5H3M16 3v5h5M8 21v-5H3M16 21v-5h5" /> : <path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5" />}</svg></button>}
         {onEdit && current ? <button type="button" className="es-btn es-btn-sm es-btn-primary" onClick={() => onEdit(artifactId, n, selection || undefined)} title="Ask Echo to change this; select text first to change just that part">{selection ? "Edit selection" : "Edit with Echo"}</button> : null}
       </div>
-      {n < latest && detail ? <div className="ap-context-bar"><span>Viewing version {n} of {latest}</span><button type="button" className="es-btn es-btn-sm" onClick={() => void restore()}>Restore this version</button></div> : null}
+      {n < latest && current ? <div className="ap-context-bar"><span>Viewing version {n} of {latest}</span><button type="button" className="es-btn es-btn-sm" onClick={() => void restore()}>Restore this version</button></div> : null}
       <div className="ap-body" ref={bodyRef} onMouseUp={() => {
         const selected = window.getSelection();
         setSelection(selected?.anchorNode && bodyRef.current?.contains(selected.anchorNode) ? selected.toString().slice(0, 2000) : "");
       }}>
         {error ? (
-          <div className="ap-empty">{error}</div>
+          <div className="ap-empty" role="alert"><p>Couldn't load this artifact: {error}</p><button type="button" className="es-btn es-btn-sm" onClick={() => void load(shown)}>Try again</button></div>
         ) : !detail || !current ? (
           <div className="ap-empty" role="status">Loading…</div>
         ) : view === "source" || detail.kind === "code" ? (
