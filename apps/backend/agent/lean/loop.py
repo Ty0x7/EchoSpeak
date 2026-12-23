@@ -38,7 +38,7 @@ from agent.lean import approvals, steering
 from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
 from agent.lean import cloud_spend, drift
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
-from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
+from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope, secret_files
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
                             beyond_memory, is_promise_without_action, memory_repair_after_claim,
                             missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
@@ -2890,6 +2890,8 @@ class LeanTurn:
                 f"I stopped here: I kept reading the same lines of {name} ({total} lines) without changing it, and "
                 f"going on would only repeat that. {missing} Say \"continue\" to go on from here; a larger context "
                 "window would let the whole file and the request fit at once.").replace("  ", " ")
+        if secret_files.is_secret_path(path):
+            lines, shape = [secret_files.mask_content(line) for line in lines], []
         tail = "\n".join(f"{n:>6}| {line[:200]}" for n, line in list(enumerate(lines, 1))[-12:])
         if crowded:
             return (f"[EchoSpeak: lines {first}–{last} of {name} were already shown to you since it last changed, and "
@@ -4381,6 +4383,8 @@ class LeanTurn:
         target = call_target(args)
         if target:
             item["target"] = target
+        if hasattr(self.toolbox, "recorded_args"):
+            args = self.toolbox.recorded_args(args)  # everything below is saved
         # A short, redacted copy of the arguments, so a saved chat can become a replay case (agent/lean/replays.py).
         item["args"] = policy.redact_payload(safe_args_preview(args, 200))
         self.timeline.append(item)
