@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { creationRequest } from "../creations/api";
+import { shortCommand } from "../lean/steps";
 import "./workPanel.css";
 import "./activity.css";
 
@@ -102,7 +103,7 @@ export function DeliveryRow({ item, people, busy, act }: { item: Delivery; peopl
 }
 
 export function UnseenRow({ item, assistant, busy, act }: { item: Unseen; assistant: string; busy: boolean; act: Act }) {
-  return <li className="av-run"><span className="av-text"><strong title={item.command}>{item.command}</strong><small className="is-long">Ended while EchoSpeak restarted, so nobody saw the result. {assistant} is reminded until it is checked.</small></span>
+  return <li className="av-run"><span className="av-text"><strong>A command ended unseen</strong><small className="is-long" title={item.command}>{shortCommand(item.command)} ended while EchoSpeak restarted. {assistant} is reminded until it is checked.</small></span>
     <button type="button" className="es-btn es-btn-sm" disabled={busy} onClick={() => void act(`/lean/actions/${encodeURIComponent(item.id)}/dismiss-recheck`)}>I checked it</button></li>;
 }
 

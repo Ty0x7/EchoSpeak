@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { plainLabel, stepWords } from "../lean/steps";
+import { commandKind, commandOutput, plainLabel, stepWords } from "../lean/steps";
 import { alreadyTold, runToRecover } from "../dashboard/recoveredRun";
 import { ActivityView, collectActivity, stepRows, type ActivityItem } from "./Activity";
 import { spoken, traceSummary } from "./TraceView";
@@ -23,22 +23,37 @@ describe("steps in plain words", () => {
     expect(stepWords(step("file_edit", "Editing price.py", { doneLabel: "Edited price.py", status: "failed" }))).toEqual({ title: "Editing price.py", detail: "Did not finish" });
   });
   it("says who stopped a command, and that a question was left open", () => {
-    expect(stepWords(step("terminal", "Running `make`", { status: "failed", output: "[exit code -15 · 11.0s · this PC · /shop]\n[stderr]\nStopped by the user: the command and everything it started were ended." })).detail).toBe("Stopped by you · on this PC");
+    expect(stepWords(step("terminal", "Running `make`", { status: "failed", output: "[exit code -15 · 11.0s · this PC · /shop]\n[stderr]\nStopped by the user: the command and everything it started were ended." })).detail).toBe("Stopped by you · make · on this PC");
     expect(stepWords(step("ask_user", "Asking you: Which colour?", { status: "failed" })).detail).toBe("It stopped before you answered");
   });
   it("says why a command was not run, without ids", () => {
     const output = "Not run: Resource project:abc is held: a process another chat started is still running (work work_1, terminal, from another chat). Wait for it to finish.";
-    expect(stepWords(step("terminal", "Running `make`", { status: "failed", summary: "Failed: Not run: Resource", output }))).toEqual({ title: "Did not run: make", detail: "A process another chat started is still running" });
+    expect(stepWords(step("terminal", "Running `make`", { status: "failed", summary: "Failed: Not run: Resource", output }))).toEqual({ title: "Did not run a command", detail: "A process another chat started is still running · make" });
   });
   it("counts checks", () => {
     const run = (summary: string, status: ActivityItem["status"] = "done") => stepWords(step("terminal", "Running `pytest -q`", { doneLabel: "Ran `pytest -q`", summary, status, where: "in sandbox" }));
     expect(run("Tests: 4 passed, 2 failed")).toEqual({ title: "Ran the checks: 2 of 6 failed", detail: "pytest -q · in sandbox" });
     expect(run("Tests: 1,204 passed").title).toBe("Ran the checks: all 1204 passed");
-    expect(run("Done · built").title).toBe("Ran pytest -q");
+    expect(run("Done · built")).toEqual({ title: "Ran the checks", detail: "pytest -q · in sandbox" });
     // Saved for a command that ended with an error: the present-tense label and the first line of the output.
     const ended = (output: string) => stepWords(step("terminal", "Running `python3 check.py`", { status: "failed", summary: "Failed: [exit code 1 · 1.2s · this PC · /shop]", output }));
     expect(ended("[exit code 1 · 1.2s · this PC · /shop]\nE assert -3 == 0\n2 failed, 4 passed in 1.20s")).toEqual({ title: "Ran the checks: 2 of 6 failed", detail: "python3 check.py · on this PC" });
-    expect(ended("[exit code 1 · 1.2s · this PC · /shop]\nport 34514 failed")).toEqual({ title: "Ran python3 check.py", detail: "Ended with an error (code 1) · on this PC" });
+    expect(ended("[exit code 1 · 1.2s · this PC · /shop]\nport 34514 failed")).toEqual({ title: "Ran a command", detail: "Ended with an error (code 1) · python3 check.py · on this PC" });
+  });
+  it("names a command only when its words leave no doubt", () => {
+    const kind = { checks: ["pytest -q", "cd shop && npm test", "npm run lint 2>&1 | tail -5", "python3 -m pytest tests"], install: ["npm install", "pip install -r requirements.txt", "uv sync"],
+      "": ["python3 check.py", "npm run build", "pytest --version", "npm install && rm -rf dist", "echo pytest", "pytest; rm x", "npm install $(cat list)"] };
+    for (const [expected, commands] of Object.entries(kind)) for (const command of commands) expect([command, commandKind(command)]).toEqual([command, expected]);
+  });
+  it("tells a preview from another command in the background, without the notes for the model", () => {
+    const output = (printed: string) => `[started in the background (it keeps running) · process ab12 · this PC · /shop]\nOutput so far:\n${printed}\nCheck on it with process_output (process_id=ab12); stop it with process_stop. Don't start it again.`;
+    const words = (printed: string) => stepWords(step("terminal", "Running `cd web && npm run dev`", { summary: "Still running in the background", output: output(printed) }));
+    expect(words("Local: http://localhost:5173/")).toEqual({ title: "Started a preview", detail: "npm run dev · on this PC" });
+    expect(words("(no output yet)").title).toBe("Started a command in the background");
+    expect(commandOutput(output("Local: x")).text).toBe("Local: x");
+  });
+  it("does not say that a declined command ran", () => {
+    expect(stepWords(step("terminal", "Running `rm -r old`", { status: "failed", summary: "Failed: declined", output: "The owner declined this action." }))).toEqual({ title: "A command did not finish", detail: "rm -r old" });
   });
 });
 

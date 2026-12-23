@@ -215,34 +215,66 @@ const count = (text: string, word: string) => Number((text.match(new RegExp(`([\
 /** A command's result starts with "[exit code 1 · 1.2s · this PC · /folder]": how it ended and where, apart from what it printed. */
 export function commandOutput(output: string): { exit: string; where: string; text: string } {
   const head = output.match(/^\s*\[([^\]\n]*) · (sandbox|this PC) ·[^\]\n]*\]\n?/);
-  return head ? { exit: head[1].match(/exit code (-?\d+)/)?.[1] || "", where: head[2] === "this PC" ? "on this PC" : "in sandbox", text: output.slice(head[0].length) } : { exit: "", where: "", text: output };
+  return head ? { exit: head[1].match(/exit code (-?\d+)/)?.[1] || "", where: head[2] === "this PC" ? "on this PC" : "in sandbox",
+    // A command left running also carries notes for the model around what it printed.
+    text: output.slice(head[0].length).replace(/^Output so far:\n([\s\S]*?)\nCheck on it with process_output[\s\S]*$/, "$1") } : { exit: "", where: "", text: output };
 }
 
-/** One line of Activity: what happened, and what came of it. */
+/** A command short enough for one line: without the folder change before it. */
+export function shortCommand(command: string): string {
+  const line = command.trim().replace(/^cd\s+\S+\s*&&\s*/, "").split("\n")[0].replace(/\s+/g, " ").trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+const CHECKS = /^(?:(?:python3? -m |uv run |poetry run |npx )?(?:pytest|unittest|vitest|jest|mypy|eslint|ruff check|tsc --noEmit)\b|(?:npm|pnpm|yarn|bun) (?:run )?(?:test|lint|typecheck)\b|(?:cargo|go) test\b|make (?:test|check)\b)/;
+const INSTALLS = /^(?:(?:npm|pnpm|yarn|bun) (?:install|i|ci|add)\b|(?:python3? -m |uv )?pip3? install\b|uv (?:sync|add)\b|poetry (?:install|add)\b)/;
+/** What a command is for, only where its own words leave no doubt. Several commands in one line are "". */
+export function commandKind(command: string): "checks" | "install" | "" {
+  const line = command.trim().replace(/^cd\s+\S+\s*&&\s*/, "").replace(/\s*\|\s*(?:tail|head)\b[^|;&]*$/, "").trim();
+  if (/&&|\|\||[;|\n`]|\$\(|--(?:version|help|dry-run|collect-only|fix)\b/.test(line)) return "";
+  return CHECKS.test(line) ? "checks" : INSTALLS.test(line) ? "install" : "";
+}
+
+const LOCAL_ADDRESS = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?/;
+const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ");
+
+/** One line of Activity: what happened, and what came of it. A command is told in words, with the command itself on the second line. */
 export function stepWords(seg: Pick<ToolSeg, "name" | "label" | "doneLabel" | "status" | "summary" | "where" | "detail"> & { output?: string }): StepWords {
   const label = plainLabel(seg);
   const command = label.match(/`([\s\S]+)`/)?.[1] || "";
   const summary = seg.summary || "";
-  const title = label.replace(/`/g, "");
-  if (seg.status === "running") return { title, detail: seg.detail || "" };
-  if (seg.status === "failed" && /^\s*Not run: /.test(seg.output || "")) {
+  const running = seg.status === "running";
+  if (seg.name === "process_output") return { title: `${running ? "Looking" : "Looked"} at a command in the background`, detail: seg.detail || "" };
+  if (seg.name === "process_stop") return { title: `${running ? "Stopping" : seg.status === "failed" ? "Could not stop" : "Stopped"} a command in the background`, detail: seg.detail || "" };
+  if (!command) {
+    if (running) return { title: label, detail: seg.detail || "" };
+    if (seg.status === "failed" && !summary) return { title: label, detail: seg.name === "ask_user" ? "It stopped before you answered" : "Did not finish" };
+    return { title: label, detail: join(summary, seg.where) };
+  }
+  const short = shortCommand(command);
+  const kind = commandKind(command);
+  if (running) return { title: kind === "checks" ? "Running the checks" : kind === "install" ? "Installing packages" : "Running a command", detail: seg.detail || short };
+  const output = seg.output || "";
+  if (seg.status === "failed" && /^\s*Not run: /.test(output)) {
     // "Not run: Resource project:… is held: a process another chat started is still running (…)": only the reason.
-    const why = (seg.output || "").trim().replace(/^Not run: /, "").replace(/^Resource .*? is held: /, "").split(/ \(work |\n/)[0];
-    return { title: `Did not run: ${title.replace(/^Running /, "")}`, detail: why.charAt(0).toUpperCase() + why.slice(1) };
+    const why = output.trim().replace(/^Not run: /, "").replace(/^Resource .*? is held: /, "").split(/ \(work |\n/)[0];
+    return { title: "Did not run a command", detail: join(why.charAt(0).toUpperCase() + why.slice(1), short) };
   }
-  if (command) {
-    const ran = commandOutput(seg.output || "");
-    const where = seg.where || ran.where;
-    // The runner's own last line counts; a failed command's saved summary is only its first line.
-    const checks = summary.startsWith("Tests:") ? summary : ran.exit && ran.exit !== "0" ? ran.text.match(/^[=\s]*((?:\d+ (?:passed|failed|errors?|skipped|warnings?),?\s*)+)(?:in [\d.]+\s*s\b.*)?[=\s]*$/m)?.[1] || "" : "";
-    const failed = count(checks, "failed");
-    const passed = count(checks, "passed");
-    if (failed || passed) return { title: failed ? `Ran the checks: ${failed} of ${failed + passed} failed` : `Ran the checks: all ${passed} passed`, detail: [command, where].filter(Boolean).join(" · ") };
-    if (ran.text.includes("Stopped by the user:")) return { title: title.replace(/^Running /, "Ran "), detail: ["Stopped by you", where].filter(Boolean).join(" · ") };
-    if (ran.exit && ran.exit !== "0") return { title: title.replace(/^Running /, "Ran "), detail: [`Ended with an error (code ${ran.exit})`, where].filter(Boolean).join(" · ") };
-  }
-  if (seg.status === "failed" && !summary) return { title, detail: seg.name === "ask_user" ? "It stopped before you answered" : "Did not finish" };
-  return { title, detail: [summary, seg.where].filter(Boolean).join(" · ") };
+  const ran = commandOutput(output);
+  const where = seg.where || ran.where;
+  if (summary.startsWith("Still running in the background")) return { title: LOCAL_ADDRESS.test(output) ? "Started a preview" : "Started a command in the background", detail: join(short, where) };
+  if (ran.text.includes("Stopped by the user:")) return { title: kind === "checks" ? "Ran the checks" : "Ran a command", detail: join("Stopped by you", short, where) };
+  const bad = Boolean(ran.exit && ran.exit !== "0");
+  // The runner's own last line counts; a failed command's saved summary is only its first line.
+  const checks = summary.startsWith("Tests:") ? summary : bad ? ran.text.match(/^[=\s]*((?:\d+ (?:passed|failed|errors?|skipped|warnings?),?\s*)+)(?:in [\d.]+\s*s\b.*)?[=\s]*$/m)?.[1] || "" : "";
+  const failed = count(checks, "failed");
+  const passed = count(checks, "passed");
+  if (failed || passed) return { title: failed ? `Ran the checks: ${failed} of ${failed + passed} failed` : `Ran the checks: all ${passed} passed`, detail: join(short, where) };
+  // Failed without a result of its own: declined, refused or cut off. Whether it ran is not known here.
+  if (seg.status === "failed" && !bad) return { title: kind === "checks" ? "The checks did not finish" : kind === "install" ? "Could not install the packages" : "A command did not finish", detail: join(short, where) };
+  const ended = bad ? `Ended with an error (code ${ran.exit})` : "";
+  if (kind === "install") return { title: ended ? "Could not install the packages" : "Installed packages", detail: join(ended, short, where) };
+  return { title: kind === "checks" ? "Ran the checks" : "Ran a command", detail: join(ended, short, where) };
 }
 
 const JOINED: Record<string, string> = { file_read: "file_read", file_write: "file_edit", file_edit: "file_edit", safe_web_fetch: "safe_web_fetch" };

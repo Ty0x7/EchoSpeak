@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-**The side panel's Activity tab says in plain words what an agent does.** What it does now is at the top, with Pause and Stop. Below that are the steps of your last request: what was read or changed, and how the checks ended ("Ran the checks: 2 of 6 failed"), with the end of the output open when something failed. A command that still runs in the background can be opened or stopped there. Earlier steps, timing and technical details are folded. Tasks from all chats moved to the Agents page; suggestions, ongoing responsibilities and result messages moved to the Routines page.
+**The side panel's Activity tab says in plain words what an agent does.** What it does now is at the top, with Pause and Stop. Below that are the steps of your last request: what was read or changed, and how the checks ended ("Ran the checks: 2 of 6 failed"), with the end of the output open when something failed. A command is told in words ("Started a preview", "Installed packages", otherwise "Ran a command") with the command on the second line; the full commands are under Technical details. A command that still runs in the background can be opened or stopped there. Earlier steps, timing and technical details are folded. Tasks from all chats moved to the Agents page; suggestions, ongoing responsibilities and result messages moved to the Routines page.
 
 **"EchoSpeak restarted during this run" is shown once.** A chat that had already been answered could show it again after every start, below the answer.
 

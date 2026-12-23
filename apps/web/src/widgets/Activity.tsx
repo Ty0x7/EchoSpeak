@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { request } from "../projects/model";
 import { AgentAvatar } from "../lean/LeanMessage";
 import { describeLive } from "../lean/LiveStatus";
-import { commandOutput, joinKind, joinedLabel, stepWords } from "../lean/steps";
+import { commandOutput, joinKind, joinedLabel, plainLabel, shortCommand, stepWords } from "../lean/steps";
 import type { LeanLiveState, LeanMessageData } from "../lean/types";
 import { TraceView, spoken, traceSummary, useTrace } from "./TraceView";
 import { UnseenRow, DeliveryRow, useWork, whoWorks, workEnded, workStatus, workTitle, WorkButtons, WorkRecord, type Work } from "./work";
@@ -106,9 +106,25 @@ function Steps({ items }: { items: ActivityItem[] }) {
     <ol>{rows.slice(hidden > 1 ? hidden : 0).map(row => <Step key={row.key} row={row} showAgent={showAgent} />)}</ol></div>;
 }
 
-function Fold({ title, side, children }: { title: string; side?: string; children: React.ReactNode }) {
-  return <details className="av-fold"><summary><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m9 6 6 6-6 6" /></svg>
+function Fold({ title, side, onOpen, children }: { title: string; side?: string; onOpen?(): void; children: React.ReactNode }) {
+  return <details className="av-fold" onToggle={event => { if (event.currentTarget === event.target && event.currentTarget.open) onOpen?.(); }}><summary><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m9 6 6 6-6 6" /></svg>
     <strong>{title}</strong>{side ? <small>{side}</small> : null}</summary><div className="av-folded">{children}</div></details>;
+}
+
+type ToolRun = { id: string; tool_name: string; canonical_arguments?: { command?: string } };
+/** The commands of this chat exactly as they were run (keys and passwords are removed when they are saved). */
+function Commands({ apiBase, sessionId }: { apiBase: string; sessionId: string }) {
+  const [state, setState] = useState<{ items: { id: string; command: string }[]; error: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    request<{ items: ToolRun[] }>(`${apiBase}/tool-runs?session_id=${encodeURIComponent(sessionId)}&limit=200`)
+      .then(value => { if (live) setState({ error: "", items: (value.items || []).flatMap(run => run.canonical_arguments?.command ? [{ id: run.id, command: run.canonical_arguments.command }] : []) }); })
+      .catch(() => { if (live) setState({ items: [], error: "The commands could not be loaded." }); });
+    return () => { live = false; };
+  }, [apiBase, sessionId]);
+  if (state?.error) return <p role="alert">{state.error}</p>;
+  return state?.items.length ? <details className="nw-task"><summary><span><strong>Commands, in full</strong><small>{state.items.length}</small></span></summary>
+    {state.items.map(item => <pre className="av-out" key={item.id}>{item.command}</pre>)}</details> : null;
 }
 
 type Running = { id: string; command: string; server: boolean; started_at: number; address: string };
@@ -141,10 +157,11 @@ const showQuestion = () => {
   (card?.querySelector<HTMLElement>(".lm-approval :is(button, input, textarea)") || card?.querySelector<HTMLElement>("button, input, textarea"))?.focus({ preventScroll: true });
 };
 
-function Now({ live, title, task, busy, act, onStop }: { live: LeanLiveState; title: string; task?: Work; busy: boolean; act: ReturnType<typeof useWork>["act"]; onStop(): void }) {
+function Now({ live, title, step, task, busy, act, onStop }: { live: LeanLiveState; title: string; step?: ActivityItem; task?: Work; busy: boolean; act: ReturnType<typeof useWork>["act"]; onStop(): void }) {
   const [, tick] = useState(0);
   useEffect(() => { const timer = window.setInterval(() => tick(value => value + 1), 1000); return () => window.clearInterval(timer); }, []);
-  const { agents, activity, needsOk } = describeLive(live);
+  const { agents, activity: said, needsOk } = describeLive(live);
+  const activity = step ? said.replace(plainLabel(step), () => stepWords(step).title) : said;
   const names = agents.map(agent => agent.name || "Echo").filter(name => !activity.includes(name));
   return <section className="av-card av-now" data-waits={needsOk || undefined} aria-label="Now">
     {agents[0] ? <AgentAvatar id={agents[0].id} name={agents[0].name} initials={agents[0].initials} size={36} /> : null}
@@ -164,6 +181,7 @@ export function ActivityView({ items, active, apiBase, sessionId, replyId, conte
   const trace = useTrace(apiBase, sessionId, active ? replyId : "");
   const scroller = useRef<HTMLDivElement>(null);
   const atEnd = useRef(false);
+  const [details, setDetails] = useState(false);
   // Reading further up stays where it is; only someone who is at the end follows new steps.
   useLayoutEffect(() => { const el = scroller.current; if (el && live && active && atEnd.current) el.scrollTop = el.scrollHeight; }, [items, live, active]);
 
@@ -177,7 +195,7 @@ export function ActivityView({ items, active, apiBase, sessionId, replyId, conte
   const nothing = !items.length && !live && !waiting.length && !background.items.length && !unseen.length && !trouble.length;
   return <div className="av native-work" ref={scroller} onScroll={event => { const el = event.currentTarget; atEnd.current = el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
     {error ? <p role="alert">{error}</p> : null}
-    {live ? <Now live={live} title={context.title} task={works.find(work => work.status === "running")} busy={busy} act={act} onStop={context.onStop} /> : null}
+    {live ? <Now live={live} title={context.title} step={latest.filter(item => item.status === "running").pop()} task={works.find(work => work.status === "running")} busy={busy} act={act} onStop={context.onStop} /> : null}
     {waiting.map(work => <section className="av-card av-task" key={work.id} aria-label={workStatus(work.status)}><span className="av-text"><strong>{workStatus(work.status)}</strong><small>{workTitle(work)}</small></span>
       {["waiting_approval", "waiting_input"].includes(work.status) ? <button type="button" className="es-btn es-btn-sm es-btn-primary" onClick={showQuestion}>Show me</button> : null}
       <WorkButtons work={work} people={people} busy={busy} act={act} onDone={context.onChanged} /></section>)}
@@ -185,7 +203,7 @@ export function ActivityView({ items, active, apiBase, sessionId, replyId, conte
     {latest.length ? <><div className="av-title"><h3>What happened</h3><small>{steps(latest.length)}</small></div><Steps key={newest} items={latest} /></> : null}
     {background.items.length || unseen.length ? <><div className="av-title"><h3>{background.items.length ? "Still running in the background" : "In the background"}</h3></div><div className="av-card">
       {background.error ? <p role="alert">{background.error}</p> : null}
-      <ul>{background.items.map(item => <li className="av-run" key={item.id}><span className="av-text"><strong title={item.command}>{item.command}</strong><small>Started {spoken(Date.now() - item.started_at * 1000)} ago</small></span>
+      <ul>{background.items.map(item => <li className="av-run" key={item.id}><span className="av-text"><strong>{item.address ? "A preview" : "A command"}</strong><small title={item.command}>Started {spoken(Date.now() - item.started_at * 1000)} ago · {shortCommand(item.command)}</small></span>
         {item.address ? <button type="button" className="es-btn es-btn-sm" onClick={() => context.onOpenAddress(item.address)}>Open</button> : null}
         <button type="button" className="es-btn es-btn-sm" onClick={() => void background.stop(item.id)} aria-label={`Stop ${item.command}`}>Stop</button></li>)}
       {unseen.map(item => <UnseenRow key={item.id} item={item} assistant={assistant} busy={busy} act={act} />)}</ul></div></> : null}
@@ -193,7 +211,7 @@ export function ActivityView({ items, active, apiBase, sessionId, replyId, conte
     {!nothing ? <div className="av-folds">
       {earlier.length ? <Fold title="Earlier in this chat" side={steps(items.length - latest.length)}>{earlier.map(turn => <Steps key={turn} items={items.filter(item => item.turn === turn)} />)}</Fold> : null}
       <Fold title="Where the time went" side={trace.id === replyId ? traceSummary(trace.record) : ""}><TraceView state={trace} messageId={replyId} /></Fold>
-      {works.length ? <Fold title="Technical details">{works.map(work => <details className="nw-task" key={work.id}><summary><span><strong>{workTitle(work)}</strong><small>{whoWorks(work.agent_id, people, assistant)} · {workStatus(work.status).toLowerCase()}</small></span></summary><WorkRecord work={work} people={people} /></details>)}</Fold> : null}
+      {works.length || items.length ? <Fold title="Technical details" onOpen={() => setDetails(true)}>{details ? <Commands key={sessionId} apiBase={apiBase} sessionId={sessionId} /> : null}{works.map(work => <details className="nw-task" key={work.id}><summary><span><strong>{workTitle(work)}</strong><small>{whoWorks(work.agent_id, people, assistant)} · {workStatus(work.status).toLowerCase()}</small></span></summary><WorkRecord work={work} people={people} /></details>)}</Fold> : null}
     </div> : null}
   </div>;
 }
