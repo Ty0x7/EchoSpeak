@@ -38,7 +38,7 @@ from agent.lean import approvals, steering
 from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
 from agent.lean import cloud_spend, drift, stop
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
-from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
+from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope, secret_files
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
                             beyond_memory, is_promise_without_action, memory_repair_after_claim,
                             missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
@@ -2585,7 +2585,7 @@ class LeanTurn:
             shown_view = None
             if ok and not untrusted and not refused:
                 text, shown_view, _whole = self._not_again(call.id, name, _args, output, text, step, messages)
-                if name == "file_read" and not _whole and (again := self._read_since_write(output, step, text)):
+                if name == "file_read" and not _whole and (again := self._read_since_write(output, step, text, _args)):
                     text, shown_view = again, None
             if name in TERMINAL_READERS and (reads := self._terminal_reads.pop(call.id, None)) and ok:
                 for path, _total, numbered in reads:
@@ -2846,7 +2846,7 @@ class LeanTurn:
                 "Use the evidence to make a small, authorized repair and rerun the check. If a cause is still "
                 "uncertain, choose a targeted check that can distinguish it, or report the remaining blocker.")
 
-    def _read_since_write(self, output: str, step: int, shown: str = "") -> str:
+    def _read_since_write(self, output: str, step: int, shown: str = "", args: Optional[dict[str, Any]] = None) -> str:
         """A2.0: a read whose every shown line was already shown REREAD_VIEWS times since the file last changed (its
         stamp) is answered with what was read and what the file still lacks instead of the lines. Counted per line,
         so a shifted window counts too, and only for lines actually shown: lines the ledger pointed to (still on
@@ -2895,6 +2895,12 @@ class LeanTurn:
                 f"I stopped here: I kept reading the same lines of {name} ({total} lines) without changing it, and "
                 f"going on would only repeat that. {missing} Say \"continue\" to go on from here; a larger context "
                 "window would let the whole file and the request fit at once.").replace("  ", " ")
+        with self._as_tool():  # by the name the call used too: a link named .env.local to an ordinary file
+            command = str((args or {}).get("command") or (args or {}).get("cmd") or "")
+            secret = (secret_files.is_secret_path(path) or secret_files.names_secrets(args or {}) or bool(
+                command and secret_files.secret_paths_in_command(command, base=secret_files.command_base(args or {}))))
+        if secret:
+            lines, shape = [secret_files.mask_content(line) for line in lines], []
         tail = "\n".join(f"{n:>6}| {line[:200]}" for n, line in list(enumerate(lines, 1))[-12:])
         if crowded:
             return (f"[EchoSpeak: lines {first}–{last} of {name} were already shown to you since it last changed, and "
@@ -3004,7 +3010,7 @@ class LeanTurn:
             return ""
         path, total, numbered = reads[0]
         shown = f"{path} ({total} lines)\n" + "\n".join(f"{n:>6}| {line}" for n, line in numbered)
-        again = self._read_since_write(shown, step)
+        again = self._read_since_write(shown, step, args=args)
         if not again:
             self._terminal_reads[call_id] = reads
             return ""
@@ -4426,6 +4432,8 @@ class LeanTurn:
         target = call_target(args)
         if target:
             item["target"] = target
+        if hasattr(self.toolbox, "recorded_args"):
+            args = self.toolbox.recorded_args(args)  # everything below is saved
         # A short, redacted copy of the arguments, so a saved chat can become a replay case (agent/lean/replays.py).
         item["args"] = policy.redact_payload(safe_args_preview(args, 200))
         self.timeline.append(item)

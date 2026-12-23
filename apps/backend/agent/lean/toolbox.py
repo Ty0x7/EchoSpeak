@@ -1011,6 +1011,12 @@ class Toolbox:
 
         return self._in_tool_context(lambda: evidence.file_removal_state(answer, timeline))
 
+    def recorded_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        """A call's arguments for the event stream and the saved turn (agent/lean/secret_files.py)."""
+        from agent.lean.secret_files import recorded_args
+
+        return self._in_tool_context(lambda: recorded_args(args))
+
     def _file_snapshot(self, name: str, args: dict[str, Any]):
         from agent.lean import file_changes
 

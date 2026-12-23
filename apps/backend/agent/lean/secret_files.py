@@ -612,3 +612,32 @@ def guard_output(name: str, args: dict[str, Any], output: str) -> str:
             # A folder grep prints a secrets file's lines without the command naming it (#328): mask by content.
             return _mask_grep_output(output, base, command)
     return output
+
+
+_CONTENT_KEYS = ("content", "old_text", "new_text", "old_string", "new_string", "old_content", "new_content")
+
+
+def names_secrets(args: dict[str, Any], base: Path | None = None) -> bool:
+    """A call to a file tool names a secrets file, or a link to one, as guard_output decides it for a read."""
+    args = args or {}
+    ends = [str(args.get(key) or "") for key in ("src", "source", "dst", "destination")]
+    return any(_secret_target(path, base) for path in _named_paths(args) + [end for end in ends if end.strip()])
+
+
+def mask_content(text: str) -> str:
+    """Lines of a secrets file quoted outside a read (a diff, a hint, a record): each as a read shows it."""
+    return "\n".join(_mask_secret_line(line) for line in str(text or "").split("\n"))
+
+
+def mask_diff(diff: str) -> str:
+    """A unified diff of a secrets file: the two file lines and the @@ lines stay, the rest is masked after its sign."""
+    lines = diff.split("\n")
+    return "\n".join(lines[:2] + [line if line.startswith(("@@", "…")) else line[:1] + _mask_secret_line(line[1:])
+                                  for line in lines[2:]])
+
+
+def recorded_args(args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments as the event stream and the saved turn keep them: text for a secrets file without its values."""
+    if not isinstance(args, dict) or not any(isinstance(args.get(key), str) for key in _CONTENT_KEYS) or not names_secrets(args):
+        return args
+    return {key: mask_content(value) if key in _CONTENT_KEYS and isinstance(value, str) else value for key, value in args.items()}
