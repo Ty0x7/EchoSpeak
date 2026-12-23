@@ -3,6 +3,7 @@
 # lab (sealed_lab.sh), as session rule 13 asks before any install. General form of the campaign c1 suite runners
 # (suites/release-11.18.7-076c8af/run.sh).
 #   OUTDIR/backend-pytest.txt, OUTDIR/terminal-pytest.txt   pytest output
+#   OUTDIR/backend-junit.xml, OUTDIR/terminal-junit.xml   per-test results and times (a report only; pass/fail unchanged)
 #   OUTDIR/backend/, OUTDIR/terminal/                       stand-in logs and standin-summary.txt of each lab
 #   OUTDIR/result.txt                                       "backend=<rc> terminal=<rc>"
 #   OUTDIR/standins.txt                                     requests to 8080/8081/11434 in both labs
@@ -35,10 +36,10 @@ BPY=${ECHO_BACKEND_PY:-$HOME/.cache/echo/c1-venv/bin/python}
 TPY=${ECHO_TERMINAL_PY:-$HOME/.cache/echo/c1-term-venv/bin/python}
 for py in "$BPY" "$TPY"; do [ -x "$py" ] || { echo "no python at $py (set ECHO_BACKEND_PY / ECHO_TERMINAL_PY)"; exit 2; }; done
 
-"$T/sealed_lab.sh" "$OUT/backend" -- bash -c 'cd "$1/apps/backend" && "$2" -m pytest -q -p no:cacheprovider > "$3/backend-pytest.txt" 2>&1; rc=$?; echo backend-exit=$rc; exit $rc' \
+"$T/sealed_lab.sh" "$OUT/backend" -- bash -c 'cd "$1/apps/backend" && "$2" -m pytest -q -p no:cacheprovider --junitxml="$3/backend-junit.xml" > "$3/backend-pytest.txt" 2>&1; rc=$?; echo backend-exit=$rc; exit $rc' \
   suite "$WT" "$BPY" "$OUT"
 b=$?
-"$T/sealed_lab.sh" "$OUT/terminal" -- bash -c 'cd "$1/apps/terminal" && "$2" -m pytest -q -p no:cacheprovider tests > "$3/terminal-pytest.txt" 2>&1; rc=$?; echo terminal-exit=$rc; exit $rc' \
+"$T/sealed_lab.sh" "$OUT/terminal" -- bash -c 'cd "$1/apps/terminal" && "$2" -m pytest -q -p no:cacheprovider --junitxml="$3/terminal-junit.xml" tests > "$3/terminal-pytest.txt" 2>&1; rc=$?; echo terminal-exit=$rc; exit $rc' \
   suite "$WT" "$TPY" "$OUT"
 t=$?
 echo "backend=$b terminal=$t" | tee "$OUT/result.txt"

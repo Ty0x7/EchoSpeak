@@ -215,6 +215,7 @@ The workstation has 16 GB of memory. On 13 December 2026 a local model run, a fu
 - **Stop your own lab servers when their run ends.** An idle server still holds memory.
 - **Never sit idle on a heavy job.** Start it in the background (its own unit, through the lock) and do light work while it runs: reviews, records, small edits, research, the next card. Wait with nothing else to do only when nothing else is left. (Owner, 15 December 2026.)
 - **Keep tests short, overnight too.** Size every measurement as runs × minutes before it starts and pick the smallest set that decides the question; a long, repeated run needs a decision that depends on it.
+- **Affected tests while working.** Mid-change runs may use `tools/testsel/affected.py BASE..HEAD`, which prints the test files to run with a reason each, from a map that `tools/testsel/trace_plugin.py` (`pytest -p trace_plugin`) writes to `.test-state/testmap/`. Unknown means everything: no map, a stale map (over 50 commits), a different venv, a changed `conftest.py` or test helper, or a changed file no test touched all select every test file. It never replaces the pre-merge sealed full suite (backend and terminal), the safety and attack checks, or the release gates, and it is not the auto loop's full-suite gate. `run-sealed-suite.sh` now also writes `backend-junit.xml` and `terminal-junit.xml` (a report only).
 
 ## Session rules
 
