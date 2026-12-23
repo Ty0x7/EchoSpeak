@@ -17,8 +17,10 @@ After LONG steps with at least TWO signs it records "note" (it would have remind
 steps later, still so, "ask" (it would have asked the owner whether to go on). No sign counts alone: a large honest
 build makes many files.
 
-The record is one line per turn in <data folder>/lean/busywork-record/, on this machine only. Recording ends by itself
-after DAYS days with use. `python -m agent.lean.drift` prints a summary; LEAN_BUSYWORK_RECORD=0 turns it off.
+The record is one line per turn in <data folder>/lean/busywork-record/, on this machine only. It holds counts and the
+paths of changed files, never the words of a message: of the names in the request only how many there were, and those
+that are the name of a changed file or its folder. Recording ends by itself after DAYS days with use.
+`python -m agent.lean.drift` prints a summary; LEAN_BUSYWORK_RECORD=0 turns it off.
 
 Limits: files made by shell commands are not seen, and "named in the request" is a match on names, not on meaning.
 """
@@ -138,6 +140,12 @@ class Recorder:
         name = Path(path)
         return name.name.lower() in self.files or any(p.lower() in self.folders for p in name.parts[-6:-1])
 
+    def _names_changed(self) -> list[str]:
+        """The names from the request that a changed file bears out. The others stay out of the record: part of a
+        password or an address has the shape of a name too."""
+        on_disk = {part.lower() for path in self._changed for part in Path(path).parts[-6:]}
+        return sorted((self.files | self.folders) & on_disk)[:MAX_NAMES]
+
     @_quiet
     def owner_spoke(self) -> None:
         self._closer("you said something")
@@ -198,7 +206,7 @@ class Recorder:
         with self._lock:
             return {"steps": self.steps, "longest": self.longest, "closer": dict(self.closer),
                     "new_files": len(self._made), "changed_files": len(self._changed),
-                    "named": sorted(self.files | self.folders)[:MAX_NAMES],
+                    "names_in_request": len(self.files | self.folders), "named": self._names_changed(),
                     "checklist": [self._planned, self._listed, self._accepted], "would": self.would}
 
 
