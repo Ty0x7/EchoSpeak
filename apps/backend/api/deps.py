@@ -13,7 +13,7 @@ from typing import Optional, Dict, Any
 from fastapi import HTTPException
 from loguru import logger
 
-from config import config, ModelProvider, read_runtime_override_payload
+from config import config, ModelProvider, look_up_keys, read_runtime_override_payload
 from agent.state import get_state_store
 
 
@@ -28,7 +28,8 @@ def _is_lmstudio_only_enabled() -> bool:
     2) Environment variable LM_STUDIO_ONLY (fallback default)
     """
     try:
-        overrides = _read_runtime_settings()
+        # Asked by almost every request, so without the secrets: those may wait for the keyring.
+        overrides = read_runtime_override_payload(include_secrets=False, migrate_legacy=False)
         if isinstance(overrides, dict) and "lm_studio_only" in overrides:
             return bool(overrides.get("lm_studio_only"))
     except Exception:
@@ -117,6 +118,11 @@ def _read_runtime_settings() -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+async def _look_up_keys(payload: Optional[dict] = None) -> None:
+    """Before an async route reads or saves settings: the keyring may take seconds, and the server goes on meanwhile."""
+    await asyncio.to_thread(look_up_keys, payload)
 
 
 def _normalize_thread_id(thread_id: Optional[str]) -> str:
