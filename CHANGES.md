@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-**Groups that work together: a second agent looks before they say done.** Every task has one owner. When something was changed, another agent opens the files or results itself, and what it finds wrong goes back to whoever made the change. The closing line says who checked, or why nobody could. That is one extra turn, and none when nothing was changed. The group stops after two rounds in which nothing moved, and says so; before, it could keep talking for dozens of turns. Local models have no turn limit. The limit you choose now appears only when a member uses a paid model, and holds exactly. `@all` in a larger group names who was not asked.
+**Groups that work together: a second agent looks before they say done.** Every task has one owner. When something was changed, another agent opens the files or results itself, and what it finds wrong goes back to whoever made the change. The closing line says who checked, or why nobody could. That is one extra turn, and none when nothing was changed. The group stops after two rounds in which nothing moved, and says so; before, it could keep talking for dozens of turns. Local models have no turn limit. The limit you choose now appears only when a member uses a paid model, and holds exactly. A group that stops, there or anywhere else, keeps its open tasks: Continue goes on with them instead of planning again. `@all` in a larger group names who was not asked.
 
 **Desktop: a winter look on a new chat.** From 1 December to 6 January it snows behind the message box, with a lit Christmas tree, a snowman and a hat for the 8-bit Echo. Hide at the bottom turns it off, and stays off. It stops while you can't see it, and stands still with reduced motion.
 

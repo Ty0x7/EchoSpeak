@@ -67,18 +67,36 @@ def subject(item: dict[str, Any]) -> str:
     return PurePath(path.replace("\\", "/")).name
 
 
-def looked(rows: list[dict[str, Any]], files: set[str]) -> bool:
-    """Whether one of these calls opened the work itself: when the changed files are known, one of those."""
+def looked(rows: list[dict[str, Any]], files: set[str]) -> str:
+    """What these calls opened of the work itself, in words for the closing line, or '' when they opened none of it.
+    When the changed files are known, a file counts only if it is one of those."""
+    read: list[str] = []
+    other: list[str] = []
     for row in rows:
         name = str(row.get("name") or "")
         if row.get("kind") != "tool" or row.get("status") != "done" or name not in LOOKS:
             continue
-        if not files or name not in {"file_read", "file_search"}:
-            return True
-        shown = f"{row.get('target') or ''} {row.get('args') or ''} {row.get('output') or ''}"
-        if any(file in shown for file in files):
-            return True
-    return False
+        if name in {"file_read", "file_search"}:
+            shown = f"{row.get('target') or ''} {row.get('args') or ''} {row.get('output') if name == 'file_search' else ''}"
+            hits = [file for file in sorted(files) if file in shown]
+            if not files:
+                hits = [PurePath(str(row.get("target") or "")).name or "a file"]
+            read += hits
+        else:
+            other.append({"read_artifact": "the artifact", "read_output": "a saved result", "process_output": "a command's output",
+                          "read_image": "an image"}.get(name, "the result"))
+    read = list(dict.fromkeys(read))
+    skipped = len(files - set(read)) if files else 0
+    if read and skipped and len(files) > 2:
+        read = [f"{len(read)} of the {len(files)} changed files"]
+    elif read and skipped:
+        read = [f"{read[0]} (not {next(iter(files - set(read)))})"]
+    elif len(read) > 3:
+        read = [f"{len(read)} files"]
+    things = read + list(dict.fromkeys(other))
+    if not things:
+        return ""
+    return "read " + (things[0] if len(things) == 1 else ", ".join(things[:-1]) + " and " + things[-1])
 
 
 def can_look(persona: "AgentPersona") -> bool:

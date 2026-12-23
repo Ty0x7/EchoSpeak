@@ -185,7 +185,7 @@ def test_group_runs_well_past_eight_turns_with_corrections_and_finishes_verified
 
     speakers = [m["agent_id"] for m in out["messages"]]
     assert len(speakers) >= 11, speakers  # well past the old 8-message cap
-    assert out["outcome"] == {"status": "done", "summary": "counter.py written; tests pass. Checked by Echo."}
+    assert out["outcome"] == {"status": "done", "summary": "counter.py written; tests pass. Checked by Echo: read counter.py."}
     assert project.files["counter.py"] == fixed and project.test_runs == 3
     assert out["response"].endswith("Want anything else?")  # Echo's wrap-up
     # Decisions became owned tasks on a board everyone saw.
@@ -357,7 +357,7 @@ def test_the_checker_opens_the_file_itself_and_what_it_finds_goes_back_to_the_ow
     out = session.run("@Echo write counter.py with an inc function")
 
     assert project.files["counter.py"] == GOOD
-    assert out["outcome"] == {"status": "done", "summary": "counter.py written. Checked by Echo."}
+    assert out["outcome"] == {"status": "done", "summary": "counter.py written. Checked by Echo: read counter.py."}
     refused = [m["content"] for m in scripts["echo"].calls[4] if m.get("role") == "tool"][-1]
     assert "haven't opened the work" in refused and "counter.py" in refused
     # It could look, not change; and it was shown what changed, not told it works.
@@ -471,7 +471,7 @@ def test_local_members_have_no_turn_limit(monkeypatch):
     scripts, reviewer = _long_job(40)
     session, _ = _session(monkeypatch, scripts, reviewer, Project(), cap=15)
     out = session.run("@Echo write the whole thing")
-    assert out["outcome"]["summary"] == "All parts written. Checked by Echo." and len(out["messages"]) > 40
+    assert out["outcome"]["summary"] == "All parts written. Checked by Echo: read counter.py." and len(out["messages"]) > 40
 
 
 def test_paid_members_stop_exactly_at_their_limit_and_local_turns_do_not_count(monkeypatch):
@@ -480,17 +480,49 @@ def test_paid_members_stop_exactly_at_their_limit_and_local_turns_do_not_count(m
     session, _ = _session(monkeypatch, scripts, reviewer, Project(), cap=15)
     out = session.run("@Echo write the whole thing")
     assert out["outcome"]["status"] == "stopped"
-    assert out["outcome"]["reason"].startswith("the members on a paid model used their 15 turns for this message. Still open:")
+    assert out["outcome"]["reason"] == (
+        "this group's paid-model limit is used up (15 turns per message). You can change it under Members at the top of the "
+        "chat. Continue goes on with the open tasks. Still open: write the next part")
     assert sum(m["agent_id"] == "forge" for m in out["messages"]) == 15 and len(out["messages"]) == 18
 
 
-@pytest.mark.parametrize("cap, line", [(16, "Checked by Echo."), (15, "Not checked by a second agent: the turn limit for paid members was used up.")])
+@pytest.mark.parametrize("cap, line", [
+    (16, "Checked by Echo: read counter.py."),
+    (15, "Not checked by a second agent: the turn limit for paid members was used up.")])
 def test_a_paid_check_counts_toward_the_limit(monkeypatch, cap, line):
-    """13 turns of work, a view and the decision; the check is the 16th paid turn, and the wrap-up falls to a local member."""
+    """13 turns of work, a view and the decision; the look at the work is the 16th paid turn. The local member makes the
+    short checks after each round and writes the closing message, so neither costs anything."""
     scripts, reviewer = _long_job(12)
     scripts["scout"].turns.append(ModelTurn(content="All parts are written."))
     _paid(monkeypatch, "echo", "forge")
     session, _ = _session(monkeypatch, scripts, reviewer, Project(), cap=cap)
+    asked = []
+    monkeypatch.setattr(lean_runtime.LeanSession, "_review_client", lambda self, persona: asked.append(persona.id) or reviewer)
     out = session.run("@Echo write the whole thing")
     assert out["outcome"]["summary"] == f"All parts written. {line}"
     assert sum(m["agent_id"] != "scout" for m in out["messages"]) == cap and out["messages"][-1]["agent_id"] == "scout"
+    assert set(asked) == {"scout"}
+
+
+def test_with_only_paid_members_every_paid_call_counts_and_continue_keeps_the_open_task(monkeypatch):
+    """3 views and the decision, then a turn and a short check per round: 16 is used up after round 6. "Continue", as the
+    button sends it, goes straight on with the same goal and task: no new discussion, no new plan."""
+    scripts, reviewer = _long_job(8)
+    _paid(monkeypatch, "echo", "scout", "forge")
+    project = Project()
+    session, _ = _session(monkeypatch, scripts, reviewer, project, cap=16)
+    out = session.run("@Echo write the whole thing")
+    assert out["outcome"]["status"] == "stopped" and "paid-model limit" in out["outcome"]["reason"]
+    assert len(out["messages"]) + len(reviewer.prompts) == 16
+    left = session.job.open_subtasks()
+    assert [(t.owner, t.task) for t in left] == [("Glados", "write the next part")]
+
+    again, _ = _session(monkeypatch, scripts, reviewer, project, cap=16)
+    again.session_id, again.room = session.session_id, session.room
+    before = len(scripts["forge"].calls)
+    done = again.run("@Glados continue where you left off.")
+    assert done["messages"][0]["agent_id"] == "forge" and again.job.goal == "@Echo write the whole thing"
+    first = str(scripts["forge"].calls[before][-1]["content"])
+    assert f"your task ({left[0].id}): write the next part" in first and "@Echo write the whole thing" in first
+    assert done["outcome"] == {"status": "done", "summary": "All parts written. Checked by Echo: read counter.py."}
+    assert not scripts["forge"].turns and not reviewer.verdicts  # the work done before was not done again

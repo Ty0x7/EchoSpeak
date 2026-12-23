@@ -391,7 +391,8 @@ class Job:
     open_ended: bool = False
     # Work together: only a finished task or a tool that did something new is progress, never new words.
     work_only: bool = False
-    checked_by: str = ""        # who looked at the changes, and how many of them they covered
+    checked_by: str = ""        # who looked at the changes, what they opened, and how many changes that covered
+    checked_how: str = ""
     checked_changes: int = 0
     unchecked_why: str = ""     # why nobody could
     acted: bool = True          # the last round had a tool succeed or a task finished (not only new words)
@@ -454,7 +455,32 @@ class Job:
             return ""
         if self.check_due():
             return f"Not checked by a second agent: {self.unchecked_why or 'the check did not finish'}."
-        return f"Checked by {self.checked_by}" + (", who also made part of it." if self.checked_by in self.changers() else ".")
+        return (f"Checked by {self.checked_by}" + (", who also made part of it" if self.checked_by in self.changers() else "")
+                + (f": {self.checked_how}." if self.checked_how else "."))
+
+    # ── carrying on after a stop ───────────────────────────────────────
+    def saved(self) -> dict[str, Any]:
+        """The board and what changed, for the message that says "continue"."""
+        return {
+            "goal": self.goal[:4000],
+            "tasks": [{"owner": s.owner, "task": s.task, "assigned_by": s.assigned_by, "status": s.status, "summary": s.summary,
+                       "actions": s.actions, "follow_up": s.follow_up} for s in self.subtasks[-60:]],
+            # What nobody has looked at yet still has to be checked after "continue".
+            "unchecked": [{"agent": e.agent, "tool": e.tool, "label": e.label, "output": e.output, "subject": e.subject}
+                          for e in self.changes()[self.checked_changes:][-40:]],
+        }
+
+    def restore(self, saved: dict[str, Any]) -> None:
+        with self._lock:
+            self.goal = str(saved.get("goal") or self.goal)
+            for row in saved.get("tasks") or []:
+                self.subtasks.append(Subtask(
+                    id=f"t{len(self.subtasks) + 1}", owner=str(row.get("owner") or ""), task=str(row.get("task") or ""),
+                    assigned_by=str(row.get("assigned_by") or ""), status=str(row.get("status") or "open"),
+                    summary=str(row.get("summary") or ""), actions=int(row.get("actions") or 0), follow_up=bool(row.get("follow_up"))))
+            for row in saved.get("unchecked") or []:
+                self.evidence.append(Evidence(str(row.get("agent") or ""), str(row.get("tool") or ""), str(row.get("label") or ""), True,
+                                              str(row.get("output") or ""), changed=True, subject=str(row.get("subject") or "")))
 
     def claim_complete(self, by: str, summary: str) -> None:
         with self._lock:

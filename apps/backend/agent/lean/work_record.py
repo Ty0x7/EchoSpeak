@@ -42,7 +42,7 @@ _CONTINUE = re.compile(
     r"""(?ix)^\W*
     (?:(?:ok(?:ay)?|yes|yeah|yep|sure|alright|now|so|and|then|please|pls|plz)\b[\s,!.]*)*
     (?:
-        (?:please\s+)?(?:continue|keep\s+going|keep\s+at\s+it|carry\s+on|go\s+on|resume|proceed|
+        (?:please\s+)?(?:continue(?:\s+(?:from\s+)?where\s+you\s+(?:left\s+off|stopped))?|keep\s+going|keep\s+at\s+it|carry\s+on|go\s+on|resume|proceed|
            finish(?:\s+(?:it|up|that|the\s+job|the\s+work))?|go\s+ahead|pick\s+(?:it\s+)?up\s+where\s+you\s+left\s+off)
       | why\s+(?:did\s+|have\s+|has\s+)?(?:you\s+|u\s+|it\s+|echo\s+)?(?:stop|stopped|quit)
       | you\s+stopped
@@ -51,9 +51,17 @@ _CONTINUE = re.compile(
 _NOT_ABOUT_WORK = re.compile(r"(?i)\b(?:what|how)\s+does\s+continue\b|\bcontinue\s+(?:the\s+)?(?:conversation|chat|talking)\b")
 
 
+# Who it is said to: the Continue button sends "@Plant Doctor continue where you left off."
+_SAID_TO = re.compile(r"^@\S+(?:\s+(?!(?i:continue|keep|carry|go|resume|proceed|finish|pick|why|please|ok)\b)[A-Z(]\S*){0,3}\s+")
+_REFUSED = re.compile(r"(?i)\b(?:no|not|never|don['’]?t|stop)\b")
+
+
 def is_continuation(text: str) -> bool:
     """True for "continue", "keep going!", "why stopped? and continue": a request to carry on the last work."""
     request = " ".join(str(text or "").split())
+    said_to = _SAID_TO.match(request)
+    if said_to and not _REFUSED.search(said_to.group()):
+        request = request[said_to.end():]
     if not request or len(request) > 80 or _NOT_ABOUT_WORK.search(request):
         return False
     remaining = request

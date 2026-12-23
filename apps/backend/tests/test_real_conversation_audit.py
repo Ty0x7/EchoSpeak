@@ -354,10 +354,12 @@ def test_continuation_requests_are_recognised_and_new_requests_are_not():
     from agent.lean import work_record
 
     for text in ("why stopped? and continue", "continue", "keep going!", "ok carry on", "please continue",
-                 "why did you stop", "resume", "go on", "finish it"):
+                 "why did you stop", "resume", "go on", "finish it",
+                 "@Echo continue where you left off.", "@Plant Doctor continue where you left off.", "@Bob (QA) Keep going"):
         assert work_record.is_continuation(text), text
     for text in ("continue the conversation about hockey tomorrow and also tell me about the weather in Edmonton",
-                 "create a pong game in /work", "what does continue do in python", "stop", "who won"):
+                 "create a pong game in /work", "what does continue do in python", "stop", "who won",
+                 "@Echo don't continue", "@Echo Do Not continue", "@Echo continue with the login page"):
         assert not work_record.is_continuation(text), text
 
 

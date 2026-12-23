@@ -265,6 +265,7 @@ class LeanSession:
         # The task-board item being worked on right now; its owner's tool calls count toward it.
         self._active_subtask: Optional[Subtask] = None
         self._checking = False      # the turn running now is a second agent's check of the work (group_check.py)
+        self._paid_used = 0         # turns and checks by members on a paid model, in a work-together group
         self._not_asked = ""        # who @all left out, said once on the first reply
         # Outside content read anywhere in this request (agent/lean/policy.py). Shared
         # by every agent on it: a handoff brief written after reading a web page can
@@ -723,6 +724,8 @@ class LeanSession:
                                           if row.get("kind") == "tool" and row.get("name"))),
             error=error[:1000],
             metadata={**dict(execution.metadata or {}), **self._memory_context, **({"outcome": outcome} if outcome else {}),
+                      **({"group_work": self.job.saved()} if outcome and outcome["status"] == "stopped" and self._is_discussion()
+                         and self.job and self.job.subtasks else {}),
                       **({"chat_run": self._chat_trace(final_text)} if self._chat_run is not None else {}),
                       **({"deliverable": delivered} if delivered else {}),
                       **({"verification": measured} if (measured := self._verification_record()) else {})},
@@ -895,6 +898,8 @@ class LeanSession:
             + f"What actually ran:\n{job.evidence_log(15)}"
         )
         wrap_history = history + [{"role": "user", "content": prompt_text}, {"role": "assistant", "content": job.transcript()}]
+        if may_speak:
+            self._use_paid(speaker)
         turn = self._build_turn(speaker, brief, history=wrap_history, depth=0, allow_handoff=False,
                                 meta={"role": "merge"}, allow_complete=False)
         result = turn.run(brief)
@@ -939,9 +944,11 @@ class LeanSession:
             return {"done": True, "summary": fallback}
         members = [_roster_line(m) for m in self._members()]
         data: dict[str, Any] = {}
+        reviewer = self._rather_local(default_persona)
         for _attempt in range(2):
+            self._use_paid(reviewer)
             try:
-                turn = self._review_client(default_persona).stream_turn(
+                turn = self._review_client(reviewer).stream_turn(
                     [{"role": "user", "content": job.review_prompt(members)}],
                     cancel=self.cancel, temperature=0.1, max_tokens=700,
                 )
@@ -1041,7 +1048,9 @@ class LeanSession:
         )
         self.emit({"type": "routing", "agents": [m.name for m in members]})
         try:
-            client = self._client_for(members[0], routing=True)
+            router = self._rather_local(members[0])
+            self._use_paid(router)
+            client = self._client_for(router, routing=True)
             turn = client.stream_turn(
                 [{"role": "user", "content": prompt}],
                 cancel=self.cancel,
@@ -1099,13 +1108,40 @@ class LeanSession:
         except Exception:
             return False  # no endpoint: its turn fails with its own reason
 
+    def _rather_local(self, persona: AgentPersona) -> AgentPersona:
+        """Who makes a work-together group's short checks: a local member when this one is on a paid model."""
+        if not self._is_discussion() or not self._is_paid(persona):
+            return persona
+        return next((m for m in self._members() if not self._is_paid(m)), persona)
+
+    def _use_paid(self, persona: AgentPersona) -> None:
+        """Count a turn or a check by a member on a paid model, before it runs. Stops the group at the room's limit."""
+        if not self._is_discussion() or not self._is_paid(persona):
+            return
+        if self._paid_used >= self._turn_budget():
+            raise _PaidTurnsUsed()
+        self._paid_used += 1
+
+    def _group_work_to_continue(self) -> dict[str, Any]:
+        """The board the last message left behind when the group stopped, if this one only says to carry on."""
+        if self.caller_role != "owner" or not work_record.is_continuation(request_text(self._user_message)):
+            return {}
+        from agent.state import get_state_store
+
+        turns = [t for t in get_state_store().session_timeline(self.session_id, limit=3).get("turns") or []
+                 if str(t.get("execution_id") or "") != self.execution_id]
+        metadata = ((turns[-1].get("execution") or {}).get("metadata") or {}) if turns else {}
+        return dict(metadata.get("group_work") or {})
+
     def _run_discussion(self, first: list[AgentPersona], prompt_text: str, history: list[dict[str, Any]]) -> tuple[bool, str]:
         try:
             return self._work_together(first, prompt_text, history)
-        except _PaidTurnsUsed as used:
+        except _PaidTurnsUsed:
             assert self.job is not None
             item = next(iter(self.job.open_subtasks()), None)
-            self.job.stop(f"{used}." + (f" Still open: {item.task[:160]}" if item else ""))
+            self.job.stop(f"this group's paid-model limit is used up ({self._turn_budget()} turns per message). You can change it "
+                          "under Members at the top of the chat. Continue goes on "
+                          + (f"with the open tasks. Still open: {item.task[:160]}" if item else "from here."))
             return self._end_work(True, "")
 
     def _work_together(self, first: list[AgentPersona], prompt_text: str, history: list[dict[str, Any]]) -> tuple[bool, str]:
@@ -1131,15 +1167,15 @@ class LeanSession:
         budget = self._turn_budget()
         job.max_rounds = max(job.max_rounds, budget)
         job.work_only = True
-        turns = paid_turns = 0
+        turns = 0
         success, error = True, ""
 
         def spend(persona: AgentPersona, brief: str, *, meta: dict[str, Any], allow_complete: bool = False,
                   allow_assign: bool = False, task: Optional[Subtask] = None, planning: bool = False,
                   check: Optional[Callable[[LeanTurn], list[NativeTool]]] = None) -> TurnResult:
-            nonlocal turns, paid_turns, success, error
+            nonlocal turns, success, error
             if not may_speak(persona):
-                raise _PaidTurnsUsed(used_up)
+                raise _PaidTurnsUsed()
             turns += 1
             transcript = job.transcript()
             seen: list[LeanTurn] = []
@@ -1155,10 +1191,7 @@ class LeanSession:
                 check_tools=check(seen) if check else None,
             )
             seen.append(turn)
-            if self._is_paid(persona):
-                if paid_turns >= budget:  # smart model choice moved this turn to a paid model
-                    raise _PaidTurnsUsed(used_up)
-                paid_turns += 1
+            self._use_paid(persona)  # after building it: smart model choice may have moved this turn to a paid model
             self._checking = check is not None
             previous_active, self._active_subtask = self._active_subtask, task
             try:
@@ -1176,9 +1209,7 @@ class LeanSession:
             return result
 
         def may_speak(persona: AgentPersona) -> bool:
-            return paid_turns < budget or not self._is_paid(persona)
-
-        used_up = f"the members on a paid model used their {budget} turns for this message"
+            return self._paid_used < budget or not self._is_paid(persona)
 
         def out_of_budget() -> str:
             # Only an automation has a limit on every turn. In the owner's chats local members go on while they get
@@ -1187,10 +1218,16 @@ class LeanSession:
                 return f"it used its budget of {budget} agent turns"
             return job.backstop() if job.rounds >= 1 else ""
 
-        goal = f"The user's goal: {self._user_message[:600]}"
+        resumed = self._group_work_to_continue()
+        if resumed:
+            # "Continue": the same goal and board, straight on with the open tasks.
+            job.restore(resumed)
+            self.emit({"type": "task_board", "tasks": [
+                {"id": s.id, "owner": s.owner, "task": s.task[:200], "status": s.status} for s in job.subtasks]})
+        goal = f"The user's goal: {job.goal[:600]}"
 
         # 1. Discuss: one short round of views. Facts may be checked; work waits for the plan.
-        for index, persona in enumerate(order[:MAX_DISCUSS_TURNS]):
+        for index, persona in enumerate(order[:0 if resumed else MAX_DISCUSS_TURNS]):
             if self.cancel.is_set():
                 break
             brief = (
@@ -1212,7 +1249,8 @@ class LeanSession:
             "assign_tasks with concrete tasks for the right teammates, yourself included. If it was only a question, "
             f"answer it directly in one message instead. {goal}"
         )
-        spend(lead, brief, meta={"role": "decide"}, allow_assign=True)
+        if not resumed:
+            spend(lead, brief, meta={"role": "decide"}, allow_assign=True)
         if self.cancel.is_set() or not success:
             return self._end_work(success, error)
         job.note_progress(baseline=True)
@@ -1323,10 +1361,15 @@ class LeanSession:
                                      f"{checker.name} didn't open the work")
                 return {}
             # It looked and answered in words: the completion check reads what it said.
-            again = self._judge(lead)
+            try:
+                again = self._judge(lead)
+            except _PaidTurnsUsed:
+                job.unchecked_why = "the turn limit for paid members was used up"
+                return {}
             if not again.get("done"):
                 return {**again, "by": checker.name}
         job.checked_by, job.checked_changes, job.unchecked_why = checker.name, covered, ""
+        job.checked_how = group_check.looked(result.timeline, files)
         return {}
 
     def _end_work(self, success: bool, error: str) -> tuple[bool, str]:
