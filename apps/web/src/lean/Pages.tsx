@@ -1,3 +1,4 @@
+import { RoutineExtras } from "../widgets/work";
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { RoutinesGroup } from "../settings/SettingsPanel";
 import { ArtifactKindIcon, ARTIFACT_KIND_LABEL } from "../widgets/ArtifactPanel";
@@ -324,6 +325,7 @@ export function RoutinesPage({ apiBase, agents }: { apiBase: string; agents: Lea
     <PageShell title="Routines" lead="Tasks your agents run on a schedule or when you press Run. Results land in their own chat.">
       <div className="es-settings-embed">
         <RoutinesGroup apiBase={apiBase} agents={agents} embedded />
+        <RoutineExtras apiBase={apiBase} people={agents} />
       </div>
     </PageShell>
   );

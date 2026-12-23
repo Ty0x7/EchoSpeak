@@ -58,7 +58,7 @@ def _approvals() -> list[Item]:
         if row.get("status") == "pending" and str(row.get("id")) not in items:
             label = "A question is waiting for your answer" if row.get("kind") == "question" else "An action is waiting for your approval"
             items[str(row.get("id"))] = Item(f"approval:{row.get('id')}", "approval", "now", label,
-                                             str(row.get("summary") or "")[:200], "Activity › Agent work")
+                                             str(row.get("summary") or "")[:200], "the chat")
     return list(items.values())
 
 
@@ -92,21 +92,21 @@ def _work() -> list[Item]:
                      "blocked": "A task is blocked", "waiting_input": "A task is waiting for your answer",
                      "interrupted": "A task was interrupted"}[status]
             items.append(Item(f"work:{row.get('id')}:{status}", "work", "now" if status == "waiting_input" else "soon",
-                              title, objective, "Activity › Agent work"))
+                              title, objective, "Agents › Tasks"))
         elif status == "failed" and now - float(row.get("updated_at") or 0) < RECENT_SECONDS:
             items.append(Item(f"work:{row.get('id')}:failed", "work", "soon", "A task failed",
                               (objective + (f" ({str(row.get('result') or '')[:120]})" if row.get("result") else "")).strip(),
-                              "Activity › Agent work"))
+                              "Agents › Tasks"))
     for row in get_state_store().coordination.view("actions"):
         if row.get("status") == "ended_unseen" and row.get("recheck_pending"):
             command = next((e.get("command") for e in row.get("effects", []) if e.get("command")), row.get("tool", ""))
             items.append(Item(f"action:{row.get('id')}:ended_unseen", "work", "soon",
                               "A background process ended while Echo was restarting",
-                              f"{json.dumps(' '.join(str(command).split())[:200])}. Its result was not seen. Echo is told about it in every new chat in this project until it records what it checked, re-runs the same command and it succeeds, or you mark it checked.", "Activity › Agent work"))
+                              f"{json.dumps(' '.join(str(command).split())[:200])}. Its result was not seen. Echo is told about it in every new chat in this project until it records what it checked, re-runs the same command and it succeeds, or you mark it checked.", "the chat's Activity"))
     for row in get_state_store().coordination.view("deliveries"):
         if row.get("status") == "unknown":
             items.append(Item(f"delivery:{row.get('id')}", "delivery", "soon", "A message may not have been delivered",
-                              f"To {row.get('channel')}. Check it arrived.", "Activity › Agent work"))
+                              f"To {row.get('channel')}. Check it arrived.", "Routines"))
     return items
 
 

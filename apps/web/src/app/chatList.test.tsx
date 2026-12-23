@@ -117,7 +117,7 @@ describe("the left bar", () => {
 
 describe("the Agents page", () => {
   const nothing = () => {};
-  const page = (chats: OverviewRow[], agentId = "", rooms: LeanRoom[] = []) => renderToStaticMarkup(<AgentsPage agents={team} rooms={rooms} chats={chats} agentId={agentId}
+  const page = (chats: OverviewRow[], agentId = "", rooms: LeanRoom[] = []) => renderToStaticMarkup(<AgentsPage apiBase="" agents={team} rooms={rooms} chats={chats} agentId={agentId}
     routines={[{ id: "r", name: "Garden check", enabled: true, agent_id: "scout", trigger_type: "manual", last_result_status: "failed" }]}
     onAgent={nothing} onNewChat={nothing} onOpenChat={nothing} onOpenGroup={nothing} onEdit={nothing} onNewAgent={nothing} onRoutines={nothing} />);
 

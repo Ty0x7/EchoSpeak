@@ -109,7 +109,7 @@
 .lm-name { color: var(--es-text); font-size: 13px; font-weight: 650; letter-spacing: -0.01em; }
 .lm-title { color: var(--es-faint); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lm-time { margin-left: auto; color: var(--es-faint); font: 500 10px var(--es-mono); }
-.lm-body { display: grid; gap: 7px; padding-left: 35px; min-width: 0; }
+.lm-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding-left: 35px; min-width: 0; }
 .lm-text-wrap { min-width: 0; max-width: 100%; }
 .lm-text { color: rgba(var(--es-ink-rgb), 0.92); font-size: 14.5px; line-height: 1.7; }
 .lm-text p { margin: 0.5em 0; }
@@ -1003,7 +1003,7 @@
   transition: background var(--es-dur) var(--es-ease), color var(--es-dur) var(--es-ease);
 }
 .es-nav-item svg { flex: 0 0 auto; opacity: 0.85; }
-.es-nav-item span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.es-nav-item span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
 .es-nav-item small { color: var(--es-faint); font: 600 10px/1 var(--es-mono); }
 .es-nav-item:hover { background: var(--es-glass); color: var(--es-text); }
 .es-nav-item.is-active { background: var(--es-glass-2); color: var(--es-text); box-shadow: var(--es-sheen); }

@@ -11,7 +11,7 @@ Copy-and-paste tests for the real app, grouped by feature. They're written to fi
 - **[web]** needs the internet and Standard privacy mode.
 
 **Before you start.** Open a fresh chat for each section unless a test says otherwise. Where to look:
-- **Activity › Timing** shows traces.
+- **Activity › Where the time went** shows traces.
 - **Learning** in the sidebar shows experiences and lessons.
 - **Settings › Permissions** shows switches, Blocked apps and Always allowed.
 - **Settings › General** shows the approval mode, Research workers and the step budget.
@@ -580,7 +580,7 @@ For each failure, note:
 - the test number;
 - the model;
 - what you saw;
-- the trace (Activity › Timing › copy);
+- the trace (Activity › Where the time went › copy);
 - whether it reproduces.
 
 Those notes set the next engineering priorities.

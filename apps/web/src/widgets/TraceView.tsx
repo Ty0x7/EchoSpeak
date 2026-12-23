@@ -60,8 +60,10 @@ export function traceRows(record: TraceRecord): TraceSummary {
 
 const fmt = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`);
 
-export function TraceView({ apiBase, sessionId, messageId }: { apiBase: string; sessionId: string; messageId: string }) {
-  const [state, setState] = useState<{ id: string; record?: TraceRecord; error?: string }>({ id: "" });
+export type TraceState = { id: string; record?: TraceRecord; error?: string };
+/** The timing of one reply; nothing is read while messageId is empty. */
+export function useTrace(apiBase: string, sessionId: string, messageId: string): TraceState {
+  const [state, setState] = useState<TraceState>({ id: "" });
   useEffect(() => {
     if (!messageId) return;
     const controller = new AbortController();
@@ -70,7 +72,25 @@ export function TraceView({ apiBase, sessionId, messageId }: { apiBase: string; 
       .catch(() => { if (!controller.signal.aborted) setState({ id: messageId, error: "Couldn't load the timing." }); });
     return () => controller.abort();
   }, [apiBase, sessionId, messageId]);
+  return state;
+}
 
+export const spoken = (ms: number) => {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes} min${seconds % 60 ? ` ${seconds % 60} s` : ""}` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+};
+
+/** "29 s thinking, 11 s working" */
+export function traceSummary(record?: TraceRecord): string {
+  if (!record) return "";
+  const { totalMs, share } = traceRows(record);
+  const part = (kind: TraceKind, word: string) => share[kind] ? `${spoken(Math.max(1000, totalMs * share[kind] / 100))} ${word}` : "";
+  return [part("model", "thinking"), part("tool", "working"), part("wait", "waiting for you")].filter(Boolean).join(", ");
+}
+
+export function TraceView({ state, messageId }: { state: TraceState; messageId: string }) {
   if (!messageId) return <div className="ap-empty">After Echo replies, this shows where the time went: thinking, tools, and waiting for you.</div>;
   if (state.id !== messageId || (!state.record && !state.error)) return <div className="ap-empty">Loading timing…</div>;
   if (state.error || !state.record) return <div className="ap-empty">{state.error}</div>;

@@ -8,7 +8,7 @@ import { RichMarkdown } from "../widgets/RichMarkdown";
 import { WidgetView } from "../widgets/WidgetView";
 import { WorkersCard } from "./WorkersCard";
 import { activityHeadline, activityRunning, activityTools, groupActivity, groupSteps, phaseOf, stepsSummary,
-  type StepItem, type ToolSeg } from "./steps";
+  plainLabel, type StepItem, type ToolSeg } from "./steps";
 import type { LeanMessageData, LeanSegment } from "./types";
 
 /**
@@ -186,7 +186,7 @@ function ToolRow({ seg }: { seg: ToolSeg }) {
   const [open, setOpen] = useState(false);
   useTicker(seg.status === "running");
   const elapsed = seg.status === "running" ? Date.now() - seg.startedAt : seg.durationMs || 0;
-  const label = seg.status === "done" && seg.doneLabel ? seg.doneLabel : seg.label;
+  const label = plainLabel(seg);
   const sub = seg.status === "running" ? seg.detail : [seg.summary, seg.where].filter(Boolean).join(" · ");
   return (
     <div className="lm-tool" data-status={seg.status}>

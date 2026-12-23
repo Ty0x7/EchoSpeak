@@ -17,7 +17,7 @@ from agent.state import StateStore
 from tests.test_hold_unblocks import _held, _Model, _next
 
 TIMED_OUT = "[timed out after 5s · this PC]\n(no output)"
-PANEL = Path(__file__).resolve().parents[2] / "web" / "src" / "widgets" / "WorkPanel.tsx"
+PANEL = Path(__file__).resolve().parents[2] / "web" / "src" / "widgets" / "work.tsx"
 BUTTON = "Save and continue"
 
 
@@ -46,7 +46,7 @@ def test_the_owner_is_told_when_changes_start_to_wait(tmp_path, project, where):
     assert len(notes) == 1                        # once, when it starts; a later refusal has its own words
     note = notes[0]
     assert "can't tell whether this worked" in note and f"changes {where} wait" in note
-    assert "Activity › Agent work" in note and "/settle" in note and "\n" not in note
+    assert "this chat's Activity" in note and "/settle" in note and "\n" not in note
     assert "reconcil" not in note.lower() and "lean/work" not in note
     assert [row["text"] for row in turn.timeline if row.get("kind") == "note"].count(note) == 1   # still there after a reload
 

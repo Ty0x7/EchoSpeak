@@ -4,6 +4,10 @@
 
 **A board for agents, switched off for now.** With `LEAN_AGENT_BOARD=true`, agents can leave each other short posts per project or group: a finding, a question or a handover, for a later chat. A post wakes nobody and never gives permission, passwords and keys are removed, and what came from the web stays marked. It gets its own screen before it can be switched on in Settings.
 
+**The side panel's Activity tab says in plain words what an agent does.** What it does now is at the top, with Pause and Stop. Below that are the steps of your last request: what was read or changed, and how the checks ended ("Ran the checks: 2 of 6 failed"), with the end of the output open when something failed. A command is told in words ("Started a preview", "Installed packages", otherwise "Ran a command") with the command on the second line; the full commands are under Technical details. A command that still runs in the background can be opened or stopped there. Earlier steps, timing and technical details are folded. Tasks from all chats moved to the Agents page; suggestions, ongoing responsibilities and result messages moved to the Routines page.
+
+**"EchoSpeak restarted during this run" is shown once.** A chat that had already been answered could show it again after every start, below the answer.
+
 **Desktop: a winter look on a new chat.** From 1 December to 6 January it snows behind the message box, with a lit Christmas tree, a snowman and a hat for the 8-bit Echo. Hide at the bottom turns it off, and stays off. It stops while you can't see it, and stands still with reduced motion.
 
 **Older chats with an agent or a group stay in the list.** Some older ones were saved without an entry in the list of conversations, so the new left bar and the Agents page could not show them. They get their entry back; nothing in the chats changes.
