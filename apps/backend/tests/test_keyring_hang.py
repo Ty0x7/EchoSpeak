@@ -108,6 +108,32 @@ def test_a_keyring_that_worked_at_the_start_and_then_hangs_does_not_matter_for_a
     assert read_runtime_override_payload() == {**SAVED, "voice_read_aloud": True}
 
 
+def test_the_privacy_mode_never_loosens_while_the_settings_reload(saved, monkeypatch):
+    seen = []
+    read, apply = config_module.read_runtime_override_payload, config_module.Config.apply_overrides
+
+    def reading(*args, **kwargs):
+        seen.append(config.privacy_mode)   # what another thread sees, for as long as the keyring takes
+        return read(*args, **kwargs)
+
+    def applying(self, overrides):
+        seen.append(config.privacy_mode)
+        apply(self, overrides)
+        seen.append(config.privacy_mode)
+
+    monkeypatch.setattr(config_module, "read_runtime_override_payload", reading)
+    monkeypatch.setattr(config_module.Config, "apply_overrides", applying)
+    config.reload()
+    assert seen == ["offline"] * 3 and config.privacy_mode == "offline"
+
+
+def test_a_reload_takes_over_every_setting_at_once(saved):
+    write_runtime_override_payload({**SAVED, "privacy_mode": "standard", "local": {"model_name": "other"}})
+    assert (config.privacy_mode, config.local.model_name) != ("standard", "other")
+    config.reload()
+    assert (config.privacy_mode, config.local.model_name, config.github_token) == ("standard", "other", "ghp_fake")
+
+
 def test_the_keyring_is_asked_again_after_the_pause(hanging, monkeypatch):
     read_runtime_override_payload()
     read_runtime_override_payload()

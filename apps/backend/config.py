@@ -1467,8 +1467,12 @@ class Config:
             self.api_auth_key = host_key
 
     def reload(self) -> None:
-        self._load_env_vars()
-        self._load_runtime_overrides()
+        """Read everything again, then take it over at once. Loading starts from the defaults and may wait for the
+        keyring; nobody may see those in between, least of all a looser privacy mode."""
+        fresh = Config.__new__(Config)
+        fresh._load_env_vars()
+        fresh._load_runtime_overrides()
+        self.__dict__.update(fresh.__dict__)
 
     def apply_overrides(self, overrides: dict[str, Any]) -> None:
         if not isinstance(overrides, dict):
