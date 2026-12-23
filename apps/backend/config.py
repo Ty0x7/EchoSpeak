@@ -515,6 +515,7 @@ def _drop_retired_settings(payload: dict[str, Any]) -> dict[str, Any]:
 def _saved_secrets(credential_ref: str) -> dict[str, Any]:
     """The stored keys and tokens. Raises when they exist but can't be read (a locked, missing or silent keyring)."""
     from agent.credential_broker import CredentialBrokerError, CredentialNotFoundError, get_credential_broker
+    from agent.credential_posix import WrappingKeyUnavailable
 
     try:
         broker = get_credential_broker()
@@ -528,10 +529,16 @@ def _saved_secrets(credential_ref: str) -> dict[str, Any]:
             raise ValueError("The stored keys are not in a form EchoSpeak knows.")
         return resolved
     except Exception as exc:
+        folder, reason = DATA_DIR / "credentials", exc
+        while isinstance(reason.__cause__, WrappingKeyUnavailable):   # the plain reason, without the advice for a first setup around it
+            reason = reason.__cause__
+        first = ("unlock your desktop keyring" if "keyring" in str(exc) else
+                 f"put the key file {folder / 'wrapping.key'} back" if "key file is missing" in str(exc) else "")
+        first = f"First {first}, restart EchoSpeak and try again" if first else "First restart EchoSpeak and try again"
         raise CredentialBrokerError(
-            "This change was not saved: your saved keys can't be read right now, and saving it could erase them. "
-            f"{str(exc).rstrip('.')}. If those keys are gone for good, move the folder {DATA_DIR / 'credentials'} away, restart "
-            "EchoSpeak and enter them again.") from exc
+            f"This change was not saved, so your saved keys stay safe. {first}. Only if the keys are gone for good, "
+            f"move (don't delete) the folder {folder}, restart, and enter your keys and sign-ins again. Moving it back "
+            f"later won't reconnect the old keys. (Reason: {str(reason).rstrip('.')}.)") from exc
 
 
 def _store_with_secrets(public_payload: dict[str, Any], secret_payload: dict[str, Any], refs: dict[str, Any]) -> None:

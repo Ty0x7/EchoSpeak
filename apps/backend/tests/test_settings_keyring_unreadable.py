@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
@@ -241,6 +242,40 @@ def test_old_plain_keys_that_were_moved_are_left_out_when_secrets_are(keyring):
     payload = read_runtime_override_payload(include_secrets=False)
     assert "ghp_old" not in json.dumps(payload) and "ghp_old" not in SETTINGS_PATH.read_text()
     assert read_runtime_override_payload() == {"user_display_name": "A", "github_token": "ghp_old"}
+
+
+def _refused_key_change():
+    response = client.put("/settings", json={"github_token": "ghp_new"})
+    assert response.status_code == 503
+    return response.json()["detail"]
+
+
+def test_the_refusal_says_unlock_first_and_never_that_a_locked_key_is_missing(keyring, monkeypatch):
+    write_runtime_override_payload(SAVED)
+    credential_posix.forget_cached_keys()
+    with monkeypatch.context() as patch:
+        patch.setenv("ECHOSPEAK_CREDENTIAL_KEYFILE", "0")
+        patch.setattr(credential_posix, "KEYFILE_BACKEND", "another backend")   # so these keys count as the keyring's
+        # What secret-tool answers both for a locked keyring and for a key that isn't there.
+        patch.setattr(credential_posix, "_secret_tool", lambda args, **_: subprocess.CompletedProcess(args, 1, b"", b""))
+        detail = _refused_key_change()
+    folder = str(config_module.DATA_DIR / "credentials")
+    assert detail.index("not saved, so your saved keys stay safe") < detail.index("First unlock your desktop keyring") \
+        < detail.index("Only if the keys are gone for good, move (don't delete)") < detail.index(folder) \
+        < detail.index("Moving it back later won't reconnect the old keys")
+    assert "locked, or it no longer has" in detail and "is missing" not in detail
+
+
+def test_the_refusal_names_a_missing_key_file_and_no_keyring(keyring):
+    write_runtime_override_payload(SAVED)
+    credential_posix.forget_cached_keys()
+    key_file = config_module.DATA_DIR / "credentials" / "wrapping.key"
+    aside = key_file.rename(key_file.with_name("aside.key"))
+    try:
+        detail = _refused_key_change()
+    finally:
+        aside.rename(key_file)
+    assert f"First put the key file {key_file} back" in detail and "keyring" not in detail
 
 
 def test_old_plain_keys_never_replace_stored_ones_that_cannot_be_read(locked):
