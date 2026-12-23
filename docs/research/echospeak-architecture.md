@@ -445,6 +445,7 @@ This is memory-based adaptation, not recursive self-improvement: no weights, pro
 - **Events.** NDJSON events per message, reduced by `apps/web/src/lean/liveReducer.ts` and replayable (`/query/runs/{id}/events`). The new ones:
   - `tool_state`
   - `steer_applied`
+  - `session_wait` (the message waits for another run in the same chat)
   - `approval_held`
   - `auto_approved`
   - `fail_streak`

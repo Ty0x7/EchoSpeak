@@ -119,6 +119,10 @@ def test_a_passing_check_note_is_not_shown_as_a_warning():
 def test_activity_wording_follows_the_gui():
     run = Run("r", 0.0, glyphs=Glyphs())
     assert run.activity(0) == "Connecting to the model"
+    run.feed({"type": "session_wait"}, 0)
+    assert run.activity(0) == "Waiting for this chat's other run to finish"
+    run.feed({"type": "run_start"}, 0)
+    assert run.activity(0) == "Connecting to the model"
     run.feed({"type": "routing"}, 0)
     assert run.activity(0) == "Choosing who should answer"
     run.feed(start(), 0)
@@ -492,23 +496,40 @@ def test_gpu_fit_hint():
     assert control.fit_hint(int(6.1 * gib), 0) == (None, "6.1 GB")
 
 
-def test_model_setup_reason():
-    s = {"use_local_models": True, "local": {"provider": "ollama", "model_name": "qwen3.5:9b"}}
-    installed = ["qwen3.5:9b", "qwen3.8:27b"]
-    assert control.model_setup_reason(s, installed, "ollama:qwen3.5:9b") == ""
-    assert "chosen automatically" in control.model_setup_reason(s, installed, "")
-    assert "not installed" in control.model_setup_reason({**s, "local": {"provider": "ollama", "model_name": "gone"}}, installed, "")
-    assert "No model" in control.model_setup_reason({**s, "local": {"provider": "ollama", "model_name": ""}}, installed, "")
-    assert control.model_setup_reason({"use_local_models": False}, installed, "") == ""
-    assert control.model_setup_reason({**s, "local": {"provider": "lmstudio", "model_name": "x"}}, installed, "") == ""
+def _models(*rows):
+    class C:
+        def get(self, path, **k):
+            assert path == "/provider/connected"
+            return {"models": [dict(zip(("provider", "model", "local", "provider_name", "size", "loaded"), r)) for r in rows],
+                    "default": {"provider": "localai", "model": "Qwen4"}}
+    return control.connected_models(C())
 
 
-def test_prefs_round_trip(tmp_path):
-    env = {"ECHOSPEAK_STATE_DIR": str(tmp_path / "st")}
-    assert control.confirmed_model("/d", env) == ""
-    control.confirm_model("/d", "ollama:qwen3.5:9b", env)
-    assert control.confirmed_model("/d", env) == "ollama:qwen3.5:9b"
-    assert control.confirmed_model("/other", env) == ""
+def test_nothing_is_asked_while_the_saved_model_is_connected():
+    models, default = _models(("localai", "Qwen4", True, "LocalAI", 0, True), ("ollama", "gemma", True, "Ollama", 0, False))
+    assert control.model_setup_reason(default, models) == ""
+    assert "isn't connected" in control.model_setup_reason({"provider": "localai", "model": "gone"}, models)
+    assert "No model" in control.model_setup_reason({}, models)
+    assert "isn't connected" in control.model_setup_reason({"provider": "ollama", "model": "Qwen4"}, models)   # other server
+
+
+def test_the_model_list_never_names_the_program_unless_two_models_share_a_name():
+    models, _ = _models(("localai", "Qwen4", True, "LocalAI", 0, True), ("ollama", "gemma", True, "Ollama", 6 * 1024**3, False),
+                        ("openai", "gpt", False, "OpenAI", 0, False))
+    control.with_hints(models, 8192, ("localai", "Qwen4"))
+    assert [m.hint for m in models] == ["current · ready · on this computer", "on this computer · 6.0 GB · fits your GPU",
+                                        "cloud · billed by OpenAI"]
+    twins, _ = _models(("localai", "gemma", True, "LocalAI", 0, False), ("ollama", "gemma", True, "Ollama", 0, False))
+    control.with_hints(twins)
+    assert [m.hint for m in twins] == ["on this computer · LocalAI", "on this computer · Ollama"]
+
+
+def test_a_model_is_found_by_name_whichever_server_has_it():
+    models, _ = _models(("localai", "gemma", True, "LocalAI", 0, False), ("ollama", "gemma", True, "Ollama", 0, False))
+    assert control.find_model(models, "GEMMA").provider == "localai"
+    assert control.find_model(models, "gemma", prefer="ollama").provider == "ollama"
+    assert control.find_model(models, "gemma", "ollama").provider == "ollama"
+    assert control.find_model(models, "other") is None
 
 
 # ── theme ───────────────────────────────────────────────────────────
