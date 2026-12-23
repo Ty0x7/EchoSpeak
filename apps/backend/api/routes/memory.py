@@ -5,6 +5,7 @@ from io import BytesIO
 from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile, File, Body
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from loguru import logger
 
@@ -184,10 +185,12 @@ def _extract_text_from_upload(filename: str, content_type: Optional[str], data: 
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Failed to parse PDF: {exc}") from exc
 
+    from agent.document_text import UnreadableUpload, upload_text
+
     try:
-        return data.decode("utf-8", errors="ignore").strip()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Unsupported text encoding: {exc}") from exc
+        return upload_text(data)
+    except UnreadableUpload as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 class MemoryItem(BaseModel):
@@ -434,7 +437,10 @@ async def upload_document(
         max_bytes = int(getattr(config, "doc_upload_max_mb", 25) or 25) * 1024 * 1024
         if len(data) > max_bytes:
             raise HTTPException(status_code=413, detail="Upload too large")
-        text = _extract_text_from_upload(file.filename or "document", file.content_type, data)
+        # Off the event loop: a large or hostile file can take seconds to read.
+        text = await run_in_threadpool(_extract_text_from_upload, file.filename or "document", file.content_type, data)
+        if len(text) > max_bytes:  # a packed file can hold far more text than its own size
+            raise HTTPException(status_code=413, detail="The text in this document is too large")
         if session_id and project_id:
             state = get_state_store().get_thread_state(session_id)
             if str(state.active_project_id or "") != str(project_id or ""):
