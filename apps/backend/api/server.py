@@ -194,6 +194,10 @@ async def lifespan(app: FastAPI):
         home.ensure()  # ~/.echospeak: your AGENTS.md and skills folder, like ~/.claude and ~/.codex
     except Exception:
         logger.warning("Could not create the ~/.echospeak folder", exc_info=True)
+    try:
+        onboarding.begin()  # is this someone new? Asked before a local model is picked for them below
+    except Exception:
+        logger.warning("Could not note whether this is a first start", exc_info=True)
     threading.Thread(target=_autoconfigure_local_provider, name="local-model-autoconfig", daemon=True).start()
     from agent.query_journal import get_query_journal
     get_query_journal()  # Mark interrupted transport logs before any new run can claim an ID.
@@ -581,7 +585,7 @@ _APP_POLLS = re.compile(
     r"/media-runtime/voice/(?:speak/state|setup|drama3|kokoro/setup)"
     r"|/lean/(?:stop-status|work|approvals|agents|task-list|notifications|status)"
     r"|/companion/presentation|/privacy/status|/startup/readiness|/avatar/config|/embeddings/local/status"
-    r"|/onboarding/local-models/jobs/[^/]+"
+    r"|/onboarding(?:/look|/extras|/local-models/jobs/[^/]+)"
     r"|/creations(?:/jobs/[^/]+|/local/setup|/assets/[^/]+/content)?|/media/assets/[^/]+/content"
     r"|/echo-code/external-sessions/[^/]+|/workbench/[^/]+/activity"
 )

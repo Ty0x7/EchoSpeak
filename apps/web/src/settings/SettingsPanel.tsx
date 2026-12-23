@@ -512,7 +512,7 @@ function GeneralSection({ s, save }: { s: SettingsMap; save: Save }) {
         <div className="st-row is-stack"><ThemePicker /></div>
       </Group>
       <Group>
-        <Row label="Setup" help="Revisit the first-time model and capability checklist."><button className="es-btn es-btn-sm" onClick={() => void requestSetup()}>Open setup</button></Row>
+        <Row label="Setup" help="Go through the first steps again: the model, what Echo may do, and extras."><button className="es-btn es-btn-sm" onClick={() => void requestSetup()}>Open setup</button></Row>
         <Row label="Your name" help="How your agents refer to you.">
           <TextField value={s.user_display_name || ""} placeholder="Your first name" onCommit={(v) => save({ user_display_name: v })} />
         </Row>

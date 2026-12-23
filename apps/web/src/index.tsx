@@ -22,6 +22,7 @@ import workspaceCss from "./theme/workspace.css?inline";
 import workbenchCss from "./workbench/workbench.css?inline";
 import { CreationsPage } from "./creations/CreationsPage";
 import { FirstRunSetup } from "./setup/FirstRunSetup";
+import { StarterJobs } from "./setup/StarterJobs";
 import { SettingsPanel } from "./settings/SettingsPanel";
 import { parseBool, parseEffort, useSavedSetting } from "./settings/useSavedSetting";
 import { watchSettings } from "./settings/settingsLive";
@@ -2459,6 +2460,7 @@ export const Dashboard: React.FC<{
                         />
                       }
                     />
+                    {newChat && !activeRoom && !input ? <StarterJobs apiBase={apiBase} onPick={text => { setInput(text); textareaRef.current?.focus(); }} /> : null}
                   </div> : null}
                 </>
 

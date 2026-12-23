@@ -1,138 +1,142 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ModelsSection, SearchSection, TerminalSection } from "../settings/SettingsPanel";
 import { useSettings } from "../settings/useSettings";
-import { OptionalCapabilities, SetupVoiceSummary } from "./OptionalCapabilities";
 import { creationRequest } from "../creations/api";
 import "../creations/creations.css";
-import { EchoFace, echoFaceStyles } from "../components/EchoFace";
-import { LocalModelSetup } from "./LocalModelSetup";
-import { ThemePicker } from "../theme/ThemePicker";
 import { controlDesktopWindow, emitDesktopEvent, isDesktopRuntime, onDesktopEvent, openDesktopSetupWindow } from "../desktop/bridge";
+import { currentModel, running } from "./firstStart";
+import { ModelStep } from "./ModelStep";
+import { AllowStep, ExtrasStep } from "./OtherSteps";
+import { SETUP_CHANGED } from "./StarterJobs";
+import { useFirstModel } from "./useFirstModel";
 import "./setup.css";
 
-const steps = ["Welcome", "AI model", "Web research", "Building apps", "Voice & creations", "Ready"];
-/** A friendly headline for each settings step, and whether it can wait. */
-const STEP_INTRO: Record<number, { title: string; lead: string; tag: "Recommended" | "Optional" | "" }> = {
-  1: { title: "Pick the brain behind Echo", lead: "Run a model on this PC for privacy, or connect a cloud provider for the strongest answers.", tag: "Recommended" },
-  2: { title: "Let Echo look things up", lead: "DuckDuckGo works right away with no key. Add another search provider any time.", tag: "" },
-  3: { title: "Give Echo a safe workspace", lead: "A Docker sandbox lets Echo run commands and build software without touching the rest of your PC.", tag: "Optional" },
-  4: { title: "Talk and create", lead: "Speak with Echo out loud and make images or videos. Skip this now if you like.", tag: "Optional" },
-};
+const steps = ["Model", "What Echo may do", "Extras"];
 // Sent to every desktop window when setup ends, so the main window can open the first chat.
 const SETUP_DONE = "echospeak-setup-done";
 
 /**
- * First-run setup. In a browser it is a dialog over the app. On desktop it has its
- * own window (`windowed`, see SetupWindow): the main window opens that window instead
- * of drawing a dialog, and opens the first chat when the setup window says it's done.
+ * First-run setup: a model, what Echo may do, and extras that can wait. In a browser it is a dialog over the app. On
+ * desktop it has its own window (`windowed`, see SetupWindow): the main window opens that window instead of drawing a
+ * dialog, and opens the first chat when the setup window says it's done.
  */
 export function FirstRunSetup({ apiBase, autoShow = true, onReady, windowed = false }: { apiBase: string; autoShow?: boolean; onReady?: () => Promise<void> | void; windowed?: boolean }) {
   const [open, setOpen] = useState(windowed);
   const [step, setStep] = useState(0);
+  const [first, setFirst] = useState(true);
+  const [known, setKnown] = useState(false);  // whether the backend said who this is and where they were
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [ready, setReady] = useState(false);
-  const [checkMessage, setCheckMessage] = useState("");
   const settings = useSettings(apiBase);
+  const model = useFirstModel(apiBase, open, settings.reload);
   const panel = useRef<HTMLDivElement>(null);
+  const resumed = useRef(false);
+  const checking = useRef(false);
+  checking.current = model.state === "checking";
+  type Start = { show: boolean; step: number; status: string; chats: boolean };
+  const place = (start: Start) => {
+    // "Set up later" and never chatted is still a first start: it goes on where it was.
+    const isFirst = start.show || (start.status === "skipped" && !start.chats);
+    if (!isFirst && !checking.current) { resumed.current = false; model.forget(); }  // Settings may have changed since
+    setFirst(isFirst); setStep(isFirst ? start.step : 0); setKnown(true);
+  };
   useEffect(() => {
     let disposed = false;
-    const load = () => creationRequest(apiBase, "/onboarding").then(s => {
+    let timer = 0;
+    // The backend may still be starting. Without another try, a new person would get an empty app and no setup.
+    const load = (tries = 5): Promise<void> => creationRequest(apiBase, "/onboarding").then(s => {
       if (disposed) return;
-      if (windowed) { setStep(s.show ? s.step : 0); return; }  // resume a first run; start over when revisiting
-      setStep(s.step);
-      if (!autoShow || !s.show) return;
+      place(s);
+      if (windowed || !autoShow || !s.show) return;
       if (isDesktopRuntime()) void openDesktopSetupWindow().catch(() => setOpen(true));
       else setOpen(true);
-    }).catch(() => {});
+    }).catch(() => { if (!disposed && tries > 1) timer = window.setTimeout(() => void load(tries - 1), 2000); });
     void load();
-    const show = () => { setOpen(true); setStep(0); };
+    const show = () => { setOpen(true); void creationRequest(apiBase, "/onboarding").then(place).catch(() => undefined); };
     window.addEventListener("echospeak:open-setup", show);
     // The setup window is hidden, not closed, between uses: refresh when it is shown again.
-    const onVisible = () => { if (windowed && document.visibilityState === "visible") { setError(""); void load(); } };
+    const onVisible = () => { if (windowed && document.visibilityState === "visible") { setError(""); void load(); void model.refresh(); } };
     document.addEventListener("visibilitychange", onVisible);
-    return () => { disposed = true; window.removeEventListener("echospeak:open-setup", show); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { disposed = true; window.clearTimeout(timer); window.removeEventListener("echospeak:open-setup", show); document.removeEventListener("visibilitychange", onVisible); };
   }, [apiBase]);
+  useEffect(() => { if (open) void model.refresh(); }, [open, model.refresh]);
   // Main window: the setup window finished, so open the first chat here.
   useEffect(() => {
     if (windowed || !autoShow || !isDesktopRuntime()) return;
     let stop: () => void = () => undefined;
     void onDesktopEvent<{ status?: string }>(SETUP_DONE, (payload) => {
       if (payload?.status === "completed") void Promise.resolve(onReady?.()).catch(() => undefined);
+      window.dispatchEvent(new Event(SETUP_CHANGED));
     }).then((unlisten) => { stop = unlisten; });
     return () => stop();
   }, [windowed, autoShow]);
+  useEffect(() => { if (open) panel.current?.focus(); }, [open]);
+
+  const s = settings.settings;
+  // Opened again: someone past the model step, or who already uses EchoSpeak, doesn't choose the model a second time.
+  useEffect(() => {
+    if (!open || !known || !s || !model.look || resumed.current || model.state !== "none") return;
+    resumed.current = true;
+    if (first && step === 0) return;
+    if (!model.resume(s, !first, model.look) && !running(model.look.job)) setStep(0);
+  }, [open, known, s, model.look, first, step]);
+
+  const note = (next: number, status: string) => creationRequest(apiBase, "/onboarding", "PUT", { step: next, status });
+  const act = async (work: () => Promise<void>) => {
+    setSaving(true); setError("");
+    try { await work(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setSaving(false); }
+  };
+  const go = (next: number) => act(async () => { await note(next, "in_progress"); setStep(next); panel.current?.querySelector("main")?.scrollTo(0, 0); });
   const close = async (status: string) => {
+    window.dispatchEvent(new Event(SETUP_CHANGED));
     if (!windowed) { setOpen(false); return; }
     await emitDesktopEvent(SETUP_DONE, { status }).catch(() => undefined);
     await controlDesktopWindow("close").catch(() => undefined);
   };
-  useEffect(() => { if (open) panel.current?.focus(); }, [open]);
-  const advance = async (next: number, status = "in_progress") => {
-    setSaving(true); setError("");
-    try { await creationRequest(apiBase, "/onboarding", "PUT", { step: next, status }); setStep(next); if (status !== "in_progress") await close(status); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setSaving(false); }
-  };
-  const s = settings.settings;
-  const selection = JSON.stringify([s?.use_local_models, s?.local, s?.default_cloud_provider, s?.openai, s?.gemini, s?.anthropic, s?.xai]);
-  const selectionRef = useRef(selection);
-  selectionRef.current = selection;
-  useEffect(() => { setReady(false); setCheckMessage(""); }, [selection, open]);
-  const checkResponse = async () => {
-    if (!s) return;
-    const testedSelection = selection;
-    setChecking(true); setReady(false); setError("");
-    try {
-      const local = s.use_local_models !== false;
-      const provider = local ? String(s.local?.provider || "lmstudio") : String(s.default_cloud_provider || "openai");
-      const result = await creationRequest(apiBase, "/settings/test", "POST", { target: local ? (provider === "ollama" ? "ollama" : "local") : provider, check: "generation", model: local ? s.local?.model_name : s[provider]?.model, base_url: local ? s.local?.base_url : undefined });
-      if (selectionRef.current === testedSelection) { setReady(Boolean(result.ok)); setCheckMessage(String(result.message || "The model could not respond.")); }
-    } catch (e) { setCheckMessage(e instanceof Error ? e.message : String(e)); }
-    finally { setChecking(false); }
-  };
-  const finish = async () => {
-    if (!ready) return;
-    setSaving(true); setError("");
-    try {
-      await creationRequest(apiBase, "/onboarding", "PUT", { step: 5, status: "completed" });
-      if (windowed) { await close("completed"); return; }
-      await onReady?.();
-      setOpen(false);
-      window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus(), 80);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setSaving(false); }
-  };
+  const later = () => act(async () => { if (first) await note(step, "skipped"); await close("skipped"); });
+  const finish = () => act(async () => {
+    await note(2, "completed");
+    if (!windowed) await onReady?.();
+    await close("completed");
+    if (!windowed) window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus(), 80);
+  });
   if (!open) return null;
+
+  const ready = model.state === "ready" && Boolean(currentModel(s));
+  const coming = model.state === "checking" || running(model.look?.job || null);
+  const job = model.look?.job;
+  const wait = model.state === "checking" ? "Waiting for the model…" : job?.progress ? `Downloading, ${Math.round(job.progress * 100)}%` : "Downloading…";
+  const blocked = saving || settings.saveState === "saving";
+  const start = ready ? <button type="button" className="es-btn es-btn-primary setup-next" disabled={blocked} onClick={() => void finish()}>{first ? "Start chatting" : "Done"}</button>
+    : coming ? <button type="button" className="es-btn es-btn-primary setup-next" disabled>{wait}</button>
+      : <button type="button" className="es-btn es-btn-primary setup-next" disabled={blocked} onClick={() => void go(0)}>Choose a model first</button>;
   const dialog = <div className={`setup-panel${windowed ? " is-window" : ""}`} role={windowed ? "main" : "dialog"} aria-modal={windowed ? undefined : true} aria-labelledby="setup-title" tabIndex={-1} ref={panel} onKeyDown={e => {
     if (e.key !== "Tab") return;
     const elements = panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]');
     if (!elements?.length) return;
-    const first = elements[0], last = elements[elements.length - 1];
-    if (e.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    const firstOne = elements[0], last = elements[elements.length - 1];
+    if (e.shiftKey && (document.activeElement === firstOne || document.activeElement === panel.current)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); firstOne.focus(); }
   }}>
-    <style>{echoFaceStyles}</style><header data-tauri-drag-region>
+    <header data-tauri-drag-region>
       <div className="setup-brand-mark" data-tauri-drag-region><span className="setup-mini-face" aria-hidden><i /><i /></span><h2 id="setup-title" data-tauri-drag-region>Set up EchoSpeak</h2></div>
       <nav className="setup-progress" aria-label="Setup steps" data-tauri-drag-region>
-        {steps.map((label, index) => <button key={label} type="button" title={label} aria-label={`Step ${index + 1}: ${label}`} aria-current={step === index ? "step" : undefined} data-done={index < step ? "true" : undefined} disabled={saving || checking || settings.saveState === "saving"} onClick={() => void advance(index)}><i /></button>)}
-        <span className="setup-progress-label" data-tauri-drag-region>Step {step + 1} of {steps.length} · {steps[step]}</span>
+        {steps.map((label, index) => <button key={label} type="button" title={label} aria-label={`Step ${index + 1}: ${label}`} aria-current={step === index ? "step" : undefined} data-done={index < step ? "true" : undefined} disabled={blocked || (index > 0 && !ready && !coming)} onClick={() => void go(index)}><i /></button>)}
+        <span className="setup-progress-label" data-tauri-drag-region>{step + 1} of {steps.length} · {steps[step]}</span>
       </nav>
-      <button type="button" className="es-btn es-btn-sm es-btn-quiet setup-later" disabled={saving || checking} onClick={() => void advance(step, "skipped")}>Set up later</button>
+      <button type="button" className="es-btn es-btn-sm es-btn-quiet setup-later" disabled={saving} onClick={() => void later()}>{first ? "Set up later" : "Close"}</button>
     </header>
     <main key={step} className="setup-step" data-step={step}>
-      {STEP_INTRO[step] ? <div className="setup-intro"><div><h3>{STEP_INTRO[step].title}</h3>{STEP_INTRO[step].tag ? <span className={`setup-tag is-${STEP_INTRO[step].tag.toLowerCase()}`}>{STEP_INTRO[step].tag}</span> : null}</div><p>{STEP_INTRO[step].lead}</p></div> : null}
-      {step === 0 ? <div className="setup-welcome"><div className="setup-avatar"><EchoFace size={112} /></div><span className="setup-eyebrow">Your assistant. On your computer.</span><h3>Hey. Let’s get started.</h3><p>Choose a model, make yourself at home, then say hello to Echo. We’ll check that your model can answer before opening your first chat.</p><div className="setup-welcome-points"><span>01 · Pick your model</span><span>02 · Choose your tools</span><span>03 · Start a conversation</span></div><small>Voice, creations and building tools can wait. Nothing downloads until you choose it.</small></div> : !s ? <p>{settings.error || "Loading your settings…"}</p> : step === 1 ? <><ModelsSection s={s} save={settings.save} apiBase={apiBase} /><LocalModelSetup apiBase={apiBase} settings={s} save={settings.save} /></> : step === 2 ? <SearchSection s={s} save={settings.save} /> : step === 3 ? <TerminalSection s={s} save={settings.save} apiBase={apiBase} /> : step === 4 ? <OptionalCapabilities s={s} save={settings.save} apiBase={apiBase} /> : <div className="setup-ready"><EchoFace size={64} /><h3>Ready to say hello?</h3><p>Check that your selected model can respond. Cloud checks send a small request and may use API credit.</p><button className="es-btn" disabled={checking || saving || settings.saveState === "saving"} onClick={() => void checkResponse()}>{checking ? "Waiting for your model…" : ready ? "Check again" : "Check my model"}</button>{checkMessage && <p role="status" className="setup-check" data-ready={ready}>{checkMessage}</p>}<SetupVoiceSummary s={s} apiBase={apiBase} onConfigure={() => void advance(4)} /><div className="setup-theme"><h4>How should EchoSpeak look?</h4><ThemePicker label="Choose how EchoSpeak looks" /><small>Change it any time in Settings › General.</small></div><p className="setup-subtle">Your first chat opens after you finish here. You can add optional tools later in Settings.</p></div>}
-
+      {!s ? <p>{settings.error ? "I couldn't load your settings. Restart EchoSpeak and try again." : "Loading…"}</p>
+        : step === 0 ? <ModelStep s={s} save={settings.save} apiBase={apiBase} model={model} welcome={first} />
+          : step === 1 ? <AllowStep s={s} save={settings.save} /> : <ExtrasStep apiBase={apiBase} />}
       {(error || settings.saveError) && <p role="alert">{error || settings.saveError}</p>}
-      {settings.saveState === "saving" && <p role="status">Saving settings…</p>}
     </main>
     <footer>
-      {step > 0 ? <button type="button" className="es-btn es-btn-quiet" disabled={saving} onClick={() => void advance(step - 1)}>Back</button> : <span />}
+      {step > 0 ? <button type="button" className="es-btn es-btn-quiet" disabled={saving} onClick={() => void go(step - 1)}>Back</button> : <span />}
       <span className="setup-footer-gap" />
-      {STEP_INTRO[step]?.tag === "Optional" ? <button type="button" className="es-btn es-btn-quiet" disabled={saving} onClick={() => void advance(step + 1)}>Skip for now</button> : null}
-      <button type="button" className="es-btn es-btn-primary setup-next" disabled={saving || checking || ["saving", "error", "unused"].includes(settings.saveState) || (step === 5 && !ready)} onClick={() => void (step === 5 ? finish() : advance(Math.min(5, step + 1)))}>{step === 5 ? "Start chatting" : step === 0 ? "Get started" : "Continue"}</button>
+      {step === 1 ? <button type="button" className="es-btn es-btn-quiet" disabled={blocked} onClick={() => void go(2)}>See extras</button> : null}
+      {step === 0 ? <button type="button" className="es-btn es-btn-primary setup-next" disabled={blocked || (!ready && !coming)} onClick={() => void go(1)}>Continue</button> : start}
     </footer>
   </div>;
   return windowed ? dialog : createPortal(<div className="setup-backdrop">{dialog}</div>, document.body);

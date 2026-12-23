@@ -1,4 +1,4 @@
-# Runs the website's own tests (apps/web/src/site) on pull requests that can change their result, on GitHub's
+# Runs the website's own tests (apps/web/src/site) and the first start's (apps/web/src/setup) on pull requests that can change their result, on GitHub's
 # machines. Until now these tests ran only on the author's machine: tests.yml covers the backend and the terminal.
 #
 # What the tests hold: the front page's sections and their order, that every number on a page links to a committed
@@ -55,6 +55,6 @@ jobs:
         working-directory: apps/web
         # As in website.yml: the locked packages, without their install scripts.
         run: npm ci --ignore-scripts
-      - name: Run the website's tests
+      - name: Run the website's and the first start's tests
         working-directory: apps/web
-        run: npx vitest run src/site
+        run: npx vitest run src/site src/setup
