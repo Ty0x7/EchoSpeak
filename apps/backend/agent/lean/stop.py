@@ -141,6 +141,11 @@ def stopped_reason() -> str:
     return CLOSED_REASON if closing() else "you stopped it"
 
 
+def did_not_run(users_words: str, closed: str = "EchoSpeak closed before this tool ran.") -> str:
+    """What the record says about a tool a stop kept from running: the user's doing, or EchoSpeak closing."""
+    return closed if closing() else users_words
+
+
 def close_turns(seconds: float) -> bool:
     """EchoSpeak is closing: stop every running turn the way Stop does and give them ``seconds`` to save what they
     have. True once none is left. Unlike Stop everything, nothing stays paused after the restart."""

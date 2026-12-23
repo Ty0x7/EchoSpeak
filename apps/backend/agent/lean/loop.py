@@ -2247,7 +2247,7 @@ class LeanTurn:
             if call.id in results:
                 continue
             if self.cancel.is_set():
-                results[call.id] = (False, "Cancelled by the user before this tool ran.")
+                results[call.id] = (False, stop.did_not_run("Cancelled by the user before this tool ran."))
                 self._outcomes_by_call[call.id] = "skipped"
                 continue
             failed_before = any(not results.get(cid, (True, ""))[0] for cid in computer_calls)
@@ -4084,7 +4084,7 @@ class LeanTurn:
         if decision == "timeout":
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
-            return False, "The user stopped this request.", "skipped"
+            return False, stop.did_not_run("The user stopped this request."), "skipped"
         clause = self.task_list.denied(name) if self.task_list is not None else ""
         return False, denial_message(name) + clause, "denied"
 
@@ -4169,7 +4169,7 @@ class LeanTurn:
                 context.coordinator.consume_answer(context, args)
             return True, f"The user answered: {pending.answer}" + ask.answer_caveat(pending.answer)
         if decision == "cancelled":
-            return False, "The user stopped this request."
+            return False, stop.did_not_run("The user stopped this request.", "EchoSpeak closed before the user answered.")
         return False, ("The user didn't answer. Don't ask again right away: go ahead with the safest option, "
                        "or end your reply saying what you need from them.")
 

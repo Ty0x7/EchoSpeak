@@ -4,7 +4,9 @@ server is gone before the desktop app's 5-second kill. A turn a kill left "runni
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -198,6 +200,145 @@ def test_quitting_keeps_a_waiting_approval_for_after_the_restart(store, shutdown
     assert [a["status"] for a in store.coordination.view("approvals")] == ["pending"]
     assert store.coordination.view("works")[0]["status"] == "waiting_approval"
     thread.join(5)
+
+
+# ── commands, and what the record says about a tool that was cut off ────
+
+IGNORES_TERM = "trap '' TERM; while :; do sleep 0.1; done"
+
+
+class Calls:
+    """A model that says something and calls these tools, once."""
+
+    def __init__(self, *calls) -> None:
+        self.calls = [ToolCall(f"c{i}", name, json.dumps(args)) for i, (name, args) in enumerate(calls)]
+
+    def stream_turn(self, messages, *, on_content=None, **_):
+        calls, self.calls = self.calls, []
+        if not calls:
+            return ModelTurn(content="Done.")
+        on_content("Running it now.")
+        return ModelTurn(content="Running it now.", tool_calls=calls)
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def on_this_pc(tmp_path, monkeypatch):
+    from agent.lean import loop, terminal
+    from config import config
+
+    monkeypatch.setattr(config, "enable_system_actions", True)
+    monkeypatch.setattr(config, "allow_terminal_commands", True)
+    monkeypatch.setattr(terminal, "resolved_mode", lambda: "host")
+    monkeypatch.setattr(terminal, "_PROC_DIR", tmp_path / "processes")
+    monkeypatch.setattr(terminal, "_PROCESSES", {})
+    monkeypatch.setattr(loop, "tool_needs_approval", lambda *a, **k: (False, ""))
+    launched = []
+    start = terminal._host_launch
+    monkeypatch.setattr(terminal, "_host_launch", lambda *a, **k: launched.append(start(*a, **k)) or launched[-1])
+    yield launched
+    for popen in launched:
+        terminal._kill_group(popen, grace=0.1)
+
+
+def _until(ready, seconds=20):
+    deadline = time.monotonic() + seconds
+    while not ready() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert ready()
+
+
+def _record(store) -> str:
+    return json.dumps(store.session_timeline("chat"), default=str)
+
+
+def test_quitting_saves_the_reply_when_a_command_ignores_the_request_to_stop(store, shutdown, on_this_pc, monkeypatch):
+    from api import server
+
+    thread, _, _ = _start(monkeypatch, Calls(("terminal", {"command": IGNORES_TERM})))
+    _until(lambda: on_this_pc)
+    time.sleep(0.5)  # the shell has set its trap
+    assert stop.close_turns(server.TURN_SAVE_SECONDS) is True
+    turn = store.session_timeline("chat")["turns"][0]
+    assert turn["status"] == "canceled"
+    assert "Running it now." in "".join(m["text"] for m in turn["messages"] if m["role"] == "assistant")
+    assert on_this_pc[0].poll() is not None
+    assert "EchoSpeak closed: the command" in _record(store) and "Stopped by the user" not in _record(store)
+    thread.join(5)
+
+
+def test_a_normal_stop_still_says_the_user_stopped_the_command(store, shutdown, on_this_pc, monkeypatch):
+    thread, cancel, _ = _start(monkeypatch, Calls(("terminal", {"command": "sleep 30"})))
+    _until(lambda: on_this_pc)
+    cancel.set()
+    thread.join(10)
+    assert "Stopped by the user: the command" in _record(store) and "EchoSpeak closed" not in _record(store)
+
+
+def test_servers_that_ignore_the_request_are_stopped_side_by_side(shutdown, on_this_pc, tmp_path):
+    from agent.lean import terminal
+
+    for i in range(3):
+        popen = subprocess.Popen(["bash", "-c", IGNORES_TERM], start_new_session=True)
+        on_this_pc.append(popen)
+        terminal._PROCESSES[str(i)] = terminal.BackgroundProcess(
+            id=str(i), command="serve", cwd=str(tmp_path), mode="host", log_path=tmp_path / "log", popen=popen, server=True)
+    time.sleep(0.5)
+    stop._closing.set()
+    began = time.monotonic()
+    terminal.stop_all_processes()
+    assert time.monotonic() - began < 2
+    assert all(popen.poll() is not None for popen in on_this_pc)
+
+
+def test_a_normal_stop_still_gives_a_command_time_to_clean_up(shutdown, on_this_pc, tmp_path):
+    from agent.lean import terminal
+
+    cleaned = tmp_path / "cleaned"
+    popen = subprocess.Popen(["bash", "-c", f"trap 'sleep 1.5; touch {cleaned}; exit' TERM; while :; do sleep 0.1; done"],
+                             start_new_session=True)
+    on_this_pc.append(popen)
+    time.sleep(0.5)
+    terminal._kill_group(popen)
+    assert cleaned.exists()
+
+
+ASKED = ("ask_user", {"question": "Which one?", "options": ["Red", "Blue"]})
+
+
+@pytest.mark.parametrize("closing", [True, False])
+@pytest.mark.parametrize("calls,approval,users,closed", [
+    ([("send_it", {})], True, "The user stopped this request.", "EchoSpeak closed before this tool ran."),
+    ([ASKED], False, "The user stopped this request.", "EchoSpeak closed before the user answered."),
+])
+def test_a_tool_that_did_not_run_says_who_ended_it(store, shutdown, monkeypatch, closing, calls, approval, users, closed):
+    from agent.lean import loop
+    from agent.learning.episodes import not_run
+
+    native = runtime.LeanSession._native_tools
+    monkeypatch.setattr(runtime.LeanSession, "_native_tools", lambda self, *a, **k: native(self, *a, **k) + [NativeTool(
+        "send_it", "send", {"type": "object", "properties": {}}, lambda _: pytest.fail("it ran"), always=True)])
+    monkeypatch.setattr(loop, "tool_needs_approval", lambda *a, **k: (approval, "it sends something"))
+    events: list = []
+    thread, cancel, _ = _start(monkeypatch, Calls(*calls), events)
+    _until(lambda: any(e.get("type") == "approval_request" for e in events))
+    if closing:
+        assert stop.close_turns(10) is True
+    else:
+        cancel.set()
+    thread.join(10)
+    said, unsaid = (closed, users) if closing else (users, closed)
+    assert said in _record(store) and unsaid not in _record(store)
+    assert not_run(said)  # never counted as the tool's own failure
+
+
+def test_a_tool_skipped_by_the_stop_says_who_ended_it(shutdown):
+    skipped = "Cancelled by the user before this tool ran."
+    assert stop.did_not_run(skipped) == skipped
+    stop._closing.set()
+    assert stop.did_not_run(skipped) == "EchoSpeak closed before this tool ran."
 
 
 def test_a_chat_turn_is_stopped_and_its_follow_ups_wait(store, shutdown):
