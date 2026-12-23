@@ -351,6 +351,7 @@ class ToolResult:
     effects: list[dict[str, Any]] = field(default_factory=list)
     uncertain: bool = False  # execution lost its receipt; unsafe to repeat automatically
     own_words: bool = False  # a failure in EchoSpeak's own words: nothing from the tool's source is in it
+    online: bool = False  # a sandbox command that had internet without asking for it: what it printed can be outside text
 
     def __post_init__(self) -> None:
         if not self.outcome:
@@ -942,6 +943,8 @@ class Toolbox:
                 from agent.lean.terminal import BoundPlace
 
                 args["where"] = BoundPlace(terminal.effective_where(args))
+                if args["where"] != "host" and self._asks_internet_plainly(args):
+                    args["network"] = True
         if resolved == "terminal_run":
             args.pop("where", None)  # it runs where the setting says and has no such argument: the checks and card neither
         if resolved == "create_media":
@@ -949,6 +952,15 @@ class Toolbox:
             args["provider"], args["model"] = resolve_selection(str(args.get("kind") or "image"),
                 str(args.get("provider") or ""), str(args.get("model") or ""))
         return resolved, args
+
+    def _asks_internet_plainly(self, args: dict[str, Any]) -> bool:
+        """curl or wget of a web address, once "Always on" waits for a call to ask (terminal._outside_text_read): its
+        card is shown anyway (policy._downloads_unflagged), so the internet it needs is on the card and granted by it."""
+        from agent.lean import web_commands
+        from agent.lean.terminal import network_policy
+
+        return (bool(getattr(self, "taint", None)) and network_policy() == "on"
+                and web_commands.downloads(str(args.get("command") or args.get("cmd") or "")))
 
     def tool_context(self) -> dict[str, Any]:
         root = str(self.project_root or "").strip()
@@ -964,6 +976,8 @@ class Toolbox:
             "project_root": root,
             # Folders the owner allowed for reading only (set by the loop per call, agent/lean/file_access.py).
             "read_roots": list(getattr(self, "read_roots", None) or []),
+            # The request already holds text from outside (set by the loop: LeanTurn.taint).
+            "outside_text": bool(getattr(self, "taint", None)),
             "lean_runtime": True,
         }
 
@@ -1086,8 +1100,10 @@ class Toolbox:
         if name in self.native:
             from agent.tools import _tool_execution_context
 
+            context = self.tool_context()
+
             def invoke_native():
-                token = _tool_execution_context.set(self.tool_context())
+                token = _tool_execution_context.set(context)
                 try:
                     return self.native[name].func(args)
                 finally:
@@ -1113,7 +1129,8 @@ class Toolbox:
                 output, ok = f"Error: {exc}", False
                 uncertain = uncertain_after(exc)
             return ToolResult(ok, redact_secrets(output), int((time.perf_counter() - started) * 1000),
-                              redact_payload(widgets) if ok else [], uncertain=uncertain or output.lower().startswith("[timed out"))
+                              redact_payload(widgets) if ok else [], uncertain=uncertain or output.lower().startswith("[timed out"),
+                              online=bool(context.get("had_internet")))
         if name == "web_search" and name in self.entries:
             return self._search_and_read(args)
         return self._run_entry(name, args)

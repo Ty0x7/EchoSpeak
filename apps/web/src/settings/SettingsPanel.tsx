@@ -1116,7 +1116,7 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
       </Group>
       {mode !== "host" ? (
         <Group title="Sandbox options">
-          <Row label="Internet access" help="Needed for npm install, pip install, and git clone. Ask first keeps the sandbox offline until a command needs it.">
+          <Row label="Internet access" help="Needed for npm install, pip install, and git clone. Ask first keeps the sandbox offline until a command needs it. Always on also asks once a request has read outside text, such as a web page or an email.">
             <Select
               value={network}
               onChange={(v) => save({ terminal_docker_network: v })}
