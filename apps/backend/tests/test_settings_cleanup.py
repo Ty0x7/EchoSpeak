@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -73,7 +74,11 @@ def webhook(monkeypatch):
 
 
 def _call(server, request):
-    return asyncio.run(channels_routes.webhook_trigger("build", request))
+    answer = asyncio.run(channels_routes.webhook_trigger("build", request))
+    for thread in threading.enumerate():
+        if thread.name == "webhook-run":  # the routine runs in its own thread
+            thread.join(5)
+    return answer
 
 
 def test_webhooks_are_refused_while_switched_off(webhook, monkeypatch):

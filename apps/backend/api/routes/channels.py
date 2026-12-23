@@ -1,8 +1,10 @@
 """Inbound channels: signed webhooks, heartbeat, Twitch EventSub, Twitter, and A2A."""
 
+import asyncio
 import json
 import hmac
 import hashlib
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -14,6 +16,17 @@ from config import config, write_runtime_override_payload
 from api.deps import _look_up_keys, _read_runtime_settings, _reconcile_heartbeat_runtime
 
 router = APIRouter()
+
+# Webhook runs working or waiting for their turn at once. Each holds a thread, so a burst needs a limit.
+MAX_WEBHOOK_RUNS = 16
+_webhook_runs: set[str] = set()  # the events of those runs; only the event loop adds, so looking and adding can't interleave
+
+
+def _run_webhook(manager, routine_id: str, event: str, body: dict) -> None:
+    try:
+        manager.run_routine(routine_id, event_id=event, payload=body)
+    finally:
+        _webhook_runs.discard(event)
 
 
 def _load_webhook_secret() -> str:
@@ -87,11 +100,24 @@ async def webhook_trigger(path: str, request: Request):
     except Exception:
         body = {}
     
-    # Run the routine with the body as this occurrence's data. The same body is the same event,
-    # so a re-sent webhook doesn't run the routine twice.
+    # Run the routine with the body as this occurrence's data. The same body is the same event, so a re-sent
+    # or replayed webhook doesn't run the routine twice: the work ledger keeps one record for each event.
     from agent.coordination import digest
-    manager.run_routine(routine.id, event_id="signed-webhook:" + digest([routine.id, body]), payload=body)
-    
+    from agent.lean.automations import event_already_ran
+
+    event = "signed-webhook:" + digest([routine.id, body])
+    if event in _webhook_runs or event_already_ran(routine.id, event):
+        return {"ok": True, "duplicate": True, "detail": f"This same webhook already started {routine.name}, so it was not run again."}
+    if len(_webhook_runs) >= MAX_WEBHOOK_RUNS:
+        raise HTTPException(status_code=503, detail="Too many webhook runs are waiting. Send it again later.", headers={"Retry-After": "60"})
+    _webhook_runs.add(event)
+    # In its own thread, like Run now: a whole agent turn here would stop every other request.
+    try:
+        threading.Thread(target=_run_webhook, args=(manager, routine.id, event, body), name="webhook-run", daemon=True).start()
+    except BaseException:
+        _webhook_runs.discard(event)
+        raise
+
     return {"ok": True, "triggered": routine.name}
 
 
@@ -319,7 +345,7 @@ async def a2a_rpc(request: Request):
         if not text:
             return {"jsonrpc": "2.0", "error": {"code": -32602, "message": "No text content in message"}, "id": rpc_id}
         task = tm.create_task(A2AMessage(role="user", parts=[TextPart(text=text)]), metadata=params.get("metadata"))
-        task = tm.process_task(task)
+        task = await asyncio.to_thread(tm.process_task, task)  # an agent turn: off the event loop
         return {"jsonrpc": "2.0", "result": {"task": task.to_v1()}, "id": rpc_id}
 
     # ── tasks/send ──────────────────────────────────────
@@ -332,7 +358,7 @@ async def a2a_rpc(request: Request):
 
         message = A2AMessage(role="user", parts=[TextPart(text=text)])
         task = tm.create_task(message, metadata=params.get("metadata"))
-        task = tm.process_task(task)
+        task = await asyncio.to_thread(tm.process_task, task)  # an agent turn: off the event loop
         return {"jsonrpc": "2.0", "result": task.to_dict(), "id": rpc_id}
 
     # ── tasks/get ───────────────────────────────────────
