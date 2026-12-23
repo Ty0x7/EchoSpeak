@@ -1175,10 +1175,11 @@ class AgentMemory:
             return False
         if ratio < 0.94:
             return False
-        # Alike sentences that differ in a detail ("Sofia Tanaka" / "Kofi Tanaka") are two facts, not one (#136).
-        from agent.lean.memory_quality import details_differ
+        # Alike sentences that differ in a detail ("Sofia Tanaka" / "Kofi Tanaka", "Maria" / "Marie") are two facts,
+        # not one (#136). A refused save is a lost fact, so any doubt saves it.
+        from agent.lean.memory_quality import restates
 
-        return not details_differ(a, b)
+        return restates(a, b)
 
     @_synchronized_records()
     def add_memory_item(
