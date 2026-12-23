@@ -211,6 +211,11 @@ Dangerous commands ask first in every mode.
   a connected app (MCP) keeps its own answer, even when it deletes.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.
+- The sandbox's internet setting (Settings › Terminal) also respects outside text. With **Always on**, commands have
+  internet until the request has read something from outside: a web page, an email, or what a command brought in
+  (`curl`, `git pull`, `npm install`, `ssh` and the like). After that a command runs offline unless it asks for the
+  internet, and asking shows the card. Local builds, tests and scripts don't count as reading something from outside,
+  so a script that downloads by itself isn't recognised.
 - **Separate reader for outside content** (Settings › Agent; **Email and apps** by default): an email,
   Discord or connected-app result goes first to a reader with no tools, and the agent sees only the
   facts it found. If the content tried to instruct an AI, the chat says so. Choose **Also web pages**

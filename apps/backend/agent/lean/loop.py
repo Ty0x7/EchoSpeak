@@ -622,6 +622,7 @@ class LeanTurn:
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
         self._outcomes_by_call: dict[str, str] = {}
         self._outside_calls: set[str] = set()   # this step's calls whose result holds outside text (_note_source)
+        self._fetched_calls: set[str] = set()    # and the sandbox commands among them that fetched it (ToolResult.outside)
         self._screen_changed: Optional[float] = None
         # Something opened for the user this turn, and how far the evidence goes (agent/lean/job.py Presented).
         self._presented = Presented()
@@ -2183,6 +2184,8 @@ class LeanTurn:
 
         prepared: list[tuple[Any, str, dict[str, Any], str]] = []
         self._outside_calls.clear()   # per step: some local models reuse call IDs
+        self._fetched_calls.clear()
+        self.toolbox.taint = self.taint   # the sandbox's "Always on" internet respects it (terminal._outside_text_read)
         # Screens change, so the same screenshot or key press can rightly repeat.
         computer_names = policy.NATIVE_COMPUTER_ACT | policy.NATIVE_COMPUTER_LOOK
         for call in calls:
@@ -3525,7 +3528,7 @@ class LeanTurn:
         if own:
             return
         with self._as_tool():
-            if not policy.holds_outside_text(name, self.toolbox.entry(name), args, result):
+            if call_id not in self._fetched_calls and not policy.holds_outside_text(name, self.toolbox.entry(name), args, result):
                 return
         self._outside_calls.add(call_id)
         if name not in self.taint:
@@ -4393,6 +4396,8 @@ class LeanTurn:
             try:
                 with work_scope(context), launch_scope(launched):
                     result = self.toolbox.run(name, args)
+                    if getattr(result, "outside", False):
+                        self._fetched_calls.add(call.id)
                 # Before the result goes anywhere: the model's next request, the saved output, the stream and the record.
                 result.output = whole_text(result.output or "")
             except BaseException:
@@ -4545,7 +4550,7 @@ class LeanTurn:
             # For the task note: which tool failed (EchoSpeak's fact) and the first line of its output, quoted as data.
             # From an untrusted source (web pages, outside files: the Rule-of-Two taint) the output is left out.
             with self._as_tool():
-                tainted = policy.is_untrusted_source(name, self.toolbox.entry(name), args)
+                tainted = call.id in self._fetched_calls or policy.is_untrusted_source(name, self.toolbox.entry(name), args)
             first = next((line.strip() for line in str(output or "").splitlines() if line.strip()), "")
             quoted = "" if tainted or not first else ': "' + task_note.neutralize(first[:200]).replace('"', "'") + '"'
             self._last_error = f"{label} (step {step}) failed" + quoted
