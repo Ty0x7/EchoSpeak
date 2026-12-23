@@ -3577,8 +3577,10 @@ class LeanTurn:
 
     @staticmethod
     def _file_digest(path: Path) -> str:
+        from agent.lean.file_changes import file_digest
+
         try:
-            return hashlib.sha256(path.read_bytes()).hexdigest()
+            return file_digest(path)
         except OSError:
             return ""
 
@@ -4139,9 +4141,23 @@ class LeanTurn:
         if len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) > 65536:
             return False, f"{name} has more than 64 KiB of arguments and cannot be shown safely for approval.", "skipped"
         # File tools also show the change they would make (a dry run against the current file).
+        from agent.lean import file_changes
         preview_change = self.toolbox.file_change_preview(name, args) if hasattr(self.toolbox, "file_change_preview") else None
         if preview_change:
             preview_change = {**preview_change, "tool_call_id": call.id}
+        # A whole-file write or a delete takes the file as the card shows it (an edit or append goes on top of what is there).
+        whole = name in file_changes.WHOLE_FILE and not overwrite_scope.write_appends(args)
+        target = Path(str(preview_change["path"])) if preview_change and whole else None
+        shown = ""
+        if target:
+            shown = (preview_change.get("base_sha256")
+                     or ("" if preview_change["op"] == "create" else file_changes.content_mark(target)))
+            if shown == "folder":
+                target = None  # its files aren't compared here: the work record's own check stays in charge
+
+        def same_file() -> bool:
+            return self.toolbox.leads_to(name, args, str(preview_change["path"]))
+
         approval = broker.open(
             session_id=self.session_id,
             request_id=self.request_id,
@@ -4153,6 +4169,8 @@ class LeanTurn:
             grantable=grantable,
             scope=scope,
             file_change=preview_change,
+            compares_file=target is not None,
+            same_file=same_file if preview_change else None,
         )
         if self.ensure_work and self.work_context is None:
             self.work_context = self.ensure_work()
@@ -4173,11 +4191,27 @@ class LeanTurn:
             if item.get("kind") == "approval" and item.get("id") == approval.id:
                 item["decision"] = decision
         self.emit({"type": "approval_resolved", "id": approval.id, "decision": decision, "tool_call_id": call.id})
+        moved = decision == "allow" and preview_change and not same_file()
+        changed = moved or decision == "allow" and target and file_changes.content_mark(target) != shown
+        if self.work_context:
+            # The answer was for this call only. Left open, an Allow that isn't used here would let the same call run
+            # later without a card.
+            try:
+                if decision == "allow" and not changed:
+                    self.work_context.coordinator.consume_approval(self.work_context, name, args)
+            finally:
+                self.work_context.coordinator.retire_approval(approval.id)
+        if moved:
+            return False, (f"Not run: the path of this {name} leads to another file than its approval card showed, so nothing "
+                           "was changed. Read the file again, then make the change if it is still needed."), "skipped"
+        if changed:
+            # Someone, most likely the owner, changed the file while the card waited: that change must not be lost.
+            return False, (f"Not run: {preview_change.get('display_path') or target.name} changed while its approval card "
+                           f"was open, and this {name} would lose that change. The file was left as it is now. Read the "
+                           "file again, then make the change on top of what it holds now if it is still needed."), "skipped"
         if decision == "allow":
             if folder is not None:
                 self._read_once[call.id] = str(folder)  # "Allow once": this call, this folder, reading only
-            if self.work_context:
-                self.work_context.coordinator.consume_approval(self.work_context, name, args)
             return True, "", ""
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))

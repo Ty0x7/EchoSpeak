@@ -916,14 +916,16 @@ class Coordinator:
             return record
         return self._tx(change)
 
-    def decide(self, approval_id, decision, *, principal="owner"):
+    def decide(self, approval_id, decision, *, principal="owner", rechecked=False):
+        """``rechecked``: the file's content was compared, or the turn waiting on this card compares it before it writes
+        and reports a change itself. The save time then doesn't count (the owner can still press Allow)."""
         if decision not in {"allow", "deny"}:
             raise ValueError("Recovered approvals permit exact-action allow or deny only")
         def change(data):
             record = data["approvals"].get(approval_id)
             if not record or record["principal"] != principal or record["status"] != "pending":
                 raise KeyError("Approval is unavailable")
-            if decision == "allow" and (time.time() > record["expires_at"] or record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", "")) or record["policy"] != policy_snapshot()):
+            if decision == "allow" and (time.time() > record["expires_at"] or (not rechecked and record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", ""))) or record["policy"] != policy_snapshot()):
                 raise PermissionError("Approval is stale; inspect and request a fresh action")
             record["status"] = "approved" if decision == "allow" else "denied"
             row = data["works"][record["work_id"]]
@@ -954,6 +956,14 @@ class Coordinator:
                     return True
             return False
         return self._tx(change)
+
+    def retire_approval(self, approval_id) -> None:
+        """An Allow whose call is over, used or not: it must not cover the same call again."""
+        def change(data):
+            record = data["approvals"].get(approval_id)
+            if record and record["status"] == "approved":
+                record["status"] = "consumed"
+        self._tx(change)
 
     def question(self, context, identity, args):
         record = self.approval(context, approval_id=identity, tool="ask_user", args=args,
