@@ -142,3 +142,18 @@ def test_a_failed_save_changes_nothing(env, monkeypatch):
     with pytest.raises(OSError):
         store.answer_with(chat.thread_id, "scout", "Jarvis")
     assert store.by_thread(chat.thread_id) is None
+
+
+def test_a_retried_chat_stays_with_its_agent_and_keeps_its_topic(env):
+    from agent.chat_branches import branch_before_prompt
+
+    chats, store, client = env
+    chat = chats.create_thread(title="New Session", source="web")
+    _choose(client, chat.thread_id, "scout")
+    chats.update_thread(chat.thread_id, title="Weekend in Lisbon")
+    turn = state.get_state_store().create_execution(thread_id=chat.thread_id, source="web", kind="query", query="Plan it")
+    state.get_state_store().update_execution(turn.id, status="completed", success=True)
+
+    branch = branch_before_prompt(chat.thread_id, execution_id=turn.id)
+    assert branch.title == "Weekend in Lisbon · branch"
+    assert store.by_thread(branch.thread_id).agent_ids == ["scout"]

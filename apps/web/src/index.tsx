@@ -702,9 +702,10 @@ export const Dashboard: React.FC<{
     // Stay in the same environment: its most recent Session (Code: in the same project), or its new-chat screen.
     const next = threads
       .filter((t) => t.id !== id && !deletedThreadIdsRef.current.has(t.id) && !isEmptySessionDraft(t)
-        && environmentOf(t, roomThreadIds) === env && (env !== "code" || (t.projectId || "") === (deleted?.projectId || "")))
+        // One assistant has one list: the newest chat left in it, whoever answers there.
+        && (assistantMode === "unified" && env !== "code" ? environmentOf(t, roomThreadIds) !== "code" : environmentOf(t, roomThreadIds) === env) && (env !== "code" || (t.projectId || "") === (deleted?.projectId || "")))
       .sort((a, b) => (b.at || 0) - (a.at || 0))[0];
-    setEnvironment(env);
+    setEnvironment(next ? environmentOf(next, roomThreadIds) : env);
     if (next) {
       switchThread(next.id);
       return;
