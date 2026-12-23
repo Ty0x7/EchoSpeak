@@ -113,17 +113,47 @@ class RoomStore:
         return room.model_copy()
 
     def direct(self, agent_id: str, name: str) -> Room:
-        """An agent's one-to-one conversation with the owner, created the first time it's needed.
+        """The conversation where an agent messages the owner (check-ins, notes from other agents).
 
-        This is the agent's "contact" in Agents: where the owner messages it and where it
-        messages the owner (check-ins, reminders).
+        An agent can have many conversations with the owner. This is the oldest one that was used, so its own
+        messages keep landing in one place and never in a new chat the owner opened and left empty. It is
+        created the first time it's needed.
         """
         with self._lock:
-            found = next((room for room in self._rooms.values()
-                          if room.kind == "direct" and room.agent_ids == [agent_id]), None)
+            own = [room for room in self._rooms.values() if room.kind == "direct" and room.agent_ids == [agent_id]]
+            found = min(own, key=lambda room: (not room.last_message_at, room.created_at), default=None)
             if found is not None:
                 return found.model_copy()
             return self.create(name=name, agent_ids=[agent_id], kind="direct")
+
+    def answer_with(self, thread_id: str, agent_id: str, name: str = "") -> Optional[Room]:
+        """Choose who answers in a conversation that already exists: one agent, or "" for the owner's own chat.
+
+        The caller checks that nothing was said there yet (api/routes/lean.py). The conversation itself, its
+        project and its settings stay as they are; only who answers changes.
+        """
+        with self._lock:
+            before = dict(self._rooms)
+            room = next((r for r in before.values() if r.thread_id == thread_id), None)
+            if room is not None and room.kind != "direct":
+                raise ValueError("A group chat's members are changed in the group")
+            if not agent_id:
+                if room is None:
+                    return None
+                del self._rooms[room.id]
+            elif room is not None:
+                room = room.model_copy(update={"agent_ids": [agent_id], "name": name[:60] or room.name, "updated_at": time.time()})
+                self._rooms[room.id] = room
+            else:
+                room = Room(id=f"room_{uuid.uuid4().hex[:10]}", name=name[:60] or agent_id, kind="direct",
+                            agent_ids=[agent_id], thread_id=thread_id)
+                self._rooms[room.id] = room
+            try:
+                self._save()
+            except Exception:
+                self._rooms = before
+                raise
+            return room.model_copy() if agent_id else None
 
     def update(
         self,

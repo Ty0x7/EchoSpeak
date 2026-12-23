@@ -76,6 +76,12 @@ import { useVoice } from "./dashboard/useVoice";
 import { projectSessionHistory } from "./dashboard/historyProjection";
 import { ComposerInput } from "./dashboard/ComposerInput";
 import { WelcomeTypewriter } from "./dashboard/WelcomeTypewriter";
+import { WelcomeTitle } from "./dashboard/WelcomeTitle";
+import { ComposerEcho } from "./dashboard/ComposerEcho";
+import { NewChatBar } from "./dashboard/NewChatBar";
+import { ProjectChip } from "./dashboard/ProjectChip";
+import { AgentsPage } from "./lean/AgentsPage";
+import { chatDetail, chatTitle, failedRoutines, type RoutineRow } from "./app/chatList";
 import { ChatThread } from "./dashboard/ChatThread";
 import { recoverableQuery } from "./dashboard/recoverableStream";
 import { VoiceStage } from "./dashboard/VoiceStage";
@@ -201,6 +207,9 @@ export const Dashboard: React.FC<{
   const [toolsetIds, setToolsetIds] = useState<string[]>([]);
   const [agentEditor, setAgentEditor] = useState<{ open: boolean; agent: LeanPersona | null }>({ open: false, agent: null });
   const [roomDialog, setRoomDialog] = useState<{ open: boolean; room: LeanRoom | null }>({ open: false, room: null });
+  /** The Agents page: whose own page is open. Empty shows the team. */
+  const [agentPageId, setAgentPageId] = useState("");
+  const [titleTyped, setTitleTyped] = useState(false);
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
   const refreshRoster = useCallback(async () => {
     try {
@@ -694,9 +703,10 @@ export const Dashboard: React.FC<{
     // Stay in the same environment: its most recent Session (Code: in the same project), or its new-chat screen.
     const next = threads
       .filter((t) => t.id !== id && !deletedThreadIdsRef.current.has(t.id) && !isEmptySessionDraft(t)
-        && environmentOf(t, roomThreadIds) === env && (env !== "code" || (t.projectId || "") === (deleted?.projectId || "")))
+        // One assistant has one list: the newest chat left in it, whoever answers there.
+        && (assistantMode === "unified" && env !== "code" ? environmentOf(t, roomThreadIds) !== "code" : environmentOf(t, roomThreadIds) === env) && (env !== "code" || (t.projectId || "") === (deleted?.projectId || "")))
       .sort((a, b) => (b.at || 0) - (a.at || 0))[0];
-    setEnvironment(env);
+    setEnvironment(next ? environmentOf(next, roomThreadIds) : env);
     if (next) {
       switchThread(next.id);
       return;
@@ -1641,6 +1651,10 @@ export const Dashboard: React.FC<{
     const folder = () => { void attachFolder(); };
     const key = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.code === "Backquote") { event.preventDefault(); workbench.toggleBottom(); }
+      // A browser keeps Ctrl+N for itself; the desktop app doesn't use it for anything else.
+      if (desktopMode && unifiedLayoutRef.current && event.ctrlKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
+        event.preventDefault(); void startChatRef.current();
+      }
     };
     // Workspace details › Outputs opens an artifact in the side panel.
     const artifact = (event: Event) => {
@@ -1675,6 +1689,8 @@ export const Dashboard: React.FC<{
     rightDocked ? `${dockedPanelWidth}px` : "",
   ].filter(Boolean).join(" ");
 
+  const unifiedLayoutRef = useRef(false);
+  const startChatRef = useRef<() => unknown>(() => undefined);
   const threadEnvironment = useCallback((id: string) => environmentOf(threads.find(thread => thread.id === id) || (roomThreadIds.has(id) ? { id } : undefined), roomThreadIds), [threads, roomThreadIds]);
   const closePage = useCallback(() => {
     const env = activeThreadId ? threadEnvironment(activeThreadId) : environment;
@@ -1735,24 +1751,40 @@ export const Dashboard: React.FC<{
       .then(rows => { if (alive) setOverviewRows(rows?.filter(row => !deletedThreadIdsRef.current.has(row.thread_id)) ?? null); })
       .catch(() => { /* keep the last list; the next refresh tries again */ });
     const soon = window.setTimeout(load, 250);
-    const every = window.setInterval(load, 15000);   // a terminal or a routine may have changed something
+    // A terminal or a routine may have changed something. While a chat is working, a question to you shows up sooner.
+    const every = window.setInterval(load, inFlightSessionIds.size ? 4000 : 15000);
     return () => { alive = false; window.clearTimeout(soon); window.clearInterval(every); };
   }, [apiBase, assistantMode, overviewKey]);
+  // Routines: the left bar says when one failed, and an agent's page lists its own.
+  const [routines, setRoutines] = useState<RoutineRow[]>([]);
+  useEffect(() => {
+    if (assistantMode !== "unified") return;
+    let alive = true;
+    const load = () => leanClient.routines().then(rows => { if (alive) setRoutines(rows); }).catch(() => { /* keep the last list */ });
+    void load();
+    const every = window.setInterval(load, 60_000);
+    return () => { alive = false; window.clearInterval(every); };
+  }, [leanClient, assistantMode, mainPage]);
+  const failedCount = failedRoutines(routines);
   const conversationRows = useMemo(() => {
     if (!overviewRows) return [];
     // An empty conversation is a draft: it stays out unless it is the one open (as with /threads).
     const rows = overviewRows.filter(row => row.message_count > 0 || row.thread_id === activeThreadId);
     return visibleRows(rows, conversationScope, activeProjectId, "").map(row => ({
       id: row.thread_id,
-      name: row.title || (row.thread_id === activeThreadId ? "New conversation" : "Conversation"),
+      name: chatTitle(row),
       at: normalizeTimestampMs(row.last_active_at || row.created_at || Date.now()),
       projectId: row.project_id,
-      who: conversationWho(row),
       status: row.status,
-      projectName: row.project?.name || "",
-      projectTrusted: row.project ? Boolean(row.project.trusted) : undefined,
+      detail: chatDetail(row, conversationWho(row)),
+      agents: row.agents || [],
     }));
   }, [overviewRows, conversationScope, activeProjectId, activeThreadId]);
+  const openRow = overviewRows?.find(row => row.thread_id === activeThreadId);
+  /** One assistant, nothing said yet: the box says who answers and where, and Echo stands on it. A chat whose messages
+      are still loading isn't new. */
+  const newChat = emptyConversation && assistantMode === "unified" && mainPage === "chat" && Boolean(activeThreadId) && agents.length > 0
+    && !(openRow ? openRow.message_count : threads.find(thread => thread.id === activeThreadId)?.messageCount);
   // The header, in the terminal footer's order: who answers here, the model, the project and its trust, approvals.
   const conversationIdentity = useMemo(() => {
     const direct = activeRoom?.kind === "direct" ? roomMembers[0] : undefined;
@@ -1849,13 +1881,56 @@ export const Dashboard: React.FC<{
     switchThread(opened.thread_id);
     return opened.thread_id;
   };
+  /**
+   * One assistant: choose who answers in the open chat, before anything is said there. Echo is the start.
+   * The chat keeps its project and what is typed; the backend refuses once the chat has begun.
+   */
+  const chooseAgent = async (threadId: string, agentId: string) => {
+    await leanClient.setThreadAgent(threadId, agentId);
+    const place: Environment = agentId === "echo" ? "chat" : "agents";
+    setThreads(items => items.map(item => item.id === threadId ? { ...item, environment: place } : item));
+    if (activeThreadIdRef.current === threadId) setEnvironment(place);
+    await refreshRoster();
+  };
+  /** A new chat with Echo, or with someone else. An empty chat that is already open is used again. */
+  const startChat = async (agentId: string = "echo", projectId: string = ""): Promise<string> => {
+    setCodeConversationOpen(false);
+    setMainPage("chat");
+    const open = threads.find(thread => thread.id === activeThreadId);
+    const reuse = Boolean(open && emptyConversation && isEmptySessionDraft(open) && activeRoom?.kind !== "group"
+      && threadEnvironment(open.id) !== "code" && (open.projectId || "") === projectId);
+    const id = reuse ? open!.id : await createNewThread(projectId);
+    if (!id) return "";
+    const answers = reuse && activeRoom ? activeRoom.agent_ids[0] : "echo";
+    try {
+      if (answers !== agentId) await chooseAgent(id, agentId);
+      else setEnvironment(agentId === "echo" ? "chat" : "agents");
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not start a chat with this agent.");
+      return "";
+    }
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+    return id;
+  };
+  unifiedLayoutRef.current = unifiedLayout;
+  startChatRef.current = () => startChat();
+  /** The project of the open chat; an empty id takes it out of its project. */
+  const chooseProject = async (projectId: string) => {
+    const id = activeThreadId;
+    const response = await fetch(`${apiBase}/projects/${projectId ? `${encodeURIComponent(projectId)}/activate` : "deactivate"}?thread_id=${encodeURIComponent(id)}`, { method: "POST" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Could not change the project.");
+    setThreads(items => items.map(item => item.id === id ? { ...item, projectId } : item));
+    if (activeThreadIdRef.current !== id) return;
+    setActiveProjectId(projectId); setThreadState(data.thread_state || null);
+  };
   /** Chat → Agents: the chosen reply becomes a draft in the agent's conversation. Nothing is sent until you send it. */
   const sendToAgent = async (message: Message, agentId: string) => {
     const agent = agents.find(item => item.id === agentId);
     if (!agent) return;
     const title = threads.find(thread => thread.id === activeThreadId)?.name || "Chat";
     const draft = handoffDraft(title, message.text);
-    if (!(await openAgentChat(agent))) return;
+    if (!(await (unifiedLayout ? startChat(agent.id) : openAgentChat(agent)))) return;
     setInput(draft);
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   };
@@ -2034,7 +2109,8 @@ export const Dashboard: React.FC<{
           } : undefined}
           collapsedRoster={agents.length ? <CollapsedRoster agents={agents} onOpenAgent={(agent) => void openAgentChat(agent)} /> : undefined}
           page={mainPage}
-          onPage={(page) => { if (page === "projects") setWorkspaceProjectId(""); if (page === "code") setCodeConversationOpen(false); if (page === "chat" && environment === "agents" && !roomThreadIds.has(activeThreadId) && threadEnvironment(activeThreadId) !== "agents") page = "agents"; setMainPage(page); }}
+          onPage={(page) => { if (page === "agents") setAgentPageId(""); if (page === "projects") setWorkspaceProjectId(""); if (page === "code") setCodeConversationOpen(false); if (page === "chat" && environment === "agents" && !roomThreadIds.has(activeThreadId) && threadEnvironment(activeThreadId) !== "agents") page = "agents"; setMainPage(page); }}
+          pageWarnings={failedCount ? { routines: `${failedCount} failed` } : undefined}
           pageCounts={{ groups: rooms.filter((r) => r.kind === "group").length, projects: projects.filter((p) => !p.archived).length }}
           activeProjectId={activeProjectId}
           activeSessionId={activeThreadId}
@@ -2042,11 +2118,8 @@ export const Dashboard: React.FC<{
           onToggleCollapsed={() => setSidebarCollapsed(v => !v)}
           onNewSession={(projectId) => {
             if (unifiedLayout) {
-              // One assistant: a new conversation is with Echo; agents are opened from the Agents list.
-              setEnvironment("chat");
-              setCodeConversationOpen(false);
-              setMainPage("chat");
-              void createNewThread(projectId);
+              // One assistant: a new chat is with Echo until you choose someone else in it.
+              void startChat("echo", projectId);
               return;
             }
             if (environment === "agents") { setAgentEditor({ open: true, agent: null }); return; }
@@ -2151,6 +2224,15 @@ export const Dashboard: React.FC<{
                     setCodeConversationOpen(true); setMainPage("code");
                   }} />
               </WidgetEnvProvider>
+            ) : mainPage === "agents" && unifiedLayout ? (
+              <AgentsPage agents={agents} rooms={rooms} chats={overviewRows || []} routines={routines}
+                agentId={agentPageId} onAgent={setAgentPageId}
+                onNewChat={(agent) => void startChat(agent.id)}
+                onOpenChat={(id) => { setEnvironment(threadEnvironment(id)); setMainPage("chat"); switchThread(id); }}
+                onOpenGroup={openRoom}
+                onEdit={(agent) => setAgentEditor({ open: true, agent })}
+                onNewAgent={() => setAgentEditor({ open: true, agent: null })}
+                onRoutines={() => setMainPage("routines")} />
             ) : mainPage === "agents" ? (
               <AgentsHome agents={agents} rooms={rooms}
                 onOpenAgent={(agent) => void openAgentChat(agent)}
@@ -2294,7 +2376,7 @@ export const Dashboard: React.FC<{
                   <PausedNotice apiBase={apiBase} />
                   <SystemCheckNotice apiBase={apiBase} onOpen={() => openSettingsAt("system")} />
                   <ChatThread
-                    contextBar={<div className={`ec-conversation-bar${unifiedLayout ? " is-unified" : ""}`}>{unifiedLayout ? <><strong className="workspace-breadcrumb">{threads.find(thread => thread.id === activeThreadId)?.name || "New conversation"}</strong><span className="es-identity" aria-label="Who is answering, the model, the project and the approval mode">{conversationIdentity.map(part => <span key={part.key} className={`es-identity-${part.key}`} title={part.hint}>{part.text}</span>)}</span></> : <strong className="workspace-breadcrumb"><span>{mainPage === "code" ? "Code · Echo native" : environment === "agents" ? "Agents" : "Chat"}</span><i aria-hidden>/</i>{threads.find(thread => thread.id === activeThreadId)?.name || "New chat"}</strong>}<div className="workspace-header-actions">{mainPage === "code" ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setCodeConversationOpen(false)}>Workspace</button> : null}{environment === "agents" && activeRoom?.kind === "direct" && roomMembers[0] ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setAgentEditor({ open: true, agent: roomMembers[0] })}>{roomMembers[0].name}'s profile</button> : null}{!rightOpen && !voiceConversationMode && activeThreadId ? (
+                    contextBar={<div className={`ec-conversation-bar${unifiedLayout ? " is-unified" : ""}`}>{unifiedLayout ? <><strong className="workspace-breadcrumb">{openRow ? chatTitle(openRow) : chatTitle({ title: threads.find(thread => thread.id === activeThreadId)?.name || "", kind: "echo", agents: [] })}</strong><span className="es-identity" aria-label="Who is answering, the model, the project and the approval mode">{conversationIdentity.map(part => <span key={part.key} className={`es-identity-${part.key}`} title={part.hint}>{part.text}</span>)}</span></> : <strong className="workspace-breadcrumb"><span>{mainPage === "code" ? "Code · Echo native" : environment === "agents" ? "Agents" : "Chat"}</span><i aria-hidden>/</i>{threads.find(thread => thread.id === activeThreadId)?.name || "New chat"}</strong>}<div className="workspace-header-actions">{mainPage === "code" ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setCodeConversationOpen(false)}>Workspace</button> : null}{environment === "agents" && activeRoom?.kind === "direct" && roomMembers[0] ? <button className="es-btn es-btn-quiet es-btn-sm" onClick={() => setAgentEditor({ open: true, agent: roomMembers[0] })}>{roomMembers[0].name}'s profile</button> : null}{!rightOpen && !voiceConversationMode && activeThreadId ? (
                     <button
                       type="button"
                       className="rp-toggle workspace-research-button"
@@ -2321,21 +2403,20 @@ export const Dashboard: React.FC<{
                   />
                   </WidgetEnvProvider>
                   {!voiceConversationMode || mainPage !== "chat" ? <div className="input-bar">
-                    {emptyConversation ? <div className="conversation-welcome"><h1>{mainPage === "code" ? "What should we build" : environment === "agents" && activeRoom ? (activeRoom.kind === "direct" && roomMembers[0] ? `What should ${roomMembers[0].name} work on` : "What should the team work on") : "What can I help you with"}{mainPage === "code" && activeProjectId ? <> in <span>{projects.find(project => project.id === activeProjectId)?.name || "this project"}</span></> : null}?</h1><WelcomeTypewriter coding={mainPage === "code"} agents={environment === "agents"} /></div> : null}
+                    {emptyConversation && newChat ? <div className="conversation-welcome has-echo">
+                      <WelcomeTitle text={`What should ${activeRoom?.kind === "group" ? "the team" : roomMembers[0]?.name || "Echo"} do?`} onTyped={setTitleTyped} />
+                      <WelcomeTypewriter agents={Boolean(activeRoom)} waiting={!titleTyped} />
+                    </div> : emptyConversation ? <div className="conversation-welcome"><h1>{mainPage === "code" ? "What should we build" : environment === "agents" && activeRoom ? (activeRoom.kind === "direct" && roomMembers[0] ? `What should ${roomMembers[0].name} work on` : "What should the team work on") : "What can I help you with"}{mainPage === "code" && activeProjectId ? <> in <span>{projects.find(project => project.id === activeProjectId)?.name || "this project"}</span></> : null}?</h1><WelcomeTypewriter coding={mainPage === "code"} agents={environment === "agents"} /></div> : null}
                     <TaskStrip live={lean.live} streaming={streaming} threadId={activeThreadId} apiBase={apiBase} />
                     <LiveStatusPill live={streaming ? lean.live : null} onStop={stopActiveTurn} />
                     {/* One card: session strip, the text box, then tools · context · send */}
                     <ComposerInput
+                      start={newChat ? <NewChatBar agents={agents} room={activeRoom}
+                        onAgent={(id) => chooseAgent(activeThreadId, id)} onSeveral={() => setRoomDialog({ open: true, room: null })} /> : undefined}
+                      mascot={newChat && !followUps.items.length && !followUps.unsent.length && !followUps.notice ? <ComposerEcho text={input} /> : undefined}
                       coding={mainPage === "code"}
-                      threads={threads} projects={projects} activeThreadId={activeThreadId}
-                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError || settingError}
-                      folderPathFromDrop={folderPathFromDrop} attachFolder={attachFolder} onRemoveFolder={async () => {
-                        const response = await fetch(`${apiBase}/projects/deactivate?thread_id=${encodeURIComponent(activeThreadId)}`, { method: "POST" });
-                        if (!response.ok) return;
-                        const data = await response.json();
-                        setActiveProjectId(""); setThreadState(data.thread_state || null);
-                        setThreads(items => items.map(item => item.id === activeThreadId ? { ...item, projectId: "" } : item));
-                      }}
+                      activeThreadId={activeThreadId} providerError={providerError || settingError}
+                      folderPathFromDrop={folderPathFromDrop} attachFolder={attachFolder}
                       textareaRef={textareaRef} input={input} onInput={updateComposerInput}
                       onSend={() => void (streaming ? queueFromComposer() : sendText())}
                       busy={streaming} onSteer={() => void steerFromComposer()}
@@ -2349,6 +2430,9 @@ export const Dashboard: React.FC<{
                       toolbar={
                         <ComposerToolbar apiBase={apiBase}
                           onPermissions={() => openSettingsAt("permissions")}
+                          project={<ProjectChip projects={projects} projectId={activeProjectId} disabled={!activeThreadId}
+                            folder={String(threadState?.workspace_root || threadState?.project_path || "")}
+                            onProject={chooseProject} onFolder={() => attachFolder()} />}
                           onProviderSettings={() => openSettingsAt("models")}
                           listening={listening} voicePhase={voicePhase} voiceNotice={voiceNotice}
                           voiceInputLevel={voiceInputLevel} startMic={() => void start()} stopMic={() => void stop()}
