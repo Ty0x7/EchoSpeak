@@ -44,7 +44,11 @@ npm run dev                        # http://localhost:5174/app
 ```
 
 On Arch or CachyOS (PEP 668), install with `./.venv/bin/python -m pip install -r requirements.txt`.
-Don't use `scripts/install.sh`: it is an older installer, and the repository address in it is a placeholder.
+
+On Linux, `scripts/install.sh` does these steps for you. It needs git and a `python3` that is 3.11 or 3.12,
+installs into `~/.local/share/echospeak-app` (or the folder in `INSTALL_DIR`) and writes a `start` script there.
+Run it again and it moves the previous copy aside instead of deleting it. Chats and settings stay in that old
+copy; they are not carried over.
 
 ## 2. Pick a model
 
