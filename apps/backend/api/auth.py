@@ -88,7 +88,7 @@ def _api_auth_ok(headers: Any, host: str) -> bool:
     if not expected:
         return False
     provided = _extract_api_auth_key_from_headers(headers)
-    return bool(provided and hmac.compare_digest(provided, expected))
+    return bool(provided and hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")))
 
 
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1", "tauri.localhost"}

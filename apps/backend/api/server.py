@@ -37,6 +37,7 @@ from api.auth import (
     _ALLOWED_ORIGINS,
     _PUBLIC_AUTH_PATHS,
     _api_auth_ok,
+    _extract_api_auth_key_from_headers,
     _get_client_ip,
     _local_request_guard,
 )
@@ -554,6 +555,29 @@ def _check_rate_limit(client_ip: str) -> tuple[bool, int]:
         return True, RATE_LIMIT_REQUESTS - current_count - 1
 
 
+def _failed_sign_in(request: Request) -> bool:
+    """The request carries a key and it is the wrong one. No key at all isn't a sign-in, and public paths (another
+    agent calling /a2a) carry their caller's own key."""
+    return bool(
+        request.method.upper() != "OPTIONS"
+        and request.url.path not in _PUBLIC_AUTH_PATHS
+        and _extract_api_auth_key_from_headers(request.headers)
+        and not _api_auth_ok(request.headers, _get_client_ip(request))
+    )
+
+
+def _too_many_requests() -> Response:
+    return Response(
+        content='{"detail":"Rate limit exceeded. Try again later.","code":"rate_limited"}',
+        status_code=429,
+        media_type="application/json",
+        headers={
+            "Retry-After": str(max(1, int(RATE_LIMIT_WINDOW))),
+            "X-RateLimit-Remaining": "0",
+        },
+    )
+
+
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     """Rate limit requests per client IP.
@@ -564,6 +588,10 @@ async def rate_limit_middleware(request: Request, call_next):
     """
     path = request.url.path
     method = request.method
+    if _failed_sign_in(request):
+        # Limited on every route, and counted apart: a caller with the right key at the same address isn't held up.
+        allowed, _ = _check_rate_limit(f"wrong key from {_get_client_ip(request)}")
+        return await call_next(request) if allowed else _too_many_requests()
     if _rate_limit_exempt(path, method):
         response = await call_next(request)
         response.headers["X-RateLimit-Policy"] = "safe-get-exempt"
@@ -573,16 +601,7 @@ async def rate_limit_middleware(request: Request, call_next):
     allowed, remaining = _check_rate_limit(client_ip)
 
     if not allowed:
-        retry_after = max(1, int(RATE_LIMIT_WINDOW))
-        return Response(
-            content='{"detail":"Rate limit exceeded. Try again later.","code":"rate_limited"}',
-            status_code=429,
-            media_type="application/json",
-            headers={
-                "Retry-After": str(retry_after),
-                "X-RateLimit-Remaining": "0",
-            },
-        )
+        return _too_many_requests()
 
     response = await call_next(request)
     response.headers["X-RateLimit-Remaining"] = str(remaining)
