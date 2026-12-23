@@ -933,9 +933,11 @@ class LeanSession:
     def _continuation_agent(self, name: str, default_persona: AgentPersona) -> AgentPersona:
         pool = self._members() or self.personas.list()
         # The check sees "Glados (Builder; can: …)" and may copy it whole.
-        wanted = name.split("(")[0].strip().lstrip("@").casefold()
-        for persona in pool:
-            if wanted and wanted in {persona.name.casefold(), persona.id.casefold()}:
+        # An agent's own name can hold brackets ("Bob (QA)"), so the longest name the text starts with wins.
+        wanted = name.strip().lstrip("@").casefold()
+        for label, persona in sorted(((label.strip().casefold(), p) for p in pool for label in (p.name, p.id)),
+                                     key=lambda row: -len(row[0])):
+            if label and (wanted == label or re.match(r"\s*\(", wanted[len(label):]) and wanted.startswith(label)):
                 return persona
         claimer = (self.job.claim or {}).get("by", "") if self.job else ""
         for persona in pool:
