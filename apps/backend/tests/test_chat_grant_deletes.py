@@ -20,12 +20,23 @@ from agent.lean.toolbox import NATIVE_POLICY_FLAGS, NativeTool, Toolbox
 INSTALL = {"command": "npm install", "network": True}
 DISCARDS = ["rm -rf src", "/bin/rm -rf src", "git reset --hard", "git clean -fd", "git push --force", "git branch -D old",
             "git stash drop", "find . -name '*.py' -delete", "truncate -s 0 notes.md", "sh -c 'rm -rf src'",
-            "python3 -c \"import shutil; shutil.rmtree('src')\""]
+            "python3 -c \"import shutil; shutil.rmtree('src')\"",
+            # Uncommitted work, however git is told to drop it.
+            "git checkout .", "git checkout HEAD -- src", "git reset -q --hard HEAD~1", "git switch -f main", "git stash -u",
+            "git worktree remove --force ../x", "git -C sub stash"]
+# Branches and tags deleted or moved by force, and what git keeps to undo with.
+HISTORY = ["git branch -f main HEAD~3", "git branch -M main", "git checkout -B main HEAD~3", "git switch -C main HEAD~3",
+           "git branch --force main HEAD~3", "git tag -d v1", "git tag --delete v1", "git tag -f v1",
+           "git tag -afm 'again' v1", "git update-ref -d refs/heads/x", "git reflog expire --expire=now --all",
+           "git reflog delete HEAD@{1}", "git gc --prune=now", "git prune", "git -C sub tag -d v1", "sh -c 'git tag -d v1'"]
 FLOOR = ["rm -rf ~", "wipefs -a /dev/sdz", "chmod -R 777 /"]
 WINDOWS = ["Remove-Item -Recurse src", "del notes.md", "rd /s /q src", "cmd /c \"del notes.md\"", "ls; ri src",
            "Get-ChildItem | ForEach-Object { del $_ }", "[System.IO.File]::Delete('notes.md')", "Clear-Content notes.md"]
 ORDINARY = ["pytest -q", "npm run build", "git status", "git commit -m 'Delete button: new colour'", "curl https://example.com",
-            "mv a.txt b.txt", "npm run format", "python cleanup.py", "echo del", "git checkout -b feature"]
+            "mv a.txt b.txt", "npm run format", "python cleanup.py", "echo del", "git checkout -b feature",
+            "git commit --amend --no-edit", "git reset --soft HEAD~1", "git reset HEAD~1", "git tag v1",
+            "git tag -a v1 -mfixed", "git tag -l", "git branch --list", "git switch -cfixC", "git branch -m new", "git reflog", "git gc",
+            "git prune -n", "git stash list", "grep -c del src/a.py", "python3 -c \"x=1; del x\"", "python3 -c 'del x'"]
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +91,15 @@ def _terminal(*commands):
     return [("terminal", c if isinstance(c, dict) else {"command": c}) for c in commands]
 
 
+@pytest.mark.parametrize("command", HISTORY)
+def test_a_grant_does_not_cover_dropping_history_online(monkeypatch, tmp_path, command):
+    # Offline in the sandbox these have no card of their own; here the internet access asks.
+    session = "grant-" + uuid.uuid4().hex[:8]
+    _play(monkeypatch, tmp_path, _terminal(INSTALL), ["always"], session=session)
+    ran, cards, _ = _play(monkeypatch, tmp_path, _terminal({"command": command, "network": True}), [], session=session)
+    assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False
+
+
 @pytest.mark.parametrize("command", DISCARDS + FLOOR)
 def test_a_grant_given_on_another_card_does_not_cover_a_delete(monkeypatch, tmp_path, command):
     ran, cards, _ = _play(monkeypatch, tmp_path, _terminal(INSTALL, command), ["always"])
@@ -104,10 +124,38 @@ def test_the_floor_asks_after_a_grant_even_with_approvals_off(monkeypatch, tmp_p
     assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False
 
 
-@pytest.mark.parametrize("command", DISCARDS + WINDOWS)
+@pytest.mark.parametrize("command", DISCARDS + HISTORY)
 def test_on_this_pc_a_grant_does_not_cover_a_delete(monkeypatch, tmp_path, command):
     ran, cards, _ = _play(monkeypatch, tmp_path, _terminal("npm test", command), ["always"], where="host")
     assert ran == ["npm test"] and len(cards) == 2 and cards[1]["grantable"] is False
+
+
+def _on_windows(monkeypatch):
+    # The name only: the loop and pathlib keep running on this system.
+    monkeypatch.setattr(approvals, "os", SimpleNamespace(name="nt"), raising=False)
+
+
+@pytest.mark.parametrize("command", WINDOWS)
+def test_on_windows_a_grant_does_not_cover_a_delete(monkeypatch, tmp_path, command):
+    _on_windows(monkeypatch)
+    ran, cards, _ = _play(monkeypatch, tmp_path, _terminal("npm test", command), ["always"], where="host")
+    assert ran == ["npm test"] and len(cards) == 2 and cards[1]["grantable"] is False
+
+
+@pytest.mark.parametrize("command", ["pwsh -c 'ri src'", "powershell.exe -NoProfile -Command \"del notes.md\"", "cmd.exe /c del notes.md"])
+def test_a_windows_shell_started_from_another_system_counts(command):
+    assert approvals.discards_work(None, "terminal", {"command": command})
+
+
+@pytest.mark.parametrize("command", ["grep -c del src/a.py", "python -c \"x=1; del x\"", "py -c 'del x'", "npm run format", "echo del"])
+def test_the_word_del_alone_is_not_a_delete_on_windows(monkeypatch, command):
+    _on_windows(monkeypatch)
+    assert not approvals.discards_work(None, "terminal", {"command": command})
+
+
+def test_a_delete_a_script_hands_to_the_windows_shell_still_counts(monkeypatch):
+    _on_windows(monkeypatch)
+    assert approvals.discards_work(None, "terminal", {"command": "py -c \"import subprocess; subprocess.run('del a.md', shell=True)\""})
 
 
 @pytest.mark.parametrize("where", ["host", "bwrap"])
@@ -128,8 +176,10 @@ def test_a_grant_does_not_turn_a_delete_loose_in_autonomous_mode(monkeypatch, tm
     assert ran == ["npm test"] and not cards and len(held) == 1
 
 
-@pytest.mark.parametrize("command", DISCARDS + WINDOWS + FLOOR + ["git checkout -- ."])
-def test_always_allow_and_autonomous_mode_never_cover_a_delete(command):
+@pytest.mark.parametrize("command", DISCARDS + HISTORY + WINDOWS + FLOOR + ["git checkout -- ."])
+def test_always_allow_and_autonomous_mode_never_cover_a_delete(monkeypatch, command):
+    if command in WINDOWS:
+        _on_windows(monkeypatch)
     for reason in ("this command needs internet access", "this runs directly on your PC, outside the sandbox"):
         assert approvals.scope_for("terminal", {"command": command, "network": True}, reason) is None
 

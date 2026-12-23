@@ -9,6 +9,7 @@ of the whole turn ending.
 from __future__ import annotations
 from agent.atomic_replace import replace as atomic_replace
 
+import os
 import re
 import threading
 import time
@@ -278,15 +279,68 @@ def _on_the_floor(text: str) -> bool:
 _WINDOWS_DELETE = re.compile(
     r"""(?imx)
     \b(?:remove-item|clear-content|clear-recyclebin)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete\b
-    |(?:^|[;&|({]|\s/[ck]\s|\s-c(?:ommand)?\s|\bdo\s)\s*["']?\s*(?:rm|del|erase|rd|ri)(?=\s)
+    |(?:^|[;&|({]|\bcmd(?:\.exe)?\s+/[ck]\s|\b(?:pwsh|powershell)(?:\.exe)?\b[^;&|]*?\s-c(?:ommand)?\s|\bdo\s)
+     \s*["']?\s*(?:rm|del|erase|rd|ri)(?=\s)
     """
 )
+_WINDOWS_SHELL = re.compile(r"(?i)\b(?:pwsh|powershell|cmd)(?:\.exe)?\b")
+# Python's own `del name` in code on the command line removes a variable, not a file.
+_PYTHON_DEL = re.compile(r"""(?ix)(\b(?:python[\d.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-c\s+)("[^"]*"|'[^']*')""")
+
+
+def _windows_delete(command: str) -> bool:
+    """Only where a Windows shell reads the command: elsewhere `del` and `ri` are ordinary words."""
+    if os.name != "nt" and not _WINDOWS_SHELL.search(command):
+        return False
+    return bool(_WINDOWS_DELETE.search(_PYTHON_DEL.sub(
+        lambda m: m[1] + re.sub(r"""(?m)(^["']?|[;:])\s*del\s""", r"\1", m[2]), command)))
+
+
+def _git_drops_history(words: list[str]) -> bool:
+    """`git …` that deletes or moves a branch or tag by force, or clears what git keeps to undo with. Amending and
+    `git reset HEAD~1` are not: they are everyday steps, the files stay and git still has the old commit."""
+    from agent.lean.delete_check import _git_words
+
+    sub, *args = _git_words(words)[1:] or [""]
+    # Letters after one that takes a value (`-mfix`) are its value.
+    valued = {"branch": "u", "tag": "muFn", "checkout": "b", "switch": "c"}.get(sub, "-")
+    letters = "".join(arg[1:].partition(next((c for c in arg[1:] if c in valued), "-"))[0]
+                      for arg in args if re.match(r"-[^-]", arg))
+    if sub == "branch":
+        return bool(set(letters) & set("fMC") or "--force" in args)
+    if sub == "checkout":
+        return "B" in letters
+    if sub == "switch":
+        return "C" in letters or "--force-create" in args
+    if sub == "tag":
+        return bool(set(letters) & {"d", "f"} or {"--delete", "--force"} & set(args))
+    if sub == "update-ref":
+        return True
+    if {"-n", "--dry-run"} & set(args):
+        return False
+    return (sub == "prune" or sub == "reflog" and args[:1] in (["expire"], ["delete"])
+            or sub == "gc" and any(arg.startswith("--prune") for arg in args))
+
+
+def _drops_history(command: str, depth: int = 0) -> bool:
+    from agent.lean import delete_check
+
+    for words in delete_check.simple_commands(command):
+        program = delete_check._base(words[0])
+        if program == "git" or program in delete_check._RUNNERS:
+            git = next((at for at, word in enumerate(words) if delete_check._base(word) == "git"), None)
+            if git is not None and _git_drops_history(words[git:]):
+                return True
+        if depth < 5 and any(_drops_history(inner, depth + 1) for inner in delete_check._scripts(program, words)):
+            return True
+    return False
 
 
 def discards_work(entry: Any, name: str, args: Any) -> bool:
     """A call that deletes or throws away work, or is on the floor: its card is asked every time. No "For this chat"
     answer covers it, given earlier or on that card. The commands are the ones the sandbox card names ("this can
-    delete or overwrite files in your project"), so other commands that ask stay covered by the grant."""
+    delete or overwrite files in your project"), and git commands that drop history; other commands that ask stay
+    covered by the grant."""
     if name in {"terminal", "terminal_run", "process_start"}:
         from agent.lean import delete_check
         from agent.lean.terminal import _WORKSPACE_DESTRUCTIVE
@@ -294,7 +348,8 @@ def discards_work(entry: Any, name: str, args: Any) -> bool:
         args = args if isinstance(args, dict) else {}
         command = str(args.get("command") or args.get("cmd") or "")
         return (catastrophic_command(command) or bool(_WORKSPACE_DESTRUCTIVE.search(command))
-                or bool(_WINDOWS_DELETE.search(command)) or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE))
+                or _windows_delete(command) or _drops_history(command)
+                or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE))
     # An MCP action keeps the grant it has (scope_for offers one per action): many are marked destructive as a whole.
     return str(getattr(entry, "risk_level", "")) == "destructive" and str(getattr(entry, "origin", "")) != "mcp"
 
