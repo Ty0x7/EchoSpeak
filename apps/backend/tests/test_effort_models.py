@@ -114,6 +114,33 @@ def test_an_unknown_model_that_refuses_an_effort_is_asked_again_without_it():
     assert ["reasoning_effort" in body for body in sent] == [True, False]
 
 
+@pytest.mark.parametrize("local", [False, True], ids=["unknown cloud model", "local model"])
+def test_a_refused_effort_is_remembered_by_every_agent_on_the_client(local):
+    client, sent = _client("openai", "gpt-5.9-new", "medium", lambda body: httpx.Response(
+        400, text="Unsupported value: reasoning_effort") if "reasoning_effort" in body else None)
+    if local:
+        client.endpoint = Endpoint("http://127.0.0.1:9/v1", "", "deepseek-r1", "lmstudio", True)
+
+    def ask(effort=""):
+        def run():
+            if effort:
+                client.reasoning_effort = effort
+            assert client.stream_turn([{"role": "user", "content": "Hi"}]).content == "Hi"
+        agent = threading.Thread(target=run)
+        agent.start()
+        agent.join(5)
+
+    for _ in range(3):
+        ask()
+    assert ["reasoning_effort" in body for body in sent] == [True, False, False, False]
+    # A different value may still be accepted: it is tried once, and remembered the same way.
+    ask("high"), ask("high")
+    assert [body.get("reasoning_effort") for body in sent[4:]] == ["high", None, None]
+    # Another model on the same client has refused nothing.
+    client.endpoint = _endpoint("openai", "gpt-5.5")
+    assert client.reasoning_effort == "medium"
+
+
 def test_a_local_model_is_still_asked_to_stop_thinking():
     client = ChatClient(Endpoint("http://127.0.0.1:9/v1", "", "deepseek-r1", "lmstudio", True), reasoning_effort="medium")
     client.reasoning_effort = "none"

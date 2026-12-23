@@ -659,6 +659,7 @@ class ChatClient:
         # "none" turns thinking off (LM Studio honors it for Gemma/Qwen);
         # low/medium/high set its depth. Dropped automatically if rejected.
         self._effort, self._call_effort = reasoning_effort, threading.local()
+        self._refused_efforts: set[tuple[str, str]] = set()     # (model, effort), learned once for every thread
         self._live = None
         # What the current call has cost so far ("prompt" and "completion" as the provider reports them, "chars" that
         # arrived), for a call that ends without a reply. None until the provider accepts it: a refusal costs nothing.
@@ -684,12 +685,12 @@ class ChatClient:
     def reasoning_effort(self) -> str:
         """The effort of this thread's calls. Per thread, because agents answering side by side in a group share one
         client, and the loop changes it for a single call ("none": no new thinking phase). A cloud model that always
-        thinks would refuse "none" and gets its lowest effort."""
+        thinks would refuse "none" and gets its lowest effort. One the server already refused is not sent again: ""."""
         effort = getattr(self._call_effort, "value", self._effort)
         if effort == "none" and not self.endpoint.local:
             controls = thinking_controls(self.endpoint.provider, self.endpoint.model, False)
-            return "low" if controls["supported"] and not controls["toggle"] else "none"
-        return effort
+            effort = "low" if controls["supported"] and not controls["toggle"] else "none"
+        return "" if (self.endpoint.model, effort) in self._refused_efforts else effort
 
     @reasoning_effort.setter
     def reasoning_effort(self, value: str) -> None:
@@ -815,8 +816,7 @@ class ChatClient:
                 return self._stream(body, on_reasoning, on_content, cancel, detect_repetition)
             if "reasoning_effort" in body and exc.status == 400 and "reason" in exc.detail.lower():
                 logger.info("Provider rejected reasoning_effort; retrying without it")
-                self.reasoning_effort = ""
-                body.pop("reasoning_effort", None)
+                self._refused_efforts.add((self.endpoint.model, body.pop("reasoning_effort")))
                 return self._stream(body, on_reasoning, on_content, cancel, detect_repetition)
             raise
 
