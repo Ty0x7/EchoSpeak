@@ -183,6 +183,25 @@ def test_named_agents_answer_in_parallel_then_the_lead_merges(monkeypatch):
     assert saved[2]["agent_role"] == "merge"
 
 
+def test_parallel_replies_keep_the_priority_of_the_chat(monkeypatch):
+    from agent import admission
+
+    seen: dict[str, int] = {}
+
+    class PriorityClient(ScriptedClient):
+        def stream_turn(self, messages, **kwargs):
+            seen[self.turns[0].content] = admission._PRIORITY.get()
+            return super().stream_turn(messages, **kwargs)
+
+    session_id = f"priority-{uuid.uuid4().hex[:6]}"
+    scripts = {a: PriorityClient([ModelTurn(content=f"{a} says")]) for a in ("scout", "forge", "echo")}
+    session, _ = _session(monkeypatch, scripts, room=_room(session_id, ["echo", "scout", "forge"]), session_id=session_id)
+    session.run("@Scout @Forge which option should I use?")
+
+    # 0 is the chat the user waits for; 10 is background work such as summaries and routines (agent/admission.py).
+    assert seen == {"scout says": 0, "forge says": 0, "echo says": 0}
+
+
 def test_agents_on_different_models_take_turns_and_converge(monkeypatch):
     session_id = f"mixed-{uuid.uuid4().hex[:6]}"
     room = _room(session_id, ["echo", "scout", "forge"])

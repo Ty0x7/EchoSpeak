@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import threading
@@ -1235,7 +1236,9 @@ class LeanSession:
         for _, turn in turns:
             turn.announce()
         with ThreadPoolExecutor(max_workers=len(turns), thread_name_prefix="lean-fanout") as pool:
-            futures = [pool.submit(turn.run, briefs[persona.id], announce=False) for persona, turn in turns]
+            # Each thread gets this request's context: without it, replies the user waits for queued as background work.
+            futures = [pool.submit(contextvars.copy_context().run, turn.run, briefs[persona.id], announce=False)
+                       for persona, turn in turns]
             results = [future.result() for future in futures]
         success, error = True, ""
         answers: list[tuple[AgentPersona, TurnResult]] = []
