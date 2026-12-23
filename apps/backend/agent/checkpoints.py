@@ -209,6 +209,7 @@ def _create_checkpoint(file_path: str, reason: str) -> Optional[str]:
         "original_path": str(p),
         "backup_path": str(backup_path),
         "mode": mode,
+        "exact": True,  # a byte copy; older versions saved text and replaced what wasn't UTF-8
         "reason": reason,
         "filename": p.name,
         "thread_id": str(context.get("thread_id") or "legacy"),
@@ -278,6 +279,13 @@ def _undo_last_change(thread_id: str, project_root: str) -> str:
         return f"Backup file {Path(backup_path_str).name} not found. Re-run undo if older checkpoints exist."
 
     try:
+        if entry.get("exact") is not True and "\ufffd".encode() in backup_p.read_bytes():
+            # Take the entry out, so it doesn't stand in the way of older ones, but keep the backup
+            _save_index(index)
+            return (f"{orig_p.name} was left as it is. Its backup was made by an older version, which saved some files "
+                    f"with characters missing, and this one looks damaged. The backup is still at {backup_p}. "
+                    "Re-run undo if older checkpoints exist.")
+
         _restore(backup_p, orig_p, entry.get("mode"))
 
         # Save updated index, then remove the backup file from disk: an entry never names a missing backup

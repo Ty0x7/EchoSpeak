@@ -76,6 +76,35 @@ def test_a_backup_from_an_older_version_can_still_be_undone(folder, work):
     assert path.read_text() == "old" and not backup.exists()
 
 
+def test_a_damaged_backup_from_an_older_version_is_not_put_over_a_good_file(folder, work):
+    logo, notes = work / "logo.png", work / "notes.txt"
+    logo.write_bytes(bytes(range(256)))
+    notes.write_text("new")
+    folder.mkdir(parents=True)
+    entries = []
+    for number, (path, text) in enumerate([(notes, "old, ünïcode"), (logo, bytes(range(256)).decode("utf-8", "replace"))]):
+        backup = folder / f"170000000000{number}_{path.name}.bak"
+        backup.write_text(text, encoding="utf-8")
+        entries.append({"timestamp": 1700000000000 + number, "original_path": str(path), "backup_path": str(backup),
+                        "thread_id": "legacy"})
+    (folder / "checkpoints_index.json").write_text(json.dumps(entries))
+
+    refused = cp.undo_last_change("legacy")
+    assert "left as it is" in refused and "older version" in refused and not refused.startswith("Successfully")
+    assert logo.read_bytes() == bytes(range(256)) and Path(entries[1]["backup_path"]).exists()
+    # The step before it is still there.
+    assert cp.undo_last_change("legacy").startswith("Successfully reverted notes.txt")
+    assert notes.read_text(encoding="utf-8") == "old, ünïcode"
+
+
+def test_a_file_that_really_holds_the_replacement_character_can_be_undone(work):
+    path = work / "a.txt"
+    path.write_text("a \ufffd b", encoding="utf-8")
+    _change(path, b"new")
+    assert cp.undo_last_change("legacy").startswith("Successfully reverted")
+    assert path.read_text(encoding="utf-8") == "a \ufffd b"
+
+
 def test_a_restore_that_fails_can_be_tried_again(work, monkeypatch):
     path = work / "a.txt"
     path.write_bytes(b"old")
