@@ -1314,6 +1314,7 @@ class Config:
         # Pictures made on this PC (agent/local_images.py). A preview, off by default: finished pictures aren't
         # checked yet, so it must not be switched on for everyone (agent/image_safety.py).
         self.local_pictures_enabled = os.getenv("LOCAL_PICTURES_ENABLED", "false").lower() == "true"
+        self.local_pictures_model = os.getenv("LOCAL_PICTURES_MODEL", "").strip()  # "": an installed one
         self.voice_local_provider = os.getenv("VOICE_LOCAL_PROVIDER", "windows-sapi").strip() or "windows-sapi"
         self.voice_local_stt_provider = os.getenv("VOICE_LOCAL_STT_PROVIDER", "windows-sapi").strip() or "windows-sapi"
         # Windows SAPI exists only on Windows; elsewhere read-aloud defaults to Kokoro on the CPU.
@@ -1944,6 +1945,7 @@ class Config:
             "allow_voice_actions",
             "allow_generation_actions",
             "local_pictures_enabled",
+            "local_pictures_model",
             "voice_local_provider",
             "voice_local_stt_provider",
             "voice_local_tts_provider",

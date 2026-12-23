@@ -21,7 +21,6 @@ import shutil
 import signal
 import stat
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
@@ -67,7 +66,10 @@ class Model:
     files: dict[str, str]        # engine option -> key in FILES
     options: tuple[str, ...]
     steps: int
-    license: dict[str, Any]      # name, url, summary
+    fits: str                    # on an 8 GB card, in plain words
+    license: dict[str, str]      # name, url, summary; "confirm": what the person must say yes to; "notice": shown with it
+    tested: bool = False         # made pictures with these files and this engine release
+    suggest: bool = True         # may be used without being chosen; False: only ever the person's own choice
 
 
 ENGINE_RELEASE = "master-1292-3375dd8"
@@ -92,14 +94,63 @@ FILES = {
     "flux1-vae": _hf("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5",
                      "split_files/vae/ae.safetensors", 335304388,
                      "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"),
+    "flux3-klein": _hf("unsloth/flux-3-image-klein-GGUF", "12ef13ce920d53f45fe805093910c899668b9e76",
+                       "flux-3-image-klein-Q6_K.gguf", 4799886240,
+                       "a33abd53ee3484cb9aec0a81c4bc5227e0a0fc40a67e645834f3253195cf5ed8"),
+    "qwen3-vl-4b": _hf("Qwen/Qwen3-VL-4B-Instruct-GGUF", "1cd86afb9a95c410a6038ab3b40d8b578c892266",
+                       "Qwen3VL-4B-Instruct-Q4_K_M.gguf", 2497281664,
+                       "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"),
+    "flux2-vae": _hf("Comfy-Org/Flux-2-Klein-4B", "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965",
+                     "split_files/vae/flux2-vae.safetensors", 336211292,
+                     "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
+    "qwen-image-turbo": _hf("unsloth/Qwen-Image-2.1-Turbo-GGUF", "bd53e520a64472adaff780da0b2f2d7eb1605e30",
+                            "qwen-image-2.1-turbo-Q4_K_M.gguf", 4199565120,
+                            "8940e8b522af886e0c0f5afddf720e82dd223cb9a43580b5f61c4d740452ac20"),
+    "qwen3-vl-8b": _hf("Qwen/Qwen3-VL-8B-Instruct-GGUF", "f982a07559d4a2f6c8744d840bf6fccab30eea96",
+                       "Qwen3VL-8B-Instruct-Q4_K_M.gguf", 5027784800,
+                       "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"),
+    "qwen-image-vae": _hf("Comfy-Org/Qwen-Image-2.1", "aacf31a6d48e707f352ecba714cee0680da3479b",
+                          "vae/qwen_image_2.1_vae_bf16.safetensors", 675509688,
+                          "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"),
+    "flux2-klein": _hf("unsloth/FLUX.2-klein-4B-GGUF", "a09d5bb51ac4000ccd9643d10e9db3ed14200508",
+                       "flux-2-klein-4b-Q8_0.gguf", 4300644928,
+                       "24a812e8f9b640e21c784164ea48571d8017ca22873696f4badeeabb006d509c"),
 }
 
 RECOMMENDED = "z-image-turbo"
 MODELS = {m.id: m for m in (
     Model("z-image-turbo", "Z-Image-Turbo", "Alibaba's Tongyi lab",
           {"--diffusion-model": "z-image-turbo", "--llm": "qwen3-4b", "--vae": "flux1-vae"},
-          ("--cfg-scale", "1.0"), 8,
+          ("--cfg-scale", "1.0"), 8, "Should fit an 8 GB card.",
           {"name": "Apache 2.0", "url": "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
+           "summary": "Free, also for business use."}),
+    Model("flux-3-image-klein", "FLUX.3 Image Klein", "Black Forest Labs",
+          {"--diffusion-model": "flux3-klein", "--llm": "qwen3-vl-4b", "--vae": "flux2-vae"},
+          ("--cfg-scale", "1.0", "--sampling-method", "euler"), 16, "Should fit an 8 GB card.",
+          {"name": "FLUX Kommunity License",
+           "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md",
+           "summary": "Free for personal use. A business may use the pictures only while it earns less than US$5 million a "
+                      "year, and must filter or review them and say they were made by AI where the law asks for it. The "
+                      "maker can end the licence.",
+           "confirm": "I've read the licence and agree to it.",
+           "notice": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright "
+                     "Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR "
+                     "OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN "
+                     "CONNECTION WITH USE OF THIS MODEL."}),
+    Model("qwen-image-2.1-turbo", "Qwen-Image-2.1-Turbo", "Alibaba's Qwen team",
+          {"--diffusion-model": "qwen-image-turbo", "--llm": "qwen3-vl-8b", "--vae": "qwen-image-vae"},
+          ("--cfg-scale", "1.0", "--sampling-method", "euler", "--sigmas", "qwen-image-2.1-turbo"), 8,
+          "Tight on an 8 GB card: parts wait in normal memory, so it can be slow.",
+          {"name": "Qwen Research License",
+           "url": "https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE",
+           "summary": "Only for research or evaluation. Business use needs a separate licence from the maker.",
+           "confirm": "I've read the licence and will use this model for research or evaluation only.",
+           "notice": "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) 2026 Hangzhou Tongyi "
+                     "Laboratory Technology Co., Ltd. All Rights Reserved."}, suggest=False),
+    Model("flux-2-klein-4b", "FLUX.2 klein 4B", "Black Forest Labs",
+          {"--diffusion-model": "flux2-klein", "--llm": "qwen3-4b", "--vae": "flux2-vae"},
+          ("--cfg-scale", "1.0"), 4, "Should fit an 8 GB card.",
+          {"name": "Apache 2.0", "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
            "summary": "Free, also for business use."}),
 )}
 
@@ -109,6 +160,8 @@ _IDLE = {"running": False, "model": "", "message": "", "error": "", "stopped": F
 _STATE: dict[str, Any] = dict(_IDLE)
 _FILE: dict[str, Any] = {"downloaded": 0}   # the shared downloader's progress on the file it is on
 _FETCHED = 0                                # bytes of this install's files that are finished
+_TOTAL = 0                                  # bytes this install set out to have, without files that were already here
+_MAKING = ""                                # the model a picture is being made with right now
 _PROCESSES: set[subprocess.Popen] = set()
 
 
@@ -150,13 +203,16 @@ def installed(model_id: str = "") -> bool:
     return _engine() is not None and any(all(_have(f) for f in _needed(m)) for m in models)
 
 
-def installing() -> bool:
-    return bool(_STATE["running"])
+def installing(model_id: str = "") -> bool:
+    return bool(_STATE["running"]) and (not model_id or _STATE["model"] == model_id)
 
 
 def current_model() -> str:
-    """The model the next picture is made with, or the recommended one when nothing is installed."""
-    return RECOMMENDED
+    """The model the next picture is made with: the person's choice, else an installed one, else the recommended one."""
+    chosen = str(getattr(config, "local_pictures_model", "") or "")
+    if chosen in MODELS and installed(chosen):
+        return chosen
+    return next((m.id for m in MODELS.values() if m.suggest and installed(m.id)), RECOMMENDED)
 
 
 def _remaining(model: Model) -> int:
@@ -190,12 +246,7 @@ def _free_bytes() -> int:
 def _install_state() -> dict[str, Any]:
     with _LOCK:
         state = dict(_STATE)
-        model = MODELS.get(state["model"])
-        total = sum(f.size for f in _needed(model)) + ENGINE.size if model else 0
-        done = min(total, _FETCHED + int(_FILE["downloaded"])) if state["running"] else 0
-        if model and not state["running"]:
-            done = max(0, total - _remaining(model))
-        return {**state, "downloaded": done, "total": total}
+        return {**state, "downloaded": min(_TOTAL, _FETCHED + int(_FILE["downloaded"])), "total": _TOTAL}
 
 
 def status() -> dict[str, Any]:
@@ -206,7 +257,9 @@ def status() -> dict[str, Any]:
         "current": current_model(), "free_bytes": _free_bytes(), "install": _install_state(),
         "models": [{
             "id": m.id, "label": m.label, "maker": m.maker, "installed": installed(m.id),
-            "recommended": m.id == RECOMMENDED, "download_bytes": _remaining(m), "license": dict(m.license),
+            "recommended": m.id == RECOMMENDED, "tested": m.tested, "fits": m.fits, "download_bytes": _remaining(m),
+            "removable_bytes": sum(_on_disk(f) for f in _own_files(m)),
+            "license": {"confirm": "", "notice": "", **m.license},
         } for m in MODELS.values()],
     }
 
@@ -224,13 +277,16 @@ def download_line() -> str:
     return f"Downloading the picture maker: {_gb(state['downloaded'])} of {_gb(state['total'])} GB"
 
 
-def start_install(model_id: str) -> dict[str, Any]:
+def start_install(model_id: str, *, accept_license: bool = False) -> dict[str, Any]:
     """Download and check the engine and one model. Only ever called because the person pressed the button."""
+    global _FETCHED, _TOTAL
     from agent import privacy
 
     model = MODELS.get(model_id)
     if model is None:
         raise ValueError("Unknown picture model.")
+    if model.license.get("confirm") and not accept_license:
+        raise ValueError(f"Read the {model.license['name']} and confirm it before downloading {model.label}.")
     if not enabled():
         raise ValueError("Turn on Pictures on this PC (preview) in Creations settings first.")
     if reason := unsupported():
@@ -251,9 +307,55 @@ def start_install(model_id: str) -> dict[str, Any]:
             raise ValueError(f"There isn't enough disk space. The download needs {_gb(remaining + SPARE_BYTES)} GB "
                              f"free, and you have {_gb(free)} GB.")
         _CANCEL.clear()
+        _FETCHED, _FILE["downloaded"] = 0, 0
+        _TOTAL = sum(f.size for f in ([] if _engine() else [ENGINE]) + [f for f in _needed(model) if not _have(f)])
         _STATE.update(_IDLE, running=True, model=model_id)
         threading.Thread(target=_install, args=(model,), name="pictures-install", daemon=True).start()
     return _install_state()
+
+
+def _own_files(model: Model) -> list[PinnedFile]:
+    """This model's files that no other installed model needs."""
+    shared = {key for m in MODELS.values() if m.id != model.id and installed(m.id) for key in m.files.values()}
+    return [FILES[key] for key in model.files.values() if key not in shared]
+
+
+def _on_disk(item: PinnedFile) -> int:
+    path = _path(item)
+    return sum(p.stat().st_size for p in (path, path.with_suffix(path.suffix + ".part")) if p.exists())
+
+
+def _save_choice(model_id: str) -> None:
+    from api.routes.settings import _apply_settings_patch
+    _apply_settings_patch({"local_pictures_model": model_id})
+
+
+def choose(model_id: str) -> None:
+    if model_id not in MODELS or not installed(model_id):
+        raise ValueError("Download this picture model first.")
+    _save_choice(model_id)
+
+
+def remove(model_id: str) -> None:
+    """Delete one model's files, except the ones another installed model shares. The engine goes with the last model."""
+    model = MODELS.get(model_id)
+    if model is None:
+        raise ValueError("Unknown picture model.")
+    with _LOCK:
+        if _STATE["running"]:
+            raise ValueError("Wait for the download, or stop it first.")
+        if _MAKING:
+            raise ValueError("A picture is being made. Try again when it's done.")
+        for item in _own_files(model):
+            path = _path(item)
+            for file in (_checked(item), path, path.with_suffix(path.suffix + ".part"),
+                         path.with_suffix(path.suffix + ".part.json")):
+                file.unlink(missing_ok=True)
+        if not installed():
+            shutil.rmtree(ROOT / "engine", ignore_errors=True)
+        _STATE.update(_IDLE)
+    if getattr(config, "local_pictures_model", "") == model_id:
+        _save_choice("")
 
 
 def cancel_install() -> dict[str, Any]:
@@ -274,27 +376,22 @@ def _fetch(item: PinnedFile) -> Path:
             download(item.url, target, item.sha256, item.size, state=_FILE, cancel=_CANCEL)
         record = _checked(item)
         record.write_text(json.dumps([item.sha256, item.size, target.stat().st_mtime_ns]), encoding="utf-8")
-    with _LOCK:
-        _FETCHED += item.size
-        _FILE["downloaded"] = 0
+        with _LOCK:
+            _FETCHED += item.size
+            _FILE["downloaded"] = 0
     return target
 
 
 def _install(model: Model) -> None:
-    global _FETCHED
     from agent.privacy import PrivacyBlocked
 
     error, stopped = "", False
     try:
-        with _LOCK:
-            _FETCHED, _FILE["downloaded"] = 0, 0
         if _engine() is None:   # first: it is small, and shows whether this PC can run it before the big files come
             archive = _fetch(ENGINE)
             _unpack_engine(archive)
             archive.unlink(missing_ok=True)
             _checked(ENGINE).unlink(missing_ok=True)
-        else:
-            _FETCHED += ENGINE.size
         for item in _needed(model):
             _fetch(item)
     except InterruptedError:
@@ -452,38 +549,48 @@ def _tail(log: Path, size: int = 4000) -> str:
 
 def generate(job: Any, cancel: threading.Event, say: Callable[[str, float], None]) -> bytes:
     """Make one picture. Returns the engine's PNG; nothing else of the run is left behind."""
+    global _MAKING
     from agent.admission import LOCAL_GATE
-    from agent.lean import gpu_handoff
 
-    model, engine = MODELS.get(job.model), _engine()
-    if model is None or engine is None or not installed(model.id):
-        raise RuntimeError("The picture maker isn't installed.")
     say("Waiting for my turn on the graphics card", 0.0)
     try:
-        with LOCAL_GATE.enter(cancel=cancel, rank=0):
-            say("Making your picture. I'm putting my chat model aside for a moment, so I can't answer until it's done", 0.05)
-            gpu_handoff.free_card(cancel=cancel)
-            _wait_for_card(cancel)
-            work = ROOT / "work"
-            shutil.rmtree(work, ignore_errors=True)   # what a crash left; the gate means no other picture is running
-            work.mkdir(parents=True)
+        with LOCAL_GATE.enter(cancel=cancel, rank=0):   # one picture at a time, and no chat model meanwhile
             try:
-                folder = Path(tempfile.mkdtemp(dir=work))
-                prompt, picture = folder / "prompt.txt", folder / "picture.png"
-                # In a file, not on the command line, where every program on the PC could read it. "<lora:…>" is an
-                # instruction to the engine to load a file, not part of a description.
-                prompt.write_text(re.sub(r"<\s*lora\s*:[^>]*>?", " ", job.prompt, flags=re.IGNORECASE), encoding="utf-8")
-                args = [str(engine)]
-                for option, key in model.files.items():
-                    args += [option, str(_path(FILES[key]))]
-                args += ["--steps", str(model.steps), *model.options, "-W", str(SIZE), "-H", str(SIZE),
-                         "--seed", str((job.settings.seed or 0) % 2**31), "--prompt-file", str(prompt),
-                         "--disable-image-metadata", "-o", str(picture)]
-                _run_engine(args, engine.parent, folder / "engine.log", model.steps, cancel, say)
-                if not picture.is_file():
-                    raise RuntimeError("The picture maker finished without a picture. Try again.")
-                return picture.read_bytes()
+                with _LOCK:   # removing a model takes the same lock
+                    model, engine = MODELS.get(job.model), _engine()
+                    if model is None or engine is None or not installed(model.id):
+                        raise RuntimeError("The picture maker isn't installed.")
+                    _MAKING = model.id
+                return _make(job, model, engine, cancel, say)
             finally:
-                shutil.rmtree(work, ignore_errors=True)
+                _MAKING = ""
     except InterruptedError as exc:
         raise InterruptedError(STOPPED) from exc
+
+
+def _make(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Callable[[str, float], None]) -> bytes:
+    from agent.lean import gpu_handoff
+
+    say("Making your picture. I'm putting my chat model aside for a moment, so I can't answer until it's done", 0.05)
+    gpu_handoff.free_card(cancel=cancel)
+    _wait_for_card(cancel)
+    work = ROOT / "work"
+    shutil.rmtree(work, ignore_errors=True)   # what a crash left; the gate means no other picture is running
+    work.mkdir(parents=True)
+    try:
+        prompt, picture = work / "prompt.txt", work / "picture.png"
+        # In a file, not on the command line, where every program on the PC could read it. "<lora:…>" is an
+        # instruction to the engine to load a file, not part of a description.
+        prompt.write_text(re.sub(r"<\s*lora\s*:[^>]*>?", " ", job.prompt, flags=re.IGNORECASE), encoding="utf-8")
+        args = [str(engine)]
+        for option, key in model.files.items():
+            args += [option, str(_path(FILES[key]))]
+        args += ["--steps", str(model.steps), *model.options, "-W", str(SIZE), "-H", str(SIZE),
+                 "--seed", str((job.settings.seed or 0) % 2**31), "--prompt-file", str(prompt),
+                 "--disable-image-metadata", "-o", str(picture)]
+        _run_engine(args, engine.parent, work / "engine.log", model.steps, cancel, say)
+        if not picture.is_file():
+            raise RuntimeError("The picture maker finished without a picture. Try again.")
+        return picture.read_bytes()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

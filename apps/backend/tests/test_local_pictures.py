@@ -191,6 +191,43 @@ def test_a_broken_download_goes_on_where_it_stopped_and_a_wrong_file_is_refused(
     assert not list((pictures.ROOT / "files").glob("wrong.bin*"))
 
 
+def test_models_share_files_and_licences_are_confirmed_first(pc, monkeypatch):
+    saved = []
+    monkeypatch.setattr(pictures, "_save_choice", lambda model: (saved.append(model),
+                                                                 monkeypatch.setattr(service.config, "local_pictures_model", model)))
+    monkeypatch.setattr(service.config, "local_pictures_model", "")
+    rows = {m["id"]: m for m in pictures.status()["models"]}
+    assert list(rows)[0] == "z-image-turbo" and [m for m in rows if rows[m]["recommended"]] == ["z-image-turbo"]
+    for model in ("flux-3-image-klein", "qwen-image-2.1-turbo"):
+        assert rows[model]["license"]["confirm"] and rows[model]["license"]["notice"]
+        with pytest.raises(ValueError, match="confirm"):
+            pictures.start_install(model)
+
+    pictures.start_install("qwen-image-2.1-turbo", accept_license=True)
+    until(lambda: not pictures.installing())
+    assert pictures.installed("qwen-image-2.1-turbo") and pictures.current_model() == "z-image-turbo"   # never by itself
+    pictures.choose("qwen-image-2.1-turbo")
+    assert pictures.current_model() == "qwen-image-2.1-turbo"
+    pictures.remove("qwen-image-2.1-turbo")
+    assert saved[-1] == "" and pictures._engine() is None and not list((pictures.ROOT / "files").iterdir())
+
+    install()
+    install("flux-2-klein-4b")
+    names = [name for name, _start in pc.gets]
+    assert names.count("qwen3-4b.bin") == 1   # the text reader both use
+    pictures.remove("z-image-turbo")
+    assert pictures.installed("flux-2-klein-4b") and not pictures.installed("z-image-turbo")
+    assert json.loads(pc.ask().output)["status"] == "completed" and pc.jobs.list()[0].model == "flux-2-klein-4b"
+
+
+def test_every_pinned_file_is_complete():
+    for item in (pictures.ENGINE, *pictures.FILES.values()):
+        assert item.size > 0 and len(item.sha256) == 64
+        assert item.url.startswith(("https://huggingface.co/", "https://github.com/leejet/"))
+    assert all("/resolve/main/" not in item.url for item in pictures.FILES.values())
+    assert {key for m in pictures.MODELS.values() for key in m.files.values()} == set(pictures.FILES)
+
+
 def test_an_archive_that_reaches_outside_its_folder_is_not_unpacked(pc, tmp_path):
     archive = tmp_path / "bad.zip"
     with zipfile.ZipFile(archive, "w") as package:

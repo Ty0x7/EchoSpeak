@@ -111,6 +111,11 @@ def pictures():
 
 class PictureInstall(BaseModel):
     model: str = Field(default="z-image-turbo", max_length=80)
+    accept_license: bool = False   # needed where the model's license.confirm isn't empty
+
+
+class PictureModel(BaseModel):
+    model: str = Field(max_length=80)
 
 
 @router.post("/pictures/install")
@@ -118,8 +123,29 @@ def pictures_install(request: PictureInstall):
     """Start or continue a download. Call it only for the person's own press of a button that showed the size."""
     from agent import local_images
     try:
-        local_images.start_install(request.model)
+        local_images.start_install(request.model, accept_license=request.accept_license)
     except (ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return local_images.status()
+
+
+@router.post("/pictures/choose")
+def pictures_choose(request: PictureModel):
+    from agent import local_images
+    try:
+        local_images.choose(request.model)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return local_images.status()
+
+
+@router.post("/pictures/remove")
+def pictures_remove(request: PictureModel):
+    """Delete a downloaded model. Files another installed model needs stay."""
+    from agent import local_images
+    try:
+        local_images.remove(request.model)
+    except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return local_images.status()
 

@@ -416,6 +416,12 @@ The first time, a card in the chat shows the size of the download and your free 
 anything. **Stop** keeps what was fetched, and **Continue** goes on from there. Offline mode and the Downloads switch in
 Settings › Privacy also stop it. Every file is checked against a fixed fingerprint.
 
+Echo offers Z-Image-Turbo, which is free for any use. Creation settings lists three more models you can download, choose
+and remove: FLUX.3 Image Klein, Qwen-Image-2.1-Turbo and FLUX.2 klein 4B. Each shows its size, whether it should fit an
+8 GB card, and its licence. FLUX.3 is free for personal use and has conditions for a business. Qwen-Image-2.1-Turbo is for
+research or evaluation only. Both ask you to confirm that you read the licence. Models that share a file download it
+once, and removing one keeps what another needs. Changing an existing picture isn't possible on this PC yet.
+
 While Echo makes a picture its local chat model leaves the graphics card, so it can't answer until the picture is done.
 **Stop** ends the picture and frees the card. The result appears in the chat and in Creations; the terminal shows where
 the file is saved. The first download is offered in the app, not in the terminal. If you chose Google or ComfyUI for

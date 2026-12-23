@@ -63,7 +63,7 @@ def google_download(url: str, key: str) -> bytes:
 def provider_statuses() -> list[dict]:
     key = bool(config.gemini.api_key)
     from agent import local_images
-    here = local_images.installed()
+    here = local_images.installed(local_images.current_model())
     rows = [
         {"id": "echo-local", "label": "This PC · images (preview)", "locality": "local", "kinds": ["image"],
          "execution_ready": here and local_images.enabled(), "models": [local_images.current_model()],

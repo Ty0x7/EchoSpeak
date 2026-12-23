@@ -33,7 +33,7 @@ def default_image_provider() -> str:
     """
     if not local_images.enabled() or getattr(config, "generation_image_model", ""):
         return "gemini-images"
-    if not local_images.installed() and config.allow_generation_actions and config.gemini.api_key:
+    if not local_images.installed(local_images.current_model()) and config.allow_generation_actions and config.gemini.api_key:
         return "gemini-images"
     return LOCAL
 
@@ -195,7 +195,7 @@ def submit(*, session_id: str, execution_id: str, prompt: str, kind: str, provid
             origin="lean_creation", execution_id=execution_id, prompt=prompt, kind=kind, provider_id=provider, model=model,
             input_asset_ids=inputs,
             settings=settings or GenerationSettings(width=512, height=512, seed=secrets.randbelow(2**32)))
-        if provider == LOCAL and not local_images.installed(model) and not local_images.installing():
+        if provider == LOCAL and not local_images.installed(model) and not local_images.installing(model):
             # Nothing is fetched until the person says yes on the card (start_local_job).
             job.status, job.error_code = "blocked", "needs_download"
             return store.save(job)
