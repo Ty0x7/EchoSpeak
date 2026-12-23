@@ -306,6 +306,8 @@ async def compact_memory(
     try:
         import difflib
 
+        from agent.lean.memory_quality import restates
+
         direct_project_id = project_id if isinstance(project_id, str) else ""
         req = request or MemoryCompactRequest(
             thread_id=thread_id,
@@ -328,19 +330,20 @@ async def compact_memory(
         if not items:
             return {"success": True, "deleted": 0, "kept": 0, "memory_count": 0}
 
-        # Group by type.
-        groups: Dict[str, List[Dict[str, Any]]] = {}
+        # Group by type and by where a memory is recalled: this chat only, or the whole project.
+        groups: Dict[Any, List[Dict[str, Any]]] = {}
         for it in items:
             meta = (it or {}).get("metadata") or {}
             if not isinstance(meta, dict):
                 meta = {}
             mt = str(meta.get("type") or "note").strip().lower() or "note"
-            groups.setdefault(mt, []).append(it)
+            groups.setdefault((mt, meta.get("scope"), meta.get("kind")), []).append(it)
 
         deleted_ids: List[str] = []
         kept_ids: set[str] = set()
+        merged_into: set[str] = set()
 
-        for mt, gitems in groups.items():
+        for gitems in groups.values():
             # Newest first so we prefer keeping the newest canonical.
             gitems.sort(key=lambda x: (x.get("timestamp") or ""), reverse=True)
             canon: List[Dict[str, Any]] = []
@@ -361,9 +364,10 @@ async def compact_memory(
                     if not cid or not ctxt:
                         continue
                     ratio = difflib.SequenceMatcher(a=txt.lower(), b=ctxt.lower()).ratio()
-                    if ratio >= float(req.similarity or 0.94):
+                    if ratio >= float(req.similarity or 0.94) and restates(txt, ctxt):
                         deleted_ids.append(iid)
                         kept_ids.add(cid)
+                        merged_into.add(cid)
                         if is_pinned:
                             try:
                                 agent.memory.update_item(
@@ -381,6 +385,9 @@ async def compact_memory(
                     canon.append(it)
                     kept_ids.add(iid)
 
+        if merged_into:
+            # The copy that goes may be the one in use: the idle clean-up must not retire the other as unused.
+            agent.memory.note_recalled(sorted(merged_into))
         deleted = agent.memory.delete_items(
             deleted_ids,
             thread_id=session_id,

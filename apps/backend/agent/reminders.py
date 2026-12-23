@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from loguru import logger
+
+from agent.local_time import LOCAL, exact, moment
 
 REPEATS = ("none", "daily", "weekdays", "weekly", "monthly")
 CHANNELS = ("desktop", "discord", "telegram")
@@ -38,14 +40,14 @@ MAX_MESSAGE = 500
 # ── time ────────────────────────────────────────────────────────────────
 
 def _now() -> datetime:
-    return datetime.now().astimezone()
+    return datetime.now(LOCAL)
 
 
 def parse_when(when: str, now: Optional[datetime] = None) -> datetime:
     """An exact local time from ISO-style text: 2026-10-25T16:00, 2026-10-25 16:00, 2026-10-25, or 16:00.
 
     A date alone means 9:00 that day; a time alone means the next time it comes round.
-    A time without an offset is local. Raises ValueError with a reason a model can act on.
+    A time without an offset is local, with the UTC offset of its own day. Raises ValueError with a reason a model can act on.
     """
     now = now or _now()
     text = str(when or "").strip().replace("/", "-")
@@ -56,8 +58,9 @@ def parse_when(when: str, now: Optional[datetime] = None) -> datetime:
         hour, minute = int(clock.group(1)), int(clock.group(2))
         if clock.group(3):
             hour = hour % 12 + (12 if clock.group(3).lower() == "pm" else 0)
-        at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return at if at > now else at + timedelta(days=1)
+        wall = now.replace(tzinfo=None, hour=hour, minute=minute, second=0, microsecond=0)
+        at = moment(wall, now)
+        return at if at > now else moment(wall + timedelta(days=1), now)
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
             day = date.fromisoformat(text)
@@ -67,9 +70,8 @@ def parse_when(when: str, now: Optional[datetime] = None) -> datetime:
     except ValueError as exc:
         raise ValueError(f"couldn't read {when!r} as a time; use the form 2026-10-25T16:00 (now is "
                          f"{now.strftime('%Y-%m-%dT%H:%M')})") from exc
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=now.tzinfo)
-    return at.astimezone(now.tzinfo).replace(second=0, microsecond=0)
+    at = at.replace(second=0, microsecond=0)
+    return moment(at, now) if at.tzinfo is None else exact(at, now.tzinfo)
 
 
 def cron_for(at: datetime, repeat: str) -> str:
@@ -293,10 +295,13 @@ def tools(session_id: str, source: str = "web") -> list:
                 minutes = int(args["in_minutes"])
                 if not 1 <= minutes <= 60 * 24 * 366:
                     raise ValueError("in_minutes must be between 1 and 527040")
-                at = (now + timedelta(minutes=minutes)).replace(second=0, microsecond=0)
+                # Counted in UTC: twenty minutes are twenty minutes when the clocks change in between.
+                at = exact(now.astimezone(timezone.utc) + timedelta(minutes=minutes), now.tzinfo).replace(second=0, microsecond=0)
             else:
                 at = parse_when(str(args.get("when") or ""), now)
             repeat = str(args.get("repeat") or "none").lower()
+            if repeat == "none":
+                at = exact(at, now.tzinfo)  # a time the clocks skip is said as it will ring
             if repeat == "none" and at <= now:
                 raise ValueError(f"{describe(at, now)} has already passed (now is {now.strftime('%A %Y-%m-%d %H:%M')}); "
                                  "pick a later time")

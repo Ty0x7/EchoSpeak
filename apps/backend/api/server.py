@@ -141,6 +141,11 @@ def _endpoint_watch(stop: "threading.Event") -> None:
 _ENDPOINT_WATCH_STOP = threading.Event()
 
 
+def os_delivery_wanted() -> bool:
+    """Show reminders through the desktop's notifications from the backend: Linux only, never in tests."""
+    return sys.platform.startswith("linux") and os.environ.get("ECHOSPEAK_TESTING") != "1"
+
+
 def _unpublish_endpoint() -> None:
     if _SERVE_ADDRESS is None:
         return
@@ -192,6 +197,12 @@ async def lifespan(app: FastAPI):
         companion_service.start()  # reads the Claude Code / Codex hook spool; never blocks startup
     except Exception:
         logger.warning("Echo Companion's observer did not start", exc_info=True)
+    if os_delivery_wanted():
+        # Reminders while no desktop app is open: the backend shows them itself (agent/notifications.py).
+        from agent import notifications as _notifications
+
+        threading.Thread(target=_notifications.run_os_delivery, args=(_ENDPOINT_WATCH_STOP,),
+                         name="os-notifications", daemon=True).start()
     build_id = (
         os.environ.get("ECHOSPEAK_BUILD_ID")
         or os.environ.get("ECHOSPEAK_DESKTOP_INSTANCE_ID")
@@ -519,6 +530,45 @@ _RATE_LIMIT_SAFE_GET_PREFIXES = (
 )
 
 
+# What the app asks for again and again by itself, some of it several times a second. Each answer comes from memory
+# or a small local file. Work that runs commands or a model (git views, searches, /query) is not listed.
+_APP_POLLS = re.compile(
+    r"/media-runtime/voice/(?:speak/state|setup|drama3|kokoro/setup)"
+    r"|/lean/(?:stop-status|work|approvals|agents|task-list|notifications|status)"
+    r"|/companion/presentation|/privacy/status|/startup/readiness|/avatar/config|/embeddings/local/status"
+    r"|/onboarding/local-models/jobs/[^/]+"
+    r"|/creations(?:/jobs/[^/]+|/local/setup|/assets/[^/]+/content)?|/media/assets/[^/]+/content"
+    r"|/echo-code/external-sessions/[^/]+|/workbench/[^/]+/activity"
+)
+# Stopping something, or answering an agent that waits for the owner.
+_OWNER_CONTROL = re.compile(
+    r"/(?:cancel|stop|stop-all|stop-servers|approve|reject|dismiss)$|/approvals/[^/]+$"
+    r"|^/lean/(?:work|agent-proposals)/[^/]+$"
+)
+
+
+def _owner_never_waits(request: Request, client_ip: str) -> bool:
+    """The owner's Stop, cancel and approval answers are never refused, and the app's own polling doesn't use up the
+    limit meant for real requests. Only for a caller the API accepts, on this computer or with the key: anyone else is
+    counted on every route. A caller that keeps sending wrong keys is counted too, so these routes can't tell a
+    guesser when a key is right."""
+    path, method = request.url.path, request.method.upper()
+    if method == "OPTIONS":
+        return True  # a browser's own question before a request: it carries no key and runs nothing
+    wrong_keys = f"wrong key from {client_ip}"
+    if not _api_auth_ok(request.headers, client_ip):
+        # Public paths (another agent calling /a2a) carry their own keys, which aren't guesses at this one.
+        if path not in _PUBLIC_AUTH_PATHS and _extract_api_auth_key_from_headers(request.headers):
+            _check_rate_limit(wrong_keys)
+        return False
+    polled = _APP_POLLS.fullmatch(path) if method == "GET" else method == "POST" and path == "/lean/notifications/claim"
+    if not polled and not (method == "POST" and _OWNER_CONTROL.search(path)):
+        return False
+    with _rate_limit_lock:
+        recent = [t for t in _rate_limits.get(wrong_keys, ()) if time.time() - t < RATE_LIMIT_WINDOW]
+    return len(recent) < RATE_LIMIT_REQUESTS
+
+
 def _rate_limit_exempt(path: str, method: str) -> bool:
     """Return True only for inexpensive, read-only, non-model routes.
 
@@ -584,7 +634,8 @@ async def rate_limit_middleware(request: Request, call_next):
 
     Safe GET hydration paths are exempt so a completed mutation is never
     misreported as failed solely because a follow-up state read was limited.
-    Mutations still count and must not be blindly retried by clients.
+    Mutations still count and must not be blindly retried by clients, except
+    the owner's own Stop, cancel and approval answers (_owner_never_waits).
     """
     path = request.url.path
     method = request.method
@@ -598,6 +649,8 @@ async def rate_limit_middleware(request: Request, call_next):
         return response
 
     client_ip = _get_client_ip(request)
+    if _owner_never_waits(request, client_ip):
+        return await call_next(request)
     allowed, remaining = _check_rate_limit(client_ip)
 
     if not allowed:
