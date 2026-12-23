@@ -244,7 +244,7 @@ _FAILURE_PREFIXES = (
 _FAILURE_LINE = re.compile(r"^(?:\[[A-Z_]+\]\s+ok=false\b|\[exited with code (?!0\b)-?\d+\b|exitcode=-?\d+\s+status=(?:fail|timeout)\b|channel '[^'\n]*' not found in server\b"
                            r"|server '[^'\n]*' not found\.|'[^'\n]*' is not a text channel\.|file has \d+ lines\. start line \d+ is out of range"
                            r"|found user '[^'\n]*' but no messages in dm\b|discovered dm url \S+ but failed to save\b"
-                           r"|notepad opened and artifact saved to [^\n]*, but typing failed\b|backup file [^\n]* not found\. re-run undo"
+                           r"|notepad opened and artifact saved to [^\n]*, but typing failed\b|backup file [^\n]* not found\. re-run undo|[^\n]* was left as it is\. its backup was made by an older version"
                            r"|skill '[^'\n]*' (?:already exists at|was not found\.)|skill \*\*[^*\n]*\*\* (?:is still experimental|failed activation validation)"
                            r"|🤖 \*\*remote agent response\*\* \(task: `[^`\n]*`, status: (?:failed|rejected|cancell?ed)\))",
                            re.IGNORECASE)

@@ -101,6 +101,7 @@ NOT_DONE = [
     "Checkpoint path is outside the current thread project scope. Undo blocked.",
     "Checkpoint scope could not be verified. Undo blocked.",
     "The undo history can't be read (damaged). Nothing was undone.",
+    "a.txt was left as it is. Its backup was made by an older version, which saved some files with characters missing",
     "Skill 'x' already exists at /s/x. Use a different name",
     "Skill 'x' was not found.",
     "Skill review blocked: disposable validation evidence is required.",
