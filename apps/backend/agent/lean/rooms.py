@@ -210,9 +210,25 @@ _EVERYONE = re.compile(
 
 
 def mentioned_agents(message: str, candidates: list[Any]) -> list[Any]:
-    names = {m.group(1).casefold() for m in _MENTION.finditer(message or "")}
-    if not names:
-        return list(candidates) if len(candidates) > 1 and _EVERYONE.search(message or "") else []
-    if names & {"all", "everyone", "team"}:
+    """The agents a message calls with @, by whole name or id. Names can be several words ("@Plant Doctor", "@Bob (QA)"):
+    the longest one wins at each @, so that never also calls an agent named Plant."""
+    labels = sorted(((label.casefold(), agent.id) for agent in candidates for label in (agent.name.strip(), agent.id) if label),
+                    key=lambda row: -len(row[0]))
+    text = (message or "").casefold()
+    found: set[str] = set()
+    everyone = other = False
+    for at in re.finditer(r"(?<![\w@])@", text):
+        rest = text[at.end():]
+        # A name ends where it ends: "@Jarvis" is not a call to an agent named Jar.
+        called = next((agent_id for label, agent_id in labels
+                       if rest.startswith(label) and not re.match(r"[\w-]", rest[len(label):])), "")
+        if called:
+            found.add(called)
+        elif word := _MENTION.match(text, at.start()):
+            everyone = everyone or word.group(1) in {"all", "everyone", "team"}
+            other = True
+    if everyone:
         return list(candidates)
-    return [agent for agent in candidates if agent.name.casefold() in names or agent.id.casefold() in names]
+    if found or other:
+        return [agent for agent in candidates if agent.id in found]
+    return list(candidates) if len(candidates) > 1 and _EVERYONE.search(message or "") else []

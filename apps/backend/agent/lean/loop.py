@@ -2951,7 +2951,7 @@ class LeanTurn:
         out = []
         for files, stages in reads:
             paths = tuple((target if target.is_absolute() else base / target).resolve()
-                          for target in (Path(f).expanduser() for f in files))
+                          for target in (Path(os.path.expanduser(f)) for f in files))
             out.append((paths, stages))
         return out
 
@@ -3042,7 +3042,7 @@ class LeanTurn:
         (review of #399)."""
         changed = set()
         for path in paths or ():
-            base = Path(str(path)).expanduser()
+            base = Path(os.path.expanduser(str(path)))
             changed.add(str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)))
         for path in list(self._paged):
             if str(Path(path).resolve(strict=False)) in changed:
@@ -3054,7 +3054,7 @@ class LeanTurn:
         if not where or where in (".", "./"):
             self._paged.clear()
             return
-        base = Path(where).expanduser()
+        base = Path(os.path.expanduser(where))
         prefix = str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)).rstrip("/")
         for path in list(self._paged):
             resolved = str(Path(path).resolve(strict=False))
@@ -3252,7 +3252,7 @@ class LeanTurn:
             except ValueError:
                 tokens = command.split()
             raw = [token.lstrip("<>|&;") for token in tokens if not token.startswith("-")]
-            base = Path(str(args.get("cwd") or root)).expanduser()
+            base = Path(os.path.expanduser(str(args.get("cwd") or root)))
             if not base.is_dir():
                 # A made-up folder ("cwd": "/heval-D4-…", live 12 December): the names still mean the project's
                 # files. Without this the denied file was not recorded, and nothing after the denial applied.
@@ -3267,7 +3267,7 @@ class LeanTurn:
         for token in raw:
             if not token.strip():
                 continue
-            path = Path(token).expanduser()
+            path = Path(os.path.expanduser(token))
             path = path if path.is_absolute() else base / path
             try:
                 resolved = path.resolve()
@@ -3287,7 +3287,7 @@ class LeanTurn:
             raw = str(args.get(key) or "").strip().rstrip("/")
             if not raw:
                 continue
-            path = Path(raw).expanduser()
+            path = Path(os.path.expanduser(raw))
             # Still the user's own location (the refused path, beside it, or under it): the boundary refuses it again.
             places = {item for item in refused} | {item.parent for item in refused if item.suffix}
             if any(path == place or place in path.parents for place in places):
@@ -3314,7 +3314,7 @@ class LeanTurn:
             raw = str(args.get(key) or "").strip().rstrip("/")
             if not raw:
                 continue
-            path = Path(raw).expanduser()
+            path = Path(os.path.expanduser(raw))
             named = {raw, str(path)}
             folder = str(path.parent)
             if "/" in folder and folder != "/":
@@ -3938,7 +3938,7 @@ class LeanTurn:
                 tokens = shlex.split(command)
             except ValueError:
                 tokens = command.split()
-            base = Path(str(args.get("cwd") or getattr(self.toolbox, "project_root", "") or ".")).expanduser()
+            base = Path(os.path.expanduser(str(args.get("cwd") or getattr(self.toolbox, "project_root", "") or ".")))
             for token in tokens:
                 token = token.lstrip("<>|&;")
                 if "/" in token or token.startswith("~"):

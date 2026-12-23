@@ -222,7 +222,7 @@ _DANGEROUS_COMMAND = re.compile(
 )
 
 
-def dangerous_command(command: str) -> bool:
+def dangerous_command(command: str, args: Optional[dict[str, Any]] = None) -> bool:
     """A shell command that can change or delete things on this PC."""
     from agent.lean import delete_check
 
@@ -230,8 +230,8 @@ def dangerous_command(command: str) -> bool:
         return True
     # The pattern list grew from PowerShell; the floor below also covers Linux disk and system wipes, and
     # delete_check reads the spellings a word pattern misses (/bin/rm, r''m, an alias, rsync --delete; #452).
-    return (bool(_DANGEROUS_COMMAND.search(command or "")) or catastrophic_command(command)
-            or delete_check.deletes(command, _DANGEROUS_COMMAND))
+    return catastrophic_command(command) or not delete_check.only_text(command, args) and (
+        bool(_DANGEROUS_COMMAND.search(command or "")) or delete_check.deletes(command, _DANGEROUS_COMMAND))
 
 
 # ── the floor: commands that always ask, even with approvals set to "never" ──
@@ -529,7 +529,7 @@ def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "",
         return DESKTOP_SCOPE
     if name in {"terminal", "terminal_run", "process_start"}:
         command = str(args.get("command") or args.get("cmd") or "")
-        if dangerous_command(command) or discards_work(None, name, args) or "delete or overwrite" in reason:
+        if dangerous_command(command, args) or discards_work(None, name, args) or "delete or overwrite" in reason:
             return None
         if "outside the sandbox" in reason:
             return Scope("terminal:host", "Run commands on this PC that aren't dangerous", autonomous=True)

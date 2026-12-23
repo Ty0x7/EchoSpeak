@@ -24,6 +24,8 @@ from config import (
     _CREDENTIAL_REFS_KEY,
     _strip_mcp_secret_overrides,
     write_runtime_override_payload,
+    DAMAGED_COPY_KEY,
+    SettingsNotInUse,
 )
 from agent.credential_broker import CredentialBrokerError
 from agent.state import get_state_store
@@ -40,6 +42,7 @@ from api.deps import (
     _normalize_thread_id,
     _look_up_keys,
     _read_runtime_settings,
+    settings_to_change,
     _reconcile_discord_bot_runtime,
     _reconcile_heartbeat_runtime,
     _reconcile_privacy_runtime,
@@ -522,7 +525,10 @@ def _settings_response() -> "SettingsResponse":
     overrides = _redact_settings_payload(_sanitize_incoming_settings(_read_runtime_settings()))
     from settings_events import current
 
-    return SettingsResponse(settings=s, overrides=overrides, issues=_validate_settings_effective(s),
+    issues = _validate_settings_effective(s)
+    if config.settings_notice:
+        issues.insert(0, {"key": "settings_file", "message": config.settings_notice, "severity": "warning"})
+    return SettingsResponse(settings=s, overrides=overrides, issues=issues,
                             revision=current()["revision"])
 
 
@@ -643,7 +649,10 @@ def _apply_settings_patch_inner(patch: dict) -> None:
     """Persist a settings patch and keep provider, port and open chats consistent."""
     from agent.model_runtime import is_known_local_default_url, local_provider_default_url
 
-    existing = _sanitize_incoming_settings(_read_runtime_settings())
+    saved = settings_to_change()
+    existing = _sanitize_incoming_settings(saved)
+    if DAMAGED_COPY_KEY in saved and "privacy_mode" not in patch:   # still to be told: they haven't chosen a mode yet
+        existing[DAMAGED_COPY_KEY] = saved[DAMAGED_COPY_KEY]
     local_patch = patch.get("local") if isinstance(patch.get("local"), dict) else None
     if local_patch and "provider" in local_patch and "base_url" not in local_patch:
         # Picking another app moves the address with it, unless a custom address was typed.
@@ -654,13 +663,7 @@ def _apply_settings_patch_inner(patch: dict) -> None:
     old_default = _current_default_binding()
     merged = _deep_merge(existing, patch)
     write_runtime_override_payload(merged)
-    try:
-        config.reload()
-    except Exception:
-        if "privacy_mode" in patch:
-            raise
-        # Config reload failure shouldn't brick the API; keep serving.
-        pass
+    config.reload()   # SettingsNotInUse is answered with its reason (api/server.py)
     new_default = _current_default_binding()
     from agent.lean.policy import _SECRET_CACHE
     _SECRET_CACHE.update(at=0, values=[])
@@ -689,7 +692,10 @@ _AUTOCONFIG_LAST = 0.0
 
 def _local_setup_chosen() -> bool:
     """The user (or a previous auto-setup) already picked where models run."""
-    overrides = _read_runtime_settings() or {}
+    try:
+        overrides = settings_to_change()
+    except Exception:
+        return True   # what they chose can't be read now: nothing is chosen for them
     if "use_local_models" in overrides or _CREDENTIAL_REFS_KEY in overrides:   # saved keys that can't be read now
         return True
     local = overrides.get("local") if isinstance(overrides.get("local"), dict) else {}
@@ -730,7 +736,7 @@ def _autoconfigure_local_provider(force: bool = False) -> Optional[dict]:
                     "model_name": found["models"][0],
                 },
             })
-        except (CredentialBrokerError, OSError) as exc:
+        except (CredentialBrokerError, OSError, SettingsNotInUse) as exc:
             if force:   # asked for by hand: say why
                 raise
             logger.warning("Local models were found but could not be saved: {}", exc)

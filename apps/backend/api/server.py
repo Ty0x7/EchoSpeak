@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from version import APP_VERSION
 from agent.credential_broker import CredentialBrokerError
 from config import (
+    SettingsNotInUse,
     config,
     ModelProvider,
 )
@@ -498,6 +499,12 @@ async def credential_store_unavailable(request: Request, exc: CredentialBrokerEr
     """A key that can't be saved or read (a locked or missing keyring) says why, instead of a bare 500."""
     logger.warning("Credential store unavailable for {}: {}", request.url.path, exc)
     return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+@app.exception_handler(SettingsNotInUse)
+async def settings_saved_but_not_in_use(request: Request, exc: SettingsNotInUse):
+    logger.warning("{} {}: {}", request.method, request.url.path, exc)
+    return JSONResponse({"detail": str(exc), "saved": True}, status_code=503)
 
 
 @app.middleware("http")
