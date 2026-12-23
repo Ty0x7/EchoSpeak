@@ -36,7 +36,7 @@ from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
 from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
-from agent.lean import cloud_spend, drift
+from agent.lean import cloud_spend, drift, stop
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
@@ -48,6 +48,7 @@ from agent.lean.recall import REMIND_EVERY, reminder
 from agent.lean.personas import AgentPersona
 from agent.lean.provider import ChatClient, ModelTurn, ProviderError, ToolCall, ToolCallCutOff, extract_text_tool_calls
 from agent.lean.toolbox import Toolbox, ToolResult, call_target, describe_call, safe_args_preview
+from agent.whole_text import WholeChunks, whole_text
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -73,6 +74,12 @@ def _accepts(method: Callable[..., Any], name: str) -> bool:
 
 NUDGE_CONTINUE = ("Your answer was cut off by the output limit. Continue it exactly where it stopped, without repeating "
                   "anything already written and without starting over.")
+# The server's stream broke, or just ended, partway through an answer (ModelTurn.stream_error, broke_off): asked to go
+# on once. If the rest doesn't come, the text stays and CUT_OFF_NOTE says so, as after the last of CONTINUATIONS.
+NUDGE_BROKE_OFF = ("Your last reply broke off partway: the model server stopped sending it. Continue it exactly where it "
+                   "stopped, without repeating anything already written and without starting over. If you were about to "
+                   "call a tool, that call did not run: make it now.")
+CUT_OFF_NOTE = "This reply was cut off before its end. Say “continue” for the rest."
 # All of the output went to reasoning: answer from it instead of reasoning again from scratch.
 NUDGE_REASONING_SPENT = ("Your reasoning used the whole output budget before you wrote the answer. Write the answer now, "
                          "directly and concisely, from what you already worked out. Don't deliberate again.")
@@ -89,13 +96,13 @@ NUDGE_INCOMPLETE = ("Your last reply didn't come through complete: if it contain
 NUDGE_WINDOW_SPENT = ("Your reasoning filled the model's context window before you wrote the answer. Write the answer "
                       "now, directly and concisely, from what you already worked out. Don't deliberate again.")
 CONTINUATIONS = 2
-# A tool call cut off by the output limit is asked for again this many times before the turn says so and stops.
+# A tool call cut off by the output limit is asked for again this many times in a row before the turn says so and stops.
 CUT_CALL_RETRIES = 2
 NUDGE_CUT_CALL = ("Your {tool} call was cut off by the output limit before its arguments were complete, so it did not run "
                   "and nothing was saved. Make the call again now. Keep it small enough to finish: one file per call, "
                   "and a long file in parts. Don't explain first.")
 # A model call that failed for a passing reason (rate limit, server error, dropped connection, a local runner
-# that crashed and reloads) is retried this many times per turn, after these pauses, before the turn ends with
+# that crashed and reloads) is retried this many times in a row, after these pauses, before the turn ends with
 # the error. One hiccup used to end a long task outright. Only calls that streamed nothing visible are retried,
 # and no tool has run at that point, so a retry has no side effect.
 TRANSIENT_RETRIES = 2
@@ -127,8 +134,11 @@ def empty_cause(turn: Any, window: int) -> str:
         used = int(usage.get("total") or 0) or int(usage.get("prompt") or 0) + int(usage.get("completion") or 0)
         return "context_window" if window and used >= window - 64 else "output_limit"
     return "reasoning_only" if str(getattr(turn, "reasoning", "") or "").strip() else "empty"
-# Failed summaries in one turn before compaction stops being tried (the loop trims instead).
+# Failed summaries in a row before compaction is left alone (the loop trims instead) for COMPACT_RETRY_STEPS steps,
+# or until the server refuses the prompt as too long. Then it is tried once more: a server that was busy for a minute
+# used to leave a long turn without summaries until it ran out of window.
 COMPACT_FAILURES = 2
+COMPACT_RETRY_STEPS = 8
 # Where compaction's summary (one, replaced each time) and its list of files read sit in the user's message.
 SUMMARY_MARK = "\n\n[Progress so far on this task, summarized to fit the context window]:\n"
 FILES_MARK = "\n\n[Files read in this request (outlines; read the lines you need again with offset and limit)]:\n"
@@ -611,6 +621,7 @@ class LeanTurn:
         self._original_text: dict[Path, str] = {}
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
         self._outcomes_by_call: dict[str, str] = {}
+        self._outside_calls: set[str] = set()   # this step's calls whose result holds outside text (_note_source)
         self._screen_changed: Optional[float] = None
         # Something opened for the user this turn, and how far the evidence goes (agent/lean/job.py Presented).
         self._presented = Presented()
@@ -626,6 +637,7 @@ class LeanTurn:
         self._trims = 0
         self._trim_note: Optional[dict[str, Any]] = None
         self._compact_failures = 0
+        self._compact_failed_at = 0         # the step of the last failed one
         self._empty_cause = ""  # why the last reply was empty (see empty_cause)
         # Extra fields on agent_start, e.g. who handed this work over.
         self.meta = dict(meta or {})
@@ -655,6 +667,7 @@ class LeanTurn:
         self.claim_nudge_limit = 1
         # Chat (claim_nudge_limit 0): an unbacked "I've saved that" still gets one step to call memory_save.
         self.memory_repair = False
+        self._cut_answer = ""   # an answer cut off partway, while the model is asked for the rest (same step)
         self._no_think_next = False
         # Calls to run before the model's first turn, through the normal tool path ([(name, args)]):
         # Chat reads addresses the user gave without waiting for a small model to notice them.
@@ -695,6 +708,8 @@ class LeanTurn:
         self.cloud: Optional[cloud_spend.CloudMeter] = None
         self._turn_request: str | None = None
         self._steering_rows: list[dict[str, Any]] = []
+        self._steering_at: list[tuple[dict[str, Any], str]] = []   # the message each instruction was added to
+        self._steering_lifted = 0                                  # its characters while a fit runs (_lift_steering)
         self._compact_summary = ""
         self._checkpoint_outputs: dict[str, str] = {}
         self._checkpoint_observations: dict[str, None] = {}
@@ -857,6 +872,17 @@ class LeanTurn:
         """Take back everything a step streamed (its reply was made from a prompt the server cut)."""
         self._retract_text(step)
         self.timeline = [item for item in self.timeline if not (item.get("kind") == "thinking" and item.get("step") == step)]
+        self._put_back(step, self._cut_answer)
+
+    def _put_back(self, step: int, half: str) -> None:
+        """The first part of a cut-off answer, after a try at the rest was taken back: it is the user's already."""
+        if half:
+            self._append_text("text", step, half)
+            self.emit({"type": "agent_token", "step": step, "data": half})
+
+    def _after_cut(self, text: str) -> str:
+        """EchoSpeak's own words after an answer that was cut off: below it, not joined to its last word."""
+        return f"\n\n{text}" if self._cut_answer else text
 
     def _close_thinking(self) -> None:
         for item in reversed(self.timeline):
@@ -868,6 +894,8 @@ class LeanTurn:
         if not text:
             return
         last = self.timeline[-1] if self.timeline else None
+        if kind == "text" and self._cut_answer:   # the rest of an answer joins it, also past a thought or a note
+            last = next((item for item in reversed(self.timeline) if item.get("kind") == "text" and item.get("step") == step), last)
         if last and last.get("kind") == kind and last.get("step") == step:
             last["text"] += text
         else:
@@ -1087,6 +1115,10 @@ class LeanTurn:
         overflow_retries = 0
         transient_retries = 0
         continuations = 0
+        broken_continues = 0
+        ends_early = False      # the answer so far was cut off
+        self._cut_answer = ""
+        limit_cut = False       # some of it was cut by the output limit: an answer, not a lead-in to a lost call
         repetition_retried = False
         step = 0
         too_small = self._window_too_small(messages, tools)
@@ -1124,8 +1156,8 @@ class LeanTurn:
             if self.cloud is not None and (paid_stop := self._paid_stop(messages, tools)):
                 stop_reason, success = "cloud_limit", False
                 note = f"{paid_stop} The work so far is saved. Say “continue” to give it the same allowance again."
-                self._append_text("text", step, note)
-                self.emit({"type": "agent_token", "step": step, "data": note})
+                self._append_text("text", step, self._after_cut(note))
+                self.emit({"type": "agent_token", "step": step, "data": self._after_cut(note)})
                 break
             if not (self.open_ended or step < self._steps_allowed(max_steps + self._extended + self._free_steps)
                     or self._continue_past(messages, step - self._free_steps, max_steps, call_counts)):
@@ -1173,8 +1205,8 @@ class LeanTurn:
                          "never ran. The model server is working; the call was too long to finish.")
                 final_text = (f"I couldn’t finish this turn: my `{cut}` call kept running past the output limit before it "
                               "was complete, so it never ran. Nothing from it was saved.")
-                self._append_text("text", step, final_text)
-                self.emit({"type": "agent_token", "step": step, "data": final_text})
+                self._append_text("text", step, self._after_cut(final_text))
+                self.emit({"type": "agent_token", "step": step, "data": self._after_cut(final_text)})
                 break
             except ProviderError as exc:
                 if exc.context_overflow and overflow_retries < 2:
@@ -1182,6 +1214,8 @@ class LeanTurn:
                     if exc.window:
                         # The server named its window: trim to it, not to the configured one (#336).
                         window.learn(getattr(self.client, "endpoint", None), exc.window)
+                    # Trimming wasn't enough, so a summary is worth asking for again even if the last ones failed.
+                    self._compact_failures = min(self._compact_failures, COMPACT_FAILURES - 1)
                     self._fit_and_note(messages, tools, aggressive=True)
                     step -= 1
                     continue
@@ -1234,12 +1268,13 @@ class LeanTurn:
                     add_note(messages, "Your last draft stalled. Continue from the existing tool results. "
                              "Take the next necessary action, or give a concise answer grounded in what already ran.")
                     self._no_think_next = True
+                    step -= bool(self._cut_answer)
                     continue
                 stop_reason = "model_repetition"
                 success = False
                 final_text = "The model got stuck repeating itself. I stopped this attempt."
-                self._append_text("text", step, final_text)
-                self.emit({"type": "agent_token", "step": step, "data": final_text})
+                self._append_text("text", step, self._after_cut(final_text))
+                self.emit({"type": "agent_token", "step": step, "data": self._after_cut(final_text)})
                 break
 
             calls = list(turn.tool_calls)
@@ -1262,7 +1297,14 @@ class LeanTurn:
                 ]
             messages.append(assistant)
 
+            carried, self._cut_answer = self._cut_answer, ""
             if not calls:
+                broken = turn.finish_reason in {"", "error"} and bool(turn.stream_error or turn.broke_off or turn.finish_reason)
+                if content.strip():
+                    ends_early = broken or turn.finish_reason == "length"
+                    content = carried + content     # as written: a cut can fall inside a word, a number or code
+                elif carried and (broken_continues or empty_retries >= 2 or empty_retries_total >= 6):
+                    content = carried   # the rest never came: what there is stands, and the note below says so
                 if denied_file := self._declined_file_reply(content):
                     final_text = f"The requested change to `{denied_file}` was declined and remains blocked for this turn."
                     self._retract_text(step)
@@ -1271,13 +1313,19 @@ class LeanTurn:
                     self.emit({"type": "claim_unverified", "step": step, "note": final_text, "check": "owner_denial"})
                     stop_reason = "deterministic_reply"
                     break
-                if content.strip() and turn.finish_reason == "length" and continuations < CONTINUATIONS and has_next_step:
-                    # Cut off by the output limit mid-answer: carry on with the same answer, thinking off,
-                    # instead of accepting half an answer or starting a new one.
-                    continuations += 1
-                    add_note(messages, NUDGE_CONTINUE)
+                limited = turn.finish_reason == "length" and continuations < CONTINUATIONS
+                if content.strip() and (limited or (broken and not broken_continues)) and has_next_step:
+                    # Cut off mid-answer, by the output limit or a stream that broke: carry on with the same answer,
+                    # thinking off, instead of accepting half an answer or starting a new one. The rest belongs to the
+                    # same step, so it joins the same text everywhere it is shown and saved.
+                    continuations, broken_continues = continuations + limited, broken_continues + broken
+                    self._cut_answer = content
+                    limit_cut = limited or (limit_cut and bool(carried))
+                    add_note(messages, NUDGE_CONTINUE if limited else NUDGE_BROKE_OFF)
                     self._no_think_next = True
-                    self.emit({"type": "answer_continue", "step": step, "count": continuations})
+                    self.emit({"type": "answer_continue", "step": step, "count": continuations + broken_continues,
+                               "cause": "output_limit" if limited else "stream", "stream_error": turn.stream_error})
+                    step -= 1
                     continue
                 if (content.strip() and self.build_offer and not build_nudged and has_next_step
                         and not any(row.get("kind") == "tool" and row.get("name") in {"use_project_folder", ask.ASK_USER}
@@ -1563,8 +1611,8 @@ class LeanTurn:
                     break
                 cause = empty_cause(turn, settings.context_tokens(getattr(self.client, "endpoint", None)))
                 self._empty_cause = cause
-                # An isolated failure after a successful tool step can recover. Cap both the
-                # consecutive retries and their total so a flaky provider can't keep the turn alive.
+                # An isolated failure after a successful tool step can recover. Cap both the consecutive retries and
+                # their total since the last progress, so a flaky provider can't keep the turn alive.
                 if empty_retries < 2 and empty_retries_total < 6:
                     empty_retries += 1
                     empty_retries_total += 1
@@ -1591,6 +1639,8 @@ class LeanTurn:
                                "stream_error": getattr(turn, "stream_error", ""), "usage": dict(turn.usage or {}),
                                "reasoning_chars": len(turn.reasoning or ""),
                                "retry": "thinking_off" if self._no_think_next else "as_is"})
+                    self._cut_answer = carried
+                    step -= bool(carried)
                     continue
                 final_text = ""
                 # No answer after the bounded retries: say so in the outcome instead of an empty "success".
@@ -1598,7 +1648,10 @@ class LeanTurn:
                 success = False
                 break
 
-            self._mark_interim(step)
+            ends_early, broken_continues = False, 0
+            half = carried if limit_cut else ""
+            if not half:
+                self._mark_interim(step)
             outcomes_before = len(self._outcomes)
             offers_folder = any(call.name == "use_project_folder" for call in calls)
             if offers_folder:
@@ -1614,8 +1667,10 @@ class LeanTurn:
                     self.emit({"type": "agent_token", "step": step, "data": final_text})
                     stop_reason = "deterministic_reply"
                     break
-            if empty_retries and any(self._outcomes[outcomes_before:]):
-                empty_retries = 0
+            if any(self._outcomes[outcomes_before:]):
+                # A step that worked: the retries below are for failures in a row, not for a whole long task.
+                empty_retries = transient_retries = overflow_retries = cut_retries = continuations = 0
+                repetition_retried = False
             file_claim = (unbacked_file_claim(content, self._written,
                                              checked_removals=self.toolbox.file_removal_state(content, self.timeline))
                           if self.promise_guard and content and messages[-1].get("role") == "tool" else "")
@@ -1626,6 +1681,7 @@ class LeanTurn:
                             else file_claim_note(file_claim))
                 messages[-1]["content"] = str(messages[-1].get("content") or "") + "\n\n" + guidance
                 self._retract_text(step)
+                self._put_back(step, half)
                 self.emit({"type": "claim_nudge", "step": step, "claim": file_claim[:200]})
             if self._reread_stop:
                 # A2.0: the same unchanged lines read again and again; looping would only spend the budget.
@@ -1654,6 +1710,8 @@ class LeanTurn:
             if self.progress is not None and self._stuck(messages, step):
                 stop_reason = "stuck"
                 break
+            if self.progress is not None and self.progress.last == "progress":
+                empty_retries_total = 0     # a long task that moves on isn't ended by a few empty replies along the way
             list_only = bool(calls) and all(call.name == "task_list" for call in calls)
             if (list_only and self.task_list is not None
                     and self._free_steps < 2 * self.task_list.created_total + 4):
@@ -1726,6 +1784,11 @@ class LeanTurn:
                 self._append_text("text", step, note)
                 self.emit({"type": "agent_token", "step": step, "data": note})
 
+        self._cut_answer = ""
+        if ends_early and (success or error) and error != "cancelled":
+            stop_reason = stop_reason or ("" if error else "cut_off")
+            self.timeline.append({"kind": "note", "step": step, "text": CUT_OFF_NOTE, "at": time.time()})
+            self.emit({"type": "answer_note", "step": step, "note": CUT_OFF_NOTE, "check": "cut_off"})
         if self.answer_review is not None and success and not error and self._visible_text():
             self._review_answer(step)
         if success and not error and "```" in self._answer_text():
@@ -1765,12 +1828,12 @@ class LeanTurn:
             # Text from an earlier step would otherwise stand as the answer, and the reason the turn stopped would
             # reach only the error field, which the chat doesn't show (PR #346 review r2).
             visible = f"{visible.rstrip()}\n\n{error}"
-            self._append_text("text", step, error)
+            self._append_text("text", step, "\n\n" + error)
             self.emit({"type": "agent_token", "step": step, "data": "\n\n" + error})
         empty = bool(self._handed_off and not visible and error in {"", "cancelled"})
         if not visible and not empty:
             if error == "cancelled":
-                visible = "Stopped."
+                visible = stop.CLOSED_REASON + "." if stop.closing() else "Stopped."
             elif error:
                 visible = _friendly_error(error)
             else:
@@ -1781,6 +1844,9 @@ class LeanTurn:
                                        "Try a shorter request, a new chat, or a model with a larger window."),
                     "output_limit": ("The model used its whole output allowance thinking and never wrote an answer. "
                                      "Try again, or turn thinking down for this model."),
+                    "reasoning_only": ("I stopped because the model kept thinking without writing an answer. Try again, "
+                                       "or try another model."),
+                    "empty": ("I stopped because the model kept sending empty replies. Try again, or try another model."),
                 }.get(self._empty_cause if stop_reason == "no_answer" else "",
                       "I couldn't put together a reply this time. Try asking again or rephrasing.")
             self._append_text("text", step, visible)
@@ -1789,7 +1855,7 @@ class LeanTurn:
             # Every way a turn ends leaves the list finished or stopped with the reason (SPEC §3.4, §3.6).
             if success and not error and not self.cancel.is_set() and not stop_reason:
                 self.task_list.on_answer()
-            reason = ("stopped by you" if self.cancel.is_set() else
+            reason = (("EchoSpeak closed" if stop.closing() else "stopped by you") if self.cancel.is_set() else
                       {"max_steps": "step limit", "repeat_reads": "the same reads again", "stuck": "going in circles",
                        "cloud_limit": "saving paid-model tokens", "refusals": "refused actions",
                        "held": "held by an earlier action",
@@ -1969,15 +2035,24 @@ class LeanTurn:
             if answer_only and tools:
                 options["tool_choice"] = "none"
             self._restore_slot(endpoint, step)
-            turn = self.client.stream_turn(
-                sent_messages,
-                tools=tools or None,
-                on_reasoning=on_reasoning,
-                on_content=on_content,
-                cancel=self.cancel,
-                temperature=self.temperature,
-                **options,
-            )
+            reasoning_chunks, content_chunks = WholeChunks(on_reasoning), WholeChunks(on_content)
+            try:
+                turn = self.client.stream_turn(
+                    sent_messages,
+                    tools=tools or None,
+                    on_reasoning=reasoning_chunks,
+                    on_content=content_chunks,
+                    cancel=self.cancel,
+                    temperature=self.temperature,
+                    **options,
+                )
+            except Exception as exc:
+                self._count_lost_call(sent_messages, tools, exc=exc)
+                raise
+            reasoning_chunks.flush()
+            content_chunks.flush()
+            if not turn.usage:
+                self._count_lost_call(sent_messages, tools, turn=turn)
             span.set(tool_calls=len(turn.tool_calls), finish=str(turn.finish_reason or ""),
                      prompt_tokens=int((turn.usage or {}).get("prompt") or 0),
                      completion_tokens=int((turn.usage or {}).get("completion") or 0))
@@ -2024,13 +2099,15 @@ class LeanTurn:
             turn.content = turn.content[own_prefix.end():]
             for item in reversed(self.timeline):
                 if item.get("kind") == "text" and item.get("step") == step:
-                    item["text"] = re.sub(rf"^\s*\[{re.escape(self.persona.name)}\]:\s*", "", item["text"])
+                    item["text"] = (self._cut_answer + turn.content if self._cut_answer
+                                    else re.sub(rf"^\s*\[{re.escape(self.persona.name)}\]:\s*", "", item["text"]))
                     self.emit({"type": "text_replace", "step": step, "text": item["text"]})
                     break
         # Text that turned out to be a text-encoded tool call should not stay visible.
         if not turn.tool_calls and turn.content:
             recovered, cleaned = extract_text_tool_calls(turn.content, set(self.toolbox.names))
             if recovered:
+                cleaned = self._cut_answer + cleaned
                 for item in reversed(self.timeline):
                     if item.get("kind") == "text" and item.get("step") == step:
                         item["text"] = cleaned
@@ -2105,6 +2182,7 @@ class LeanTurn:
         from agent.lean.verification import check_kind
 
         prepared: list[tuple[Any, str, dict[str, Any], str]] = []
+        self._outside_calls.clear()   # per step: some local models reuse call IDs
         # Screens change, so the same screenshot or key press can rightly repeat.
         computer_names = policy.NATIVE_COMPUTER_ACT | policy.NATIVE_COMPUTER_LOOK
         for call in calls:
@@ -2223,7 +2301,7 @@ class LeanTurn:
                     results[call.id] = (result.ok, result.output)
                     visual_results[call.id] = result.observations if result.ok else []
                     self._own_reads[call.id] = self._own_document(name, args)
-                    self._note_source(name, args, result.ok, own=self._own_reads[call.id])
+                    self._note_source(call.id, name, args, result, own=self._own_reads[call.id])
                     self._tool_finished(call, name, args, step, result.ok, result.output, result.duration_ms, result.widgets,
                                         meta=result.meta, outcome=result.outcome, effects=result.effects)
         else:
@@ -2235,7 +2313,7 @@ class LeanTurn:
             if call.id in results:
                 continue
             if self.cancel.is_set():
-                results[call.id] = (False, "Cancelled by the user before this tool ran.")
+                results[call.id] = (False, stop.did_not_run("Cancelled by the user before this tool ran."))
                 self._outcomes_by_call[call.id] = "skipped"
                 continue
             failed_before = any(not results.get(cid, (True, ""))[0] for cid in computer_calls)
@@ -2423,16 +2501,15 @@ class LeanTurn:
             visual_results[call.id] = result.observations if result.ok else []
             self._tool_finished(call, name, args, step, result.ok, result.output, result.duration_ms, result.widgets,
                                 meta=result.meta, outcome=result.outcome, effects=result.effects)
-            self._note_source(name, args, result.ok, own=self._own_reads[call.id])
+            self._note_source(call.id, name, args, result, own=self._own_reads[call.id])
 
         limit = tool_outputs.RESULT_LIMIT
         reader = quarantine.mode()
         for call, name, _args, _ in prepared:
             ok, output = results.get(call.id, (False, "No result."))
             with self._as_tool():
-                untrusted = (ok and policy.is_untrusted_source(name, self.toolbox.entry(name), _args)
-                             and not self._own_reads.get(call.id, False))
-                screened = untrusted and quarantine.applies(name, self.toolbox.entry(name), reader, _args)
+                untrusted = call.id in self._outside_calls  # a failure's text too (policy.holds_outside_text)
+                screened = ok and untrusted and quarantine.applies(name, self.toolbox.entry(name), reader, _args)
             document = self._read_target(_args) if screened and name == "file_read" else None
             seen = (document, hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()) if document else None
             whole = len(output) <= quarantine.READ_LIMIT
@@ -3437,12 +3514,16 @@ class LeanTurn:
             args = {"url": str(args.get("url")).strip().rstrip("/").lower()}
         return hashlib.sha1(f"{name}:{json.dumps(args, sort_keys=True, default=str)}".encode()).hexdigest()
 
-    def _note_source(self, name: str, args: dict[str, Any], ok: bool, own: bool = False) -> None:
-        if not ok or own or name in self.taint:
+    def _note_source(self, call_id: str, name: str, args: dict[str, Any], result: ToolResult, own: bool = False) -> None:
+        """Mark a result that holds outside text (its message is wrapped), and the request with it (Rule of Two)."""
+        if own:
             return
         with self._as_tool():
-            if policy.is_untrusted_source(name, self.toolbox.entry(name), args):
-                self.taint.append(name)
+            if not policy.holds_outside_text(name, self.toolbox.entry(name), args, result):
+                return
+        self._outside_calls.add(call_id)
+        if name not in self.taint:
+            self.taint.append(name)
 
     @contextlib.contextmanager
     def _as_tool(self):
@@ -3501,8 +3582,10 @@ class LeanTurn:
 
     @staticmethod
     def _file_digest(path: Path) -> str:
+        from agent.lean.file_changes import file_digest
+
         try:
-            return hashlib.sha256(path.read_bytes()).hexdigest()
+            return file_digest(path)
         except OSError:
             return ""
 
@@ -3722,10 +3805,39 @@ class LeanTurn:
         return self.cloud.stop_before(int(_estimate_tokens(messages, tools) * getattr(self, "_token_scale", 1.0)),
                                       self._paid_as)
 
-    def _count_paid(self, prompt: int, completion: int) -> None:
+    def _count_lost_call(self, messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]], *,
+                         exc: Optional[BaseException] = None, turn: Optional[ModelTurn] = None) -> None:
+        """Count a call that raised, or came back without its usage: the provider was paid for it all the same.
+
+        What the provider reported counts. For a paid model the rest is estimated: the conversation as
+        sent, and what arrived, or the whole output limit for a call cut off there. A request that was refused, or never
+        got through, costs nothing. Only the totals: it isn't charged to a work budget or judged as waste, so nothing
+        new can stop a local model, or a turn with no limit set."""
+        endpoint = getattr(self.client, "endpoint", None)
+        cut = isinstance(exc, ToolCallCutOff)
+        seen = getattr(self.client, "partial", None)
+        if seen is None and not cut and not (turn is not None and (turn.content or turn.reasoning or turn.tool_calls)):
+            return
+        seen = seen or {}
+        prompt, completion = int(seen.get("prompt") or 0), int(seen.get("completion") or 0)
+        estimated = cloud_spend.paid(endpoint) and not (prompt and completion)
+        if estimated:
+            text = f"{turn.content}{turn.reasoning}{''.join(c.arguments or '' for c in turn.tool_calls)}" if turn else ""
+            chars = max(int(seen.get("chars") or 0), len(text))
+            prompt = prompt or int(_estimate_tokens(messages, tools or []) * getattr(self, "_token_scale", 1.0))
+            completion = completion or (settings.max_output_tokens(endpoint) if cut else int(chars / 3.4))
+        if not prompt and not completion:
+            return
+        for key, tokens in (("prompt", prompt), ("completion", completion), ("total", prompt + completion)):
+            self.usage[key] += tokens
+        self._count_paid(prompt, completion, judged=False, estimated=estimated)
+        self.emit({"type": "side_usage", "kind": "cut_off" if cut else "failed" if exc is not None else "unreported",
+                   "prompt": prompt, "completion": completion, "estimated": bool(estimated)})
+
+    def _count_paid(self, prompt: int, completion: int, *, judged: bool = True, estimated: bool = False) -> None:
         if getattr(self, "cloud", None) is None or not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return
-        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", ""))
+        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", "") if judged else "", estimated=estimated)
         self.emit({"type": "cloud_usage", "sent": self.cloud.sent, "received": self.cloud.received,
                    "limit": self.cloud.limit, "near_limit": near})
 
@@ -3748,6 +3860,7 @@ class LeanTurn:
             last["content"] = f"{last.get('content') or ''}\n\n{text}"
         else:
             messages.append({"role": "user", "content": text})
+        self._steering_at.append((messages[-1], text))
         for row in rows:
             self.timeline.append({"kind": "steer", "step": step, "text": row["text"], "at": time.time()})
             self.emit({"type": "steer_applied", "step": step, "id": row["id"], "text": row["text"]})
@@ -3764,6 +3877,8 @@ class LeanTurn:
         """Wait and say so when ``exc`` is a passing failure worth one more try (see TRANSIENT_RETRIES)."""
         status = int(getattr(exc, "status", 0) or 0)
         passing = status in _TRANSIENT_STATUS or type(exc).__name__ in _TRANSIENT_ERRORS
+        if _LOAD_FAILED.search(str(exc)):
+            return False  # the server already tried: loading it again takes as long and ends the same way
         if not passing or getattr(self, "_answer_streamed", False) or self.cancel.is_set():
             return False
         pause = TRANSIENT_PAUSES[min(attempt, len(TRANSIENT_PAUSES) - 1)]
@@ -3787,7 +3902,8 @@ class LeanTurn:
         if not keys or name not in getattr(self.toolbox, "entries", {}):
             return ""
         try:
-            from agent.tools import _file_change_refusal, _safe_file_path, _tool_execution_context
+            from agent.tools import (_file_change_refusal, _kept_folder_refusal, _safe_file_path, _safe_item_path,
+                                     _tool_execution_context)
         except Exception:
             return ""
         # Under this conversation's own tool context (its attached project and folders), exactly as the tool runs.
@@ -3795,8 +3911,12 @@ class LeanTurn:
         try:
             for key in keys:
                 raw = str(args.get(key) or "")
-                if raw and _safe_file_path(raw) is None:
+                own = (name, key) in {("file_delete", "path"), ("file_move", "src")}  # these act on a link itself
+                item = (_safe_item_path if own else _safe_file_path)(raw) if raw else None
+                if raw and item is None:
                     return _file_change_refusal(raw, verb)
+                if own and item is not None and (kept := _kept_folder_refusal(item, "delete" if key == "path" else "move")):
+                    return kept
         except Exception:
             return ""
         finally:
@@ -3909,7 +4029,8 @@ class LeanTurn:
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
             needs, reason = True, consent
-        if not needs and settings.approval_mode() != "never" and hasattr(self.toolbox, "file_change_preview"):
+        lost = ""
+        if not consent and settings.approval_mode() != "never" and hasattr(self.toolbox, "file_change_preview"):
             # Emptying a file, or removing most of it, is deleting work: it asks like a delete does.
             from agent.lean.file_changes import lost_work
             lost = lost_work(self.toolbox.file_change_preview(name, args))
@@ -3925,9 +4046,11 @@ class LeanTurn:
         # A read outside the conversation's folders is granted per folder, read-only (agent/lean/file_access.py).
         grant = file_access.grant_key(folder) if folder is not None else policy.grant_name(name)
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
-        # content asks every time.
+        # content asks every time, and so does a call that deletes or discards work.
+        discards = approvals.discards_work(entry, name, args) or (
+            needs and hasattr(self.toolbox, "replaces_existing") and self.toolbox.replaces_existing(name, args))
         grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and not approvals.always_asks(name, args) and not approvals.changes_a_device(entry, args)
-                     and not consent)
+                     and not consent and not lost and not discards)
         if policy_reason and grantable and broker.granted(self.session_id, grant):
             policy.audit(policy.Decision("allow", policy_reason, "screen_control"), name=name, args=args,
                          session_id=self.session_id, agent=self.persona.id, outcome="allowed for this chat")
@@ -3937,6 +4060,10 @@ class LeanTurn:
             needs, reason = True, policy_reason
         elif not needs or (grantable and broker.granted(self.session_id, policy.grant_name(name))):
             return True, "", ""
+        if discards and not policy_reason and "always asks" not in reason and broker.granted(self.session_id, grant):
+            # Otherwise the card looks as if the earlier answer was forgotten. "action tool" says nothing to the owner.
+            note = 'it can delete, discard or publish work, which your earlier "for this chat" answer doesn\'t cover'
+            reason = note if reason == "action tool" else f"{reason}; {note}"
         scope = (approvals.Scope(grant, file_access.describe_grant(folder)) if folder is not None
                  else approvals.scope_for(name, args, reason, rule, device_change=approvals.changes_a_device(entry, args)))
         # Grants were made on an approval card in the app and cover chats there. Channels
@@ -4019,9 +4146,23 @@ class LeanTurn:
         if len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) > 65536:
             return False, f"{name} has more than 64 KiB of arguments and cannot be shown safely for approval.", "skipped"
         # File tools also show the change they would make (a dry run against the current file).
+        from agent.lean import file_changes
         preview_change = self.toolbox.file_change_preview(name, args) if hasattr(self.toolbox, "file_change_preview") else None
         if preview_change:
             preview_change = {**preview_change, "tool_call_id": call.id}
+        # A whole-file write or a delete takes the file as the card shows it (an edit or append goes on top of what is there).
+        whole = name in file_changes.WHOLE_FILE and not overwrite_scope.write_appends(args)
+        target = Path(str(preview_change["path"])) if preview_change and whole else None
+        shown = ""
+        if target:
+            shown = (preview_change.get("base_sha256")
+                     or ("" if preview_change["op"] == "create" else file_changes.content_mark(target)))
+            if shown == "folder":
+                target = None  # its files aren't compared here: the work record's own check stays in charge
+
+        def same_file() -> bool:
+            return self.toolbox.leads_to(name, args, str(preview_change["path"]))
+
         approval = broker.open(
             session_id=self.session_id,
             request_id=self.request_id,
@@ -4033,6 +4174,8 @@ class LeanTurn:
             grantable=grantable,
             scope=scope,
             file_change=preview_change,
+            compares_file=target is not None,
+            same_file=same_file if preview_change else None,
         )
         if self.ensure_work and self.work_context is None:
             self.work_context = self.ensure_work()
@@ -4053,11 +4196,27 @@ class LeanTurn:
             if item.get("kind") == "approval" and item.get("id") == approval.id:
                 item["decision"] = decision
         self.emit({"type": "approval_resolved", "id": approval.id, "decision": decision, "tool_call_id": call.id})
+        moved = decision == "allow" and preview_change and not same_file()
+        changed = moved or decision == "allow" and target and file_changes.content_mark(target) != shown
+        if self.work_context:
+            # The answer was for this call only. Left open, an Allow that isn't used here would let the same call run
+            # later without a card.
+            try:
+                if decision == "allow" and not changed:
+                    self.work_context.coordinator.consume_approval(self.work_context, name, args)
+            finally:
+                self.work_context.coordinator.retire_approval(approval.id)
+        if moved:
+            return False, (f"Not run: the path of this {name} leads to another file than its approval card showed, so nothing "
+                           "was changed. Read the file again, then make the change if it is still needed."), "skipped"
+        if changed:
+            # Someone, most likely the owner, changed the file while the card waited: that change must not be lost.
+            return False, (f"Not run: {preview_change.get('display_path') or target.name} changed while its approval card "
+                           f"was open, and this {name} would lose that change. The file was left as it is now. Read the "
+                           "file again, then make the change on top of what it holds now if it is still needed."), "skipped"
         if decision == "allow":
             if folder is not None:
                 self._read_once[call.id] = str(folder)  # "Allow once": this call, this folder, reading only
-            if self.work_context:
-                self.work_context.coordinator.consume_approval(self.work_context, name, args)
             return True, "", ""
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))
@@ -4068,7 +4227,7 @@ class LeanTurn:
         if decision == "timeout":
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
-            return False, "The user stopped this request.", "skipped"
+            return False, stop.did_not_run("The user stopped this request."), "skipped"
         clause = self.task_list.denied(name) if self.task_list is not None else ""
         return False, denial_message(name) + clause, "denied"
 
@@ -4153,7 +4312,7 @@ class LeanTurn:
                 context.coordinator.consume_answer(context, args)
             return True, f"The user answered: {pending.answer}" + ask.answer_caveat(pending.answer)
         if decision == "cancelled":
-            return False, "The user stopped this request."
+            return False, stop.did_not_run("The user stopped this request.", "EchoSpeak closed before the user answered.")
         return False, ("The user didn't answer. Don't ask again right away: go ahead with the safest option, "
                        "or end your reply saying what you need from them.")
 
@@ -4222,6 +4381,8 @@ class LeanTurn:
             try:
                 with work_scope(context), launch_scope(launched):
                     result = self.toolbox.run(name, args)
+                # Before the result goes anywhere: the model's next request, the saved output, the stream and the record.
+                result.output = whole_text(result.output or "")
             except BaseException:
                 if action_id:
                     context.coordinator.action_result(action_id, ok=False, outcome="interrupted", launched=launched)
@@ -4532,13 +4693,54 @@ class LeanTurn:
         """The fit itself: "compacted", "trimmed" (cleared, shrunk or dropped history) or "" when nothing changed."""
         before = (len(messages), [m.get("content") for m in messages])
         compactions = self.compactions
-        self._fit_context(messages, tools, aggressive)
-        self._fit_compacted = self.compactions != compactions
+        lifted = self._lift_steering(messages)
+        try:
+            self._fit_context(messages, tools, aggressive)
+        finally:
+            self._fit_compacted = self.compactions != compactions
+            self._put_steering_back(lifted)
         if self._fit_compacted:
             return "compacted"
         changed = len(messages) != before[0] or any(m.get("content") is not c for m, c in zip(messages, before[1]))
         return "trimmed" if changed else ""
 
+    def _lift_steering(self, messages: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str, str, list[str]]]:
+        """Take the owner's added instructions off the messages for the length of a fit, so only the tool result under
+        them is shortened: (message, its whole content, what is left of it, the instructions).
+
+        A trim keeps a result's start and an instruction sits at its end, so the first trim used to drop it. Found by
+        message and exact text: text in a result that only looks like an instruction is trimmed with the result. Like
+        the request, an instruction is never shortened (the route takes 8,000 characters); results make room for it,
+        and if everything still can't fit, the turn ends with the plain window error."""
+        at = self._request_index()
+        request = messages[at] if at < len(messages) else None      # never trimmed, and a summary rebuilds it
+        lifted: list[tuple[dict[str, Any], str, str, list[str]]] = []
+        for message in messages:
+            texts = [text for held, text in self._steering_at if held is message]
+            if not texts or message is request or not isinstance(whole := message.get("content"), str):
+                continue
+            left = whole
+            for text in texts:
+                before, found, after = left.rpartition(text)
+                left = before.removesuffix("\n\n") + after if found else left
+            message["content"] = left
+            lifted.append((message, whole, left, texts))
+        self._steering_lifted = sum(len(whole) - len(left) for _, whole, left, _ in lifted)
+        return lifted
+
+    def _put_steering_back(self, lifted: list[tuple[dict[str, Any], str, str, list[str]]]) -> None:
+        """Each instruction back at the end of its own message, which is rewritten only when the fit shortened it (the
+        model server keeps what it has read up to there). A summary has put them all in the request instead."""
+        self._steering_lifted = 0
+        for message, whole, left, texts in lifted:
+            if self._fit_compacted:
+                message["content"] = message.get("content") or app_note("The user's added instruction is in the request above.")
+            elif message.get("content") is left:
+                message["content"] = whole
+            else:
+                message["content"] = "\n\n".join([str(message.get("content") or ""), *texts])
+        if self._fit_compacted:
+            self._steering_at = []
 
     def _fit_room(self, aggressive: bool = False) -> tuple[int, int, Callable[[list, list], int]]:
         """(window, budget, size): the window, what the prompt may use of it, and the scaled token estimate."""
@@ -4553,7 +4755,9 @@ class LeanTurn:
         scale = getattr(self, "_token_scale", 1.0)
 
         def size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
-            return int(_estimate_tokens(messages, tools) * scale)
+            # A fit takes the owner's added instructions off the prompt (_lift_steering); they still take their room.
+            added = int(self._steering_lifted / 3.4) if len(messages) > 1 else 0
+            return int((_estimate_tokens(messages, tools) + added) * scale)
         return window, budget, size
 
     def _fit_context(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], aggressive: bool = False) -> None:
@@ -4714,8 +4918,8 @@ class LeanTurn:
         `keep_steps` assistant steps stay verbatim. Returns False when there is
         too little to compact or the summary call fails.
         """
-        if self._compact_failures >= COMPACT_FAILURES:
-            return False  # it hasn't worked in this turn; trimming (step 4) still fits the context
+        if self._compact_failures >= COMPACT_FAILURES and self._step_now - self._compact_failed_at < COMPACT_RETRY_STEPS:
+            return False  # it didn't work just now; trimming (step 4) still fits the context
         user_index = 1 + self._history_in_messages
         if user_index >= len(messages) or messages[user_index].get("role") != "user":
             return False
@@ -4765,16 +4969,19 @@ class LeanTurn:
             with work_scope(self.work_context), self._span("context.compact", steps=len(steps) - keep_steps, input_chars=len(body)):
                 turn = self.client.stream_turn([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=700, cancel=self.cancel)
             summary = str(turn.content or "").strip()
-        except Exception:
+            if not turn.usage:
+                self._count_lost_call([{"role": "user", "content": prompt}], [], turn=turn)
+        except Exception as exc:
+            self._count_lost_call([{"role": "user", "content": prompt}], [], exc=exc)
             logger.debug("Lean turn compaction failed", exc_info=True)
-            self._compact_failures += 1
+            self._compact_failures, self._compact_failed_at = self._compact_failures + 1, self._step_now
             return False
         finally:
             if saved is not None:
                 self.client.reasoning_effort = saved
         self._account_side(getattr(turn, "usage", None), "compaction")
         if not summary:
-            self._compact_failures += 1
+            self._compact_failures, self._compact_failed_at = self._compact_failures + 1, self._step_now
             return False
         files = ""
         if self._read_shapes:
@@ -4782,6 +4989,7 @@ class LeanTurn:
             # say where update() starts in game.js, and without it the model reads the whole file again.
             files = FILES_MARK + "\n".join(f"- {shape[:360]}" for shape in list(self._read_shapes.values())[-6:])
         self._compact_summary = summary
+        self._compact_failures = 0
         request = self._turn_request
         if self._steering_rows:
             request += "\n\n" + steering.as_user_text(self._steering_rows)
@@ -4844,13 +5052,29 @@ def trimmed_line(before: int, after: int, window: int, *, summarized: bool = Fal
     return f"Context {pct(before)}% → {pct(after)}%: {', '.join(parts) or 'trimmed'} to fit"
 
 
+# A model server saying it could not load the model: llama-server's router ("model name=X failed to load"), LM Studio
+# ("Failed to load model") and Ollama ("model requires more system memory (…) than is available"). Not "Loading model"
+# (still loading), which passes.
+_LOAD_FAILED = re.compile(r"failed to load (?:the )?model\b|\bmodel\b[^\n]{0,300}?\bfailed to load\b"
+                          r"|\bmodel requires more (?:system |gpu )?memory\b", re.I)
+_NO_MEMORY = re.compile(r"out[ _]of[ _](?:device[ _]|host[ _])?memory|\boom\b|(?:unable|failed) to allocate|(?:insufficient|not enough)"
+                        r" [^\n]{0,30}memory|requires more (?:system |gpu )?memory", re.I)
+_GPU = re.compile(r"cuda|vulkan|rocm|\bmetal\b|\bgpu\b|vram", re.I)
+
+
 def _friendly_error(error: str) -> str:
     low = error.lower()
     if "work budget" in low or error.startswith(WINDOW_TOO_SMALL_PREFIX):
         return error  # already written for the owner (the budget stop above; a window too small, #336)
+    if _LOAD_FAILED.search(error):
+        if not _NO_MEMORY.search(error):
+            return ("The model server couldn't load the selected model. Its log may say why. Try again, or choose "
+                    "another model.")
+        return (f"The model server couldn't load the selected model: there isn't enough {'GPU ' if _GPU.search(error) else ''}"
+                "memory for it. Close other programs that use it, or choose a smaller model or context size.")
     if "connect" in low or "connection" in low:
         return "I couldn't reach the model server. Is it running (Ollama, LM Studio or your provider) with a model available?"
-    if "failed to load model" in low or "model unloaded" in low or "no models loaded" in low:
+    if "model unloaded" in low or "no models loaded" in low:
         return "The model server couldn't load the selected model. Check that it's installed and fits in memory, then try again."
     if "context" in low and ("length" in low or "window" in low or "n_ctx" in low):
         return "This conversation is larger than the model's context window. Start a new chat or raise the context length."

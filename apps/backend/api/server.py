@@ -7,10 +7,13 @@ import os
 import sys
 import asyncio
 import hmac
+import ipaddress
+import math
 import re
 import threading
 import time
 from contextlib import asynccontextmanager
+from typing import Any
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # Avoid Tk/matplotlib GUI backends on worker threads (Tcl_AsyncDelete process death).
@@ -23,12 +26,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from loguru import logger
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from version import APP_VERSION
+from agent.credential_broker import CredentialBrokerError
 from config import (
     config,
     ModelProvider,
@@ -37,9 +41,14 @@ from api.auth import (
     _ALLOWED_ORIGINS,
     _PUBLIC_AUTH_PATHS,
     _api_auth_ok,
+    _api_auth_required_for_host,
+    _configured_api_auth_key,
+    _extract_api_auth_key_from_headers,
     _get_client_ip,
+    _is_local_client,
     _local_request_guard,
 )
+from api import stream_shutdown
 from api.deps import (
     forget_discord_runtime,
     _reconcile_discord_bot_runtime,
@@ -99,6 +108,11 @@ def _start_background_warmup() -> None:
 # (host, port) that start_server bound; None under TestClient or other ASGI launchers.
 _SERVE_ADDRESS: tuple[str, int] | None = None
 
+# The desktop app kills a backend that is still there 5 seconds after it was asked to stop. Running turns get
+# TURN_SAVE_SECONDS to save what they have, and open connections are dropped after GRACEFUL_SECONDS.
+TURN_SAVE_SECONDS = 2.0
+GRACEFUL_SECONDS = 3
+
 
 def _publish_endpoint() -> None:
     """POSIX: write endpoint.json so the terminal client can attach (agent/endpoint_file.py)."""
@@ -140,6 +154,11 @@ def _endpoint_watch(stop: "threading.Event") -> None:
 _ENDPOINT_WATCH_STOP = threading.Event()
 
 
+def os_delivery_wanted() -> bool:
+    """Show reminders through the desktop's notifications from the backend: Linux only, never in tests."""
+    return sys.platform.startswith("linux") and os.environ.get("ECHOSPEAK_TESTING") != "1"
+
+
 def _unpublish_endpoint() -> None:
     if _SERVE_ADDRESS is None:
         return
@@ -178,6 +197,14 @@ async def lifespan(app: FastAPI):
     from agent.query_journal import get_query_journal
     get_query_journal()  # Mark interrupted transport logs before any new run can claim an ID.
     try:
+        from agent.state import get_state_store
+
+        interrupted = get_state_store().interrupt_running_executions()  # nothing can be running yet
+        if interrupted:
+            logger.info("Closed {} turn(s) the last run left unfinished; none was started again", interrupted)
+    except Exception:
+        logger.warning("Could not close turns left unfinished by the last run", exc_info=True)
+    try:
         from agent.lean.terminal import reap_orphans
 
         reap_orphans()  # commands a crashed previous run left going, before any new one starts
@@ -191,6 +218,12 @@ async def lifespan(app: FastAPI):
         companion_service.start()  # reads the Claude Code / Codex hook spool; never blocks startup
     except Exception:
         logger.warning("Echo Companion's observer did not start", exc_info=True)
+    if os_delivery_wanted():
+        # Reminders while no desktop app is open: the backend shows them itself (agent/notifications.py).
+        from agent import notifications as _notifications
+
+        threading.Thread(target=_notifications.run_os_delivery, args=(_ENDPOINT_WATCH_STOP,),
+                         name="os-notifications", daemon=True).start()
     build_id = (
         os.environ.get("ECHOSPEAK_BUILD_ID")
         or os.environ.get("ECHOSPEAK_DESKTOP_INSTANCE_ID")
@@ -337,18 +370,30 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(worker_tick)
             await asyncio.sleep(120)
 
+    async def close_turns():
+        # uvicorn waits for open streams before the shutdown code below, so the turns are ended from here.
+        from agent.lean import stop
+        while not stream_shutdown.SHUTTING_DOWN.is_set():
+            await asyncio.sleep(0.2)
+        if not await asyncio.to_thread(stop.close_turns, TURN_SAVE_SECONDS):
+            logger.warning("A turn was still running when the time to save it ran out")
+        stream_shutdown.TURNS_CLOSED.set()
+
     research_cleanup = asyncio.create_task(prune_research())
+    turn_closer = asyncio.create_task(close_turns())
     learning_task = asyncio.create_task(learning_worker())
     _publish_endpoint()
     threading.Thread(target=_endpoint_watch, args=(_ENDPOINT_WATCH_STOP,), name="endpoint-watch", daemon=True).start()
     try:
         yield
     finally:
+        if stream_shutdown.SHUTTING_DOWN.is_set():
+            await turn_closer
         _ENDPOINT_WATCH_STOP.set()
         _unpublish_endpoint()
         from agent.code_sessions import stop_all as stop_code_runtimes
         await asyncio.to_thread(stop_code_runtimes, "Backend shutdown")
-        for task in (research_cleanup, learning_task):
+        for task in (turn_closer, research_cleanup, learning_task):
             task.cancel()
             try:
                 await task
@@ -448,6 +493,13 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(CredentialBrokerError)
+async def credential_store_unavailable(request: Request, exc: CredentialBrokerError):
+    """A key that can't be saved or read (a locked or missing keyring) says why, instead of a bare 500."""
+    logger.warning("Credential store unavailable for {}: {}", request.url.path, exc)
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
 @app.middleware("http")
 async def local_request_guard_middleware(request: Request, call_next):
     client_ip = request.client.host if request.client else ""
@@ -483,11 +535,9 @@ async def api_auth_middleware(request: Request, call_next):
                 return await call_next(request)
     client_ip = _get_client_ip(request)
     if not _api_auth_ok(request.headers, client_ip):
-        return Response(
-            content='{"detail":"EchoSpeak API auth required."}',
-            status_code=401,
-            media_type="application/json",
-        )
+        wrong = _extract_api_auth_key_from_headers(request.headers)
+        return JSONResponse({"detail": "This EchoSpeak key isn't right. Check the key saved on this device." if wrong
+                             else "EchoSpeak API auth required."}, status_code=401)
     return await call_next(request)
 
 # Graceful restart support
@@ -518,6 +568,45 @@ _RATE_LIMIT_SAFE_GET_PREFIXES = (
 )
 
 
+# What the app asks for again and again by itself, some of it several times a second. Each answer comes from memory
+# or a small local file. Work that runs commands or a model (git views, searches, /query) is not listed.
+_APP_POLLS = re.compile(
+    r"/media-runtime/voice/(?:speak/state|setup|drama3|kokoro/setup)"
+    r"|/lean/(?:stop-status|work|approvals|agents|task-list|notifications|status)"
+    r"|/companion/presentation|/privacy/status|/startup/readiness|/avatar/config|/embeddings/local/status"
+    r"|/onboarding/local-models/jobs/[^/]+"
+    r"|/creations(?:/jobs/[^/]+|/local/setup|/assets/[^/]+/content)?|/media/assets/[^/]+/content"
+    r"|/echo-code/external-sessions/[^/]+|/workbench/[^/]+/activity"
+)
+# Stopping something, or answering an agent that waits for the owner.
+_OWNER_CONTROL = re.compile(
+    r"/(?:cancel|stop|stop-all|stop-servers|approve|reject|dismiss)$|/approvals/[^/]+$"
+    r"|^/lean/(?:work|agent-proposals)/[^/]+$"
+)
+
+
+def _owner_never_waits(request: Request, client_ip: str) -> bool:
+    """The owner's Stop, cancel and approval answers are never refused, and the app's own polling doesn't use up the
+    limit meant for real requests. Only for a caller the API accepts, on this computer or with the key: anyone else is
+    counted on every route. A caller that keeps sending wrong keys is counted too, so these routes can't tell a
+    guesser when a key is right."""
+    path, method = request.url.path, request.method.upper()
+    if method == "OPTIONS":
+        return True  # a browser's own question before a request: it carries no key and runs nothing
+    wrong_keys = f"wrong key from {client_ip}"
+    if not _api_auth_ok(request.headers, client_ip):
+        # Public paths (another agent calling /a2a) carry their own keys, which aren't guesses at this one.
+        if path not in _PUBLIC_AUTH_PATHS and _extract_api_auth_key_from_headers(request.headers):
+            _check_rate_limit(wrong_keys)
+        return False
+    polled = _APP_POLLS.fullmatch(path) if method == "GET" else method == "POST" and path == "/lean/notifications/claim"
+    if not polled and not (method == "POST" and _OWNER_CONTROL.search(path)):
+        return False
+    with _rate_limit_lock:
+        recent = [t for t in _rate_limits.get(wrong_keys, ()) if time.time() - t < RATE_LIMIT_WINDOW]
+    return len(recent) < RATE_LIMIT_REQUESTS
+
+
 def _rate_limit_exempt(path: str, method: str) -> bool:
     """Return True only for inexpensive, read-only, non-model routes.
 
@@ -539,10 +628,18 @@ def _rate_limit_exempt(path: str, method: str) -> bool:
     return False
 
 
+_rate_limits_swept = 0.0
+
+
 def _check_rate_limit(client_ip: str) -> tuple[bool, int]:
     """Check if client is within rate limit. Returns (allowed, remaining)."""
+    global _rate_limits_swept
     now = time.time()
     with _rate_limit_lock:
+        if now - _rate_limits_swept >= RATE_LIMIT_WINDOW:  # callers that are gone don't stay in memory
+            _rate_limits_swept = now
+            for gone in [k for k, times in _rate_limits.items() if not times or now - times[-1] >= RATE_LIMIT_WINDOW]:
+                del _rate_limits[gone]
         # Clean old entries
         _rate_limits[client_ip] = [
             t for t in _rate_limits[client_ip] if now - t < RATE_LIMIT_WINDOW
@@ -554,22 +651,97 @@ def _check_rate_limit(client_ip: str) -> tuple[bool, int]:
         return True, RATE_LIMIT_REQUESTS - current_count - 1
 
 
+# Addresses that signed in, with the key they used, most recent last. Only a right key adds one.
+_signed_in: OrderedDict[str, str] = OrderedDict()
+# The different wrong keys each address sent in the last window (their hash, and when each came first), latest last.
+_wrong_keys: OrderedDict[str, dict[int, float]] = OrderedDict()
+FAILED_SIGN_INS = 20
+SIGN_IN_ADDRESSES = 1024
+
+
+def _sign_in_network(address: str) -> str:
+    """One IPv6 customer or home has a whole /64 to pick addresses from, so it counts as one address."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    return address if ip.version == 4 else str(ipaddress.ip_network((int(ip) >> 64 << 64, 64)))
+
+
+def _sign_in_wait(headers: Any, address: str) -> int:
+    """How many seconds a request that carries a key has to wait, 0 if it may go on.
+
+    An address may try FAILED_SIGN_INS different wrong keys in a window; after that every sign-in from it waits,
+    whatever its key. The same wrong key again is no new try: a device that polls with an old key works as soon as the
+    key is corrected. This computer, and an address that signed in with the current key before, never wait with the
+    right key. Requests with a wrong key are limited everywhere, in a count of their own."""
+    provided = _extract_api_auth_key_from_headers(headers)
+    if not provided or not _api_auth_required_for_host(address):
+        return 0
+    right, local, key = _api_auth_ok(headers, address), _is_local_client(address), _configured_api_auth_key()
+    network, now, tries = _sign_in_network(address), time.time(), min(FAILED_SIGN_INS, RATE_LIMIT_REQUESTS)
+
+    def left(since: float) -> int:
+        return max(1, math.ceil(since + RATE_LIMIT_WINDOW - now))
+
+    with _rate_limit_lock:
+        # The latest is last, in each address and among them, so only what has run out is looked at.
+        while _wrong_keys and now - next(reversed(next(iter(_wrong_keys.values())).values())) >= RATE_LIMIT_WINDOW:
+            _wrong_keys.popitem(last=False)
+        seen = {k: t for k, t in _wrong_keys.get(network, {}).items() if now - t < RATE_LIMIT_WINDOW}
+        room = network in _wrong_keys or len(_wrong_keys) < SIGN_IN_ADDRESSES
+        if not local and _signed_in.get(address) != key:
+            if len(seen) >= tries:
+                return left(list(seen.values())[-tries])
+            if not room:  # nobody's count is dropped to make room: a new address waits instead
+                return left(next(reversed(next(iter(_wrong_keys.values())).values())))
+        if right:
+            if not local:
+                _signed_in[address] = key
+                _signed_in.move_to_end(address)
+                while len(_signed_in) > SIGN_IN_ADDRESSES:
+                    _signed_in.popitem(last=False)
+            return 0
+        if not local and room and len(seen) < tries and hash(provided) not in seen:
+            _wrong_keys[network] = {**seen, hash(provided): now}
+            _wrong_keys.move_to_end(network)
+    bucket = f"failed sign-in {network}"
+    if _check_rate_limit(bucket)[0]:
+        return 0
+    with _rate_limit_lock:
+        return left((_rate_limits.get(bucket) or [now])[0])
+
+
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     """Rate limit requests per client IP.
 
     Safe GET hydration paths are exempt so a completed mutation is never
     misreported as failed solely because a follow-up state read was limited.
-    Mutations still count and must not be blindly retried by clients.
+    Mutations still count and must not be blindly retried by clients, except
+    the owner's own Stop, cancel and approval answers (_owner_never_waits).
     """
     path = request.url.path
     method = request.method
+    if method.upper() != "OPTIONS" and path not in _PUBLIC_AUTH_PATHS:
+        address = _get_client_ip(request)
+        if wait := _sign_in_wait(request.headers, address):
+            return JSONResponse(
+                {"detail": f"Too many failed sign-ins from this address. Try again in {wait} second{'s' if wait > 1 else ''}.",
+                 "code": "rate_limited"},
+                status_code=429, headers={"Retry-After": str(wait), "X-RateLimit-Remaining": "0"})
+        if _extract_api_auth_key_from_headers(request.headers) and not _api_auth_ok(request.headers, address):
+            if not _rate_limit_exempt(path, method):
+                _check_rate_limit(f"wrong key from {address}")  # what _owner_never_waits looks at
+            return await call_next(request)  # refused by api_auth_middleware
     if _rate_limit_exempt(path, method):
         response = await call_next(request)
         response.headers["X-RateLimit-Policy"] = "safe-get-exempt"
         return response
 
     client_ip = _get_client_ip(request)
+    if _owner_never_waits(request, client_ip):
+        return await call_next(request)
     allowed, remaining = _check_rate_limit(client_ip)
 
     if not allowed:
@@ -704,10 +876,8 @@ def start_server(host: str = None, port: int = None):
     global _SERVE_ADDRESS
     _SERVE_ADDRESS = (str(host), int(port))
     logger.info(f"Starting server on {host}:{port}")
-    from api.stream_shutdown import install as install_stream_shutdown
-
-    install_stream_shutdown()  # endless event streams must not keep a stopping server alive
-    uvicorn.run(app, host=host, port=port)
+    stream_shutdown.install()  # endless event streams must not keep a stopping server alive
+    uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=GRACEFUL_SECONDS)
 
 
 if __name__ == "__main__":

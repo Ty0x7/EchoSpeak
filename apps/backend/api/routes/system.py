@@ -67,6 +67,8 @@ async def analyze_screen():
             has_text=result.get("has_text", False),
             image_size=result.get("image_size", {})
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Screen analysis error: {e}")
         raise HTTPException(status_code=500, detail=str(e))

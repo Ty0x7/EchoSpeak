@@ -22,6 +22,7 @@ from loguru import logger
 
 from config import ModelProvider, config
 from agent.lean import settings
+from agent.whole_text import whole_messages
 
 
 class _RepeatedProse:
@@ -201,7 +202,7 @@ def _chat_history(messages: list[dict], endpoint: Endpoint) -> list[dict]:
 def thinking_controls(provider: str, model: str, local: bool, metadata: Optional[dict] = None) -> dict:
     """Controls the current adapter can actually apply; unknown models stay disabled."""
     model = model.casefold()
-    from agent.cloud_providers import anthropic_effort_supported
+    from agent.cloud_providers import anthropic_effort_supported, openai_can_stop_thinking
     anthropic = provider == "anthropic" and anthropic_effort_supported(model)
     live = provider == "gemini" and any(x in model for x in ("live", "native-audio"))
     openai = provider == "openai" and model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
@@ -212,7 +213,7 @@ def thinking_controls(provider: str, model: str, local: bool, metadata: Optional
     metadata = metadata or {}
     template_toggle = local and metadata.get("thinking_control") == "chat_template"
     supported = openai or gemini or anthropic or (local and bool(metadata.get("thinking_supported", local_reasoner or template_toggle)))
-    toggle = supported and not (openai and not model.startswith(("gpt-5.1", "gpt-5.2", "gpt-5.6", "gpt-6-sol", "gpt-6-luna"))) and not (gemini and ("-3" in model or "pro" in model or model.startswith("gemini-4-argon")))
+    toggle = supported and not (openai and not openai_can_stop_thinking(model)) and not (gemini and ("-3" in model or "pro" in model or model.startswith("gemini-4-argon")))
     if local and (any(x in model for x in ("qwq", "deepseek-r1", "gpt-oss", "-thinking")) or re.search(r"glm[-_.]5[._-]3(?:\b|[-_.])", model)):
         toggle = False
     if local and "thinking_toggle_supported" in metadata:
@@ -242,9 +243,9 @@ def reasoning_effort_for(endpoint: Endpoint, thinking_enabled: bool, effort: str
             level = mapped
         return level if thinking_enabled else ("none" if controls["toggle"] else "low")
     model = endpoint.model.lower()
-    from agent.cloud_providers import anthropic_effort_supported
+    from agent.cloud_providers import anthropic_effort, anthropic_effort_supported
     if endpoint.provider == "anthropic" and anthropic_effort_supported(model):
-        return {"extra_high": "xhigh", "max": "max", "ultra": "max"}.get(effort, level) if thinking_enabled else "low"
+        return anthropic_effort(model, effort, level) if thinking_enabled else "low"
     # Cloud: only reasoning models accept the parameter.
     if endpoint.provider == "openai" and (model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))):
         if model.startswith(("gpt-6", "gpt-5.6")):
@@ -288,6 +289,10 @@ def resolve_endpoint(provider: str, model_id: str = "") -> Endpoint:
         # Nothing chosen yet (fresh install): use whatever the app has loaded.
         model = first_local_model(resolved, configured_url) or model
     own = profile_base_url(resolved.value, model)
+    if not own and resolved != ModelProvider.OLLAMA and model and model != "default":
+        # No address written for it: ask which of the known local servers lists it.
+        from agent.model_runtime import model_server_url
+        own = model_server_url(resolved.value, model, configured_url)
     if own:
         # A model with its own server (another runtime, another port) keeps that address whatever the
         # shared local URL says (e.g. Qwen4-35B-A3B on 8081 beside Bonsai on 8080).
@@ -411,10 +416,28 @@ class ModelTurn:
     # Set by the chat-completions stream when it ended with neither a finish reason nor a cancel: the reply
     # broke off or the server couldn't produce it (e.g. a tool call its parser rejected). Other adapters leave it False.
     incomplete: bool = False
+    # The stream just ended, on a server that marks the end of its replies (_MARKS_THE_END): the reply was cut there.
+    broke_off: bool = False
     provider_blocks: list[dict[str, Any]] = field(default_factory=list)
     provider_state: dict[str, Any] = field(default_factory=dict)
     audio: list[dict[str, Any]] = field(default_factory=list)
 
+
+# What providers call "the reply reached its limit": Claude's API, Google's own name, the Responses API, some gateways.
+# The loop knows one word for it, `length`; a name it doesn't know would pass half an answer off as a finished one.
+_LIMIT_NAMES = {"length", "max_tokens", "max_output_tokens", "model_length", "model_context_window_exceeded"}
+
+
+def end_reason(value: Any) -> str:
+    """A provider's finish reason, with every name for the output limit turned into `length`."""
+    reason = str(value or "")
+    return "length" if reason.lower() in _LIMIT_NAMES else reason
+
+
+# Servers (address and model) that have marked the end of a reply since EchoSpeak started, with a finish reason or
+# [DONE]. Some never do, and their whole replies look like broken ones; so a stream that just ends, with no error,
+# counts as cut only on a server that is known to mark the end.
+_MARKS_THE_END: set[tuple[str, str]] = set()
 
 _TEXT_TOOL_PATTERNS = (
     # <tool_call>, and the near-misses deepseek-r1:8b writes in prompted mode (<toolcall>, <tool-call>, <function_call>).
@@ -650,8 +673,10 @@ class ChatClient:
         self.endpoint = endpoint
         # "none" turns thinking off (LM Studio honors it for Gemma/Qwen);
         # low/medium/high set its depth. Dropped automatically if rejected.
-        self.reasoning_effort = reasoning_effort
+        self._effort, self._call_effort = reasoning_effort, threading.local()
+        self._refused_efforts: set[tuple[str, str]] = set()     # (model, effort), learned once for every thread
         self._live = None
+        self._costs = threading.local()
         self.on_audio = None
         timeout = settings.request_timeout_seconds()
         self._http = httpx.Client(
@@ -659,6 +684,22 @@ class ChatClient:
             timeout=httpx.Timeout(timeout, connect=15.0),
             headers=(cloud_headers("anthropic", endpoint.api_key) if endpoint.provider == "anthropic" else {"Authorization": f"Bearer {endpoint.api_key or 'not-needed'}"}) | {"Content-Type": "application/json"},
         )
+
+    @property
+    def partial(self) -> Optional[dict[str, int]]:
+        """What this thread's current call has cost so far ("prompt" and "completion" as the provider reports them,
+        "chars" that arrived), for a call that ends without a reply. None until the provider accepts it: a refusal
+        costs nothing. Per thread, because agents answering side by side in a group share one client."""
+        return getattr(self._costs, "partial", None)
+
+    @partial.setter
+    def partial(self, value: Optional[dict[str, int]]) -> None:
+        self._costs.partial = value
+
+    def error_arrived(self) -> None:
+        """The stream sent an error. If nothing came before it, the provider never began a reply and bills nothing."""
+        if self.partial is not None and not any(self.partial.values()):
+            self.partial = None
 
     def close(self) -> None:
         if self._live is not None:
@@ -668,6 +709,21 @@ class ChatClient:
             self._http.close()
         except Exception:
             pass
+
+    @property
+    def reasoning_effort(self) -> str:
+        """The effort of this thread's calls. Per thread, because agents answering side by side in a group share one
+        client, and the loop changes it for a single call ("none": no new thinking phase). A cloud model that always
+        thinks would refuse "none" and gets its lowest effort. One the server already refused is not sent again: ""."""
+        effort = getattr(self._call_effort, "value", self._effort)
+        if effort == "none" and not self.endpoint.local:
+            controls = thinking_controls(self.endpoint.provider, self.endpoint.model, False)
+            effort = "low" if controls["supported"] and not controls["toggle"] else "none"
+        return "" if (self.endpoint.model, effort) in self._refused_efforts else effort
+
+    @reasoning_effort.setter
+    def reasoning_effort(self, value: str) -> None:
+        self._call_effort.value = value
 
     def _prepare_window(self) -> None:
         """Serve the owner's chosen window: point the request at the model variant that has it (once)."""
@@ -698,6 +754,8 @@ class ChatClient:
         tool_choice: Optional[str] = None,
     ) -> ModelTurn:
         from agent.lean.observations import hydrate
+        # The one way out to every provider. Half a character, e.g. from the model's own reply, can't be sent as UTF-8.
+        messages = whole_messages(messages)
         has_visual = any(message.get("observations") for message in messages)
         profile = capability_profile(self.endpoint.provider, self.endpoint.model)
         # A text-only model never gets pixels: the turn goes on with a note that says so, so the
@@ -786,8 +844,7 @@ class ChatClient:
                 return self._stream(body, on_reasoning, on_content, cancel, detect_repetition)
             if "reasoning_effort" in body and exc.status == 400 and "reason" in exc.detail.lower():
                 logger.info("Provider rejected reasoning_effort; retrying without it")
-                self.reasoning_effort = ""
-                body.pop("reasoning_effort", None)
+                self._refused_efforts.add((self.endpoint.model, body.pop("reasoning_effort")))
                 return self._stream(body, on_reasoning, on_content, cancel, detect_repetition)
             raise
 
@@ -810,6 +867,7 @@ class ChatClient:
         # The interactive loop handles retraction and recovery. Side calls such
         # as compaction have no transcript to retract and use their own limits.
         repetition = _RepeatedProse() if self.endpoint.local and on_content and detect_repetition else None
+        done = False
 
         def emit_reasoning(text: str) -> None:
             if text:
@@ -827,6 +885,7 @@ class ChatClient:
             if response.status_code >= 400:
                 detail = response.read().decode("utf-8", errors="ignore")[:800]
                 raise ProviderError(response.status_code, detail.replace(self.endpoint.api_key, "[redacted]") if self.endpoint.api_key else detail, self.endpoint.provider)
+            seen = self.partial = {"prompt": 0, "completion": 0, "chars": 0}
             for line in response.iter_lines():
                 if cancel is not None and cancel.is_set():
                     turn.finish_reason = "cancelled"
@@ -835,6 +894,7 @@ class ChatClient:
                     continue
                 payload = line[5:].strip()
                 if payload == "[DONE]":
+                    done = True
                     break
                 try:
                     chunk = json.loads(payload)
@@ -844,7 +904,9 @@ class ChatClient:
                     # Kept, not skipped: without it a broken reply looks like an empty one.
                     err = chunk["error"]
                     turn.stream_error = str(err.get("message") if isinstance(err, dict) else err)[:300]
+                    self.error_arrived()
                     continue
+                self.partial = seen
                 usage = chunk.get("usage")
                 if isinstance(usage, dict):
                     turn.usage = {
@@ -852,6 +914,7 @@ class ChatClient:
                         "completion": int(usage.get("completion_tokens") or 0),
                         "total": int(usage.get("total_tokens") or 0),
                     }
+                    seen.update(prompt=turn.usage["prompt"], completion=turn.usage["completion"])
                 stalled = False
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
@@ -859,6 +922,7 @@ class ChatClient:
                         protocol_reasoning.append(delta["reasoning_content"])
                     emit_reasoning(str(delta.get("reasoning_content") or delta.get("reasoning") or ""))
                     text = delta.get("content")
+                    seen["chars"] += len(str(delta.get("reasoning_content") or delta.get("reasoning") or "")) + len(str(text or ""))
                     if isinstance(text, str) and text:
                         visible, hidden = scrubber.feed(text)
                         emit_reasoning(hidden)
@@ -900,8 +964,9 @@ class ChatClient:
                                 slot["name"] += name
                         if function.get("arguments"):
                             slot["arguments"] += str(function["arguments"])
+                            seen["chars"] += len(str(function["arguments"]))
                     if choice.get("finish_reason"):
-                        turn.finish_reason = str(choice["finish_reason"])
+                        turn.finish_reason = end_reason(choice["finish_reason"])
                 if stalled and not partial_calls and not turn.finish_reason:
                     turn.finish_reason = "repeated_prose"
                     break
@@ -912,6 +977,11 @@ class ChatClient:
         turn.content = "".join(content_parts)
         turn.reasoning = "".join(reasoning_parts)
         turn.incomplete = bool(turn.stream_error) or not turn.finish_reason
+        server = (str(self.endpoint.base_url), str(self.endpoint.wire_model))
+        if done or turn.finish_reason not in {"", "cancelled", "repeated_prose"}:
+            _MARKS_THE_END.add(server)
+        elif not turn.finish_reason:
+            turn.broke_off = server in _MARKS_THE_END
         if partial_calls and turn.finish_reason == "length":
             # The model reached its output limit inside a tool call. The server is fine and the stream ended normally;
             # reporting it as an outage (HTTP 502, "overloaded") sent the owner to wait for a provider that was never

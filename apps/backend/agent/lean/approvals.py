@@ -9,12 +9,14 @@ of the whole turn ending.
 from __future__ import annotations
 from agent.atomic_replace import replace as atomic_replace
 
+import os
 import re
+import shlex
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from agent.lean import settings
 from agent.lean.policy import NATIVE_COMPUTER_ACT
@@ -196,7 +198,7 @@ _DANGEROUS_COMMAND = re.compile(
         rm|rmdir|rd|del|erase|remove-item|format|diskpart|shutdown|restart-computer|stop-computer|
         reg|regedit|bcdedit|takeown|icacls|cipher|set-executionpolicy|
         stop-process|kill|taskkill|net\s+user|new-service|sc\s+delete|
-        git\s+push|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--|git\s+branch\s+-D|
+        git\s+push|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--(?!track|orphan|detach)|git\s+branch\s+-D|
         git\s+rebase|git\s+restore|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|
         # Any GitHub CLI write publishes under the owner's account; only reads go unasked.
         gh\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|gh\s+api|
@@ -224,6 +226,8 @@ def dangerous_command(command: str) -> bool:
     """A shell command that can change or delete things on this PC."""
     from agent.lean import delete_check
 
+    if _git_or_github_discards(command or ""):
+        return True
     # The pattern list grew from PowerShell; the floor below also covers Linux disk and system wipes, and
     # delete_check reads the spellings a word pattern misses (/bin/rm, r''m, an alias, rsync --delete; #452).
     return (bool(_DANGEROUS_COMMAND.search(command or "")) or catastrophic_command(command)
@@ -274,6 +278,226 @@ def _on_the_floor(text: str) -> bool:
     return False
 
 
+# PowerShell and cmd deletes, at the start of a command (delete_check reads the Unix spellings).
+_WINDOWS_DELETE = re.compile(
+    r"""(?imx)
+    \b(?:remove-item|clear-content|clear-recyclebin)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete\b
+    |(?:^|[;&|({]|\bcmd(?:\.exe)?\s+/[ck]\s|\b(?:pwsh|powershell)(?:\.exe)?\b[^;&|]*?\s-c(?:ommand)?\s|\bdo\s)
+     \s*["']?\s*(?:rm|del|erase|rd|ri)(?=\s)
+    """
+)
+_WINDOWS_SHELL = re.compile(r"(?i)\b(?:pwsh|powershell|cmd)(?:\.exe)?\b")
+# Python's own `del name` in code on the command line removes a variable, not a file.
+_PYTHON_DEL = re.compile(r"""(?ix)(\b(?:python[\d.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-c\s+)("[^"]*"|'[^']*')""")
+
+
+def _windows_delete(command: str) -> bool:
+    """Only where a Windows shell reads the command: elsewhere `del` and `ri` are ordinary words."""
+    if os.name != "nt" and not _WINDOWS_SHELL.search(command):
+        return False
+    return bool(_WINDOWS_DELETE.search(_PYTHON_DEL.sub(
+        lambda m: m[1] + re.sub(r"""(?m)(^["']?|[;:])\s*del\s""", r"\1", m[2]), command)))
+
+
+# The forms of three commands that touch only git's index, or only list. Any other option makes them count.
+_GIT_HARMLESS = {
+    "restore": (re.compile(r"--staged|-q?Sq?"), re.compile(r"--staged|--quiet|--source=.+|-[qS]+")),
+    "rm": (re.compile(r"--cached"), re.compile(r"--(?:cached|quiet|force|ignore-unmatch)|-[rfq]+")),
+    "clean": (re.compile(r"--dry-run|-[dfxXq]*n[ndfxXq]*"), re.compile(r"--(?:dry-run|quiet|force)|-[ndfxXq]+")),
+}
+
+
+def _git_drops_history(words: list[str]) -> bool:
+    """`git …` that deletes files, rewrites or publishes commits, deletes or moves a branch or tag by force, or clears
+    what git keeps to undo with, judged by its subcommand and options. Uncommitted work is delete_check's part.
+    Amending and `git reset HEAD~1` are not: they are everyday steps, the files stay and git still has the old commit."""
+    from agent.lean.delete_check import _git_words
+
+    sub, *args = _git_words(words)[1:] or [""]
+    # Letters after one that takes a value (`-mfix`) are its value.
+    valued = {"branch": "u", "tag": "muFn", "checkout": "b", "switch": "c", "pull": "sSXjo", "fetch": "jo"}.get(sub, "-")
+    letters = "".join(arg[1:].partition(next((c for c in arg[1:] if c in valued), "-"))[0]
+                      for arg in args if re.match(r"-[^-]", arg))
+    before_paths = args[:args.index("--")] if "--" in args else args
+    options = [arg for arg in before_paths if arg.startswith("-") and arg != "-"]
+    if sub in {"push", "filter-branch", "filter-repo", "update-ref"}:
+        return True
+    if sub == "rebase":
+        return set(options) != {"--abort"}
+    if sub in _GIT_HARMLESS:
+        needed, allowed = _GIT_HARMLESS[sub]
+        return not (any(map(needed.fullmatch, options)) and all(map(allowed.fullmatch, options)))
+    if sub in {"pull", "fetch"}:
+        forced = bool(set(letters) & set("fpP")) or any(re.match(r"--(?:force|prune)$", o) for o in options)
+        # `+main:main` moves the branch here. Copies of the remote's branches (refs/remotes) can be fetched again.
+        moved = [bool(ref[1].startswith("+") or forced) for arg in args
+                 if (ref := re.fullmatch(r"((?:\+|refs/)?[^:@]*):(?!//|refs/remotes/)(.+)", arg)) and not arg.startswith("-")]
+        return (any(moved) or "--prune-tags" in options or "P" in letters
+                or forced and ("t" in letters or "--tags" in options)
+                or sub == "pull" and ("r" in letters or any(
+                    o.startswith("--reb") and o not in {"--rebase=false", "--rebase=no"} for o in options)))
+    if sub == "branch":
+        return bool(set(letters) & set("fMC") or "--force" in args
+                    # Without force git keeps an unmerged branch, but not a copy of a remote one.
+                    or ("d" in letters or "--delete" in args) and ("r" in letters or "--remotes" in args))
+    if sub == "checkout":
+        return "B" in letters or bool(args and re.match(r"--(?!track|orphan|detach)\S", args[0]))
+    if sub == "switch":
+        return "C" in letters or "--force-create" in args
+    if sub == "tag":
+        return bool(set(letters) & {"d", "f"} or {"--delete", "--force"} & set(args))
+    if sub == "update-ref":
+        return True
+    if {"-n", "--dry-run"} & set(args):
+        return False
+    return (sub == "prune" or sub == "reflog" and args[:1] in (["expire"], ["delete"])
+            or sub == "gc" and any(arg.startswith("--prune") for arg in args))
+
+
+_GH_GROUPS = frozenset({"pr", "issue", "release", "repo", "workflow", "run", "gist", "secret", "variable", "label", "ruleset"})
+_GH_READS = frozenset({"view", "list", "status", "diff", "checks"})
+_GH_LOCAL = {("pr", "checkout"), ("run", "watch"), ("repo", "clone")}
+_GH_API_PLAIN = re.compile(r"-i|--include|--paginate|--slurp|--silent|--verbose|--(?:jq|template|cache|preview|hostname)=.*", re.S)
+_GH_API_VALUES = frozenset({"-q", "--jq", "-t", "--template", "--cache", "-p", "--preview", "--hostname"})
+
+
+def _gh_api_reads(args: list[str]) -> bool:
+    """`gh api` that only gets something: no method but GET, and no fields without one (they make it a POST)."""
+    methods, fields = [], False
+    rest = iter(args)
+    for arg in rest:
+        if not arg.startswith("-") or _GH_API_PLAIN.fullmatch(arg):
+            continue
+        if arg in _GH_API_VALUES:
+            next(rest, "")
+        elif arg in {"-X", "--method"}:
+            methods.append(next(rest, ""))
+        elif arg.startswith("--method="):
+            methods.append(arg.partition("=")[2])
+        elif arg in {"-H", "--header"} and re.match(r"(?i)accept:|x-github-api-version:", next(rest, "")):
+            continue
+        elif arg in {"-f", "-F", "--field", "--raw-field"}:
+            next(rest, "")
+            fields = True
+        else:
+            return False
+    return set(methods) == {"GET"} or not methods and not fields
+
+
+def _gh_changes(words: list[str]) -> bool:
+    """`gh …` that changes something on GitHub, or by force a branch here."""
+    names, options = [], []
+    rest = iter(words[1:])
+    for arg in rest:
+        if arg in {"-R", "--repo"}:
+            next(rest, "")
+        else:
+            (options if arg.startswith("-") else names).append(arg)
+    group, verb = (*names[:2], "", "")[:2]
+    if group == "api":
+        return not _gh_api_reads(words[words.index("api") + 1:])
+    if group not in _GH_GROUPS or not verb or verb in _GH_READS:
+        return False
+    return (group, verb) not in _GH_LOCAL or verb == "checkout" and any(re.match(r"--force|-[^-]*f", o) for o in options)
+
+
+def _git_or_github_discards(command: str, depth: int = 0) -> bool:
+    from agent.lean import delete_check
+
+    for words in delete_check.simple_commands(command):
+        program = delete_check._base(words[0])
+        if program in {"git", "gh"} or program in delete_check._RUNNERS:
+            for at, word in enumerate(words):
+                if (judge := {"git": _git_drops_history, "gh": _gh_changes}.get(delete_check._base(word))):
+                    if judge(words[at:]):
+                        return True
+                    break
+        if depth < 5 and any(_git_or_github_discards(inner, depth + 1) for inner in delete_check._scripts(program, words)):
+            return True
+    return False
+
+
+# ── the parts of a command whose words are only text ──
+_QUOTED = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+_TO_NOWHERE = re.compile(r"&?\d*>>?[ \t]*/dev/null(?![^\s;&|])|\d*>&\d")
+_NOT_SIMPLE = re.compile(r"[(){}<>`'\"]|\$\0")
+_TEXT_PROGRAMS = frozenset({"echo", "grep", "egrep", "fgrep"})
+_TEXT_FILTERS = _TEXT_PROGRAMS | {"head", "tail", "wc", "cat"}
+_GIT_JUDGED = frozenset({
+    "commit", "tag", "log", "show", "diff", "status", "add", "grep", "blame", "push", "pull", "fetch", "rebase", "restore", "clean",
+    "rm", "checkout", "branch", "switch", "reset", "stash", "merge", "worktree", "cherry-pick", "revert"})
+# Options with which git runs a command or writes a file, and the address that does.
+_GIT_RUNS = re.compile(r"-O|-[a-z]*x|--(?:ex|op|ou|up|rec)|ext::")
+
+
+def _is_only_text(words: list[str]) -> bool:
+    """echo and grep only print; a git or gh command is judged by its subcommand and options instead of its words."""
+    if words[0] == "timeout" and re.fullmatch(r"\d+[smhd]?", "".join(words[1:2])):
+        words = words[2:]
+    program = words[0] if words else ""
+    if program == "rg":
+        return not any(word.startswith(("--pre", "--hostname-bin")) for word in words)
+    if program == "gh":
+        return words[1:2] == ["api"] or bool(_GH_GROUPS & set(words[1:2]))
+    if program == "git":
+        args = words[1:]
+        while args[:1] == ["--no-pager"] or args[:1] == ["-C"]:
+            args = args[1:] if args[0] == "--no-pager" else args[2:]
+        return bool(_GIT_JUDGED & set(args[:1])) and (args[0] == "clean" or not any(map(_GIT_RUNS.match, args[1:])))
+    return program in _TEXT_PROGRAMS
+
+
+def _without_plain_text(command: str) -> str:
+    """The command without the parts whose words can't delete anything by themselves: `git commit -m "truncate titles"`.
+    All of it when it isn't a plain list of commands, or when what one prints goes to a program that could run it."""
+    quoted: list[str] = []
+
+    def hide(match: re.Match) -> str:
+        quoted.append(match[0])
+        return f"\0{len(quoted) - 1}\0"
+
+    bare = _TO_NOWHERE.sub(" ", _QUOTED.sub(hide, command))
+    if ("\0" in command or _NOT_SIMPLE.search(bare) or "\n" in command and "#" in bare
+            or any(text[0] == '"' and re.search(r"`|\$\(", text) for text in quoted)):
+        return command
+    parts = re.split(r"(\|\||&&|\|&|[;&|\n])", bare)
+    kept = []
+    for at in range(0, len(parts), 2):
+        text = re.sub(r"\0(\d+)\0", lambda m: quoted[int(m[1])], parts[at])
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            return command
+        if at and parts[at - 1] in {"|", "|&"} and words[:1] and words[0] not in _TEXT_FILTERS or words[:1] == ["alias"]:
+            return command
+        if at and parts[at - 1] in {"|", "|&"} and not words:
+            return command
+        if words and not _is_only_text(words):
+            kept.append(text)
+    return ";".join(kept)
+
+
+_REMOVER = re.compile(r"(?i)(?:rm|rmdir|unlink|shred|truncate)\s")
+
+
+def discards_work(entry: Any, name: str, args: Any) -> bool:
+    """A call that deletes or throws away work, or is on the floor: its card is asked every time. No "For this chat"
+    answer covers it, given earlier or on that card. The commands are the ones the sandbox card names ("this can
+    delete or overwrite files in your project"), and git commands that drop history. Git and GitHub commands count by
+    their subcommand and options, so one that loses nothing (`git restore --staged`) stays covered."""
+    if name in {"terminal", "terminal_run", "process_start"}:
+        from agent.lean import delete_check
+        from agent.lean.terminal import _WORKSPACE_DESTRUCTIVE
+
+        args = args if isinstance(args, dict) else {}
+        command = str(args.get("command") or args.get("cmd") or "")
+        return (catastrophic_command(command) or bool(_WORKSPACE_DESTRUCTIVE.search(_without_plain_text(command)))
+                or _windows_delete(command) or _git_or_github_discards(command)
+                or delete_check.deletes(command, _REMOVER))
+    # An MCP action keeps the grant it has (scope_for offers one per action): many are marked destructive as a whole.
+    return str(getattr(entry, "risk_level", "")) == "destructive" and str(getattr(entry, "origin", "")) != "mcp"
+
+
 # ── approval scopes: what "Always allow" and autonomous mode may cover ────
 #
 # An approval is about one call. "Always allow" stores a grant for its *scope*, a named
@@ -305,7 +529,7 @@ def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "",
         return DESKTOP_SCOPE
     if name in {"terminal", "terminal_run", "process_start"}:
         command = str(args.get("command") or args.get("cmd") or "")
-        if dangerous_command(command) or "delete or overwrite" in reason:
+        if dangerous_command(command) or discards_work(None, name, args) or "delete or overwrite" in reason:
             return None
         if "outside the sandbox" in reason:
             return Scope("terminal:host", "Run commands on this PC that aren't dangerous", autonomous=True)
@@ -454,6 +678,10 @@ class PendingApproval:
     scope: Optional[Scope] = None
     # File tools: the change it would make (agent/lean/file_changes.py, status "proposed").
     file_change: Optional[dict[str, Any]] = None
+    # The turn compares the file with the card itself after "Allow" (loop._approve), so a change is its to report.
+    compares_file: bool = False
+    # Whether the call still acts on the file its card shows (a link can be pointed elsewhere meanwhile).
+    same_file: Optional[Callable[[], bool]] = None
 
     def public(self) -> dict[str, Any]:
         out = {
@@ -498,7 +726,8 @@ class ApprovalBroker:
 
     def open(self, *, session_id: str, request_id: str, tool: str, summary: str, args: dict[str, Any], reason: str,
              grantable: bool = True, scope: Optional[Scope] = None,
-             file_change: Optional[dict[str, Any]] = None) -> PendingApproval:
+             file_change: Optional[dict[str, Any]] = None, compares_file: bool = False,
+             same_file: Optional[Callable[[], bool]] = None) -> PendingApproval:
         approval = PendingApproval(
             id=f"apr_{uuid.uuid4().hex[:12]}",
             session_id=session_id,
@@ -510,6 +739,8 @@ class ApprovalBroker:
             grantable=grantable,
             scope=scope,
             file_change=file_change,
+            compares_file=compares_file,
+            same_file=same_file,
         )
         with self._lock:
             self._pending[approval.id] = approval
@@ -588,6 +819,16 @@ class ApprovalBroker:
                 item.decision = "cancelled"
             item.event.set()
         return len(waiting)
+
+    def file_is_checked(self, approval_id: str) -> bool:
+        """Whether the changed-file check is settled for this card: the call still acts on the file shown, and its turn
+        compares that file or it is as shown."""
+        from agent.lean.file_changes import still_as_shown
+
+        with self._lock:
+            approval = self._pending.get(approval_id)
+        return (approval is not None and approval.same_file is not None and approval.same_file()
+                and (approval.compares_file or still_as_shown(approval.file_change)))
 
     def is_live(self, approval_id: str) -> bool:
         """Whether a running turn is still waiting on this approval or question (decided or not)."""
