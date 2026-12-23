@@ -2,7 +2,7 @@
 
 Everything that starts one goes through ``run``. In tests the runner is replaced by a recorder (tests/conftest.py),
 and the real one refuses to run while ECHOSPEAK_TESTING is set, so a test can never stop his Companion or pop a
-notification, even if a fixture is forgotten (16 December 2026: a test stopped the live Echo Companion).
+notification, even if a fixture is forgotten.
 """
 
 from __future__ import annotations

@@ -125,9 +125,8 @@ def _owner_ports_refused():  # type: ignore[no-untyped-def]
 
 
 # ── host commands are faked in every test (agent/host_exec.py) ─────────────────────────────────────────────────
-# systemctl, notify-send and friends act on the developer's live desktop (on 16 December 2026 a test stopped the
-# owner's running Echo Companion through systemctl --user). Every one goes through host_exec.run, which in tests
-# is this recorder, so no test can reach the real binary, with or without the lab's own guards.
+# systemctl, notify-send and friends act on the developer's live desktop. Every one goes through host_exec.run,
+# which in tests is this recorder, so no test can reach the real binary.
 @pytest.fixture(autouse=True)
 def host_calls():  # type: ignore[no-untyped-def]
     """The commands the code under test tried to run on the host, as argv lists (all faked, rc 0)."""

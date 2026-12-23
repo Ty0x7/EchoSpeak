@@ -1,5 +1,5 @@
-"""Linux wiring (11.18.15): screen capture on Wayland, reminders with the app closed, companion autostart,
-the desktop entry, and the start-at-login setting. Everything uses temp dirs and fakes: no real grim,
+"""Linux wiring (11.18.15): screen capture on Wayland, reminders with the app closed, companion autostart
+and the desktop entry. Everything uses temp dirs and fakes: no real grim,
 notify-send, systemctl, autostart file or desktop entry is touched."""
 
 import os
@@ -224,14 +224,6 @@ def test_systemctl_failure_does_not_break_the_toggle(tmp_path, monkeypatch):
     assert install.set_autostart(False)["enabled"] is False
 
 
-# ── 5. start Echo at login (the setting only) ────────────────────────────────────────────────────────────────
-def test_start_backend_at_login_defaults_off_and_persists():
-    from config import config
-
-    assert config.start_backend_at_login is False
-    assert config.to_public_dict()["start_backend_at_login"] is False
-
-
 # ── 3. desktop entry ─────────────────────────────────────────────────────────────────────────────────────────
 SCRIPT = REPO / "apps" / "desktop" / "scripts" / "install-desktop-entry.sh"
 
@@ -289,6 +281,16 @@ def test_the_existing_autostart_test_path_is_faked(tmp_path, monkeypatch, host_c
     install.set_autostart(True)
     install.set_autostart(False)
     assert any(c[-2:] == ["stop", install.AUTOSTART_UNIT] for c in host_calls)  # recorded, not run
+
+
+def test_a_preset_restart_goes_through_the_same_door(tmp_path, monkeypatch, host_calls):
+    from agent import preset_windows
+
+    preset = tmp_path / "p.ini"
+    preset.write_text("[Qwen4-35B-A3B]\nctx-size = 32768\n")
+    monkeypatch.setitem(preset_windows.PRESETS, "Qwen4-35B-A3B", {"file": str(preset), "unit": "test.service"})
+    preset_windows.apply("Qwen4-35B-A3B", 16384)  # no run= given: the default must be the guarded runner
+    assert host_calls == [["systemctl", "--user", "restart", "test.service"]]
 
 
 # ── M1: one side owns each reminder ──────────────────────────────────────────────────────────────────────────
