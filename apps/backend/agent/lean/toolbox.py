@@ -249,7 +249,7 @@ _FAILURE_LINE = re.compile(r"^(?:\[[A-Z_]+\]\s+ok=false\b|\[exited with code (?!
                            r"|🤖 \*\*remote agent response\*\* \(task: `[^`\n]*`, status: (?:failed|rejected|cancell?ed)\))",
                            re.IGNORECASE)
 # Failures of an action that had already started: it may have taken effect, so it is never repeated blindly.
-_EFFECT_UNKNOWN = re.compile(r"^(?:\[timed out|timed out sending message to\b|exitcode=124\s+status=timeout\b)", re.IGNORECASE)
+_EFFECT_UNKNOWN = re.compile(r"^(?:\[timed out|\[stopped after|timed out sending message to\b|exitcode=124\s+status=timeout\b)", re.IGNORECASE)
 
 
 def looks_failed(output: str) -> bool:

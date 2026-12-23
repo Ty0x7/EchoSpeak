@@ -167,6 +167,20 @@ def test_a_message_that_timed_out_may_have_been_sent(root, monkeypatch):
     assert not result.ok and result.uncertain
 
 
+def test_a_command_stopped_part_way_is_uncertain(root, monkeypatch):
+    """It ran until it was stopped for want of a background slot, so running it again could repeat what it did."""
+    from agent.lean.toolbox import NATIVE_POLICY_FLAGS, NativeTool
+
+    for flag in {str(f).lower() for flags in NATIVE_POLICY_FLAGS.values() for f in flags}:
+        monkeypatch.setattr(config, flag, True, raising=False)
+    said = ("[stopped after 5s · sandbox · /p]\n(no output)\n"
+            "It was stopped because 8 background processes are already running: p1 (npm run dev).")
+    box = _box(root)
+    box.native["terminal"] = NativeTool("terminal", "", {"type": "object"}, lambda args: said)
+    result = box.run("terminal", {"command": "python import.py"})
+    assert not result.ok and result.outcome == "failed" and result.uncertain
+
+
 def _discord(monkeypatch, bot, channel):
     """The bot module as discord_send_channel finds it, with a channel type the test's channel belongs to."""
     import types
