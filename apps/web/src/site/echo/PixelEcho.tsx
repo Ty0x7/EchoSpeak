@@ -2,36 +2,17 @@ import React, { useEffect, useRef, useSyncExternalStore } from "react";
 import "./pixel.css";
 
 /**
- * Pixel Echo: Echo's face as a small 8-bit character that walks along the bottom of the window. It follows the pointer
- * and stops beside it, follows the scroll position on touch screens, hops when pressed and falls asleep when nothing
+ * Pixel Echo: Echo as a small square of big pixels that bounces along the bottom of the window. It follows the pointer
+ * and stops beside it, follows the scroll position on touch screens and ducks when the page is still, hops when pressed and falls asleep when nothing
  * happens. It is only decoration: hidden from screen readers, and it can be sent away from the footer (PixelToggle).
  * With reduced motion it stands still in the corner.
  */
-const BODY = [
-  "..oooooooooo..",
-  ".owwwwwwwwwwo.",
-  "owwwwwwwwwwwwo",
-  "owwwwwwwwwwwwo",
-  "owwwwwwwwwwwwo",
-  "owwwwwwwwwwwwo",
-  "owwwwwwwwwwwwo",
-  "owwwwwwwwwwwso",
-  "osswwwwwwwwsso",
-  ".osssssssssso.",
-  "..oooooooooo..",
-];
-/** Each row as runs of one colour, so the whole body is a few dozen rectangles. */
-const RUNS = BODY.flatMap((row, y) => [...row.matchAll(/o+|w+|s+/g)].map((run) => ({ x: run.index ?? 0, y, w: run[0].length, c: run[0][0] })));
-
 export function PixelSprite() {
   return (
-    <svg className="px-sprite" viewBox="0 0 14 13" shapeRendering="crispEdges" aria-hidden="true">
-      <g className="px-feet"><rect x="3" y="10" width="3" height="3" /><rect x="8" y="10" width="3" height="3" /></g>
-      <g className="px-body">
-        {RUNS.map(({ x, y, w, c }) => <rect key={`${x}-${y}`} className={`px-${c}`} x={x} y={y} width={w} height={1} />)}
-        <g className="px-eyes"><rect x="4" y="4" width="2" height="3" /><rect x="8" y="4" width="2" height="3" /></g>
-        <g className="px-shut"><rect x="3" y="6" width="3" height="1" /><rect x="8" y="6" width="3" height="1" /></g>
-      </g>
+    <svg className="px-sprite" viewBox="0 0 12 12" shapeRendering="crispEdges" aria-hidden="true">
+      <rect className="px-o" width="12" height="12" /><rect className="px-w" x="1" y="1" width="10" height="10" />
+      <g className="px-eyes"><rect x="3" y="4" width="2" height="4" /><rect x="7" y="4" width="2" height="4" /></g>
+      <g className="px-shut"><rect x="2" y="6" width="3" height="1" /><rect x="7" y="6" width="3" height="1" /></g>
     </svg>
   );
 }
@@ -63,16 +44,16 @@ export function PixelToggle() {
   );
 }
 
-let visiting = false;
-/** The terminal section calls pixel Echo over while it is on screen. */
-export function setVisiting(value: boolean) {
-  if (visiting === value) return;
-  visiting = value;
+const hosts = new Set<string>();
+/** A section that has a pixel Echo of its own (Abilities.tsx, Terminal.tsx) calls this one over while it is on screen. */
+export function setVisiting(host: string, here: boolean) {
+  if (hosts.has(host) === here) return;
+  if (here) hosts.add(host); else hosts.delete(host);
   listeners.forEach((tell) => tell());
 }
-const useVisiting = () => useSyncExternalStore(subscribe, () => visiting, () => false);
+const useVisiting = () => useSyncExternalStore(subscribe, () => hosts.size > 0, () => false);
 
-const WIDTH = 56; // 14 pixels of 4
+const WIDTH = 48; // 12 pixels of 4
 const STEP = 4; // it moves in whole pixels of its own size
 const TICK = 55;
 const BESIDE = 78; // how far from the pointer it stops
@@ -91,9 +72,8 @@ function Walker() {
     const touch = window.matchMedia("(hover: none)").matches;
     const room = () => document.documentElement.clientWidth - WIDTH;
     let x = -WIDTH;
-    let goal = touch ? 16 : 32;
+    let goal = touch ? room() / 2 : 32;
     let pointer: { x: number; y: number } | undefined;
-    let step = 0;
     let timer = 0;
     let last = performance.now();
 
@@ -105,21 +85,21 @@ function Walker() {
       timer = 0;
       const far = Math.max(0, Math.min(room(), goal)) - x;
       if (Math.abs(far) >= STEP) {
-        // It walks, and runs when it is a long way behind.
+        // It goes faster when it is a long way behind.
         const stride = Math.abs(far) > 520 ? 5 : Math.abs(far) > 220 ? 3 : 2;
         x += Math.sign(far) * Math.min(stride * STEP, Math.floor(Math.abs(far) / STEP) * STEP);
-        step += 1;
-        el.dataset.step = String(Math.floor(step / 2) % 2);
         el.dataset.mood = "walk";
+        delete el.dataset.peek;
         el.style.transform = `translateX(${x}px)`;
-        look(Math.sign(far) * 2, 0);
+        look(Math.sign(far), 0);
         last = performance.now();
       } else {
         el.dataset.mood = "stand";
-        delete el.dataset.step;
+        // On a phone it would stand on the text, so once the page is still only its eyes look over the edge.
+        if (touch && performance.now() - last > 700) el.dataset.peek = "";
         if (pointer) {
           const dx = pointer.x - (x + WIDTH / 2);
-          look(Math.abs(dx) < 24 ? 0 : Math.sign(dx) * (Math.abs(dx) > 60 ? 2 : 1), window.innerHeight - pointer.y > 120 ? -1 : 0);
+          look(Math.abs(dx) < 24 ? 0 : Math.sign(dx), window.innerHeight - pointer.y > 120 ? -1 : 0);
         } else look(0, 0);
         if (performance.now() - last > NAP_AFTER) { el.dataset.mood = "sleep"; return; }
       }
@@ -142,7 +122,8 @@ function Walker() {
     const onScroll = () => {
       if (touch) {
         const length = document.documentElement.scrollHeight - window.innerHeight;
-        goal = 16 + (room() - 32) * Math.max(0, Math.min(1, length > 0 ? window.scrollY / length : 0));
+        // On the right half, where a phone's lines of text usually end.
+        goal = room() * (0.5 + 0.46 * Math.max(0, Math.min(1, length > 0 ? window.scrollY / length : 0)));
       }
       wake();
     };
@@ -169,7 +150,7 @@ function Walker() {
   return (
     <div ref={ref} className="px px-echo" data-gone={useVisiting() ? "" : undefined} data-mood="stand" aria-hidden="true" onClick={hop}>
       <i className="px-ring" /><i className="px-ring" />
-      <span className="px-jump"><PixelSprite /></span>
+      <i className="px-shadow" /><span className="px-jump"><PixelSprite /></span>
       <span className="px-zzz"><b>z</b><b>z</b></span>
     </div>
   );

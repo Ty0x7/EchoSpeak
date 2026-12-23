@@ -68,8 +68,8 @@ html, body { margin: 0; background: var(--es-bg); scroll-behavior: smooth; }
 .site-header nav a { position: relative; padding: 9px 14px; border-radius: 11px; color: var(--dim); font-size: .9375rem; font-weight: 550; white-space: nowrap; transition: color .15s, background .15s; }
 .site-header nav a:hover, .site-header nav a[aria-current] { color: var(--text); background: var(--es-glass-2); }
 .header-right { justify-self: end; display: flex; align-items: center; gap: 8px; }
-.header-icon { display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--dim); cursor: pointer; transition: color .15s, border-color .15s; }
-.header-icon:hover { color: var(--text); border-color: var(--line-2); }
+.site .header-icon { display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--dim); cursor: pointer; transition: color .15s, border-color .15s; }
+.site .header-icon:hover { color: var(--text); border-color: var(--line-2); }
 .theme-toggle svg { transition: transform .45s cubic-bezier(.3, 1.4, .5, 1); }
 .theme-toggle:hover svg { transform: rotate(40deg) scale(1.08); }
 .header-download { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 15px; border-radius: 12px; background: var(--field); color: #fff !important; font-size: .9375rem; font-weight: 650; white-space: nowrap; transition: transform .2s var(--glide); }
@@ -171,17 +171,19 @@ html[data-theme-change] .site * { transition: none !important; }
 .doc-loop span { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-weight: 700; color: var(--text); font-size: 14px; }
 .doc-loop i { color: var(--accent); font-style: normal; font-weight: 800; }
 
-.menu-toggle { display: none; }
+.site .menu-toggle { display: none; }
 .site-header .site-menu { position: absolute; top: calc(var(--header-h) - 2px); right: var(--site-gutter); left: var(--site-gutter); max-width: 400px; margin-left: auto; display: grid; gap: 2px; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 18px 40px -20px rgba(var(--es-shade-rgb), calc(3 * var(--es-shade-k))); }
 .site-header .site-menu a { padding: 10px 13px; font-size: 1rem; }
+/* Over a coloured opening the header's own panel is see-through; the menu isn't. */
+.site-header[data-on-field="true"] .site-menu { background: var(--field); }
 @media (min-width: 741px) { .site-header .site-menu { display: none; } }
 @media (max-width: 1040px) {
   .site-header nav a { padding-inline: 8px; }
 }
 @media (max-width: 740px) {
   .site-header { grid-template-columns: 1fr auto; }
-  .site-header > nav:not(.site-menu), .header-github { display: none; }
-  .menu-toggle { display: grid; }
+  .site-header > nav:not(.site-menu), .site .header-github { display: none; }
+  .site .menu-toggle { display: grid; }
   .site-docs .docs { grid-template-columns: minmax(0, 1fr); grid-template-areas: "hero" "toc" "body"; gap: 20px; padding-top: calc(var(--header-h) + 26px); }
   .docs-toc { position: static; max-height: none; border: 1px solid var(--line); border-radius: 12px; padding: 4px; background: var(--panel); }
   .docs-toc-toggle { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 44px; padding: 8px 10px; text-align: left; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }

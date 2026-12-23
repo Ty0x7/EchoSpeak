@@ -7,6 +7,7 @@ import { MorphLink } from "./Morph";
 import { Scene } from "./scenes/Scenes";
 import { usePlay } from "./scenes/usePlay";
 import { AgentWalkthrough } from "./Showcases";
+import { Abilities } from "./Abilities";
 import { TerminalShow } from "./Terminal";
 import { EvidenceText } from "./updates/EvidenceText";
 import { News } from "./updates/Updates";
@@ -27,26 +28,6 @@ function Hero() {
 }
 
 /** What Echo can do, in the words of the user guide (docs/GUIDE.md). */
-const ABILITIES = [
-  { title: "Works in your project", text: "Attach a folder you trust and switch on editing. Echo changes the code, runs the tests, and keeps a copy of a file before overwriting it." },
-  { title: "Says what was checked", text: "After project work, you see whether the result was verified, partly verified or not verified. “Done” needs a check behind it." },
-  { title: "Looks things up", text: "It searches the web, reads pages and PDFs, and shows the sources it used." },
-  { title: "Remembers", text: "Short facts about you and your projects, kept on your computer. You can read, change or delete each one." },
-  { title: "Works as a team", text: "Jarvis researches and Glados builds. Add your own agents, give each its own model, or put them in a group chat." },
-  { title: "Fits how you work", text: "Use the desktop app, the terminal or your voice, and connect other apps through MCP." },
-];
-
-function Abilities() {
-  return (
-    <section className="shell h-does" aria-labelledby="does-title">
-      <h2 id="does-title">What Echo does</h2>
-      <dl>
-        {ABILITIES.map(({ title, text }) => <div key={title}><dt>{title}</dt><dd>{text}</dd></div>)}
-      </dl>
-    </section>
-  );
-}
-
 const CONTROLS = [
   { scene: "sandbox", title: "Commands stay in the sandbox.", text: "On Linux, Echo’s commands can change your project and package caches, and none of your other files. Credential folders, keyrings and browser profiles are hidden. The internet is off, and a command only leaves the sandbox if you allow it." },
   { scene: "deny", title: "A no stays a no.", text: "By default, risky actions wait for your answer. After you decline, Echo says so and moves on." },

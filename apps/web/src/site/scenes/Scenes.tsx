@@ -68,7 +68,7 @@ function Sandbox() {
 function Checklist() {
   return (
     <ol className="sc-list">
-      {["Find the timer bug", "Stop it at zero", "Add a test", "Run the tests"].map((task, i) => (
+      {["Find the price bug", "Stop it at zero", "Add a test", "Run the tests"].map((task, i) => (
         <li key={task} style={{ ["--i" as string]: i }}><span><Icon name="check" size={17} /></span>{task}</li>
       ))}
     </ol>

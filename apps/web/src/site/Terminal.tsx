@@ -12,28 +12,28 @@ import "./terminal.css";
  */
 const WAITS = [500, 2300, 1300, 1700, 1500, 1300]; // before each stage: typed, read, edited, tested, checked, done
 const LAST = WAITS.length;
-const ASK = "The focus timer shows negative minutes. Fix it and run the tests.";
+const ASK = "A big discount makes the price go below zero. Fix it and run the tests.";
 
 function Screen() {
   return (
     <div className="t-screen">
       <div className="t-banner">
         <svg viewBox="0 0 14 12" shapeRendering="crispEdges"><path d="M0 0h14v12H0zM3 4v4h2V4zM9 4v4h2V4z" fillRule="evenodd" /></svg>
-        <p><b>EchoSpeak</b><br />Echo · Personal agent · your model<br />~/lantern · ask for risky actions</p>
+        <p><b>EchoSpeak</b><br />Echo · Personal agent · your model<br />~/shop · ask for risky actions</p>
       </div>
       <p className="t-ask" data-at="1"><i>›</i><span>{ASK}</span></p>
-      <div data-at="2"><p><b>●</b> I’ll read the timer first.</p><p className="t-dim">✓ Read timer.py · 3 lines</p></div>
+      <div data-at="2"><p><b>●</b> I’ll read the price code first.</p><p className="t-dim">✓ Read price.py · 3 lines</p></div>
       <div data-at="3">
-        <p><b>●</b> Found it: the time is subtracted with no floor.</p>
-        <p className="t-dim">✓ <strong>Edited timer.py</strong> · +1 −1</p>
-        <p className="t-diff" data-side="old">2 -  return total - elapsed</p>
-        <p className="t-diff" data-side="new">2 +  return max(0, total - elapsed)</p>
+        <p><b>●</b> Found it: the discount is taken off with no lower limit.</p>
+        <p className="t-dim">✓ <strong>Edited price.py</strong> · +1 −1</p>
+        <p className="t-diff" data-side="old">2 -  return price - discount</p>
+        <p className="t-diff" data-side="new">2 +  return max(0, price - discount)</p>
       </div>
       <div data-at="4"><p><b>●</b> Now the tests.</p><p className="t-dim">✓ Ran python -m unittest · OK · in sandbox</p></div>
-      <p className="t-dim" data-at="5">✓ Checks pass · 0 failed, 2 passed</p>
-      <div data-at="6"><p><b>●</b> Fixed. The timer stops at zero, and both tests pass.</p><p className="t-done">◆ Done · Checks pass</p></div>
+      <p className="t-dim" data-at="5">✓ Checks pass · 0 failed, 3 passed</p>
+      <div data-at="6"><p><b>●</b> Fixed. The price stops at zero, and all three tests pass.</p><p className="t-done">◆ Done · Checks pass</p></div>
       <div className="t-input"><i>›</i><span>Build a feature, fix a bug, or explore your code</span></div>
-      <p className="t-foot"><span>lantern · ◇ ask for risky actions</span><span>← sessions · ? for shortcuts</span></p>
+      <p className="t-foot"><span>shop · ◇ ask for risky actions</span><span>← sessions · ? for shortcuts</span></p>
     </div>
   );
 }
@@ -50,11 +50,11 @@ export function TerminalShow() {
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const watch = new IntersectionObserver(([entry]) => {
       setVisible(entry.isIntersecting);
-      if (!still) setVisiting(entry.isIntersecting);
+      if (!still) setVisiting("terminal", entry.isIntersecting);
       if (entry.isIntersecting && !still && !started.current) { started.current = true; setStage(0); }
     }, { threshold: 0.35 });
     watch.observe(el);
-    return () => { watch.disconnect(); setVisiting(false); };
+    return () => { watch.disconnect(); setVisiting("terminal", false); };
   }, []);
 
   useEffect(() => {
@@ -74,10 +74,10 @@ export function TerminalShow() {
             {stage >= LAST ? <button type="button" className="t-again" onClick={() => setStage(0)}>Play it again</button> : null}
           </div>
         </div>
-        <div className="t-window" role="img" aria-label="An example in the terminal: Echo is asked to fix a timer that shows negative minutes. It reads the file, changes one line, runs the tests in the sandbox, and reports that the checks pass.">
+        <div className="t-window" role="img" aria-label="An example in the terminal: Echo is asked to fix a price that goes below zero. It reads the file, changes one line, runs the tests in the sandbox, and reports that the checks pass.">
           <div className="px t-echo" data-mood={stage >= LAST ? "stand" : "walk"} data-hop={stage === LAST && started.current ? "" : undefined} aria-hidden="true">
             <i className="px-ring" /><i className="px-ring" />
-            <span className="px-jump"><PixelSprite /></span>
+            <i className="px-shadow" /><span className="px-jump"><PixelSprite /></span>
           </div>
           <div className="t-frame" aria-hidden="true"><Screen /></div>
         </div>

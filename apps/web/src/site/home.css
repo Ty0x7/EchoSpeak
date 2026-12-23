@@ -19,15 +19,7 @@
 @keyframes h-rise { from { opacity: 0; transform: translateY(34px); } }
 
 .h-agents, .h-local, .h-research { margin-top: var(--rhythm); }
-/* What Echo does: read as a list, the ability first. */
 .h-does { margin-top: clamp(64px, 8vw, 116px); }
-.h-does h2 { margin: 0 0 clamp(22px, 3vw, 38px); font-size: clamp(2.2rem, 4.6vw, 4rem); line-height: 1.04; letter-spacing: -.045em; }
-.h-does dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 clamp(24px, 3.4vw, 44px); margin: 0; }
-.h-does dl > div { padding: 22px 0 clamp(28px, 3.4vw, 44px); border-top: 2px solid var(--accent); }
-.h-does dt { color: var(--text); font-size: clamp(1.25rem, 1.9vw, 1.5rem); font-weight: 700; letter-spacing: -.028em; line-height: 1.2; }
-.h-does dd { margin: 10px 0 0; max-width: 40ch; color: var(--dim); text-wrap: pretty; }
-@media (max-width: 860px) { .h-does dl { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 560px) { .h-does dl { grid-template-columns: 1fr; } }
 :is(.h-agents, .h-local, .h-research) h2 { margin: 0; font-size: clamp(2.2rem, 4.6vw, 4rem); line-height: 1.04; letter-spacing: -.045em; }
 :is(.h-agents-copy, .h-local-copy, .h-research-copy) p { max-width: 54ch; margin: 18px 0 0; color: var(--dim); font-size: clamp(1.0625rem, 1.4vw, 1.1875rem); line-height: 1.6; text-wrap: pretty; }
 .site .h-local-copy p a { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 4px; }

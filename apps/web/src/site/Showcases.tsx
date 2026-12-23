@@ -4,17 +4,17 @@ import { Face, Icon } from "./Chrome";
 import "./showcases.css";
 
 /**
- * "Give an agent a job to finish": a drawn example of one small job. Glados finds why a timer shows negative minutes,
+ * "Give an agent a job to finish": a drawn example of one small job. Glados finds why a price goes below zero,
  * fixes the line and runs the tests. It plays by itself while it is on screen, with a pause button; choosing a step
  * stops it there. With reduced motion it opens on the finished job. The picture is hidden from screen readers, which
  * get the sentence under it instead.
  */
 const STAGES = [
-  { label: "Attach", ms: 3000, say: "", note: "You attach the project and ask. The timer shows negative minutes." },
-  { label: "Read", ms: 3400, say: "Found it. The time is subtracted with no floor.", note: "Glados reads the code and finds the line that goes below zero." },
+  { label: "Attach", ms: 3000, say: "", note: "You attach the project and ask. A big discount pushes the price below zero." },
+  { label: "Read", ms: 3400, say: "Found it. The discount has no lower limit.", note: "Glados reads the code and finds the line that goes below zero." },
   { label: "Fix", ms: 3600, say: "I’ll stop it at zero.", note: "It changes that one line." },
   { label: "Test", ms: 3400, say: "Running the project’s tests.", note: "It runs the project’s tests in the sandbox." },
-  { label: "Done", ms: 5200, say: "Fixed. Both tests pass.", note: "Both tests pass, and the timer stops at zero." },
+  { label: "Done", ms: 5200, say: "Fixed. All three tests pass.", note: "All three tests pass, and the price stops at zero." },
 ];
 const LAST = STAGES.length - 1;
 
@@ -22,22 +22,22 @@ function Work() {
   return (
     <div className="w-window" aria-hidden="true">
       <div className="w-chat">
-        <p className="w-ask">The focus timer shows negative minutes. Fix it and run the tests.</p>
+        <p className="w-ask">A big discount makes the price go below zero. Fix it and run the tests.</p>
         {STAGES.map(({ say }, i) => say ? <p key={say} className="w-say" data-at={i}><Face tone="dark" size={30} /><span>{say}</span></p> : null)}
       </div>
       <div className="w-desk">
         <div className="w-code">
-          <header><Icon name="file" size={15} /><b>timer.py</b><em>Lantern</em></header>
-          <code><i>def</i> remaining(total, elapsed):</code>
-          <code className="w-old"><span>return total - elapsed</span></code>
-          <code className="w-new"><span>return <b>max(0, </b>total - elapsed<b>)</b></span></code>
+          <header><Icon name="file" size={15} /><b>price.py</b><em>Shop</em></header>
+          <code><i>def</i> total(price, discount):</code>
+          <code className="w-old"><span>return price - discount</span></code>
+          <code className="w-new"><span>return <b>max(0, </b>price - discount<b>)</b></span></code>
           <span className="w-scan" />
         </div>
         <div className="w-tests">
           <header><Icon name="terminal" size={15} /><b>python -m unittest</b><em>Sandbox</em></header>
-          {["A normal countdown", "Running over time"].map((name, i) => <p key={name} style={{ ["--i" as string]: i }}><span><Icon name="check" size={14} /></span>{name}</p>)}
+          {["A normal discount", "A discount bigger than the price", "No discount"].map((name, i) => <p key={name} style={{ ["--i" as string]: i }}><span><Icon name="check" size={14} /></span>{name}</p>)}
+          <strong className="w-pass"><Icon name="check" size={16} />Checks pass</strong>
         </div>
-        <div className="w-timer"><small>Focus timer</small><strong><span>−3 min</span><span>0 min</span></strong><i /></div>
       </div>
     </div>
   );
