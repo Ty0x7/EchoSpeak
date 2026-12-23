@@ -695,6 +695,7 @@ class LeanTurn:
         self.auto_continue = False
         self.auto_continue_limit = AUTO_CONTINUE_LIMIT
         self._extended = 0
+        self._light_fit = -LIGHT_FIT_GAP - 1     # the step of the last fit that stopped above its target
         self._segment = (0, 0)
         # The owner's own chats: no step, token or time ceiling. The turn ends when it is done, or when its evidence
         # says it is going in circles (agent/lean/stuck.py). Helpers and unattended runs keep their limits.
@@ -1066,6 +1067,7 @@ class LeanTurn:
         call_counts: dict[str, int] = {}
         self._call_counts, self._read_sigs, self._test_sigs, self._command_sigs = call_counts, set(), set(), set()
         self._repeat_seen = {}
+        self._light_fit = -LIGHT_FIT_GAP - 1
         self._red_seen, self._changes_made, self._shell_changes = (None, {}), 0, 0
         self._edited_files = set()
         self._pre_states, self._post_states = {}, {}
@@ -4748,34 +4750,64 @@ class LeanTurn:
             if size(messages, tools) > clear_at:
                 last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
                 tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool" and i < last_call]
-                for index in tool_indexes[:-6]:
-                    if clear_to is not None and size(messages, tools) <= clear_to:
-                        break
-                    content = str(messages[index].get("content") or "")
-                    if len(content) > 2000:
+                old = [i for i in tool_indexes[:-6] if len(str(messages[i].get("content") or "")) > 2000]
+                # In batches: clearing one more result every step rewrote the prompt's middle every step, and the
+                # server read everything after it again.
+                freed = sum(size([messages[i]], []) for i in old) - len(old) * 500
+                if clear_to is not None or freed >= CLEAR_BATCH * window:
+                    for index in old:
+                        if clear_to is not None and size(messages, tools) <= clear_to:
+                            break
                         messages[index]["content"] = self._shrink(messages[index], 1500, "older tool output cleared",
                                                                   self._crowded_out(messages, index))
             if size(messages, tools) <= budget:
                 return
+            # The conversation is over the budget. One fit goes down to the target, well below the line that started
+            # it; stopping just under that line meant the next result started it again.
+            target = self._fit_target(messages, tools, window, budget, size)
+            tight = target >= budget
             # 1. Shrink older tool results, keeping the most recent ones intact.
             tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+            #    In a tight window (settings.fit_target) the recent ones follow, oldest first and only as far as needed:
+            #    that frees as much as the summary call every third step did. The newest batch is never touched here.
+            last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
             keep_recent = 2 if aggressive else 4
-            for index in tool_indexes[:-keep_recent] if len(tool_indexes) > keep_recent else []:
+            older = tool_indexes[:-keep_recent] if len(tool_indexes) > keep_recent else []
+            if tight:
+                older += [i for i in tool_indexes[len(older):] if i < last_call]
+            for index in older:
+                if size(messages, tools) <= target:
+                    return
                 content = str(messages[index].get("content") or "")
                 if len(content) > 600:
                     messages[index]["content"] = self._shrink(messages[index], 500, "older tool output trimmed to save context",
                                                               self._crowded_out(messages, index))
-                if size(messages, tools) <= budget:
-                    return
             # 2. Drop the oldest history messages (plain text, never this turn's work).
             #    Older chat is still covered by the chat summary in the system prompt.
-            while size(messages, tools) > budget and self._history_in_messages > 0:
+            while size(messages, tools) > target and self._history_in_messages > 0:
                 messages.pop(1)
                 self._history_in_messages -= 1
+            # Close enough, with room for one more large result: no summary call for the last few points.
+            if size(messages, tools) <= max(target, min(budget - RESULT_ROOM, target + window // 20)):
+                return
+            # What is left is the recent results the model is working from (four parts of one long file). The first
+            # time, they stay; when the window fills again within a few steps, another small trim would only repeat.
+            if size(messages, tools) <= budget and self._step_now - self._light_fit > LIGHT_FIT_GAP:
+                self._light_fit = self._step_now
+                return
             # 3. Summarize this turn's earlier steps instead of cutting them.
-            if size(messages, tools) > budget and self._compact_turn(messages, keep_steps=2 if aggressive else 3):
-                if size(messages, tools) <= budget:
-                    return
+            if self._compact_turn(messages, keep_steps=2 if aggressive else 3):
+                # The steps kept word for word can hold several large results. The newest batch, which the model has
+                # not acted on yet, stays whole; the ones before it are shortened, oldest first.
+                last_call = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+                for index in [i for i, m in enumerate(messages) if m.get("role") == "tool" and i < last_call]:
+                    if size(messages, tools) <= target:
+                        break
+                    if len(str(messages[index].get("content") or "")) > 1500:
+                        messages[index]["content"] = self._shrink(messages[index], 1200, "older tool output trimmed to save context",
+                                                                  self._crowded_out(messages, index))
+            if size(messages, tools) <= budget:
+                return
             # 4. Last resort: shrink every tool result except the newest one.
             if size(messages, tools) > budget:
                 tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
@@ -4816,6 +4848,13 @@ class LeanTurn:
         finally:
             if say:
                 self._say_trimmed(messages, tools, window, size, before, results, history, compactions)
+
+    def _fit_target(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], window: int, budget: int,
+                    size: Callable[[list, list], int]) -> int:
+        """Where a fit that has started stops (settings.fit_target), from this request's own fixed part."""
+        at = self._request_index()
+        request = [messages[at]] if at < len(messages) and messages[at].get("role") == "user" else []
+        return settings.fit_target(window, budget, size([messages[0], *request], tools))
 
     def _say_trimmed(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], window: int,
                      size: Callable[[list, list], int], before: int, results: list[tuple[dict[str, Any], Any]],
@@ -4984,6 +5023,8 @@ CARD_ANSWERS = frozenset({"allow", "deny", "answered"})
 COMPACTED_NOTE = "Earlier steps summarized to fit the context window"
 # Step 0 of the fit clears old results at half the budget up to this window, and on overflow above it (card H3).
 CLEAR_HALF_UP_TO = 32768
+LIGHT_FIT_GAP = 6            # steps after a fit that stayed above its target before another may
+CLEAR_BATCH = 0.1           # step 0 clears old results only when that frees this share of the window at once
 RESULT_ROOM = 4096          # one large result (a 4K read), in tokens
 NEWEST_FLOOR_CHARS = 1500   # the newest result is never cut below this
 MIN_REPLY = 256             # the least a reply needs: under it, a request can't even start (card H3)

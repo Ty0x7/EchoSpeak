@@ -107,6 +107,25 @@ def context_fill(window: int = 0) -> float:
         return default
 
 
+TIGHT_ROOM = 8192       # tokens: two large results
+
+
+def fit_target(window: int, budget: int, fixed: int) -> int:
+    """How far a fit goes once it starts: not to the line that started it, where the next result starts it again.
+
+    `fixed` is what can't be trimmed (instructions, tools, this request). What is left of the budget is the turn's
+    working room, and a fit keeps a share of it: with ~9.4K fixed, a 32K window comes down to about half full. Larger
+    windows keep more, so a fit there rewrites less of what a server has cached. Where the room is under TIGHT_ROOM
+    (a 16K window: most of it is fixed) there is nothing to gain below the budget: the model would only read again
+    what a deeper cut took away, so a fit takes what it needs. This follows the window and the measured overhead,
+    never a model's name.
+    """
+    room = max(0, budget - fixed)
+    if room < TIGHT_ROOM:
+        return budget
+    return fixed + int(room * (0.4 if 0 < int(window or 0) <= 32768 else 0.6))
+
+
 def max_output_tokens(endpoint: Any = None) -> int:
     try:
         budget = max(256, int(_setting("lean_max_output_tokens", 8192)))
