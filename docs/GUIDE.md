@@ -193,8 +193,13 @@ Dangerous commands ask first in every mode.
   Risky means deleting files, dangerous commands, messages that leave the PC, desktop control,
   and MCP actions. An approval shows in the chat with **Allow once**, **For this chat** and **Decline**.
   **For this chat** covers the ordinary calls of that tool. It never covers deleting, throwing away uncommitted work,
-  deleting tags, deleting or moving branches by force, rebasing, pushing, or commands that could wipe the system:
-  their cards don't offer it. Amending the last commit is covered, because git still keeps the old one.
+  deleting tags, deleting or moving branches by force, rebasing (`git pull --rebase` too), pushing, changing things on
+  GitHub with `gh`, replacing something with a copy or move, or commands that could wipe the system. Those cards don't
+  offer it, and say so when you answered **For this chat** before. Amending the last commit is covered, because git
+  still keeps the old one.
+  A command is judged by what it says, not by what it starts. So the answer does cover a script or build step that
+  deletes files (`make clean`, `python cleanup.py`) and a command that writes over a file (`> file`, `mv`). An action of
+  a connected app (MCP) keeps its own answer, even when it deletes.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.
 - **Separate reader for outside content** (Settings › Agent; **Email and apps** by default): an email,

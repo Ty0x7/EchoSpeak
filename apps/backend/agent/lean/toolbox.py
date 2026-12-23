@@ -958,6 +958,19 @@ class Toolbox:
             logger.debug("Proposed file_change for {} failed", name, exc_info=True)
             return None
 
+    def replaces_existing(self, name: str, args: dict[str, Any]) -> bool:
+        """A copy or move with overwrite, onto something that is there: it would be replaced."""
+        if self.resolve_name(name) not in {"file_copy", "file_move"} or not isinstance(args, dict):
+            return False
+        from agent.tools import FileMoveArgs, _safe_file_path
+
+        try:
+            call = FileMoveArgs.model_validate(args)  # as the tool reads them: overwrite="false" is not an overwrite
+            target = self._in_tool_context(lambda: _safe_file_path(call.dst)) if call.overwrite else None
+            return target is not None and target.exists()
+        except Exception:
+            return bool(args.get("overwrite"))
+
     def _unavailable(self, name: str) -> ToolResult:
         """A call to a tool this turn doesn't have: the owner's setting (refused) or a name that doesn't exist (skipped)."""
         from agent.lean import capabilities

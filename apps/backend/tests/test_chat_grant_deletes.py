@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.lean import approvals, removal_scope, settings, terminal
+from agent.lean import approvals, overwrite_scope, removal_scope, settings, terminal
 from agent.lean.approvals import GrantStore, get_approval_broker
 from agent.lean.loop import LeanTurn
 from agent.lean.personas import AgentPersona
@@ -49,8 +49,10 @@ def _setup(tmp_path, monkeypatch):
         monkeypatch.setattr(config, flag, True, raising=False)
     monkeypatch.setattr(settings, "approval_timeout_seconds", lambda: 3)
     monkeypatch.setattr(terminal, "network_policy", lambda: "ask")
-    # What the request allows deleting is another check (removal_scope); here only the cards are tested.
+    # What the request allows deleting or replacing is another check; here only the cards are tested.
     monkeypatch.setattr(removal_scope, "removal", lambda *a, **k: None)
+    monkeypatch.setattr(overwrite_scope, "overwrite", lambda *a, **k: None)
+    monkeypatch.setattr(overwrite_scope, "coverage_gaps", lambda *a, **k: [])
     yield
     approvals.set_grant_store(None)
 
@@ -202,9 +204,137 @@ def test_the_file_delete_tool_asks_every_time(monkeypatch, tmp_path):
 def test_a_grant_for_writing_files_does_not_cover_emptying_one(monkeypatch, tmp_path):
     lost = "this empties notes.md (9 lines now)"
     monkeypatch.setattr("agent.lean.file_changes.lost_work", lambda record: lost if record else "")
-    monkeypatch.setattr(Toolbox, "file_change_preview", lambda self, name, args: {"op": "write"} if not args["content"] else None)
+    monkeypatch.setattr(Toolbox, "file_change_preview", lambda self, name, args: {"op": "write", "path": args["path"]} if not args["content"] else None)
     steps = [("file_write", {"path": "new1.md", "content": "one"}), ("file_write", {"path": "new2.md", "content": "two"}),
              ("file_write", {"path": "notes.md", "content": ""})]
     ran, cards, _ = _play(monkeypatch, tmp_path, steps, ["always"], mode="always", entry=_files)
     assert ran == ["file_write", "file_write"]
     assert [c["grantable"] for c in cards] == [True, False] and cards[1]["reason"] == lost
+
+
+# ── what each command does under an earlier "for this chat" answer ──────────────────────────────────────────────────
+# (command, asked before this table was written, asks now). Only commands that lose nothing may go from True to False.
+TABLE = [
+    # Deletes, discarded work, dropped history and pushes, however they are written: all still ask.
+    *((command, True, True) for command in (
+        "rm -rf src", "rm build/*.o", "rmdir out", "unlink a.py", "shred a.py", "truncate -s 0 a.py", "find . -name x -delete",
+        "find . -name __pycache__ -exec rm -rf {} +", "find . | xargs rm", "rsync -a --delete a/ b/", "(cd sub; rm -rf x)",
+        "echo done; rm -rf src", "echo done && rm -rf src", "echo ok\nrm -rf src", "grep -q x a.py || rm a.py", "echo hi & rm a.py",
+        "echo 'cd a; rm -rf src' | sh", "echo 'cd a; rm -rf src' 2>&1 | sh", "echo 'cd a; rm -rf src' | cat | bash",
+        "echo 'cd a; rm -rf src' ';' | sh", "echo 'cd a; rm -rf src' > x.sh; bash x.sh", "{ echo 'cd a; rm -rf src'; } | sh",
+        "bash <<< 'cd a; rm -rf src'", "bash <<'E'\nrm -rf src\nE", "bash <(echo 'cd a; rm -rf src')", "eval \"$(echo 'cd a; rm -rf src')\"",
+        "echo \"$(rm -rf src)\"", "echo `rm -rf src`", "echo $'\\'' ; rm -rf src ; echo '", "echo hi # don't\nrm -rf src # it's",
+        "cat <<'E'\nit's\nE\nrm -rf src\ncat <<'E'\nit's\nE", "x='cd a; rm -rf src'; $x", "alias echo=eval; echo 'cd a; rm -rf src'",
+        "git submodule foreach 'cd a; rm -rf src'", "git rebase -x 'cd a; rm -rf src' main", "git -c alias.x='!cd a; rm -rf src' x",
+        "git clean -fd", "git clean -fdx", "git clean -f -- -n", "git clean -f -e -n", "git restore a.py", "git restore .",
+        "git restore --staged --worktree .", "git restore -SW a.py", "git restore -s HEAD~1 a.py", "git restore --source --staged a.py",
+        "git restore -s -S a.py", "git restore -sS a.py", "git restore -- --staged", "git rm old.py", "git rm -rf src", "git rm -- --cached",
+        "git rebase main", "git rebase -i HEAD~3", "git rebase --skip", "git rebase --onto a b", "git push", "git push -u origin x",
+        "git push -f", "git -C sub push", "/usr/bin/git push", "sh -c 'git push'", "git commit -m x && git push", "git branch -D old",
+        "git branch -df old", "git branch -d -r origin/x", "git stash", "git stash drop", "git reset --hard",
+        "git checkout .", "git checkout -- a.py", "git checkout --force main", "git filter-branch -f HEAD", "git tag -d v1",
+        "gh pr create --fill", "gh pr merge 1", "gh pr comment 1 -b hi", "gh pr close 1", "gh pr -R o/r close 1", "gh issue create -t x -b y",
+        "gh release delete v1", "gh repo delete o/r", "gh run rerun 1", "gh run cancel 1", "gh workflow run ci.yml", "gh secret set X",
+        "gh pr checkout 12 --force", "gh pr checkout 12 -f", "gh api -X DELETE repos/o/r", "gh api -XDELETE repos/o/r",
+        "gh api --method=DELETE repos/o/r", "gh api --method POST repos/o/r/issues", "gh api repos/o/r/issues -f title=x",
+        "gh api -X GET -X DELETE repos/o/r", "gh api repos/o/r/issues --input body.json", "gh api -iXDELETE repos/o/r",
+        "gh api -H 'X-HTTP-Method-Override: DELETE' repos/o/r", "gh api graphql -f query='mutation { x }'")),
+    # Rewrites or drops commits and tags, and was covered before.
+    *((command, False, True) for command in (
+        "git pull --rebase", "git pull --rebase=interactive", "git pull -r", "git pull -qr origin main", "git fetch origin +main:main",
+        "git fetch -f origin main:main", "git fetch --force origin main:main", "git fetch --prune origin 'refs/heads/*:refs/heads/*'",
+        "git fetch --prune-tags", "git fetch --tags --force", "git pull origin +main:main", "git filter-repo --force --path a --invert-paths",
+        "git branch -rd origin/x")),
+    # Loses nothing: must not ask again.
+    *((command, True, False) for command in (
+        "git commit -m 'remove unused; truncate long titles'", 'git commit -m "fix: truncate long titles"', "git commit -m 'docs: how to git push'",
+        "git commit -m 'rm dead code; git rebase'", "git add -A && git commit -m 'how to git push' && npm test", 'echo "do not rm this"',
+        "echo 'then git push it' && npm test", "grep -rn rmdir src", "grep -n unlink a.py", "grep -rn 'then git push' docs | head -5",
+        "grep -n unlink a.py 2>/dev/null", "rg 'cd a; rm x' src", "git log --grep 'then git push'", "git restore --staged a.py", "git restore --staged .",
+        "git restore -S a.py", "git -C sub restore --staged a.py", "git rm --cached app.log", "git rm -r --cached node_modules",
+        "git rm --cached app.log 2>/dev/null", "git clean -n", "git clean -nd", "git clean --dry-run", "git clean -ndx", "git rebase --abort",
+        "git rebase --abort 2>/dev/null", "git branch -d merged", "gh api repos/o/r", "gh api repos/o/r --jq '.name'", "gh api --paginate repos/o/r/issues",
+        "gh api -X GET search/issues -f q=x", "gh api -H 'Accept: application/json' repos/o/r", "gh pr checkout 12", "gh run watch",
+        "gh run watch 12 --exit-status", "gh repo clone o/r", "timeout 60 gh run watch 12")),
+    *((command, False, False) for command in (
+        "git pull", "git pull --ff-only", "git pull --no-rebase", "git pull --rebase=false", "git pull -srecursive", "git fetch", "git fetch --prune",
+        "git fetch origin main:main", "git fetch origin '+refs/heads/*:refs/remotes/origin/*'", "git fetch --force", "git fetch -f git@host.example:o/r",
+        "git merge main", "git cherry-pick abc", "git revert HEAD", "git branch --delete merged", "gh pr view 1", "gh pr list", "gh run list",
+        "gh auth status", "npm install", "npm test", "npm uninstall lodash", "docker run --rm alpine true", "echo done", "echo hi > out.txt")),
+]
+
+
+@pytest.mark.parametrize("command, before, now", TABLE)
+def test_what_an_earlier_answer_covers(command, before, now):
+    assert approvals.discards_work(None, "terminal", {"command": command}) is now
+
+
+@pytest.mark.parametrize("where", ["host", "bwrap"])
+def test_commands_that_lose_nothing_run_without_another_card(monkeypatch, tmp_path, where):
+    session = "grant-" + uuid.uuid4().hex[:8]
+    _play(monkeypatch, tmp_path, _terminal(INSTALL), ["always"], where=where, session=session)
+    for command in [command for command, before, now in TABLE if before and not now]:
+        ran, cards, _ = _play(monkeypatch, tmp_path, _terminal({"command": command, "network": True}), [], where=where, session=session)
+        assert ran == [command] and not cards, command
+
+
+@pytest.mark.parametrize("setting", ["host", "auto"])
+@pytest.mark.parametrize("command", [*HISTORY, "git pull --rebase", "git pull -r", "git fetch origin +main:main", "git filter-repo --path a"])
+def test_dropping_history_on_this_pc_has_a_card(monkeypatch, tmp_path, command, setting):
+    ran, cards, _ = _play(monkeypatch, tmp_path, _terminal(command), [], where="host", setting=setting)
+    assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False and cards[0]["persistable"] is False
+
+
+@pytest.mark.parametrize("command", ["git commit --amend --no-edit", "git reset HEAD~1", "git pull", "git fetch --prune", "git tag v1", "git gc",
+                                     "git branch new"])
+def test_everyday_git_on_this_pc_has_no_card(monkeypatch, tmp_path, command):
+    ran, cards, _ = _play(monkeypatch, tmp_path, _terminal(command), [], where="host", setting="host")
+    assert ran == [command] and not cards
+
+
+NOTE = 'it can delete, discard or publish work, which your earlier "for this chat" answer doesn\'t cover'
+
+
+def test_the_card_says_why_it_asks_after_an_answer_for_the_chat(monkeypatch, tmp_path):
+    session = "grant-" + uuid.uuid4().hex[:8]
+    _, first, _ = _play(monkeypatch, tmp_path, _terminal("rm -rf src"), [], session=session)
+    assert first[0]["reason"] == "this can delete or overwrite files in your project"  # no such answer yet
+    _play(monkeypatch, tmp_path, _terminal(INSTALL), ["always"], session=session)
+    _, cards, _ = _play(monkeypatch, tmp_path, _terminal("rm -rf src"), [], session=session)
+    assert cards[0]["reason"] == f"this can delete or overwrite files in your project; {NOTE}"
+    _, floor, _ = _play(monkeypatch, tmp_path, _terminal("rm -rf ~"), [], session=session)
+    assert floor[0]["reason"].endswith("so it always asks")  # it already says so
+    # "Every action" mode has no reason of its own to show.
+    _, every, _ = _play(monkeypatch, tmp_path, _terminal("git push"), [], mode="always", session=session)
+    assert every[0]["reason"] == NOTE
+
+
+@pytest.mark.parametrize("tool", ["file_copy", "file_move"])
+def test_a_grant_to_copy_or_move_does_not_cover_replacing_something(monkeypatch, tmp_path, tool):
+    root = tmp_path / "project"
+    (root / "folder").mkdir(parents=True)
+    for name in ("a.md", "b.md", "taken.md"):
+        (root / name).write_text("text\n")
+    monkeypatch.setattr(LeanTurn, "_unreachable_change", lambda self, *a: "")
+    session = "grant-" + uuid.uuid4().hex[:8]
+
+    def play(answers, **args):
+        return _play(monkeypatch, tmp_path, [(tool, args)], answers, mode="always", entry=_files, session=session)[:2]
+
+    assert play(["always"], src="a.md", dst="new.md")[0] == [tool]
+    for args in ({"src": "a.md", "dst": "new.md"}, {"src": "a.md", "dst": "new.md", "overwrite": True},
+                 {"src": "a.md", "dst": "taken.md"}, {"src": "a.md", "dst": "taken.md", "overwrite": "false"}):
+        assert play([], **args) == ([tool], []), args  # replaces nothing, or the tool refuses
+    for args in ({"src": "a.md", "dst": "taken.md", "overwrite": True}, {"source": "a.md", "to": "taken.md", "overwrite": "true"},
+                 {"src": "a.md", "dst": "folder", "overwrite": True}):
+        ran, cards = play([], **args)
+        assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False and cards[0]["reason"] == NOTE, args
+
+
+def test_replacing_a_file_has_no_new_card_in_the_default_mode(monkeypatch, tmp_path):
+    (tmp_path / "project").mkdir()
+    for name in ("a.md", "taken.md"):
+        (tmp_path / "project" / name).write_text("text\n")
+    monkeypatch.setattr(LeanTurn, "_unreachable_change", lambda self, *a: "")
+    ran, cards, _ = _play(monkeypatch, tmp_path, [("file_copy", {"src": "a.md", "dst": "taken.md", "overwrite": True})], [], entry=_files)
+    assert ran == ["file_copy"] and not cards
