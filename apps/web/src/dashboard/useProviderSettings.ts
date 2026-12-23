@@ -33,6 +33,21 @@ export function useProviderSettings({
 
   const lastAppliedProviderRef = useRef<{ provider: string; model: string } | null>(null);
   const suppressAutoApplyRef = useRef(true);
+  /** The owner's pick, waiting to be applied to the chat it was made in. Nothing else switches a model:
+   *  a switch stops the running reply and cancels pending approvals. */
+  const pickRef = useRef<{ sessionId: string } | null>(null);
+
+  const pickModel = (provider: string, model: string) => {
+    if (!lmStudioOnly) pickRef.current = { sessionId: String(activeThreadIdRef.current || "") };
+    setProviderDraft((d) => ({ ...d, provider, model }));
+  };
+
+  /** Show the model a chat already uses. Never switches it, and never replaces a pick still being applied. */
+  const seedProviderDraft = (provider?: string, model?: string, baseUrl?: string) => {
+    if (pickRef.current?.sessionId === String(activeThreadIdRef.current || "")) return;
+    pickRef.current = null;
+    setProviderDraft((d) => ({ provider: provider || d.provider, model: model || d.model, base_url: baseUrl || d.base_url }));
+  };
 
   const scheduleBackendRetry = () => {
     if (backendRetryRef.current.timer != null) return;
@@ -51,10 +66,13 @@ export function useProviderSettings({
   const refreshProviderInfo = async (opts: { allowRetry?: boolean } = {}) => {
     try {
       setProviderError(null);
-      const scope = new URLSearchParams({ session_id: String(activeThreadIdRef.current || "default") });
+      const session = String(activeThreadIdRef.current || "default");
+      const scope = new URLSearchParams({ session_id: session });
       const resp = await fetchWithTimeout(`${apiBase}/provider?${scope.toString()}`, undefined, 10000);
       if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
       const info = (await resp.json()) as ProviderInfo;
+      // Another chat was opened meanwhile: its own answer is on the way, this one is not about it.
+      if (session !== String(activeThreadIdRef.current || "default")) return;
       setProviderInfo(info);
       setBackendOnline(true);
       backendRetryRef.current.attempt = 0;
@@ -64,12 +82,7 @@ export function useProviderSettings({
       }
       lastAppliedProviderRef.current = { provider: info.provider, model: info.model };
       suppressAutoApplyRef.current = false;
-      setProviderDraft((d) => ({
-        ...d,
-        provider: info.provider,
-        model: info.model,
-        base_url: info.base_url ? String(info.base_url) : d.base_url,
-      }));
+      seedProviderDraft(info.provider, info.model, info.base_url ? String(info.base_url) : "");
     } catch (e) {
       setBackendOnline(false);
       const err = e instanceof Error ? e : new Error(String(e));
@@ -178,18 +191,25 @@ export function useProviderSettings({
     if (lmStudioOnly) return;
     if (suppressAutoApplyRef.current) return;
     if (switchingProvider) return;
+    const pick = pickRef.current;
+    if (!pick) return;
+    // Still the previous chat's binding: the switch would be refused, so wait for this chat's own.
+    if (providerInfo?.session_id && providerInfo.session_id !== (pick.sessionId || "default")) return;
 
     const next = { provider: providerDraft.provider, model: providerDraft.model, base_url: providerDraft.base_url };
     if ([...cloudProviders, ...listableProviders].includes(next.provider) && !next.model) return;
-    const last = lastAppliedProviderRef.current;
-    if (last && last.provider === next.provider && last.model === (next.model || "")) return;
 
     const t = window.setTimeout(() => {
+      if (pickRef.current !== pick) return;
+      pickRef.current = null;
+      if (pick.sessionId !== String(activeThreadIdRef.current || "")) return;
+      const last = lastAppliedProviderRef.current;
+      if (last && last.provider === next.provider && last.model === (next.model || "")) return;
       applyProviderSwitch(next);
     }, next.provider === "llama_cpp" ? 800 : 250);
 
     return () => window.clearTimeout(t);
-  }, [providerDraft.provider, providerDraft.model, providerDraft.base_url, switchingProvider]);
+  }, [providerDraft, providerInfo, switchingProvider]);
 
   useEffect(() => {
     const onSettingsSaved = () => {
@@ -205,7 +225,7 @@ export function useProviderSettings({
   const modelPickerValue = showModelPicker ? providerDraft.model : modelPickerOptions[0];
 
   return {
-    providerInfo, providerModels, setProviderModels, providerDraft, setProviderDraft, providerError, setProviderError,
+    providerInfo, providerModels, setProviderModels, providerDraft, pickModel, seedProviderDraft, providerError, setProviderError,
     switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
     refreshProviderInfo, applyProviderSwitch,
     showModelPicker, modelPickerOptions, modelPickerValue, modelsLoading,
