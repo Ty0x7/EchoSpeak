@@ -120,12 +120,68 @@ def is_untrusted_source(name: str, entry: Any = None, args: Optional[dict[str, A
         # Third-party servers return third-party content, from actions as much as reads:
         # an action's result ("issue created: …") can carry injected text too.
         return True
-    if name in {"terminal", "terminal_run"} and (args or {}).get("network"):
+    if name in {"terminal", "terminal_run"} and ((args or {}).get("network") or _downloads_unflagged(args)):
         return True  # curl, git clone, pip: downloaded text
     if name == "file_read":
         from agent.lean import quarantine
         return quarantine.covers_file(name, args)  # a document on disk, when the owner has the reader cover them
     return False
+
+
+def _on_host(args: dict[str, Any]) -> bool:
+    """The command runs on this PC: it asks to, or host mode runs every command here."""
+    if str(args.get("where") or "").lower() in {"host", "pc", "this_pc"}:
+        return True
+    from agent.lean.terminal import runs_on_this_pc
+
+    return runs_on_this_pc(args)
+
+
+def _downloads_unflagged(args: Optional[dict[str, Any]]) -> bool:
+    """curl or wget of a web address that reaches the internet without the call saying network=true (#357).
+
+    On this PC the terminal tool has no network argument to set, and with the sandbox's internet always on none is
+    needed, so the flag alone missed them. With the internet off (the default) the command reaches nothing.
+    """
+    from agent.lean import web_commands
+
+    args = args or {}
+    if not web_commands.downloads(str(args.get("command") or args.get("cmd") or "")):
+        return False
+    from agent.lean.terminal import network_policy
+
+    return _on_host(args) or network_policy() == "on"
+
+
+# Sources whose failures are always EchoSpeak's own words: a failed look returns no picture, and read_output and
+# file_read put their own header before any text they show, so a result that reads as a failure holds none.
+_FAILS_IN_OWN_WORDS = (SCREEN_SOURCES - {"analyze_screen"}) | {"read_output", "file_read"}
+# safe_web_fetch's own refusals and transport errors (SafeWebRetrievalError codes); an exception's class name, which
+# can carry page text in its message, starts with a capital and doesn't match.
+_FETCH_FAILED = re.compile(r"execution_status=error\nresult_state=insufficient_evidence\nsafe_fetch_error=[a-z_]+: ")
+
+
+def holds_outside_text(name: str, entry: Any, args: Optional[dict[str, Any]], result: Any) -> bool:
+    """Whether this result (a ToolResult) brought text from outside into the turn.
+
+    A failure counts too (#357): a server's error message, a failed command's output, or a transcript that opens with
+    "Error" is as much outside text as a success. It doesn't count when the call never ran, or when the failure is
+    known to be in EchoSpeak's own words, so a dead link doesn't make the next page read ask.
+    """
+    if not is_untrusted_source(name, entry, args):
+        return False
+    if result.ok:
+        return True
+    from agent.lean import evidence
+
+    if not evidence.ran(result.outcome) or result.own_words or name in _FAILS_IN_OWN_WORDS:
+        return False
+    output = str(result.output or "").lstrip()
+    if name in COMMAND_TOOLS:
+        return output.startswith("[")  # "[exit code 22 · …": it ran. "Error: not run, …" never started
+    if name == "safe_web_fetch":
+        return not _FETCH_FAILED.match(output)
+    return True
 
 
 def is_external_action(name: str, entry: Any = None, args: Optional[dict[str, Any]] = None) -> bool:
@@ -138,11 +194,8 @@ def is_external_action(name: str, entry: Any = None, args: Optional[dict[str, An
         args = args or {}
         # Online commands can send data out; host commands can do anything. In host
         # mode every command runs on this PC, whether or not the call says where.
-        if bool(args.get("network")) or str(args.get("where") or "").lower() in {"host", "pc", "this_pc"}:
-            return True
-        from agent.lean.terminal import runs_on_this_pc
-
-        return runs_on_this_pc(args)
+        # With the sandbox's internet always on, curl needs no network flag to be a web fetch.
+        return bool(args.get("network")) or _on_host(args) or _downloads_unflagged(args)
     return False
 
 
@@ -312,9 +365,9 @@ def evaluate(
 
         command = str(args.get("command") or args.get("cmd") or "")
         # A terminal approval cannot lift an owner-controlled blocked app.
-        word, entry = blocked_in_command(command)
-        if entry:
-            return Decision("deny", f"it would run {word}, which is in Blocked apps ({entry}). Only the owner can "
+        word, blocked = blocked_in_command(command)
+        if blocked:
+            return Decision("deny", f"it would run {word}, which is in Blocked apps ({blocked}). Only the owner can "
                             "change Settings > Permissions > Blocked apps; don't open it any other way", "blocked_app")
         # Without direct inspection, an operation on a project secrets file requires its own approval.
         secret_paths = secret_paths_in_command(command, base=command_base(args, project_root))  # a glob counts (#328)

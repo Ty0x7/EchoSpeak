@@ -119,3 +119,13 @@ def test_without_a_turn_the_check_is_read_as_before(monkeypatch):
     assert term.approval_for({"command": "ls"}) == (False, "") and not policy.is_external_action("terminal", None, {})
     monkeypatch.setattr(term, "resolved_mode", lambda: "host")
     assert term.approval_for({"command": "ls"})[0] and policy.is_external_action("terminal", None, {})
+
+
+@pytest.mark.parametrize("where, setting, reaches", [("bwrap", "host", False), ("host", "bwrap", True)])
+def test_a_download_is_judged_where_it_runs_too(monkeypatch, where, setting, reaches):
+    # #357's rule for curl without network=true: with the sandbox's internet not on, only this PC reaches the web.
+    monkeypatch.setattr(term, "resolved_mode", lambda: setting)
+    monkeypatch.setattr(term, "network_policy", lambda: "ask")
+    args = {"command": "curl https://example.com", "where": where}
+    assert policy.is_untrusted_source("terminal", None, args) is reaches
+    assert policy.is_external_action("terminal", None, args) is reaches
