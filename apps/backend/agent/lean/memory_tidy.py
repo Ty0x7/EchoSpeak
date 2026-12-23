@@ -4,8 +4,9 @@ Memories pile up: the same fact saved twice in different words, facts nobody has
 needed for months, and pairs that can't both be true ("Lives in Leeds" and "Lives
 in York"). Once a day, after ten quiet minutes, this pass:
 
-  - merges near-duplicates (same owner, scope and kind; keeps the pinned or the
-    newer one, and the other records which one replaced it)
+  - merges a fact saved twice in the same words (same owner, scope, chat or project,
+    and kind; keeps the pinned or the newer one, and the other records which one
+    replaced it). Facts that differ in a name, a number or a "not" both stay.
   - retires facts nobody has recalled for 90 days (never pinned ones or profile
     facts; retired facts stay on disk and can be restored)
   - flags likely contradictions for the owner to settle in Settings; it never
@@ -25,6 +26,8 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from agent.lean.memory_quality import negates, restates
 
 STALE_DAYS = 90
 DUPLICATE_RATIO = 0.9
@@ -54,7 +57,7 @@ def last_report() -> dict[str, Any]:
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9']+", str(text or "").lower())
+    return re.findall(r"[\w']+", str(text or "").lower())
 
 
 def _when(value: Any) -> Optional[datetime]:
@@ -68,9 +71,16 @@ def _pinned(record: dict[str, Any]) -> bool:
     return bool((record.get("metadata") or {}).get("pinned") or record.get("pinned"))
 
 
-def _group_key(record: dict[str, Any]) -> tuple[str, str, str, str]:
-    return (str(record.get("owner_id") or ""), str(record.get("scope") or "account"),
-            str(record.get("project_id") or ""), str(record.get("memory_type") or ""))
+def _group_key(record: dict[str, Any]) -> tuple[str, ...]:
+    """Facts are only compared with facts that are recalled in the same places."""
+    scope, meta = str(record.get("scope") or "account"), record.get("metadata") or {}
+    place = ""
+    if scope == "project":
+        place = str(record.get("project_id") or meta.get("project_id") or meta.get("project_path") or "")
+    elif scope != "account":
+        place = str(record.get("source_session_id") or "")
+    return (str(record.get("owner_id") or ""), scope, place, str(record.get("memory_type") or ""),
+            str(record.get("kind") or meta.get("kind") or ""))
 
 
 def _similar(a: dict[str, Any], b: dict[str, Any]) -> float:
@@ -97,7 +107,7 @@ def plan(records: dict[str, dict[str, Any]], *, now: Optional[datetime] = None, 
               if bool(r.get("active", True)) and str(r.get("memory_type") or "") not in SKIP_TYPES]
     merges: list[tuple[str, str]] = []  # (dropped, kept)
     dropped: set[str] = set()
-    groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for record in active:
         groups.setdefault(_group_key(record), []).append(record)
     flags: list[tuple[str, str]] = []
@@ -112,11 +122,15 @@ def plan(records: dict[str, dict[str, Any]], *, now: Optional[datetime] = None, 
                 la, lb = len(str(keep.get("text") or "")), len(str(other.get("text") or ""))
                 if min(la, lb) * 2 < max(la, lb) and not _same_subject(keep, other):
                     continue  # too different in length to be either (keeps big memories fast)
+                same = restates(keep.get("text", ""), other.get("text", ""))
+                subject = _same_subject(keep, other)
+                if not (same or subject or negates(keep.get("text", ""), other.get("text", ""))):
+                    continue  # neither a duplicate nor a contradiction (keeps big memories fast)
                 ratio = _similar(keep, other)
-                if ratio >= DUPLICATE_RATIO and not _pinned(other):
+                if same and ratio >= DUPLICATE_RATIO and not _pinned(other):
                     merges.append((other["id"], keep["id"]))
                     dropped.add(other["id"])
-                elif ratio >= CONTRADICTION_RATIO and _same_subject(keep, other):
+                elif not same and ratio >= (CONTRADICTION_RATIO if subject else DUPLICATE_RATIO):
                     reviewed = set((keep.get("metadata") or {}).get("contradiction_ok") or [])
                     if other["id"] not in reviewed and other["id"] not in set(keep.get("contradiction_ids") or []):
                         flags.append((keep["id"], other["id"]))

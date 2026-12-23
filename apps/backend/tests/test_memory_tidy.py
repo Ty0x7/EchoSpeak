@@ -54,6 +54,85 @@ def test_near_duplicates_merge_into_the_pinned_or_newer_one():
     assert report["merged"] == [{"removed": "Prefers short answers.", "kept": "Prefers short answers", "id": "a"}]
 
 
+def merged(one: str, two: str, first: dict | None = None, second: dict | None = None) -> bool:
+    """Whether a pass over these two facts (the first one older) drops one of them."""
+    memory = FakeMemory(rec("a", one, days_old=9, **(first or {})), rec("b", two, days_old=2, **(second or {})))
+    memory_tidy.tidy(memory, now=NOW)
+    return not (memory._records["a"]["active"] and memory._records["b"]["active"])
+
+
+@pytest.mark.parametrize("one, two", [
+    ("The user's sister Clara has her birthday on 3 June.", "The user's sister Flora has her birthday on 3 June."),
+    ("The user's manager is called Marie Lindqvist.", "The user's manager is called Maria Lindqvist."),
+    ("The lift at the Oakfield office has the code 1826.", "The lift at the Oakfield office has the code 1862."),
+    ("The booking reference for the ferry is QX7731B.", "The booking reference for the ferry is QX7713B."),
+    ("The test server for the shop is at 192.0.2.14.", "The test server for the shop is at 192.0.2.15."),
+    ("The test server for the shop is at 192.0.12.1.", "The test server for the shop is at 192.0.1.12."),
+    ("The shed stands at 14 Mill Lane, next to number 41.", "The shed stands at 41 Mill Lane, next to number 14."),
+    ("Has a piano lesson every Tuesday at half past four.", "Has a piano lesson every Thursday at half past four."),
+    ("The passport runs out on 2027-03-12, says the user.", "The passport runs out on 2027-12-03, says the user."),
+    ("The freezer in the lab has to stay at -20 degrees.", "The freezer in the lab has to stay at 20 degrees."),
+    ("Writes most of the control software at work in C++.", "Writes most of the control software at work in C#."),
+    ("The user likes coriander in a curry with rice.", "The user doesn't like coriander in a curry with rice."),
+    ("The user can eat nuts and seeds without any trouble.", "The user can't eat nuts and seeds without any trouble."),
+    ("The user is employed at the harbour as an engineer.", "The user is unemployed at the harbour as an engineer."),
+    ("The user is married to Robin from the choir.", "The user was married to Robin from the choir."),
+    ("Shares the allotment with Anna, Maria and Lee.", "Shares the allotment with Anna Maria and Lee."),
+    ("Moves to Austria in the spring to start a new job.", "Moves to Australia in the spring to start a new job."),
+    ("The user's neighbour is called Peña, not Smith.", "The user's neighbour is called Pena, not Smith."),
+    ("Мою сестру зовут Ольга.", "Я играю на скрипке по субботам."),
+    ("Мою сестру зовут Ольга.", "Мою сестру зовут Олеся."),
+    ("我住在上海。", "我不吃牛肉。"),
+    ("我喜欢喝茶。", "我不喜欢喝茶。"),
+    ("🎉", "🐟"),
+    ("Marks a good day in the diary with 🎉", "Marks a good day in the diary with 🐟"),
+    ("", ""),
+    ("...", "!!!"),
+])
+def test_facts_that_differ_in_anything_but_form_are_both_kept(one, two):
+    assert not merged(one, two) and not merged(two, one)
+
+
+@pytest.mark.parametrize("one, two", [
+    ("Prefers short answers.", "prefers SHORT answers"),
+    ("The user's dog is called Biscuit.", "The user's dog is named Biscuit!"),
+    ("Doesn't like coriander in a curry with rice.", "Does not like coriander in a curry with rice."),
+    ("Works night-shifts at the harbour (on call).", "Works night shifts at the harbour on call"),
+    ("The lift at the Oakfield office has the code 1826.", "The lift at the Oakfield office has the code 1826"),
+    ("The user’s dentist is Dr. Ferreira.", "The user's dentist is Dr Ferreira."),
+    ("The user's favourite place is the Café Zoë.", "The user's favourite place is the cafe\u0301 zoe\u0308."),
+    ("Мою сестру зовут Ольга.", "мою сестру зовут Ольга"),
+    ("我住在上海。", "我住在上海"),
+])
+def test_the_same_fact_in_another_form_still_merges(one, two):
+    assert merged(one, two) and merged(two, one)
+
+
+def test_a_fact_only_merges_with_one_that_is_seen_in_the_same_places():
+    text = "Write the report in British English."
+    chat_a, chat_b = {"scope": "session", "source_session_id": "chat-a"}, {"scope": "session", "source_session_id": "chat-b"}
+    assert not merged(text, text, chat_a, chat_b) and merged(text, text, chat_a, chat_a)
+    here, there = ({"scope": "project", "metadata": {"project_path": path}} for path in ("/one", "/two"))
+    assert not merged(text, text, here, there) and merged(text, text, here, here)
+    # An agent's report is left out of ordinary recall, so it can't stand in for the owner's own fact.
+    assert not merged(text, text, {}, {"kind": "agent_report"})
+    # An account fact is seen everywhere, whichever chat it was saved from.
+    assert merged(text, text, {"source_session_id": "chat-a"}, {"source_session_id": "chat-b"})
+
+
+@pytest.mark.parametrize("one, two", [
+    ("The lift at the Oakfield office has the code 1826.", "The lift at the Oakfield office has the code 1862."),
+    ("The user can eat nuts and seeds without any trouble.", "The user can't eat nuts and seeds without any trouble."),
+    ("Мою сестру зовут Ольга.", "Мою сестру зовут Олеся."),
+])
+def test_near_identical_facts_that_disagree_are_flagged_for_the_owner(one, two):
+    memory = FakeMemory(rec("a", one, days_old=9), rec("b", two, days_old=2))
+    report = memory_tidy.tidy(memory, now=NOW)
+    assert [(f["a"]["id"], f["b"]["id"]) for f in report["flagged"]] == [("b", "a")]
+    memory_tidy.resolve(memory, "a", "b", "both")
+    assert memory_tidy.tidy(memory, now=NOW)["flagged"] == []
+
+
 def test_pinned_duplicates_are_never_dropped():
     memory = FakeMemory(rec("a", "Prefers short answers.", pinned=True, days_old=10), rec("b", "Prefers short answers", days_old=2))
     memory_tidy.tidy(memory, now=NOW)

@@ -379,3 +379,36 @@ def test_memory_compact_accepts_query_params(monkeypatch):
     resp = asyncio.run(memory_routes.compact_memory(request=None, thread_id="t1", project_id="project-a", similarity=0.94, max_scan=50))
     assert resp["success"] is True
     assert resp["deleted"] == 0
+
+
+def test_merge_duplicates_keeps_facts_that_differ(monkeypatch):
+    def item(iid, text, stamp, scope="project"):
+        return {"id": iid, "text": text, "timestamp": stamp, "metadata": {"type": "fact", "scope": scope}}
+
+    class FakeMemory:
+        deleted = []
+
+        def list_items(self, **_kwargs):
+            return [
+                item("new", "The lift at the Oakfield office has the code 1862.", "2026-01-03"),
+                item("old", "The lift at the Oakfield office has the code 1826.", "2026-01-02"),
+                item("again", "the lift at the Oakfield office has the code 1862", "2026-01-01"),
+                item("chat", "Write the report in British English.", "2026-01-02", scope="session"),
+                item("project", "Write the report in British English.", "2026-01-01"),
+            ]
+
+        def delete_items(self, ids, **_kwargs):
+            self.deleted.extend(ids)
+            return len(ids)
+
+        def count_items(self, **_kwargs):
+            return 4
+
+    class FakeAgent:
+        memory = FakeMemory()
+
+    patch_api(monkeypatch, "get_agent", lambda thread_id=None: FakeAgent())
+    patch_api(monkeypatch, "_require_automation_project_scope", lambda session_id, project_id: project_id)
+
+    asyncio.run(memory_routes.compact_memory(request=None, thread_id="t1", project_id="project-a", similarity=0.94, max_scan=50))
+    assert FakeMemory.deleted == ["again"]
