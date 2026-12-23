@@ -13,7 +13,7 @@ from loguru import logger
 import anyio
 
 from config import config
-from api.auth import _api_auth_ok, _get_client_ip, _local_request_guard
+from api.auth import _get_client_ip, _local_request_guard, _socket_sign_in_ok
 from api.deps import (
     _metric_inc,
     _register_query_cancellation,
@@ -207,7 +207,7 @@ async def gateway_ws(websocket: WebSocket):
         logger.warning("Refused gateway websocket: {} (client {})", problem, client_host)
         await websocket.close(code=1008, reason="Origin not allowed")
         return
-    if not _api_auth_ok(websocket.headers, client_host):
+    if not _socket_sign_in_ok(websocket.headers, client_host):
         await websocket.close(code=1008, reason="EchoSpeak API auth required")
         return
     offered_protocols = {

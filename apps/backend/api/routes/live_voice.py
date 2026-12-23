@@ -5,7 +5,7 @@ import threading
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ConfigDict
 
-from api.auth import _api_auth_ok, _get_client_ip, _local_request_guard
+from api.auth import _get_client_ip, _local_request_guard, _socket_sign_in_ok
 
 router = APIRouter()
 
@@ -20,7 +20,7 @@ class LiveVoiceStart(BaseModel):
 @router.websocket("/media-runtime/voice/live")
 async def live_microphone(websocket: WebSocket):
     host = _get_client_ip(websocket)
-    if _local_request_guard("POST", websocket.headers.get("host", ""), websocket.headers.get("origin", ""), host) or not _api_auth_ok(websocket.headers, host):
+    if _local_request_guard("POST", websocket.headers.get("host", ""), websocket.headers.get("origin", ""), host) or not _socket_sign_in_ok(websocket.headers, host):
         await websocket.close(code=1008)
         return
     protocols = websocket.headers.get("sec-websocket-protocol", "").split(",")
