@@ -5,8 +5,11 @@ what it brought, from the tools' own results and never from what the model says 
 least one of its calls did one of these:
 
 - changed a file in a new way: lines the file has not had in this request, compared with numbers, quoted text, spacing
-  and comments masked. Rewording a line the agent itself wrote a moment ago is churn, not a change. While the same
-  failing check keeps coming back unchanged (SAME_FAILURES times), more edits to the files already tried stop counting;
+  and comments masked. A translation or a table filled in row by row looks the same every time once masked, so a line
+  with exactly new text counts too when it replaces one the agent did not write in this request, or comes on top: the
+  file then holds more of the agent's own lines than ever before. Rewording a line the agent itself wrote is churn, not
+  a change. While the same failing check keeps coming back unchanged (SAME_FAILURES times), more edits to the files
+  already tried stop counting;
 - moved a check: fewer failures or more passes than the best so far, or output not seen before;
 - showed something new: output lines not seen before in this request. A call that is a small variation of earlier calls
   must bring mostly new lines; the same lines under another query, offset or flag bring none;
@@ -18,7 +21,8 @@ fewer than WINDOW_MIN of them. The agent is told at each of NOTE_AT, with the ev
 in a private replay of recorded turns one circled for 26 steps, then made the fix, so the stop is set above that. There is no total: a turn that keeps progressing is never stopped here.
 
 What it can't see: work that is new every time but pointless (reading ever more unrelated pages, or adding real but
-unneeded code). That needs judgement about the goal, not evidence about repetition.
+unneeded code). That needs judgement about the goal, not evidence about repetition. Nor that a number tuned over and
+over is paying off: nothing says which way a printed measurement should move, so that still counts as churn.
 """
 from __future__ import annotations
 
@@ -68,6 +72,15 @@ def shape(line: str, prose: bool = False) -> str:
     return text if re.search(r"\w", text) else ""
 
 
+def _exact(line: str, prose: bool = False) -> str:
+    """A file line as written, without spacing, a trailing comment or the comma after a row. '' when `shape` is."""
+    if not shape(line, prose):
+        return ""
+    if not prose and (comment := _TRAILING.search(_STRING.sub(lambda s: "'" * len(s.group()), line))):
+        line = line[:comment.start()]
+    return " ".join(line.split()).rstrip(" ,;")
+
+
 def _lines(text: str) -> set[str]:
     """An output's lines, with times, ids, ports and counts masked, as identities."""
     out = set()
@@ -83,6 +96,9 @@ class _File:
     lines: Counter = field(default_factory=Counter)     # its shapes after the last change seen
     ever: set[str] = field(default_factory=set)         # every shape it has had in this request
     own: set[str] = field(default_factory=set)          # shapes the agent added in this request
+    texts: set[str] = field(default_factory=set)        # every exact line it has had in this request
+    own_texts: set[str] = field(default_factory=set)    # exact lines the agent added in this request
+    most: int = 0                                       # the most of those it has held at once
 
 
 class Progress:
@@ -91,6 +107,7 @@ class Progress:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._files: dict[str, _File] = {}
+        self.made: set[str] = set()      # files that were not there when the request began: every line is the agent's
         self._seen: set[str] = set()     # digests of output lines
         self._calls: deque[tuple[str, frozenset[str]]] = deque(maxlen=MAX_CALLS)
         self._quiet_done: set[str] = set()
@@ -159,10 +176,13 @@ class Progress:
 
     def _changed(self, path: str, text: str) -> bool:
         prose = path.lower().endswith(_PROSE)
-        now = Counter(s for s in (shape(line, prose) for line in str(text or "")[:MAX_TEXT].splitlines()) if s)
+        written = str(text or "")[:MAX_TEXT].splitlines()
+        now = Counter(s for s in (shape(line, prose) for line in written) if s)
+        texts = {t for t in (_exact(line, prose) for line in written) if t}
         record = self._files.get(path)
         if record is None:
-            self._files[path] = _File(now, set(now), set())
+            own = set(texts) if path in self.made else set()
+            self._files[path] = _File(now, set(now), set(), set(texts), own, len(own))
             return True                                     # the first change to a file in this request
         added, removed = now - record.lines, record.lines - now
         fresh = [s for s in added if s not in record.ever]
@@ -170,7 +190,15 @@ class Progress:
         record.lines = now
         record.ever |= set(now)
         record.own |= set(fresh)
-        if self._failures >= SAME_FAILURES or not (fresh or removed):
+        record.own_texts |= texts - record.texts
+        record.texts |= texts
+        held = len(texts & record.own_texts)
+        more, record.most = held > record.most, max(held, record.most)
+        if self._failures >= SAME_FAILURES:
+            return False
+        if more:                                            # it replaced a line it did not write, or added a new one
+            return True
+        if not (fresh or removed):
             return False
         if churn:                                           # rewording its own lines: only real growth counts
             return len(fresh) - sum(removed.values()) >= 3

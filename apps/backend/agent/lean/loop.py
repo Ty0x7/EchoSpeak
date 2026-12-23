@@ -3700,6 +3700,8 @@ class LeanTurn:
                     files[path] = handle.read(stuck.MAX_TEXT)
             except OSError:
                 continue
+        if (record := getattr(self, "_provenance", None)) is not None:
+            self.progress.made.update(path for path in files if record.created(Path(path)))
         tree = self._post_states.get(call.id) if name in OUTPUT_REPEAT_TOOLS else None
         command = str(args.get("command") or args.get("cmd") or "")
         changed = bool(tree and self._tree_seen and not _shell_read(command) and self._state_changed(self._tree_seen, tree))
