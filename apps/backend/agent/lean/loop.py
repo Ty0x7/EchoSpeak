@@ -48,7 +48,7 @@ from agent.lean.recall import REMIND_EVERY, reminder
 from agent.lean.personas import AgentPersona
 from agent.lean.provider import ChatClient, ModelTurn, ProviderError, ToolCall, ToolCallCutOff, extract_text_tool_calls
 from agent.lean.toolbox import Toolbox, ToolResult, call_target, describe_call, safe_args_preview
-from agent.whole_text import whole_text
+from agent.whole_text import WholeChunks, whole_text
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -1970,15 +1970,18 @@ class LeanTurn:
             if answer_only and tools:
                 options["tool_choice"] = "none"
             self._restore_slot(endpoint, step)
+            reasoning_chunks, content_chunks = WholeChunks(on_reasoning), WholeChunks(on_content)
             turn = self.client.stream_turn(
                 sent_messages,
                 tools=tools or None,
-                on_reasoning=on_reasoning,
-                on_content=on_content,
+                on_reasoning=reasoning_chunks,
+                on_content=content_chunks,
                 cancel=self.cancel,
                 temperature=self.temperature,
                 **options,
             )
+            reasoning_chunks.flush()
+            content_chunks.flush()
             span.set(tool_calls=len(turn.tool_calls), finish=str(turn.finish_reason or ""),
                      prompt_tokens=int((turn.usage or {}).get("prompt") or 0),
                      completion_tokens=int((turn.usage or {}).get("completion") or 0))

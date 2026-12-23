@@ -143,3 +143,63 @@ def test_a_tool_result_with_half_a_character_reaches_the_model_as_readable_text(
     _turn(client, _toolbox({"lookup": lambda args: BAD}), []).run("look it up")
     results = [message["content"] for message in client.calls[-1] if message.get("role") == "tool"]
     assert len(results) == 1 and CLEAN in results[0]
+
+
+def _client(monkeypatch, provider: str, respond):
+    import httpx
+    from agent.lean import window
+    from agent.lean.provider import ChatClient, Endpoint
+
+    monkeypatch.setattr(window, "_fetch_ollama", lambda base, model: 0)  # never the real Ollama
+    local = provider == "ollama"
+    client = ChatClient(Endpoint("http://127.0.0.1:11434/v1" if local else "https://models.example/v1",
+                                 "" if local else "key", "fixture", provider, local))
+    client._http.close()
+    client._http = httpx.Client(base_url=client.endpoint.base_url, transport=httpx.MockTransport(respond))
+    return client
+
+
+def test_a_reply_with_half_a_character_does_not_stop_the_next_step(monkeypatch):
+    """The model says it, then calls a tool: its own words go back to it in the next request."""
+    import httpx
+    from tests.test_lean_runtime import _toolbox, _turn
+
+    def stream(*deltas, finish):
+        chunks = [{"choices": [{"delta": delta}]} for delta in deltas] + [{"choices": [{"delta": {}, "finish_reason": finish}]}]
+        return httpx.Response(200, content="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks).encode())
+
+    requests: list[dict] = []
+
+    def respond(request):
+        requests.append(json.loads(request.content.decode("utf-8")))
+        if len(requests) > 1:
+            return stream({"content": "Done."}, finish="stop")
+        # An emoji split over two chunks, and a half that never gets its other one.
+        call = {"index": 0, "id": "c1", "function": {"name": "lookup", "arguments": "{}"}}
+        return stream({"content": f"Herons {HALF}"}, {"content": f"{OTHER_HALF} and {HALF}"}, {"content": " more"},
+                      {"tool_calls": [call]}, finish="tool_calls")
+
+    events: list[dict] = []
+    result = _turn(_client(monkeypatch, "ollama", respond), _toolbox({"lookup": lambda args: "found"}), events).run("look it up")
+    assert result.success and result.text.endswith("Done.")
+    said = [message["content"] for message in requests[1]["messages"] if message["role"] == "assistant"]
+    assert said == ["Herons 😀 and \ufffd more"]
+    # The words shown while they stream are whole too.
+    assert "".join(event["data"] for event in events if event["type"] == "agent_token").startswith("Herons 😀 and \ufffd more")
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai", "anthropic"])
+def test_every_kind_of_request_can_be_sent(monkeypatch, provider):
+    import httpx
+    from agent.lean.provider import ProviderError
+
+    sent: list[str] = []
+
+    def respond(request):
+        sent.append(request.content.decode("utf-8"))
+        return httpx.Response(500, content=b"stop here")
+
+    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": BAD}, {"role": "user", "content": "go on"}]
+    with pytest.raises(ProviderError):
+        _client(monkeypatch, provider, respond).stream_turn(messages)
+    assert len(sent) == 1 and CLEAN in sent[0] and messages[1]["content"] == BAD
