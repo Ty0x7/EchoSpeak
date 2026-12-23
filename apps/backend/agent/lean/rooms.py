@@ -194,17 +194,24 @@ _MENTION = re.compile(r"(?<![\w@])@([A-Za-z][\w-]{0,39})")
 # Plain-language ways of addressing the whole group, treated like @all. "Everyone" only when it speaks to the
 # group: "write an email to everyone on the list" is a job for one agent, not a call to all of them.
 _ALL = r"(?:everyone|everybody)"
-_REPLY = r"(?:answer|reply|respond|say|give|share|introduce|vote|pick|tell|weigh\s+in|chime\s+in)"
+_REPLY = (r"(?:answer|reply|respond|say|give|share|introduce|vote|pick|tell|weigh\s+in|chime\s+in|help|think|agree|explain|"
+          r"suggest|check|look)")
+_START = r"(?:^|[.!?\n][ \t]*)"
 _EVERYONE = re.compile(
     r"\b(?:each of you|all of you|every one of you|you all|y'?all|both of you|all three of you)\b"
-    # "Everyone, quick vote", "Hi everyone!", "Everyone please answer"
-    rf"|(?:^|[.!?\n]\s*|\b(?:hi|hey|hello|ok|okay|thanks|thank you|good morning|good evening)\s+){_ALL}"
-    rf"(?=\s*(?:[,:;!?.\u2013\u2014-]|$)|\s+(?:please\s+)?{_REPLY}\b)"
+    # "Everyone, quick vote", "Everyone please answer", "Everyone what do you think?"
+    rf"|{_START}{_ALL}(?=\s*(?:[,:;!?.\u2013\u2014-]|$)|\s+(?:please\s+)?(?:what|how|should|{_REPLY})\b)"
+    # "Hi everyone!", "Hey everyone what do you think", not "hello to everyone" or "thanks everyone on the list"
+    rf"|\b(?:hi|hey|hello|ok|okay|alright|thanks|thank you|welcome|morning|afternoon|evening)\s+{_ALL}\b"
+    r"(?!\s+(?:who|on|in|at|from|for)\b)"
     # "What do you think, everyone?"
-    rf"|,\s*{_ALL}\s*[.!?]*\s*$"
-    # "What does everyone think?", "I want everyone to weigh in"
+    rf"|,\s*{_ALL}[\s.!?]*$"
+    # "What does everyone think?", "Can everyone introduce themselves?", "I want everyone to weigh in"
     rf"|\b(?:does|do|would|did)\s+{_ALL}(?:\s+here)?\s+(?:think|say|suggest|recommend|prefer)\b"
-    rf"|\b(?:want|need|like)\s+{_ALL}(?:\s+here)?\s+to\s+{_REPLY}\b",
+    rf"|\b(?:can|could|will|would|should|let|please)\s+{_ALL}(?:\s+(?:here|please))?\s+{_REPLY}\b"
+    rf"|\b(?:want|need|like)\s+{_ALL}(?:\s+here)?\s+to\s+{_REPLY}\b"
+    # "How is everyone doing?", "What's everyone's opinion?"
+    rf"|\b(?:how|what)(?:['\u2019]s|\s+is|\s+are)\s+{_ALL}\b(?!\s+(?:who|on|in|at|from|for|else)\b)",
     re.IGNORECASE,
 )
 
