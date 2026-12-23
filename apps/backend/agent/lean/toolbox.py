@@ -1032,6 +1032,19 @@ class Toolbox:
         if change:
             result.meta = {**(result.meta or {}), "file_change": change}
 
+    def replaces_existing(self, name: str, args: dict[str, Any]) -> bool:
+        """A copy or move with overwrite, onto something that is there: it would be replaced."""
+        if self.resolve_name(name) not in {"file_copy", "file_move"} or not isinstance(args, dict):
+            return False
+        from agent.tools import FileMoveArgs, _safe_file_path
+
+        try:
+            call = FileMoveArgs.model_validate(args)  # as the tool reads them: overwrite="false" is not an overwrite
+            target = self._in_tool_context(lambda: _safe_file_path(call.dst)) if call.overwrite else None
+            return target is not None and target.exists()
+        except Exception:
+            return bool(args.get("overwrite"))
+
     def file_change_preview(self, name: str, args: dict[str, Any]) -> Optional[dict[str, Any]]:
         """The change a file tool call would make, for its approval card. A dry run: nothing is written."""
         from agent.lean import file_changes
