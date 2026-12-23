@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LeanMessageData, LeanSegment } from "../lean/types";
-import { ArtifactPanel } from "./ArtifactPanel";
+import { ArtifactPanel, type OpenArtifact } from "./ArtifactPanel";
 import { ResearchPanel } from "./ResearchPanel";
 import { WorkPanel } from "./WorkPanel";
 import { ObservationView } from "./ObservationCard";
@@ -164,7 +164,7 @@ export function RightPanel({
   sessionId: string;
   tab: RightTab;
   onTab(tab: RightTab): void;
-  artifact: { id: string; version?: number } | null;
+  artifact: OpenArtifact | null;
   observation?: ObservationRef | null;
   activity: ActivityItem[];
   /** Newest finished reply, for the Timing view. */
@@ -284,7 +284,7 @@ export function RightPanel({
           {active === "screen" && <ObservationView key={observation.id} data={observation} apiBase={apiBase} expanded />}
         </div>}
         {artifact && <div className="rp-tab-panel" role="tabpanel" id={`${panelId}-artifact`} aria-labelledby={`${panelId}-artifact-tab`} hidden={active !== "artifact"}>
-          {(active === "artifact" || visitedArtifactId === artifact.id) && <ArtifactPanel key={artifact.id} embedded apiBase={apiBase} artifactId={artifact.id} version={artifact.version} onClose={onClose} onEdit={onEditArtifact} />}
+          {(active === "artifact" || visitedArtifactId === artifact.id) && <ArtifactPanel key={artifact.id} embedded apiBase={apiBase} artifactId={artifact.id} version={artifact.version} latest={artifact.latest} onClose={onClose} onEdit={onEditArtifact} />}
         </div>}
         {!resourceOnly && <><div className="rp-tab-panel" role="tabpanel" id={`${panelId}-research`} aria-labelledby={`${panelId}-research-tab`} hidden={active !== "research"}>
           <ResearchPanel key={sessionId} apiBase={apiBase} sessionId={sessionId} active={active === "research"} />

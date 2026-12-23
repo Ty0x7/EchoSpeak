@@ -131,6 +131,11 @@ def _operation(command) -> str:
     return "a command"
 
 
+# What Claude Code writes in the user's place when they press Esc: "[Request interrupted by user]", or "… for tool
+# use]". Only a whole text block is the marker; a person's message that quotes it is still their message.
+_CLAUDE_INTERRUPTED = re.compile(r"\s*\[Request interrupted by user(?: for [\w ]+)?\]\s*")
+
+
 def _claude(rows, session):
     tools = {}
     for row in rows:
@@ -143,7 +148,11 @@ def _claude(rows, session):
         message = row.get("message") or {}
         blocks = message.get("content") or []
         blocks = [{"text": blocks, "type": "text"}] if isinstance(blocks, str) else blocks
-        text = "\n".join(b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str))
+        texts = [b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str)]
+        if row.get("type") == "user" and any(_CLAUDE_INTERRUPTED.fullmatch(t) for t in texts):
+            yield cwd, ident, "Interrupted", at, "", ""
+            texts = [t for t in texts if not _CLAUDE_INTERRUPTED.fullmatch(t)]
+        text = "\n".join(texts)
         if row.get("type") == "user" and not row.get("isMeta") and text and not text.lstrip().startswith("<"):
             yield cwd, ident, "UserPromptSubmit", at, text, ""
         elif row.get("type") == "assistant" and message.get("stop_reason") == "end_turn" and text:

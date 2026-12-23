@@ -124,6 +124,26 @@ def _owner_ports_refused():  # type: ignore[no-untyped-def]
                     "refused. Mock the call, or start a stand-in on a free port.", pytrace=False)
 
 
+# ── host commands are faked in every test (agent/host_exec.py) ─────────────────────────────────────────────────
+# systemctl, notify-send and friends act on the developer's live desktop. Every one goes through host_exec.run,
+# which in tests is this recorder, so no test can reach the real binary.
+@pytest.fixture(autouse=True)
+def host_calls():  # type: ignore[no-untyped-def]
+    """The commands the code under test tried to run on the host, as argv lists (all faked, rc 0)."""
+    import subprocess
+    from agent import host_exec
+
+    calls: list[list[str]] = []
+
+    def fake(argv, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(list(argv), 0, b"", b"")
+
+    previous = host_exec.set_runner(fake)
+    yield calls
+    host_exec.set_runner(previous)
+
+
 def pytest_sessionfinish(session, exitstatus):  # type: ignore[no-untyped-def]
     shutil.rmtree(_TEST_STATE_ROOT, ignore_errors=True)
 

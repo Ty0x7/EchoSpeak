@@ -20,7 +20,7 @@ from typing import Any
 
 HIDDEN = "[hidden: secret value]"
 # Always secrets, whatever the extension.
-_ALWAYS = re.compile(r"(?i)^(\.env(\.[\w.-]+)?|[\w.-]+\.env|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|"
+_ALWAYS = re.compile(r"(?i)^(\.env(\.[\w.-]+)?|\.envrc|\.dev\.vars(\.[\w-]+)?|[\w.-]+\.env|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|"
                      r"id_(rsa|dsa|ecdsa|ed25519)|[\w.-]+\.(pem|key|p12|pfx|jks|keystore))$")
 # Secrets by name only when the file holds data, not code: secrets.json is, secret_files.py isn't.
 _NAMED = re.compile(r"(?i)(secret|credential|password|passwd|token|apikey|api_key)")
@@ -31,6 +31,10 @@ _DATA_SUFFIXES = {"", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf"
 # link a command printed, such as the PR address `gh pr create` returns (19 December 2026).
 _ASSIGNMENT = re.compile(r"^(?P<prefix>\s*(?:\d+[|:-]\s?)?[{\[,\s]*(?:export\s+)?[\"']?[A-Za-z_][\w.\-]*[\"']?\s*"
                          r"(?:=|:(?!//))\s*)(?P<value>[^\s{\[].*?)(?P<tail>\s*,?\s*)$")
+# A line that is one base64 or base32 value, padded with "=": `c2VjcmV0…Q==` read as a setting with nothing in it.
+_PADDED = re.compile(r"(?P<prefix>\s*(?:\d+[|:-]\s?)?[\"']?)(?P<value>[A-Za-z0-9+/_-]{20,}={1,6})(?P<rest>[\"']?,?\s*$|\s.*)")
+# What such a line can be instead: an empty setting (NEXT_PUBLIC_ANON_KEY=, one case, in words) or a checksum.
+_SETTING_NAME = re.compile(r"(?:[A-Z][A-Z0-9]*[_-][A-Z0-9_-]*|[a-z][a-z0-9]*[_-][a-z0-9_-]*|[A-Z]+|[a-z]+)=|sha\d+-.*")
 # The credential in a link: `https://user:TOKEN@github.com` (a .git-credentials line) or `https://TOKEN@github.com`.
 # Only it is hidden; the rest of the link stays readable.
 _URL_PASSWORD = re.compile(r"(?P<head>\b[A-Za-z][\w+.\-]*://(?:[^\s/:@]*:)?)[^\s/:@]+(?=@)")
@@ -131,7 +135,7 @@ def _glob_secrets(pattern: str, base: Path | None) -> list[str]:
 
 
 _CD = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)\s+(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)")
-_USUAL_SECRET_NAMES = (".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+_USUAL_SECRET_NAMES = (".env", ".env.local", ".env.production", ".envrc", ".dev.vars", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
                        ".htpasswd", "credentials", "credentials.json", "secrets.json", "secrets.yaml", "id_rsa",
                        "id_ed25519")
 
@@ -228,6 +232,14 @@ def secret_paths_in_command(command: str, _depth: int = 0, *, base: Path | None 
     return unique
 
 
+def _padded_secret(line: str) -> re.Match | None:
+    """The line as one bare padded value, or None. With more text after it, it must have base64's exact length."""
+    match = _PADDED.fullmatch(line)
+    if not match or _SETTING_NAME.fullmatch(match["value"]):
+        return None
+    return match if len(match["value"]) % 4 == 0 or not match["rest"].strip("\"', \t") else None
+
+
 def mask(text: str) -> str:
     """The text with every assignment's value and every key block hidden."""
     lines, in_pem = [], False
@@ -242,6 +254,9 @@ def mask(text: str) -> str:
                 lines.append(line)
             elif not lines or not lines[-1].endswith("[hidden: key material]"):
                 lines.append("[hidden: key material]")
+            continue
+        if padded := _padded_secret(line):
+            lines.append(padded["prefix"] + HIDDEN)
             continue
         match = _ASSIGNMENT.match(line)
         value = match.group("value").strip().rstrip("}]").strip().strip("'\"") if match else ""
