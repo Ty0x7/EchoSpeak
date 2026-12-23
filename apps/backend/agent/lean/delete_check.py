@@ -57,7 +57,7 @@ _AWK = frozenset({"awk", "gawk", "mawk", "nawk"})
 _AWK_SYSTEM = re.compile(r"\bsystem\s*\(\s*\"((?:[^\"\\]|\\.)*)")
 _FD_EXEC = frozenset({"-x", "--exec", "-X", "--exec-batch"})
 _RSYNC_DELETE = re.compile(r"^--(?:delete|del$|remove-source-files)")
-_GIT_VALUE_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+_GIT_VALUE_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"})
 _SEPARATORS = set(";&|()\n")
 _SUBSTITUTION = re.compile(r"\$\(|`")
 _MAX_DEPTH = 5
@@ -144,6 +144,11 @@ _LOOKS_LIKE_PATH = re.compile(r"\.{1,2}(?:/.*)?|/.*|:[/(!].*|.*/|.*[*?\[].*|(?:.
 _VERSION = re.compile(r"(?:.*/)?[vV]?\d+(?:\.\d+)*\.(?:x|rc|alpha|beta|dev|pre|post)\w*")
 
 
+def has_long(options: list[str], *names: str) -> bool:
+    """One of these long options is given. Git also takes the start of one: `--forc`, `--ha`. A redirect can be attached."""
+    return any(len(o) > 2 and name.startswith(o) for o in (re.split("[=<>]", o)[0] for o in options) for name in names)
+
+
 def _without_redirects(words: list[str], kept: frozenset[str] = frozenset()) -> list[str]:
     plain: list[str] = []
     skip = False
@@ -184,8 +189,7 @@ def _discards(plain: list[str], piped: bool) -> bool:
             letters += re.split(f"[{_GIT_ATTACHED.get(sub, '=')}]", option[1:])[0]
 
     def has(*long: str) -> bool:
-        # Git also takes the start of a long option: `--forc`.
-        return any(len(o) > 4 and name.startswith(o) for o in (o.split("=")[0] for o in options) for name in long)
+        return has_long(options, *long)
 
     forced = "f" in letters or has("--force")
     if sub == "checkout":

@@ -202,11 +202,11 @@ Dangerous commands ask first in every mode.
 - **Approvals** decide what asks first: **Risky only** (recommended), **Autonomous**, **Every action**, or **Never**.
   Risky means deleting files, dangerous commands, messages that leave the PC, desktop control,
   and MCP actions. An approval shows in the chat with **Allow once**, **For this chat** and **Decline**.
-  **For this chat** covers the ordinary calls of that tool. It never covers deleting, throwing away uncommitted work,
-  deleting tags, deleting or moving branches by force, rebasing (`git pull --rebase` too), pushing, changing things on
-  GitHub with `gh`, replacing something with a copy or move, or commands that could wipe the system. Those cards don't
-  offer it, and say so when you answered **For this chat** before. Amending the last commit is covered, because git
-  still keeps the old one.
+  **For this chat** covers the ordinary calls of that tool. It doesn't cover the commands Echo recognizes as deleting,
+  throwing away uncommitted work, deleting tags, deleting or moving branches by force, rebasing (`git pull --rebase` too),
+  pushing, changing things on GitHub with the usual `gh` commands, or possibly wiping the system, nor replacing something
+  with a copy or move. Those cards don't offer it, and say so when you answered **For this chat** before. Amending the
+  last commit is covered, because git still keeps the old one.
   Running a saved file with a delete in it asks too, each time: a script, an npm script or a make target. The card names
   the file. Echo reads the file for this and runs nothing. It can't see everything, such as a delete in code that the
   script loads from another file, in tests or in installed programs. The answer does cover those, and a command that
