@@ -119,8 +119,9 @@ def _atomic_write(path: Path, data: bytes, reason: str) -> None:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    opened = create_beside(temp, path)  # outside the try: when that name is taken, the file isn't ours to remove
     try:
-        with create_beside(temp, path) as handle:
+        with opened as handle:
             handle.write(data)
         atomic_replace(temp, path)
     finally:
@@ -287,6 +288,8 @@ def _indent(line: str) -> str:
 
 def _loose_match(text: str, old: str, new: str) -> tuple[Optional[str], str, int]:
     """(updated text, how it matched, places found) for an old_text that isn't in the file exactly."""
+    from agent.tools import windows_lines
+
     pattern = old.splitlines()
     while pattern and not pattern[-1].strip():
         pattern.pop()
@@ -306,8 +309,8 @@ def _loose_match(text: str, old: str, new: str) -> tuple[Optional[str], str, int
             return None, label, len(found)
         start = found[0]
         region = lines[start:start + size]
-        # The last line may have no line break of its own: then the file's first one decides.
-        eol = "\r\n" if (region[0] if region[0].endswith("\n") else lines[0]).endswith("\r\n") else "\n"
+        # The last line may have no line break of its own: then the rest of the file decides.
+        eol = "\r\n" if region[0].endswith("\r\n") or not region[0].endswith("\n") and windows_lines(text) else "\n"
         ends_line = region[-1].endswith(("\n", "\r"))
         # Move the new lines from old_text's indentation to the file's.
         theirs = next(_indent(line) for line in pattern if line.strip())
@@ -372,9 +375,25 @@ def _miss_hint(text: str, old: str) -> str:
             f"limit={span}) and copy the lines exactly. Replace 2–5 lines at a time, not a whole block.")
 
 
-def file_edit(args: dict[str, Any]) -> str:
+def as_in_file(text: str, old: str, new: str) -> tuple[str, str]:
+    """old_text and new_text the way the file has them. The approval card uses this too, so both see the same edit."""
     from agent.tools import windows_lines
 
+    # Models sometimes paste line-number prefixes from file_read; strip them.
+    if old not in text and re.search(r"^\s*\d+\| ", old, re.M):
+        old = re.sub(r"(?m)^\s*\d+\| ", "", old)
+        new = re.sub(r"(?m)^\s*\d+\| ", "", new)
+    # Tolerate Windows line endings, and keep them in the new lines.
+    if "\r" not in old + new and windows_lines(text):
+        return old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+    if old not in text and "\r\n" in text:
+        old_crlf, new_crlf = old.replace("\r\n", "\n").replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
+        if old_crlf in text:
+            return old_crlf, new_crlf
+    return old, new
+
+
+def file_edit(args: dict[str, Any]) -> str:
     target, error = _resolve(args.get("path") or "")
     if error:
         return error
@@ -390,17 +409,7 @@ def file_edit(args: dict[str, Any]) -> str:
         return "Error: old_text is empty. Copy the exact lines you want to change from file_read (without the line-number prefix)."
     if old == new:
         return "Error: old_text and new_text are identical; nothing to change."
-    # Models sometimes paste line-number prefixes from file_read; strip them.
-    if old not in text and re.search(r"^\s*\d+\| ", old, re.M):
-        old = re.sub(r"(?m)^\s*\d+\| ", "", old)
-        new = re.sub(r"(?m)^\s*\d+\| ", "", new)
-    # Tolerate Windows line endings, and keep them in the new lines.
-    if "\r" not in old + new and windows_lines(text):
-        new = new.replace("\n", "\r\n")
-    if old not in text and "\r\n" in text:
-        old_crlf, new_crlf = old.replace("\r\n", "\n").replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
-        if old_crlf in text:
-            old, new = old_crlf, new_crlf
+    old, new = as_in_file(text, old, new)
     count = text.count(old)
     key = str(target).casefold()
     if count == 0:

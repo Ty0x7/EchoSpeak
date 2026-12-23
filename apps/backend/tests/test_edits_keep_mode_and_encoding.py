@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import errno
 import os
+import random
+import re
 import stat
 
 import pytest
@@ -228,6 +230,24 @@ def test_a_full_disk_leaves_the_file_and_no_temporary_one(root, monkeypatch):
     assert path.read_text() == "one\n" and list(root.iterdir()) == [path]
 
 
+@pytest.mark.parametrize("how", ["edit", "write"])
+def test_a_file_that_already_has_the_temporary_name_is_left_alone(root, monkeypatch, how):
+    class Same:
+        hex = "deadbeef" * 4
+
+    path = root / "a.txt"
+    path.write_text("one\n")
+    others = [root / ".a.txt.deadbeef.tmp", root / f".a.txt.echospeak-{Same.hex}.tmp"]
+    for other in others:
+        other.write_text("someone else's")
+    monkeypatch.setattr("uuid.uuid4", lambda: Same)
+    try:
+        CHANGES[how](path)
+    except FileExistsError:
+        pass
+    assert path.read_text() == "one\n" and [other.read_text() for other in others] == ["someone else's"] * 2
+
+
 # ── line endings ────────────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("old, new, after", [
     ("b", "b\nb2", b"a\r\nb\r\nb2\r\nc\r\n"),
@@ -268,3 +288,94 @@ def test_an_append_to_another_encoding_is_still_refused(root):
     path.write_bytes(before)
     assert file_write.func("utf16.txt", "x\n", append=True).startswith("Unsupported text encoding")
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("old, new, after", [
+    ("\nc", "\nd", b"a\r\nb\r\n\r\nd\r\n"),
+    ("\n\nc", "\n\nC", b"a\r\nb\r\n\r\nC\r\n"),
+    ("b\n", "B\nb2\n", b"a\r\nB\r\nb2\r\n\r\nc\r\n"),
+    ("\n\n", "\n", b"a\r\nb\r\nc\r\n"),
+])
+def test_an_edit_that_starts_or_ends_at_a_line_break_keeps_windows_lines(root, old, new, after):
+    path = root / "win.txt"
+    path.write_bytes(b"a\r\nb\r\n\r\nc\r\n")
+    card = _preview(path, old, new)
+    _edit(path, old, new)
+    assert path.read_bytes() == after
+    assert (card["added"], card["removed"]) == file_changes.hunks_of("a\r\nb\r\n\r\nc\r\n", after.decode())[1:3]
+
+
+def _earlier_edit(text: str, old: str, new: str, every: bool) -> str:
+    """What file_edit made of a text before it kept Windows line endings (22 December 2026): the reference below."""
+    if old == new:
+        return text
+    if old not in text and re.search(r"^\s*\d+\| ", old, re.M):
+        old, new = (re.sub(r"(?m)^\s*\d+\| ", "", part) for part in (old, new))
+    if old not in text and "\r\n" in text:
+        crlf_old, crlf_new = (part.replace("\r\n", "\n").replace("\n", "\r\n") for part in (old, new))
+        if crlf_old in text:
+            old, new = crlf_old, crlf_new
+    count = text.count(old)
+    if count == 0:
+        fitted = coding._loose_match(text, old, new)[0]
+        return text if fitted is None else fitted
+    return text if count > 1 and not every else text.replace(old, new)
+
+
+def _windows(text: str) -> str:
+    return text.replace("\n", "\r\n")
+
+
+@pytest.mark.parametrize("lines", ["unix", "windows", "mixed"])
+def test_edits_agree_with_the_earlier_ones_apart_from_new_windows_lines(root, monkeypatch, lines):
+    """Random edits. Unix and mixed files come out as before; a Windows file comes out as its Unix twin would, with
+    Windows lines, and as before wherever the earlier edit left no Unix line in it. The card shows the same change."""
+    monkeypatch.setattr(checkpoints, "create_checkpoint", lambda *_args, **_more: None)  # hundreds of backups
+    rng = random.Random(511)
+    path, atoms, changed = root / "f.txt", ["a", "b", " ", "  ", "\n", "\n", "x=1", "é"], 0
+    for i in range(300):
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(1, 30)))
+        start = rng.randrange(len(text))
+        old, every = text[start:start + rng.randint(1, 8)], i % 4 == 0
+        new = "".join(rng.choice(atoms) for _ in range(rng.randint(0, 6)))
+        if rng.random() < .15:
+            old = "  " + old.strip()
+        elif rng.random() < .05:
+            old = "     3| " + old
+        if lines == "windows":
+            before, expected = _windows(text), _windows(_earlier_edit(text, old, new, every))
+            if "\n" not in before:
+                continue
+            earlier = _earlier_edit(before, old, new, every)
+            if not re.search(r"\r(?!\n)|(?<!\r)\n", earlier):
+                assert earlier == expected
+        else:
+            before = text if lines == "unix" else re.sub("\n", lambda _: rng.choice(["\n", "\r\n"]), text)
+            if lines == "mixed" and not re.search(r"(?<!\r)\n", before):
+                continue
+            expected = _earlier_edit(before, old, new, every)
+        path.write_bytes(before.encode())
+        card = _preview(path, old, new, replace_all=every)
+        out = _edit(path, old, new, replace_all=every)
+        assert path.read_bytes().decode() == expected, (before, old, new, every, out)
+        assert out.startswith("Edited") == (not card.get("withheld_reason")), (before, old, new, every, out, card)
+        assert (card["added"], card["removed"]) == file_changes.hunks_of(before, expected)[1:3]
+        changed += expected != before
+    assert changed > 60
+
+
+# ── a card for an edit that will do nothing ─────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("old, new", [("x=1", "x=1"), ("  x=1  ", "x=1"), ("     1| x=1", "x=1")])
+def test_the_card_says_when_an_edit_changes_nothing(root, old, new):
+    path = root / "file.txt"
+    path.write_text("x=1\n")
+    card = _preview(path, old, new)
+    assert card["hunks"] == [] and "nothing" in card["withheld_reason"]
+    assert _edit(path, old, new).startswith("Error:") and path.read_text() == "x=1\n"
+
+
+def test_the_card_says_when_a_file_is_too_large_to_edit(root):
+    path = root / "big.txt"
+    path.write_text("x=1\n" + "a\n" * 1_100_000)
+    assert "2 MB" in _preview(path, "x=1", "x=2")["withheld_reason"]
+    assert _edit(path, "x=1", "x=2").startswith("Error:") and path.read_text().startswith("x=1\n")

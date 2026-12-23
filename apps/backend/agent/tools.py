@@ -1120,8 +1120,9 @@ def file_write(path: str, content: str, append: bool = False) -> str:
             except UnicodeDecodeError:
                 return "Unsupported text encoding; UTF-8 append required for safe editing."
         temp_target = target.with_name(f".{target.name}.echospeak-{uuid.uuid4().hex}.tmp")
+        opened = create_beside(temp_target, target)  # outside the try: a file that has that name isn't ours to remove
         try:
-            with create_beside(temp_target, target) as f:
+            with opened as f:
                 f.write(final_body.encode("utf-8"))
                 f.flush()
                 os.fsync(f.fileno())
