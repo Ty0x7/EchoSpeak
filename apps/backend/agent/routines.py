@@ -211,6 +211,10 @@ class RoutineManager:
         routine = self._cache.get(routine_id)
         if not routine:
             return None
+        # The Routines page sends the whole form, so a value that is passed is not always a change.
+        rescheduled = not routine.next_run or any(
+            new is not None and new != old for new, old in
+            ((schedule, routine.schedule), (trigger_type, routine.trigger_type), (enabled, routine.enabled)))
         if run_at is not None:
             routine.run_at = run_at
 
@@ -245,7 +249,6 @@ class RoutineManager:
         
         # Recalculate next run time, only when the schedule changed or was switched on: a routine that is due
         # stays due when its name or chat changes.
-        rescheduled = any(value is not None for value in (schedule, trigger_type, enabled)) or not routine.next_run
         if rescheduled and routine.trigger_type == "schedule" and routine.schedule and croniter:
             try:
                 cron = croniter(routine.schedule, datetime.now().astimezone())

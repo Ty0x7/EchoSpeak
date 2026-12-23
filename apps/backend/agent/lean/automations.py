@@ -89,18 +89,25 @@ def run_automation(
             session_id=session_id, key=work["id"], work_id=work["id"])
         return {"success": work["status"] == "completed", "response": work["result"], "work_id": work["id"], "delivered": delivered}
     agent = agent_factory(session_id)
-    result = run_lean_query(
-        agent,
-        message=AUTOMATION_PREFIX.format(name=name) + prompt,
-        session_id=session_id,
-        request_id=f"auto-{uuid.uuid4().hex[:12]}",
-        emit=lambda _event: None,
-        cancel=threading.Event(),
-        source=source,
-        persona_id=agent_id,
-        work_id=work["id"],
-        untrusted_sources=list(untrusted_sources or []),
-    )
+    try:
+        result = run_lean_query(
+            agent,
+            message=AUTOMATION_PREFIX.format(name=name) + prompt,
+            session_id=session_id,
+            request_id=f"auto-{uuid.uuid4().hex[:12]}",
+            emit=lambda _event: None,
+            cancel=threading.Event(),
+            source=source,
+            persona_id=agent_id,
+            work_id=work["id"],
+            untrusted_sources=list(untrusted_sources or []),
+        )
+    except PermissionError:
+        status = store.coordination.get(work["id"])["status"]
+        if status in {"ready", "failed", "cancelled"}:
+            raise
+        # The owner pressed Resume at the same moment and that run has the work: this one didn't fail.
+        return {"deferred": True, "work_id": work["id"], "status": status, "started_earlier": True}
     text = str(result.get("response") or "").strip()
     state = result.get("work", {}).get("status", "failed")
     if state in {"waiting_approval", "waiting_input", "blocked", "unknown", "interrupted", "paused"}:

@@ -111,6 +111,9 @@ def test_only_a_change_to_the_schedule_moves_the_next_run(app):
     Clock.t = REAL(2026, 12, 21, 9, 5).astimezone()  # it is due now
     app.manager.update_routine(routine.id, name="News", action_config={"query": "x"}, session_id="chat")
     assert routine.next_run == due
+    # The Routines page sends the whole form, also when only the name changed.
+    app.manager.update_routine(routine.id, name="Papers", schedule="0 9 * * *", trigger_type="schedule", enabled=True)
+    assert routine.next_run == due
     app.manager.update_routine(routine.id, enabled=False)
     app.manager.update_routine(routine.id, enabled=True)
     assert _local(routine.next_run) == "22 09:00"  # switched on again: from the next time, not the one it missed
@@ -187,6 +190,35 @@ def test_an_approved_run_still_finishes_and_delivers_after_the_schedule_moved_on
     assert app.check("22T10:01") == [] and app.routine(identity).run_count == 2
 
 
+@pytest.mark.parametrize("kind", ["daily routine", "one-time task"])
+def test_resuming_at_the_moment_the_scheduler_picks_it_up_is_not_a_failure(app, monkeypatch, kind):
+    if kind == "daily routine":
+        identity = app.daily(delivery_channels=["web", "desktop"])
+    else:
+        Clock.t = REAL(2026, 12, 20, 12).astimezone()
+        identity = reminders.create(message="Game night", at=REAL(2026, 12, 21, 9).astimezone(), task="check the score").id
+    app.ends = "waiting_approval"
+    app.check("21T09:00:30")
+    app.ends = "completed"
+    ledger = get_state_store().coordination
+    [work] = ledger.view("works")
+    ledger._tx(lambda data: data["works"][work["id"]].update(status="ready"))
+    turn, owners = automations.run_lean_query, []
+
+    def beaten(agent, *, work_id, session_id, **kwargs):
+        owners.append(ledger.claim(work_id, session_id=session_id))  # the owner's Resume got there first
+        return turn(agent, work_id=work_id, session_id=session_id, **kwargs)
+
+    monkeypatch.setattr(automations, "run_lean_query", beaten)
+    assert app.check("21T10:00") == []
+    assert app.routine(identity).last_result_status == "" and app.routine(identity).run_count == 0
+    ledger.finish(owners[0], status="completed", result="the resumed report")
+    assert app.check("21T10:01") == []
+    routine = app.routine(identity)
+    assert routine.last_result_status == "complete" and routine.run_count == 1
+    assert [n["body"] for n in notifications.claim()] == ["the resumed report"]
+
+
 def test_an_old_run_the_owner_cancels_does_not_mark_the_routine_failed(app):
     identity = app.daily()
     app.killed_at("21T09:00:30")
@@ -210,6 +242,16 @@ def test_stop_everything_still_holds_a_routine_until_it_is_resumed(app, monkeypa
     paused = False
     assert app.check("23T12:00") == ["23 12:00"] and app.check("23T12:01") == []
     assert app.routine(identity).run_count == 1 and _local(app.routine(identity).next_run) == "24 09:00"
+
+
+def test_editing_a_held_routine_does_not_lose_its_run(app, monkeypatch):
+    identity = app.daily()
+    paused = True
+    monkeypatch.setattr(stop, "paused", lambda: paused)
+    assert app.check("21T09:00:30") == []
+    app.manager.update_routine(identity, name="Papers", schedule="0 9 * * *", trigger_type="schedule")
+    paused = False
+    assert app.check("21T10:00") == ["21 10:00"]
 
 
 def test_a_one_time_task_that_waits_is_kept_and_not_repeated(app):
