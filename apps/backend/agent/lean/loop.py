@@ -1611,8 +1611,8 @@ class LeanTurn:
                     break
                 cause = empty_cause(turn, settings.context_tokens(getattr(self.client, "endpoint", None)))
                 self._empty_cause = cause
-                # An isolated failure after a successful tool step can recover. Cap both the
-                # consecutive retries and their total so a flaky provider can't keep the turn alive.
+                # An isolated failure after a successful tool step can recover. Cap both the consecutive retries and
+                # their total since the last progress, so a flaky provider can't keep the turn alive.
                 if empty_retries < 2 and empty_retries_total < 6:
                     empty_retries += 1
                     empty_retries_total += 1
@@ -1710,6 +1710,8 @@ class LeanTurn:
             if self.progress is not None and self._stuck(messages, step):
                 stop_reason = "stuck"
                 break
+            if self.progress is not None and self.progress.last == "progress":
+                empty_retries_total = 0     # a long task that moves on isn't ended by a few empty replies along the way
             list_only = bool(calls) and all(call.name == "task_list" for call in calls)
             if (list_only and self.task_list is not None
                     and self._free_steps < 2 * self.task_list.created_total + 4):
@@ -1842,6 +1844,9 @@ class LeanTurn:
                                        "Try a shorter request, a new chat, or a model with a larger window."),
                     "output_limit": ("The model used its whole output allowance thinking and never wrote an answer. "
                                      "Try again, or turn thinking down for this model."),
+                    "reasoning_only": ("I stopped because the model kept thinking without writing an answer. Try again, "
+                                       "or try another model."),
+                    "empty": ("I stopped because the model kept sending empty replies. Try again, or try another model."),
                 }.get(self._empty_cause if stop_reason == "no_answer" else "",
                       "I couldn't put together a reply this time. Try asking again or rephrasing.")
             self._append_text("text", step, visible)

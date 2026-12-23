@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from typing import Any
 from agent.lean import settings
-from agent.lean.provider import ModelTurn, ToolCall, ProviderError
+from agent.lean.provider import ModelTurn, ToolCall, ToolCallCutOff, ProviderError, end_reason
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +126,8 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
     body = {"model": client.endpoint.model, "messages": turns, "stream": True, "max_tokens": min(int(max_tokens or limit), limit)}
     from agent.cloud_providers import anthropic_effort_supported
     if client.reasoning_effort and anthropic_effort_supported(client.endpoint.model):
-        body["output_config"] = {"effort": client.reasoning_effort}
+        # The loop asks for the rest of a cut reply with "none"; Claude has no such effort and would refuse the request.
+        body["output_config"] = {"effort": "low" if client.reasoning_effort == "none" else client.reasoning_effort}
     if system:
         body["system"] = system
     if tools:
@@ -196,11 +197,13 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
                 elif delta.get("type") == "input_json_delta":
                     arguments[index] = arguments.get(index, "") + delta.get("partial_json", "")
             elif kind == "message_delta":
-                turn.finish_reason = chunk.get("delta", {}).get("stop_reason") or ""
+                turn.finish_reason = end_reason(chunk.get("delta", {}).get("stop_reason"))
                 completion = seen["completion"] = int(chunk.get("usage", {}).get("output_tokens") or 0)
                 turn.usage = {"prompt": prompt_tokens, "completion": completion, "total": prompt_tokens + completion}
             elif kind == "message_stop":
                 break
+    if turn.finish_reason == "length" and (cut := [b["name"] for _, b in sorted(blocks.items()) if b.get("type") == "tool_use"]):
+        raise ToolCallCutOff(cut)       # nothing is run from half a call, even where what arrived reads as a whole one
     for index in sorted(blocks):
         block = blocks[index]
         if block.get("type") == "tool_use":

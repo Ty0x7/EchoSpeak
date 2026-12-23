@@ -419,6 +419,17 @@ class ModelTurn:
     audio: list[dict[str, Any]] = field(default_factory=list)
 
 
+# What providers call "the reply reached its limit": Claude's API, Google's own name, the Responses API, some gateways.
+# The loop knows one word for it, `length`; a name it doesn't know would pass half an answer off as a finished one.
+_LIMIT_NAMES = {"length", "max_tokens", "max_output_tokens", "model_length", "model_context_window_exceeded"}
+
+
+def end_reason(value: Any) -> str:
+    """A provider's finish reason, with every name for the output limit turned into `length`."""
+    reason = str(value or "")
+    return "length" if reason.lower() in _LIMIT_NAMES else reason
+
+
 # Servers (address and model) that have marked the end of a reply since EchoSpeak started, with a finish reason or
 # [DONE]. Some never do, and their whole replies look like broken ones; so a stream that just ends, with no error,
 # counts as cut only on a server that is known to mark the end.
@@ -921,7 +932,7 @@ class ChatClient:
                             slot["arguments"] += str(function["arguments"])
                             seen["chars"] += len(str(function["arguments"]))
                     if choice.get("finish_reason"):
-                        turn.finish_reason = str(choice["finish_reason"])
+                        turn.finish_reason = end_reason(choice["finish_reason"])
                 if stalled and not partial_calls and not turn.finish_reason:
                     turn.finish_reason = "repeated_prose"
                     break
