@@ -15,6 +15,17 @@ type ArtifactDetail = {
   current: { n: number; title: string; content: string };
 };
 
+/** What the side panel has open. `latest` is the newest version Echo saved while it was open (or by opening it). */
+export type OpenArtifact = { id: string; version?: number; latest?: number; auto?: boolean };
+
+/** Echo saved a version of an artifact: open it, or tell the panel that already shows it. */
+export function artifactSaved(open: OpenArtifact | null, id: string, version = 0): OpenArtifact {
+  if (open?.id !== id) return { id, auto: true, latest: version };
+  // Opened by hand at the version that was the newest until now: from here on it follows the newest.
+  const older = open.version !== undefined && open.version < version - 1;
+  return { id, auto: true, version: older ? open.version : undefined, latest: Math.max(version, open.latest || 0) };
+}
+
 const EXT: Record<string, string> = { html: "html", svg: "svg", mermaid: "mmd", markdown: "md" };
 const CODE_EXT: Record<string, string> = { python: "py", javascript: "js", typescript: "ts", tsx: "tsx", jsx: "jsx", rust: "rs", go: "go", java: "java", csharp: "cs", cpp: "cpp", c: "c", bash: "sh", shell: "sh", powershell: "ps1", json: "json", yaml: "yml", sql: "sql", css: "css", ruby: "rb", php: "php", kotlin: "kt", swift: "swift" };
 const SOURCE_LANG: Record<string, string> = { html: "html", svg: "xml", mermaid: "mermaid", markdown: "markdown" };
@@ -104,6 +115,7 @@ export function ArtifactPanel({
   apiBase,
   artifactId,
   version,
+  latest: saved,
   overlay = false,
   embedded = false,
   onClose,
@@ -113,6 +125,8 @@ export function ArtifactPanel({
   artifactId: string;
   /** Version to show; undefined follows the latest. */
   version?: number;
+  /** Newest version Echo saved while this was open. The panel moves to it, unless an older version is on show. */
+  latest?: number;
   overlay?: boolean;
   /** Inside the right panel, which has its own close button and placement. */
   embedded?: boolean;
@@ -128,8 +142,6 @@ export function ArtifactPanel({
   const [selection, setSelection] = useState("");
   const bodyRef = useRef<HTMLDivElement>(null);
   const loadSequence = useRef(0);
-
-  useEffect(() => { setShown(version); setSelection(""); }, [artifactId, version]);
 
   const load = useCallback(
     async (n?: number) => {
@@ -151,6 +163,18 @@ export function ArtifactPanel({
   useEffect(() => {
     void load(shown);
   }, [load, shown]);
+  const lastSaved = useRef(saved);
+  useEffect(() => {
+    const news = saved !== undefined && saved !== lastSaved.current;
+    if (news) lastSaved.current = saved;
+    if (news && shown !== undefined && shown < (detail?.version ?? saved - 1)) {
+      void load(shown); // an older version picked by hand stays; the version list still learns of the new one
+      return;
+    }
+    setSelection("");
+    if (news && shown === undefined) void load();
+    else setShown(news ? undefined : version);
+  }, [artifactId, version, saved]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!fullscreen) return;
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && setFullscreen(false);
