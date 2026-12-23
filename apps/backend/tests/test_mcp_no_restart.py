@@ -43,6 +43,8 @@ SERVER = textwrap.dedent("""
 
 @pytest.fixture(autouse=True)
 def clean_manager(monkeypatch):
+    # A real agent (deps.get_agent below) also registers the bundled skills; later tests get the registry as it was.
+    monkeypatch.setattr(ToolRegistry, "_entries", dict(ToolRegistry._entries))
     monkeypatch.setattr(mcp_trust, "check", lambda name, raw: "trusted")
     monkeypatch.setattr(mcp_trust, "tools_ok", lambda name, tools: True)
     reset_mcp_manager()
