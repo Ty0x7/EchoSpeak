@@ -4019,9 +4019,14 @@ class LeanTurn:
         if len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) > 65536:
             return False, f"{name} has more than 64 KiB of arguments and cannot be shown safely for approval.", "skipped"
         # File tools also show the change they would make (a dry run against the current file).
+        from agent.lean import file_changes
         preview_change = self.toolbox.file_change_preview(name, args) if hasattr(self.toolbox, "file_change_preview") else None
         if preview_change:
             preview_change = {**preview_change, "tool_call_id": call.id}
+        # A whole-file write or a delete takes the file as the card shows it (an edit or append goes on top of what is there).
+        whole = name in file_changes.WHOLE_FILE and not overwrite_scope.write_appends(args)
+        target = Path(str(preview_change["path"])) if preview_change and whole else None
+        shown = (preview_change.get("base_sha256") or self._file_digest(target)) if target else ""
         approval = broker.open(
             session_id=self.session_id,
             request_id=self.request_id,
@@ -4053,6 +4058,11 @@ class LeanTurn:
             if item.get("kind") == "approval" and item.get("id") == approval.id:
                 item["decision"] = decision
         self.emit({"type": "approval_resolved", "id": approval.id, "decision": decision, "tool_call_id": call.id})
+        if decision == "allow" and target and self._file_digest(target) != shown:
+            # Someone, most likely the owner, changed the file while the card waited: that change must not be lost.
+            return False, (f"Not run: {preview_change.get('display_path') or target.name} changed while its approval card "
+                           f"was open, and this {name} would lose that change. The file was left as it is now. Read the "
+                           "file again, then make the change on top of what it holds now if it is still needed."), "skipped"
         if decision == "allow":
             if folder is not None:
                 self._read_once[call.id] = str(folder)  # "Allow once": this call, this folder, reading only

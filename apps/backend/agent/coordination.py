@@ -916,14 +916,16 @@ class Coordinator:
             return record
         return self._tx(change)
 
-    def decide(self, approval_id, decision, *, principal="owner"):
+    def decide(self, approval_id, decision, *, principal="owner", rechecked=False):
+        """``rechecked``: a running turn waits on this card and compares the file itself before it writes, so a file
+        that changed meanwhile is the turn's to report (the owner can still press Allow)."""
         if decision not in {"allow", "deny"}:
             raise ValueError("Recovered approvals permit exact-action allow or deny only")
         def change(data):
             record = data["approvals"].get(approval_id)
             if not record or record["principal"] != principal or record["status"] != "pending":
                 raise KeyError("Approval is unavailable")
-            if decision == "allow" and (time.time() > record["expires_at"] or record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", "")) or record["policy"] != policy_snapshot()):
+            if decision == "allow" and (time.time() > record["expires_at"] or (not rechecked and record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", ""))) or record["policy"] != policy_snapshot()):
                 raise PermissionError("Approval is stale; inspect and request a fresh action")
             record["status"] = "approved" if decision == "allow" else "denied"
             row = data["works"][record["work_id"]]

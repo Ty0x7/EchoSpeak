@@ -29,6 +29,8 @@ from typing import Any, Optional
 from loguru import logger
 
 TRACKED = frozenset({"file_edit", "file_write", "file_delete", "file_move"})
+# Tools that replace or remove the whole file: approved for the content the card showed (loop._approve compares).
+WHOLE_FILE = frozenset({"file_write", "file_delete"})
 CONTEXT = 3
 MAX_DIFF_LINES = 400          # rows across all hunks (Claude Code's MAX_LINES_PER_FILE)
 MAX_LINE_CHARS = 200
