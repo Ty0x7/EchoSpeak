@@ -426,13 +426,9 @@ def task_list(thread_id: str = Query(...)) -> Optional[dict[str, Any]]:
 
 @router.get("/approvals")
 def list_approvals(session_id: str = Query(default="")) -> dict[str, Any]:
-    from agent.state import get_state_store
-    items = get_approval_broker().pending_for(session_id)
-    live = {r["id"] for r in items}
-    for record in get_state_store().coordination.view("approvals"):
-        if record["status"] == "pending" and record["id"] not in live and (not session_id or record["session_id"] == session_id):
-            items.append({**record, "kind": record.get("kind", "tool"), "decision": "", "grantable": False, "persistable": False, "recovered": True})
-    return {"items": items}
+    from agent.lean.approvals import waiting_cards
+
+    return {"items": waiting_cards(session_id)}
 
 
 @router.post("/approvals/{approval_id}")

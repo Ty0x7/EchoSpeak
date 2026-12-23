@@ -173,6 +173,8 @@
   overflow: auto;
   padding: 4px 0 10px;
 }
+.echo-root .wc-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; padding: 6px 4px; color: var(--es-text-2); font-size: 13px; }
+.echo-root .wc-note > .es-btn { margin-left: auto; }
 .echo-root .conversation-view.is-voice > .lm-pending-interactions {
   position: absolute;
   inset: auto 0 12px;
