@@ -6,7 +6,8 @@ command the way a shell does: split into simple commands, quotes and backslashes
 dropped. It then looks at which program each one runs, and inside strings that a shell or an interpreter will run.
 
 Text that only mentions a delete (`grep "shutil.rmtree" src`) is not a delete: inline-code patterns count only when
-an interpreter is given code on the command line or on its input.
+an interpreter is given code on the command line or on its input. Other checks search a command's raw words. They skip
+that only when `only_text` can prove that the whole command prints, searches or stores text.
 
 Limits: it reads the command, not the files it runs (script_deletes.py does that), and a program name decoded at run
 time (`echo cm0= | base64 -d | sh`) is not seen. Overwriting files is overwrite_scope.py's job, except git commands that
@@ -15,9 +16,10 @@ counts when the name is written like a path, not like a branch.
 """
 from __future__ import annotations
 
+import os
 import re
 import shlex
-from typing import Iterator
+from typing import Any, Iterator
 
 REMOVERS = frozenset({"rm", "rmdir", "unlink", "shred", "truncate", "rimraf", "trash", "trash-put"})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "eval", "su", "watch"})
@@ -252,3 +254,265 @@ def deletes(command: str, pattern: re.Pattern | None = None, _depth: int = 0) ->
         elif any(_SUBSTITUTION.search(word) for word in words) and re.search(r"\b(?:rm|rmdir|unlink|shred)\b", command):
             return True  # nested too deeply to read: a remover is named in it, so ask
     return False
+
+
+# ── commands that only mention a delete ────────────────────────────────
+#
+# Everything here is a list of what is known to be plain. Whatever isn't on it is searched for deletes as before.
+
+# Programs that print or search their arguments and input: no option of theirs runs a program or writes a file.
+_READERS = frozenset({"grep", "egrep", "fgrep", "echo", "cat", "head", "tail", "wc", "ls", "cut", "tr", "nl", "pwd", "true",
+                      "stat", "basename", "dirname", "which", "type", "diff", "cmp"})
+# Programs that are plain with these arguments only.
+_READS_WITH = {
+    "rg": re.compile(r"(?!--pre(?:=|$)|--hostname-bin).*", re.S),
+    "printf": re.compile(r"(?!-).*", re.S),  # -v evaluates the variable's name
+    "sort": re.compile(r"-[bdfghinrsuVz]+|-k[\d.,bdfghinr]+|[^-].*"),
+    "uniq": re.compile(r"-[cdiuz]+"),  # a second file name is one it writes
+    "mkdir": re.compile(r"-[pv]+|[^-].*"), "touch": re.compile(r"[^-].*"), "cd": re.compile(r"[^-].*"),
+}
+_GIT_READS = frozenset({"grep", "log", "show", "diff", "status", "commit", "tag", "blame", "shortlog", "add", "rev-parse"})
+_GIT_RUNS_OR_WRITES = re.compile(r"-[A-Za-z]*O|--o[pu]|--ext")  # git grep -O and --ext-diff run a program, --output writes
+_FIND_ACTS = re.compile(r"-(?:delete|ok|okdir|fprint0?|fprintf|fls)")
+_XARGS_PLAIN = re.compile(r"-0|-r|--null|--no-run-if-empty|-[nPL]\d+")
+_PYTEST_PLAIN = re.compile(r"-[qvxs]+|-n\d+|--lf|--co|--tb=\w+|--maxfail=\d+|[\w./][\w./:\[\]-]*")
+_TIMEOUT = re.compile(r"\d+[smhd]?")
+_PYTHON = re.compile(r"(?:\.?venv/bin/|/usr/bin/)?python[\d.]*")
+
+# A file the text may be saved in: source code or a document, on a path with nothing hidden. That leaves out every
+# file that is run by itself later: git hooks, shell start-up files, cron, systemd units, autostart entries, make
+# files and scripts, which have another ending, none, or a hidden folder. These endings have a few of their own.
+_TEXT_FILE = re.compile(
+    r"(?:\./)?(?:[\w-][\w.-]*/)*(?!(?:sitecustomize|usercustomize|conftest)\.)[\w-][\w.-]*\.(?:py|js|mjs|cjs|ts|tsx|jsx|vue|svelte|html|css|scss|"
+    r"md|markdown|txt|rst|csv|tsv|log|sql|c|h|cc|cpp|hpp|cs|java|kt|go|rs|rb|swift)")
+_PLAIN_FOLDER = re.compile(r"/?(?:\./)*(?:[\w-][\w. -]*/)*(?:[\w-][\w. -]*|\.)?")
+
+_READ_SEPARATOR = re.compile(r"\|\||&&|\|&|[|&;\n]")
+_READ_REDIRECT = re.compile(r"<<<|<<-?|<&|>&|>>|>\||<|>")
+_HERE_WORD = re.compile(r"[ \t]*(['\"]?)(\w+)\1(?=[\s;&|<>]|$)")
+# `"$(cat <<'EOF' … EOF\n)"`, the usual way to pass a long commit message: a substitution that is only text.
+_HERE_TEXT = re.compile(r"\$\(cat <<[ \t]?'(\w+)'\n(.*?)^\1\n[ \t]*\)", re.S | re.M)
+_EXPANDS = re.compile(r"`|\$[({\[]|\\\n")  # a joined line can also end the document early
+
+
+def _read_plainly(command: str) -> tuple[list[list[str]], list[str]] | None:
+    """The simple commands and the files they write to. None when any part could mean something else to a shell than
+    what is read here: a substitution, a group, a comment, a joined line, an unclosed quote."""
+    commands: list[list[str]] = []
+    words: list[str] = []
+    written: list[str] = []
+    word: str | None = None
+    quote = redirect = ""
+    here: tuple[str, bool, bool] | None = None  # delimiter, tabs stripped, literal body
+    at = 0
+    while at <= len(command):
+        char = command[at:at + 1]  # "" at the end, which ends the last command
+        if quote:
+            if not char or char == "\n" and here:
+                return None
+            if char == quote:
+                quote = ""
+            elif quote == "'":
+                word += char
+            elif char == "`" or char == "$" and command[at + 1:at + 2] in {"(", "{", "["}:
+                text = _HERE_TEXT.match(command, at)
+                if not text or text[1] in text[2].split("\n"):
+                    return None
+                word += text[2].rstrip("\n")
+                at = text.end() - 1
+            elif char == "\\":
+                at += 1
+                after = command[at:at + 1]
+                if after in {"", "\n"}:
+                    return None
+                word += after if after in '"\\$`' else char + after
+            else:
+                word += char
+            at += 1
+            continue
+        if char == "\\":
+            after = command[at + 1:at + 2]
+            if not after or after == "\n" and (word is not None or command[at - 1:at] not in {" ", "\t"}):
+                return None
+            if after != "\n":
+                word = (word or "") + after
+            at += 2
+            continue
+        if (char in {"`", "(", ")"} or char == "$" and command[at + 1:at + 2] in {"(", "{", "[", "'", '"'}
+                or char == "#" and word is None or char == "{" and command[at + 1:at + 2] != "}"):
+            return None
+        if char in {"'", '"'}:
+            quote, word = char, word or ""
+            at += 1
+            continue
+        both = command.startswith("&>", at)
+        operator = _READ_REDIRECT.match(command, at + both)
+        separator = _READ_SEPARATOR.match(command, at)
+        if not (char in {"", " ", "\t"} or both or operator or separator):
+            word = (word or "") + char
+            at += 1
+            continue
+        if operator and word is not None and word.isdigit() and command[at - 1] == word[-1]:
+            word = None  # `2>`: the number is a descriptor
+        if word is not None:
+            if not redirect:
+                words.append(word)
+            elif ">" in redirect and word != "/dev/null" and not (redirect == ">&" and re.fullmatch(r"[0-9]|-", word)):
+                written.append(word)
+            word, redirect = None, ""
+        if operator:
+            if redirect:
+                return None
+            at = operator.end()
+            if operator[0] in {"<<", "<<-"}:
+                name = _HERE_WORD.match(command, at)
+                if not name or here:
+                    return None
+                here = name[2], operator[0] == "<<-", bool(name[1])
+                at = name.end()
+            else:
+                redirect = ">" if both else operator[0]
+        elif separator or not char:
+            if redirect:
+                return None
+            if words:
+                commands.append(words)
+                words = []
+            at = separator.end() if separator else at + 1
+            if here and char != "\n":
+                if not char:
+                    return None
+            elif here:
+                delimiter, tabs, literal = here
+                here, body = None, at
+                while True:
+                    if at >= len(command):
+                        return None
+                    end = command.find("\n", at)
+                    end = len(command) if end < 0 else end
+                    line = command[at:end]
+                    at = end + 1
+                    if (line.lstrip("\t") if tabs else line) == delimiter:
+                        break
+                if not literal and _EXPANDS.search(command, body, end):
+                    return None
+        else:
+            at += 1
+    return commands, written
+
+
+def _dry_run(words: list[str]) -> bool:
+    """`git clean -n` and `rsync -n --delete`, with only options known to leave it a dry run."""
+    dry, value = False, False
+    git = words[0] == "clean"
+    for word in words[1:]:
+        if value:
+            value = False
+        elif not word.startswith("-"):
+            continue
+        elif word == "--" and git:
+            break
+        elif word == "--dry-run" or re.fullmatch(r"-[ndxXfq]+" if git else r"-[nabcghiloprtuvxzhACDHPSWX]+", word):
+            dry = dry or word == "--dry-run" or "n" in word
+        elif git or not re.fullmatch(r"--(?:delete(?:-\w+)*|itemize-changes|stats|progress|verbose|archive|(?:ex|in)clude(?:=.*)?)", word):
+            return False
+        else:
+            value = word in {"--exclude", "--include"}
+    return dry
+
+
+def _plain_pytest(args: list[str]) -> bool:
+    value = ""
+    for arg in args:
+        if value:
+            if value == "-p" and arg != "no:cacheprovider":
+                return False
+            value = ""
+        elif arg in {"-k", "-m", "-p"}:
+            value = arg
+        elif not _PYTEST_PLAIN.fullmatch(arg):
+            return False
+    return not value
+
+
+def _plain_git(args: list[str]) -> bool:
+    while args[:1] == ["--no-pager"] or args[:1] == ["-C"]:
+        args = args[1:] if args[0] == "--no-pager" else args[2:]
+    sub, flags = args[0] if args else "", {word for word in args[1:] if word.startswith("-")}
+    if sub == "clean":
+        return _dry_run(args)
+    if sub == "rm":  # --cached: only out of git, the file stays
+        return "--cached" in flags and flags <= {"--cached", "-r", "-f", "-q", "--quiet", "--force", "--ignore-unmatch"}
+    if sub == "restore":  # --staged: only the index
+        return bool(flags & {"--staged", "-S"}) and flags <= {"--staged", "-S", "-q", "--quiet"}
+    return sub in _GIT_READS and not any(_GIT_RUNS_OR_WRITES.match(word) for word in args[1:])
+
+
+def _plain_find(args: list[str]) -> bool:
+    at = 0
+    while at < len(args):
+        if _FIND_ACTS.fullmatch(args[at]):
+            return False
+        if args[at] in {"-exec", "-execdir"}:
+            end = next((n for n in range(at + 1, len(args)) if args[n] == ";" or args[n - 1:n + 1] == ["{}", "+"]), 0)
+            if not end or args[at + 1] not in _READERS:
+                return False
+            at = end
+        at += 1
+    return True
+
+
+def _plain(words: list[str], writes: bool, depth: int) -> bool:
+    """This simple command only prints or searches text, or is a dry run. ``writes``: the whole command saves a file."""
+    if words[0] == "command":
+        return words[1:2] in (["-v"], ["-V"])
+    if words[0] == "time":
+        words = words[1:]
+    elif words[0] == "timeout" and _TIMEOUT.fullmatch("".join(words[1:2])):
+        words = words[2:]
+    program, args = re.sub(r"^(?:/usr)?/bin/", "", "".join(words[:1])), words[1:]
+    if program in _READERS:
+        return True
+    if program in _READS_WITH:
+        return all(_READS_WITH[program].fullmatch(arg) for arg in args)
+    if program == "find":
+        return _plain_find(args)
+    if program == "xargs":
+        while args and _XARGS_PLAIN.fullmatch(args[0]):
+            args = args[1:]
+        return bool(args) and args[0] in _READERS
+    if program == "rsync":
+        return _dry_run(words)
+    if writes:  # what was just written could be a test, a hook or git's own settings, which the ones below run
+        return False
+    if program == "git":
+        return _plain_git(args)
+    if program in {"sh", "bash", "dash", "zsh"}:
+        return len(args) == 2 and args[0] in {"-c", "-lc"} and depth < _MAX_DEPTH and _plain_all(args[1], depth + 1, "", False)
+    if words[:2] in (["uv", "run"], ["poetry", "run"]):
+        words = words[2:]
+    if len(words) > 2 and _PYTHON.fullmatch(words[0]) and words[1:3] == ["-m", "pytest"]:
+        words = words[2:]
+    return words[:1] == ["pytest"] and _plain_pytest(words[1:])
+
+
+def _plain_all(command: str, depth: int, cwd: str, may_write: bool) -> bool:
+    read = _read_plainly(command)
+    if read is None:
+        return False
+    commands, written = read
+    if written:
+        folders = [cwd, *(folder for words in commands if words[0] == "cd" for folder in words[1:] or ["~"])]
+        if not (may_write and all(map(_PLAIN_FOLDER.fullmatch, folders)) and all(map(_TEXT_FILE.fullmatch, written))):
+            return False
+    return bool(commands) and all(_plain(words, bool(written), depth) for words in commands)
+
+
+def only_text(command: str, args: dict[str, Any] | None = None) -> bool:
+    """Every part of the command is known to only print, search or store text, so a delete named in it doesn't
+    happen: a search for one, a commit message about one, a source file that has one, a dry run. False when any part
+    isn't. ``args``: the terminal call's arguments, for the folder it runs in."""
+    if os.name != "posix":  # PowerShell quotes differently
+        return False
+    cwd = str((args or {}).get("cwd") or (args or {}).get("workdir") or "")
+    return _plain_all(command or "", 0, cwd, True)

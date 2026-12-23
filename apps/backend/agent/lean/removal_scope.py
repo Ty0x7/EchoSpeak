@@ -289,6 +289,8 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
     if name not in COMMAND_TOOLS:
         return None
     command = str(args.get("command") or args.get("cmd") or "")
+    if delete_check.only_text(command, args):
+        return None  # a grep for a delete, a commit message about one, a dry run
     direct, indirect = bool(_DIRECT.search(command)), bool(_INDIRECT.search(command))
     if not direct:  # /bin/rm, r''m (#452)
         direct = any(os.path.basename(words[0]) in {"rm", "rmdir", "unlink", "shred"}
