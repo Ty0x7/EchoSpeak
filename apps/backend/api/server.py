@@ -7,10 +7,12 @@ import os
 import sys
 import asyncio
 import hmac
+import math
 import re
 import threading
 import time
 from contextlib import asynccontextmanager
+from typing import Any
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # Avoid Tk/matplotlib GUI backends on worker threads (Tcl_AsyncDelete process death).
@@ -23,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from loguru import logger
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -38,8 +40,11 @@ from api.auth import (
     _ALLOWED_ORIGINS,
     _PUBLIC_AUTH_PATHS,
     _api_auth_ok,
+    _api_auth_required_for_host,
+    _configured_api_auth_key,
     _extract_api_auth_key_from_headers,
     _get_client_ip,
+    _is_local_client,
     _local_request_guard,
 )
 from api.deps import (
@@ -558,14 +563,23 @@ _OWNER_CONTROL = re.compile(
 def _owner_never_waits(request: Request, client_ip: str) -> bool:
     """The owner's Stop, cancel and approval answers are never refused, and the app's own polling doesn't use up the
     limit meant for real requests. Only for a caller the API accepts, on this computer or with the key: anyone else is
-    counted on every route (wrong keys apart, see _failed_sign_in)."""
+    counted on every route. A caller that keeps sending wrong keys is counted too, so these routes can't tell a
+    guesser when a key is right."""
     path, method = request.url.path, request.method.upper()
     if method == "OPTIONS":
         return True  # a browser's own question before a request: it carries no key and runs nothing
+    wrong_keys = f"wrong key from {client_ip}"
     if not _api_auth_ok(request.headers, client_ip):
+        # Public paths (another agent calling /a2a) carry their own keys, which aren't guesses at this one.
+        if path not in _PUBLIC_AUTH_PATHS and _extract_api_auth_key_from_headers(request.headers):
+            _check_rate_limit(wrong_keys)
         return False
     polled = _APP_POLLS.fullmatch(path) if method == "GET" else method == "POST" and path == "/lean/notifications/claim"
-    return bool(polled or (method == "POST" and _OWNER_CONTROL.search(path)))
+    if not polled and not (method == "POST" and _OWNER_CONTROL.search(path)):
+        return False
+    with _rate_limit_lock:
+        recent = [t for t in _rate_limits.get(wrong_keys, ()) if time.time() - t < RATE_LIMIT_WINDOW]
+    return len(recent) < RATE_LIMIT_REQUESTS
 
 
 def _rate_limit_exempt(path: str, method: str) -> bool:
@@ -604,27 +618,35 @@ def _check_rate_limit(client_ip: str) -> tuple[bool, int]:
         return True, RATE_LIMIT_REQUESTS - current_count - 1
 
 
-def _failed_sign_in(request: Request) -> bool:
-    """The request carries a key and it is the wrong one. No key at all isn't a sign-in, and public paths (another
-    agent calling /a2a) carry their caller's own key."""
-    return bool(
-        request.method.upper() != "OPTIONS"
-        and request.url.path not in _PUBLIC_AUTH_PATHS
-        and _extract_api_auth_key_from_headers(request.headers)
-        and not _api_auth_ok(request.headers, _get_client_ip(request))
-    )
+# Addresses that signed in, with the key they used, most recent last. Only a right key adds one.
+_signed_in: OrderedDict[str, str] = OrderedDict()
+SIGN_IN_ADDRESSES = 256
 
 
-def _too_many_requests() -> Response:
-    return Response(
-        content='{"detail":"Rate limit exceeded. Try again later.","code":"rate_limited"}',
-        status_code=429,
-        media_type="application/json",
-        headers={
-            "Retry-After": str(max(1, int(RATE_LIMIT_WINDOW))),
-            "X-RateLimit-Remaining": "0",
-        },
-    )
+def _sign_in_wait(headers: Any, address: str) -> int:
+    """How many seconds a request that carries a key has to wait, 0 if it may go on.
+
+    Failed sign-ins are counted for each address, apart from its other requests. Past the limit every sign-in from the
+    address waits, whatever its key. This computer, and an address that signed in with the current key before, only
+    wait with a wrong one, so the owner isn't locked out."""
+    if not _extract_api_auth_key_from_headers(headers) or not _api_auth_required_for_host(address):
+        return 0
+    right, local, key = _api_auth_ok(headers, address), _is_local_client(address), _configured_api_auth_key()
+    bucket, now = f"wrong key from {address}", time.time()
+    with _rate_limit_lock:
+        recent = [t for t in _rate_limits.get(bucket, ()) if now - t < RATE_LIMIT_WINDOW]
+        if len(recent) >= RATE_LIMIT_REQUESTS and not (right and (local or _signed_in.get(address) == key)):
+            return max(1, math.ceil(recent[-RATE_LIMIT_REQUESTS] + RATE_LIMIT_WINDOW - now))
+        if not right:
+            for old in [k for k, times in _rate_limits.items() if not times or now - times[-1] >= RATE_LIMIT_WINDOW]:
+                del _rate_limits[old]
+            _rate_limits[bucket] = [*recent, now]
+        elif not local:
+            _signed_in[address] = key
+            _signed_in.move_to_end(address)
+            while len(_signed_in) > SIGN_IN_ADDRESSES:
+                _signed_in.popitem(last=False)
+    return 0
 
 
 @app.middleware("http")
@@ -638,10 +660,15 @@ async def rate_limit_middleware(request: Request, call_next):
     """
     path = request.url.path
     method = request.method
-    if _failed_sign_in(request):
-        # Limited on every route, and counted apart: a caller with the right key at the same address isn't held up.
-        allowed, _ = _check_rate_limit(f"wrong key from {_get_client_ip(request)}")
-        return await call_next(request) if allowed else _too_many_requests()
+    if method.upper() != "OPTIONS" and path not in _PUBLIC_AUTH_PATHS:
+        address = _get_client_ip(request)
+        if wait := _sign_in_wait(request.headers, address):
+            return JSONResponse(
+                {"detail": f"Too many failed sign-ins from this address. Try again in {wait} second{'s' if wait > 1 else ''}.",
+                 "code": "rate_limited"},
+                status_code=429, headers={"Retry-After": str(wait), "X-RateLimit-Remaining": "0"})
+        if _extract_api_auth_key_from_headers(request.headers) and not _api_auth_ok(request.headers, address):
+            return await call_next(request)  # refused by api_auth_middleware, and already counted
     if _rate_limit_exempt(path, method):
         response = await call_next(request)
         response.headers["X-RateLimit-Policy"] = "safe-get-exempt"
@@ -653,7 +680,16 @@ async def rate_limit_middleware(request: Request, call_next):
     allowed, remaining = _check_rate_limit(client_ip)
 
     if not allowed:
-        return _too_many_requests()
+        retry_after = max(1, int(RATE_LIMIT_WINDOW))
+        return Response(
+            content='{"detail":"Rate limit exceeded. Try again later.","code":"rate_limited"}',
+            status_code=429,
+            media_type="application/json",
+            headers={
+                "Retry-After": str(retry_after),
+                "X-RateLimit-Remaining": "0",
+            },
+        )
 
     response = await call_next(request)
     response.headers["X-RateLimit-Remaining"] = str(remaining)

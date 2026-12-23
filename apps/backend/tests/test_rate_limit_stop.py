@@ -108,12 +108,12 @@ def test_callers_without_the_key_are_still_limited(server, ip):
         assert codes == [401] * 5 + [429] * 2
 
 
-def test_stop_works_while_failed_sign_ins_are_refused(server):
+def test_key_guessing_cannot_use_the_stop_route(server):
+    """After too many wrong keys, the right one must not stand out by getting through."""
     client = _client(server, "203.0.113.9")
-    _use_up(client, KEYED)
-    codes = [client.post("/lean/stop-all", headers={"X-EchoSpeak-Key": "wrong"}).status_code for _ in range(8)]
-    assert codes[-1] == 429
-    assert client.post("/lean/stop-all", headers=KEYED).status_code == 200
+    for guess in range(8):
+        client.post("/lean/stop-all", headers={"X-EchoSpeak-Key": f"wrong-{guess}"})
+    assert client.post("/lean/stop-all", headers=KEYED).status_code == 429
 
 
 def test_another_agents_own_key_does_not_count_as_a_guess(server):

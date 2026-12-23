@@ -91,6 +91,13 @@ def _api_auth_ok(headers: Any, host: str) -> bool:
     return bool(provided and hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")))
 
 
+def _socket_sign_in_ok(headers: Any, host: str) -> bool:
+    """_api_auth_ok for a WebSocket, which the HTTP middlewares never see: failed ones count towards the same limit."""
+    from api import server
+
+    return not server._sign_in_wait(headers, host) and _api_auth_ok(headers, host)
+
+
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1", "tauri.localhost"}
 
 
