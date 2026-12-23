@@ -1871,7 +1871,7 @@ class Terminal:
         from agent.checkpoints import create_checkpoint
 
         for raw in targets[:6]:
-            path = Path(raw).expanduser()
+            path = Path(os.path.expanduser(raw))
             path = path if path.is_absolute() else cwd / path
             if path.is_file() and any(_is_within(path.resolve(), root) for root in workspace_roots(self.project_root) or [cwd]):
                 create_checkpoint(str(path), reason="before_terminal_write")
