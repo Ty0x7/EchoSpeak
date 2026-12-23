@@ -20,6 +20,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -31,11 +32,14 @@ from loguru import logger
 from agent.lean.secret_files import is_secret_path, mask_content, names_secrets
 
 TRACKED = frozenset({"file_edit", "file_write", "file_delete", "file_move"})
+# Tools that replace or remove the whole file: approved for the content the card showed (loop._approve compares).
+WHOLE_FILE = frozenset({"file_write", "file_delete"})
 CONTEXT = 3
 MAX_DIFF_LINES = 400          # rows across all hunks (Claude Code's MAX_LINES_PER_FILE)
 MAX_LINE_CHARS = 200
 MAX_RECORD_BYTES = 64 * 1024
 MAX_READ_BYTES = 2_000_000    # coding.MAX_FILE_BYTES: larger files are not read for a preview
+MAX_HASH_BYTES = 64_000_000   # content_mark: larger files (a model, a video) are told apart by size and save time
 MAX_DIFF_BYTES = 512 * 1024   # either side larger than this: too_large (difflib is quadratic at worst)
 
 LANGUAGES = {
@@ -130,6 +134,42 @@ def _item_side(path: Optional[Path]) -> Side:
     if path is not None and path.is_symlink():
         return Side(exists=True, link=True)
     return read_side(path)
+
+
+def file_digest(path: Path) -> str:
+    """The file's sha256, read in pieces."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def content_mark(path: Path) -> str:
+    """What tells whether a file changed while its card was open: "" when it isn't there, "folder", its sha256, where
+    a link leads (only deleting one acts on the link itself), or for a very large or unreadable file its identity,
+    size and times. The change time (ctime) also shows an edit whose save time was put back."""
+    try:
+        if path.is_symlink():
+            return f"link: {os.readlink(path)}"
+        if path.is_dir():
+            return "folder"
+        stat = path.stat()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"unreadable: {exc.errno}"
+    if stat.st_size <= MAX_HASH_BYTES and path.is_file():
+        try:
+            return file_digest(path)
+        except OSError:
+            pass
+    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+
+
+def still_as_shown(record: Optional[dict[str, Any]]) -> bool:
+    """Whether the file still holds exactly what this proposed change was computed from (saving it unchanged is fine)."""
+    if not record or record.get("op") == "move":  # a move's hash is of the file at its old place
+        return False
+    shown = str(record.get("base_sha256") or "")
+    return bool(shown) and content_mark(Path(str(record["path"]))) == shown
 
 
 # ── the record ───────────────────────────────────────────────────────
@@ -297,6 +337,13 @@ def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
         return src, None
 
 
+def call_path(name: str, args: dict[str, Any]) -> Optional[Path]:
+    """The path a proposed change records for this call, as it resolves now. Call inside the tool context."""
+    if name == "file_move":
+        return _move_ends(args)[1]
+    return (_resolve_item if name == "file_delete" else _resolve)(args.get("path") or args.get("file_path"))
+
+
 def snapshot(name: str, args: dict[str, Any]) -> Optional[Snapshot]:
     """The file(s) a tracked call touches, read before it runs. Call inside the tool context."""
     if name not in TRACKED or not isinstance(args, dict):
@@ -407,7 +454,7 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
                 return None
             side = _item_side(src)
             return build(path=dst, op="move", before=side, after=side, root=root, secret=secret, status="proposed", move_from=src)
-        path = (_resolve_item if name == "file_delete" else _resolve)(args.get("path") or args.get("file_path"))
+        path = call_path(name, args)
         if path is None:
             return None
         before = _item_side(path) if name == "file_delete" else read_side(path)

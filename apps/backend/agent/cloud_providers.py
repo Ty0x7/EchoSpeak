@@ -13,9 +13,35 @@ BASE_URLS = {"openai": "https://api.openai.com/v1", "gemini": "https://generativ
 _GEMINI_SPECIALIZED = ("imagen", "veo", "embedding", "tts", "lyria", "image", "transcribe", "translate", "omni-", "robotics")
 
 
+# The effort values each Claude model takes (platform.claude.com/docs/en/build-with-claude/effort, 22 December 2026).
+_CLAUDE_EFFORTS = (
+    (r"(?:fable|mythos)-5(?:-[12])?|(?:opus|sonnet)-5(?:-[56])?|haiku-5-5|opus-4-[78]", ("low", "medium", "high", "xhigh", "max")),
+    (r"mythos-preview|(?:opus|sonnet)-4-6", ("low", "medium", "high", "max")),
+    (r"opus-4-5", ("low", "medium", "high")),
+)
+# OpenAI models that take the effort "none" (their pages under developers.openai.com/api/docs/models, same day).
+# The others don't list it: GPT-6 Astra, 6.1 Sol and both 6.2 models refuse it, and an unknown one gets "low" instead.
+_OPENAI_CAN_STOP = re.compile(r"gpt-(?:5\.[1256]|5\.4(?:-mini|-nano)?|5\.6-(?:sol|luna|terra)|6-sol|6-luna|6\.1-terra)(?:-\d{4}-\d\d-\d\d)?")
+
+
+def anthropic_efforts(model: str) -> tuple[str, ...]:
+    """The effort values this Claude model documents; none for an unknown release, which keeps its default."""
+    return next((efforts for names, efforts in _CLAUDE_EFFORTS
+                 if re.fullmatch(rf"claude-(?:{names})(?:-\d{{8}})?", str(model).lower())), ())
+
+
 def anthropic_effort_supported(model: str) -> bool:
-    # Documented five-level effort families. Unknown releases keep defaults.
-    return bool(re.fullmatch(r"claude-(?:fable-5-1|(?:opus|sonnet|haiku)-5-5)(?:-\d{8})?", str(model).lower()))
+    return bool(anthropic_efforts(model))
+
+
+def anthropic_effort(model: str, effort: str, otherwise: str) -> str:
+    """Echo's extra_high, max and ultra as this Claude model's own value, or `high` where it has no such level."""
+    wanted = {"extra_high": "xhigh", "max": "max", "ultra": "max"}.get(effort, otherwise)
+    return wanted if wanted in anthropic_efforts(model) else "high"
+
+
+def openai_can_stop_thinking(model: str) -> bool:
+    return bool(_OPENAI_CAN_STOP.fullmatch(str(model).lower()))
 
 def cloud_config(provider: Any):
     return getattr(config, str(getattr(provider, "value", provider)))

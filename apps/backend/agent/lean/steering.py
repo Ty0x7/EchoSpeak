@@ -11,7 +11,8 @@ The inbox lives in memory, per chat. Whatever is left when the turn ends (the
 agent finished first, or the user pressed Stop) moves to the durable queue, so a
 steer is never silently lost. While the user's message waits for another run in
 the chat (a routine, a check-in), a steer is held for that message: it reads it
-when it starts, and the other run never sees it. Like a queued message it is the owner's input;
+when it starts, and the other run never sees it. One that arrives when the turn
+is just over is held too, and queued when its request closes. Like a queued message it is the owner's input;
 it is never treated as outside content.
 """
 
@@ -25,19 +26,19 @@ from typing import Any
 _LOCK = threading.Lock()
 _INBOX: dict[str, list[dict[str, Any]]] = {}
 _RUNNING: dict[str, str] = {}                               # the request whose turn runs in a chat
-_HELD: dict[tuple[str, str], list[dict[str, Any]]] = {}     # (chat, request): steers for a message that still waits
+_HELD: dict[tuple[str, str], list[dict[str, Any]]] = {}     # (chat, request): steers for a message whose turn does not run
 MAX_PENDING = 20
 
 
 def add(session_id: str, text: str, client_id: str = "", request_id: str = "") -> dict[str, Any]:
-    """``request_id`` is the user's request this is for; it is held for it while another run has the chat."""
+    """``request_id`` is the user's request this is for; it is held for it unless its turn runs."""
     body = str(text or "").strip()
     if not body:
         raise ValueError("Steering needs a message.")
     item = {"id": str(client_id or f"steer_{uuid.uuid4().hex[:10]}")[:128], "text": body[:8000], "at": time.time()}
     session = str(session_id or "default")
     with _LOCK:
-        waits = request_id and _RUNNING.get(session, request_id) != request_id
+        waits = request_id and _RUNNING.get(session) != request_id   # not started yet, or already over
         pending = _HELD.setdefault((session, request_id), []) if waits else _INBOX.setdefault(session, [])
         if any(row["id"] == item["id"] for row in pending):
             return next(row for row in pending if row["id"] == item["id"])
@@ -101,7 +102,8 @@ def to_queue(session_id: str) -> list[dict[str, Any]]:
 
 
 def request_over(session_id: str, request_id: str) -> list[dict[str, Any]]:
-    """A request that never got its turn (stopped, or failed while it waited): what was held for it is queued."""
+    """The request is closed: what is still held for it is queued (it was stopped or failed while it waited, or
+    the text came when its turn was over)."""
     with _LOCK:
         held = _HELD.pop((str(session_id or "default"), request_id), [])
     return _enqueue(session_id, held)

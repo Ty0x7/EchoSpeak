@@ -13,6 +13,7 @@ values without ever showing them to the model.
 from __future__ import annotations
 
 import itertools
+import os
 import re
 import shlex
 from pathlib import Path, PurePath
@@ -145,7 +146,7 @@ def _cd_base(base: Path, target: str) -> Path | None:
         name = target.strip().rstrip(";&|)").strip("'\"")
         if "$" in name or "`" in name:
             return None
-        folder = (base / Path(name).expanduser()).resolve()
+        folder = (base / Path(os.path.expanduser(name))).resolve()
         return folder if folder.is_dir() else None
     except (OSError, ValueError):
         return None
@@ -543,7 +544,7 @@ def _own_refusal(name: str, path: str, output: str) -> bool:
         return False
     named = (found.group("kept") or found.group("missing") or "").strip()
     try:
-        asked = {path, str(Path(path).expanduser()), str(Path(path).expanduser().resolve())}
+        asked = {path, str(Path(os.path.expanduser(path))), str(Path(os.path.expanduser(path)).resolve())}
     except (OSError, RuntimeError, ValueError):
         asked = {path}
     return named in asked

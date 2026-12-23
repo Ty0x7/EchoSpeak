@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from agent.lean import settings
 from agent.lean.policy import NATIVE_COMPUTER_ACT
@@ -222,7 +222,7 @@ _DANGEROUS_COMMAND = re.compile(
 )
 
 
-def dangerous_command(command: str) -> bool:
+def dangerous_command(command: str, args: Optional[dict[str, Any]] = None) -> bool:
     """A shell command that can change or delete things on this PC."""
     from agent.lean import delete_check
 
@@ -230,8 +230,8 @@ def dangerous_command(command: str) -> bool:
         return True
     # The pattern list grew from PowerShell; the floor below also covers Linux disk and system wipes, and
     # delete_check reads the spellings a word pattern misses (/bin/rm, r''m, an alias, rsync --delete; #452).
-    return (bool(_DANGEROUS_COMMAND.search(command or "")) or catastrophic_command(command)
-            or delete_check.deletes(command, _DANGEROUS_COMMAND))
+    return catastrophic_command(command) or not delete_check.only_text(command, args) and (
+        bool(_DANGEROUS_COMMAND.search(command or "")) or delete_check.deletes(command, _DANGEROUS_COMMAND))
 
 
 # ── the floor: commands that always ask, even with approvals set to "never" ──
@@ -529,7 +529,7 @@ def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "",
         return DESKTOP_SCOPE
     if name in {"terminal", "terminal_run", "process_start"}:
         command = str(args.get("command") or args.get("cmd") or "")
-        if dangerous_command(command) or discards_work(None, name, args) or "delete or overwrite" in reason:
+        if dangerous_command(command, args) or discards_work(None, name, args) or "delete or overwrite" in reason:
             return None
         if "outside the sandbox" in reason:
             return Scope("terminal:host", "Run commands on this PC that aren't dangerous", autonomous=True)
@@ -678,6 +678,10 @@ class PendingApproval:
     scope: Optional[Scope] = None
     # File tools: the change it would make (agent/lean/file_changes.py, status "proposed").
     file_change: Optional[dict[str, Any]] = None
+    # The turn compares the file with the card itself after "Allow" (loop._approve), so a change is its to report.
+    compares_file: bool = False
+    # Whether the call still acts on the file its card shows (a link can be pointed elsewhere meanwhile).
+    same_file: Optional[Callable[[], bool]] = None
 
     def public(self) -> dict[str, Any]:
         out = {
@@ -722,7 +726,8 @@ class ApprovalBroker:
 
     def open(self, *, session_id: str, request_id: str, tool: str, summary: str, args: dict[str, Any], reason: str,
              grantable: bool = True, scope: Optional[Scope] = None,
-             file_change: Optional[dict[str, Any]] = None) -> PendingApproval:
+             file_change: Optional[dict[str, Any]] = None, compares_file: bool = False,
+             same_file: Optional[Callable[[], bool]] = None) -> PendingApproval:
         approval = PendingApproval(
             id=f"apr_{uuid.uuid4().hex[:12]}",
             session_id=session_id,
@@ -734,6 +739,8 @@ class ApprovalBroker:
             grantable=grantable,
             scope=scope,
             file_change=file_change,
+            compares_file=compares_file,
+            same_file=same_file,
         )
         with self._lock:
             self._pending[approval.id] = approval
@@ -812,6 +819,16 @@ class ApprovalBroker:
                 item.decision = "cancelled"
             item.event.set()
         return len(waiting)
+
+    def file_is_checked(self, approval_id: str) -> bool:
+        """Whether the changed-file check is settled for this card: the call still acts on the file shown, and its turn
+        compares that file or it is as shown."""
+        from agent.lean.file_changes import still_as_shown
+
+        with self._lock:
+            approval = self._pending.get(approval_id)
+        return (approval is not None and approval.same_file is not None and approval.same_file()
+                and (approval.compares_file or still_as_shown(approval.file_change)))
 
     def is_live(self, approval_id: str) -> bool:
         """Whether a running turn is still waiting on this approval or question (decided or not)."""
