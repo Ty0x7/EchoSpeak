@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import io
 import os
 import re
@@ -78,6 +79,16 @@ class PendingInput:
     kind: str          # steer | queue
     text: str
     ref: str = ""      # client_request_id for queued items
+
+
+@dataclass(eq=False)
+class Outgoing:
+    """A message on its way: until it has left, /stop can take it back."""
+    text: str
+    display: str
+    chat: Any = None        # the chat on screen when it was sent (EchoTUI._chat)
+    leaving: bool = False
+    stopped: bool = False
 
 
 class Placeholder(Processor):
@@ -298,6 +309,8 @@ class EchoTUI:
         self.run: Optional[Run] = None
         self.run_gen = 0
         self._sending = asyncio.Lock()          # held while a message starts a run (send)
+        self._unsent: list[Outgoing] = []       # typed and not sent yet, in order
+        self._chat = copy.copy(self.core)       # the chat on screen; another object once another chat is opened
         self.follow_abandon: Optional[threading.Event] = None
         self.pending: list[PendingInput] = []
         self.dialogs: list[Dialog] = []
@@ -1696,7 +1709,10 @@ class EchoTUI:
             session = await self.call(self.client.thread, str(row.get("thread_id")))
         except ApiError:
             session = row
+        waited, self.deferred = self.deferred, []       # typed for the chat being left
         await self._switch(session)
+        if waited:
+            self.note(f"{', '.join(one_line(t, 40) for t in waited)} did not run: you opened another chat")
 
     # ── dialogs ──────────────────────────────────────────────────────
     def open_dialog(self, d: Dialog) -> None:
@@ -1834,40 +1850,116 @@ class EchoTUI:
             self.emit(B.Note(self.caps.glyphs.fail, f"{type(exc).__name__}: {one_line(exc, 300)}", "error", 2))
 
     # ── runs ─────────────────────────────────────────────────────────
-    async def send(self, text: str, request_id: str = "", queued: bool = False, display: str = "") -> None:
+    def _open_chat(self, session: Optional[dict]) -> None:
+        """Another chat (None: a new one) is on screen now. A message still on its way stays with the one it was typed in."""
+        self.core.session = session
+        self._chat = copy.copy(self.core)
+
+    def _chat_here(self) -> Core:
+        """The chat on screen, for a message sent now. It is a copy, so creating it can't replace a chat opened since."""
+        chat = self._chat
+        chat.agent_id, chat.project_id = self.core.agent_id, self.core.project_id
+        if self.core.session is not None or not self._sending.locked():     # locked: it may be being created
+            chat.session = self.core.session
+        return chat
+
+    def send(self, text: str, request_id: str = "", queued: bool = False, display: str = "", chat: Any = None):
+        """Send a message: await or spawn the result. It counts as on its way from this call on."""
+        out = Outgoing(text, display or text, chat)
+        self._unsent.append(out)
+        return self._send(out, request_id, queued)
+
+    async def _send(self, out: Outgoing, request_id: str, queued: bool) -> None:
         # One at a time and in the order typed: until the first message has its conversation and its run, a
         # second one would start its own. It waits, and then joins the run like any message sent during one.
         started = False
+        out.chat = out.chat or self._chat_here()
         async with self._sending:
             try:
-                if self.running:
-                    await self._steer(text)
+                if out.stopped:
+                    pass
+                elif out.chat is not self._chat:
+                    await self._send_elsewhere(out, request_id)
+                elif self.running:
+                    out.leaving = True
+                    await self._steer(out.text, out.chat)
                 else:
-                    started = await self._start(text, request_id, queued, display)
+                    started = await self._start(out, request_id, queued)
             finally:
+                self._unsent.remove(out)
                 if not self.running:
                     await self._run_deferred()      # a command that waited for a run that never started
         if started:
             await self._refresh_title()
 
-    async def _start(self, text: str, request_id: str, queued: bool, display: str) -> bool:
+    async def _start(self, out: Outgoing, request_id: str, queued: bool) -> bool:
+        chat = out.chat
         # Paste chips stay chips in the transcript; the backend gets the full text.
-        self.emit(B.UserLine(display or text, queued=queued))
+        self.emit(B.UserLine(out.display, queued=queued))
         try:
-            sid = await self.call(self.core.ensure_session, CHIP_RE.sub("(pasted text)", display) if display else text)
+            await self.call(chat.ensure_session, CHIP_RE.sub("(pasted text)", out.display))
         except (ApiError, ConnectError) as exc:
-            self._report(exc)
+            if chat is not self._chat:
+                self._not_sent(out, exc)
+            elif not out.stopped:
+                self._report(exc)
+            return False
+        if chat is self._chat:
+            self.core.session = chat.session
+        if out.stopped:
+            return False
+        if chat is not self._chat:
+            await self._send_elsewhere(out, request_id)
             return False
         rid = request_id or new_request_id()
         # Mark busy before the network round trip so a second Enter steers instead of racing a 409.
+        out.leaving = True
         self._begin_run(rid)
+        run = self.run
         try:
-            first = await self.call(submit, self.client, sid, text, rid, self.core.agent_id)
+            first = await self.call(submit, self.client, chat.sid, out.text, rid, chat.agent_id)
         except (ApiError, ConnectError) as exc:
-            self.run = None
-            self._report(exc)
+            if self.run is run:
+                self.run = None
+            if chat is self._chat:
+                self._report(exc)
+            else:
+                self._not_sent(out, exc)
+            return False
+        if self.run is not run:                 # left or detached meanwhile: it runs on without being followed here
             return False
         self._follow(rid, first)
+        return True
+
+    async def _send_elsewhere(self, out: Outgoing, request_id: str = "") -> None:
+        """Another chat was opened before this message left: it goes to the chat it was typed in, not the one on screen."""
+        chat = out.chat
+        try:
+            await self.call(chat.ensure_session, CHIP_RE.sub("(pasted text)", out.display))
+            try:
+                await self.call(self.client.steer, chat.sid, out.text)
+            except ApiError:                    # nothing runs there
+                await self.call(submit, self.client, chat.sid, out.text, request_id or new_request_id(), chat.agent_id)
+        except (ApiError, ConnectError) as exc:
+            self._not_sent(out, exc)
+            return
+        self.note(f"“{one_line(out.display, 60)}” went to the chat you left · /resume {chat.sid[:8]}")
+
+    def _not_sent(self, out: Outgoing, exc: BaseException) -> None:
+        detail = one_line(exc.detail if isinstance(exc, ApiError) else exc, 200)
+        self.emit(B.Note(self.caps.glyphs.fail, f"not sent to the chat you left ({detail}): {out.display}", "error", 2))
+
+    def _take_back(self) -> bool:
+        """Messages that have not left this chat yet go back into the message box. True when there were any."""
+        mine = [o for o in self._unsent if o.chat is self._chat and not o.leaving and not o.stopped]
+        if not mine:
+            return False
+        for out in mine:
+            out.stopped = True
+        text = "\n".join(o.display for o in mine)
+        text = ("/" if text.startswith("/") else "") + text + ("\n" + self.buffer.text if self.buffer.text else "")
+        self.buffer.set_document(Document(text, len(text)))
+        self.note("stopped before it was sent · the text is back in the message box")
         return True
 
     def _begin_run(self, rid: str) -> None:
@@ -2041,6 +2133,7 @@ class EchoTUI:
     async def _run_queued(self) -> None:
         if self.running or not self.sid:
             return
+        chat = self._chat_here()
         try:
             claimed = await self.call(self.client.request, "POST", "/query/queue/claim", None, {"thread_id": self.sid})
         except (ApiError, ConnectError):
@@ -2051,32 +2144,43 @@ class EchoTUI:
         ref = str(item.get("client_request_id") or "")
         self.pending = [p for p in self.pending if p.ref != ref]
         await self.send(str(item.get("message") or ""), request_id=ref if re.match(r"^[A-Za-z0-9._:-]{8,128}$", ref) else "",
-                        queued=True)
+                        queued=True, chat=chat)
 
     async def _run_deferred(self) -> None:
         while self.deferred and not self.running:
             text = self.deferred.pop(0)
+            before = self._chat
             await self._run_command(text)
+            if self._chat is not before:        # /new: what was typed after it is for the new chat
+                for out in self._unsent:
+                    if out.chat is before:
+                        out.chat = self._chat
 
-    async def _steer(self, text: str) -> None:
-        if not self.running or not self.sid:
-            self._spawn(self.send(text))            # not awaited: send may be the caller, and it is one at a time
+    async def _steer(self, text: str, chat: Any) -> None:
+        if not self.running or not chat.sid:
+            self._spawn(self.send(text, chat=chat))     # not awaited: send is the caller, and it is one at a time
             return
         try:
-            await self.call(self.client.steer, self.sid, text, self.run.request_id if self.run else "")
-            self.pending.append(PendingInput("steer", text))
+            await self.call(self.client.steer, chat.sid, text, self.run.request_id if self.run else "")
+            if chat is self._chat:
+                self.pending.append(PendingInput("steer", text))
         except ApiError as exc:
             if exc.status not in {400, 409}:
                 raise
-            await self._queue(text)
+            if chat is self._chat:
+                await self._queue(text)
+            else:
+                await self._send_elsewhere(Outgoing(text, text, chat))
         self.app.invalidate()
 
     async def _queue(self, text: str) -> None:
-        if not self.sid:
+        chat = self._chat_here()
+        if not chat.sid:
             self._spawn(self.send(text))
             return
-        res = await self.call(self.client.queue, self.sid, text)
-        self.pending.append(PendingInput("queue", text, str((res or {}).get("client_request_id") or "")))
+        res = await self.call(self.client.queue, chat.sid, text)
+        if chat is self._chat:
+            self.pending.append(PendingInput("queue", text, str((res or {}).get("client_request_id") or "")))
         self.app.invalidate()
 
     async def _pull_back(self) -> None:
@@ -2311,7 +2415,7 @@ class EchoTUI:
         if cmd is None:
             self.note(f"unknown command {one_line(name, 40)} · /help lists them")
             return
-        if (self.running or self._sending.locked()) and not cmd.live:
+        if (self.running or self._unsent or self._sending.locked()) and not cmd.live:
             self.deferred.append(text)
             self.say_notice(f"{cmd.name} runs after this turn", 3)
             return
@@ -2385,7 +2489,7 @@ class EchoTUI:
         self.prompted.clear()
 
     async def _fresh_view(self, session: Optional[dict]) -> None:
-        self.core.session = session
+        self._open_chat(session)
         self._reset_session_context()
         self.transcript.clear()
         self._screen_blocks.clear()
@@ -2419,7 +2523,10 @@ class EchoTUI:
     async def cmd_new(self, args) -> None:
         if "--agent" in args and args.index("--agent") + 1 < len(args):
             await self._set_agent(args[args.index("--agent") + 1], announce=False)
-        self.core.session = None
+        if self.running:                        # from the session list: the run goes on in the chat you leave
+            self._detach()
+            self.pending.clear()
+        self._open_chat(None)
         self.context = None
         await self._back_to_home_project()
         who = self.agent_name
@@ -2607,6 +2714,8 @@ class EchoTUI:
         if self.running:
             await self._stop()
             return
+        if self._take_back():
+            return
         if self.sid:
             runs = [r for r in await self.call(self.client.runs, self.sid) if r.get("status") == "running"]
             if runs:
@@ -2732,7 +2841,7 @@ class EchoTUI:
             self.core.agent_id = ""
             self.agent_name, self.agent_title = "Echo", "Personal agent"
             if changed and (self.core.session or {}).get("environment") == "agents":
-                self.core.session = None
+                self._open_chat(None)
             self._sync_default_identity()
             if announce:
                 self.note(f"talking to {self.agent_name}" + (" · your next message starts a new session" if changed and not self.sid else ""))
@@ -2746,7 +2855,7 @@ class EchoTUI:
         self.agent_name = one_line(hit.get("name"), 30)
         self.agent_title = one_line(hit.get("title"), 30)
         # An agent answers in its own direct session, as the app's Agents view does.
-        self.core.session = None
+        self._open_chat(None)
         self.context = None
         if announce:
             self.emit(B.AgentHeader(self.core.agent_id, self.agent_name, self.agent_title))
@@ -3260,7 +3369,12 @@ class EchoTUI:
     async def _switch(self, session: dict) -> None:
         if self.running:
             self._detach()
-        self.core.session = session
+        self._open_chat(session)
+        # Off the screen before anything is waited for: a message typed from here on goes to the new one.
+        self.transcript.clear()
+        self._screen_blocks.clear()
+        self._screen_rows.clear()
+        self._screen_rendered = 0
         self.core.project_id = str(session.get("project_id") or "")
         self.project_name = await self._project_name(self.core.project_id)
         # What belonged to the conversation you left stays with it: its context meter, its token
@@ -3271,10 +3385,6 @@ class EchoTUI:
         await self._refresh_model()
         who = f" {self.caps.glyphs.sep} {self.agent_name}" if self.core.agent_id else ""
         where = f" {self.caps.glyphs.sep} {self.project_name}" if self.project_name else ""
-        self.transcript.clear()
-        self._screen_blocks.clear()
-        self._screen_rows.clear()
-        self._screen_rendered = 0
         self.emit(B.RuleLine(f"Resumed {one_line(session.get('title') or '(untitled)', 60)}{who}{where}"))
         await self._restore_history()
         await self._catch_up()
@@ -3332,10 +3442,13 @@ class EchoTUI:
     async def _refresh_title(self) -> None:
         if not self.sid:
             return
+        sid = self.sid
         try:
-            self.core.session = await self.call(self.client.thread, self.sid)
+            session = await self.call(self.client.thread, sid)
         except (ApiError, ConnectError):
-            pass
+            return
+        if self.sid == sid:                     # else another chat was opened meanwhile
+            self.core.session = session
         self.app.invalidate()
 
     # ── backend state ────────────────────────────────────────────────
