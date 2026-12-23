@@ -1,4 +1,4 @@
-/* Stop everything (StopEverything.tsx): the sidebar button and the paused notice. */
+/* Stop everything (StopEverything.tsx): the sidebar button, the paused notice and the alert when a stop fails. */
 .stop-all { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; margin: 0 0 4px; padding: 0 11px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--es-dim); font: 500 11.5px var(--es-font); cursor: pointer; text-align: left; }
 .stop-all:hover { color: var(--es-err-text); background: color-mix(in srgb, var(--es-err) 7%, transparent); }
 .stop-all.is-armed { color: #fff; background: var(--es-err); border-color: var(--es-err); font-weight: 600; }
@@ -8,3 +8,6 @@
 .paused-notice-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 2px; background: var(--es-warn); }
 .paused-notice-text { flex: 1 1 auto; min-width: 0; }
 .paused-notice-text b { color: var(--es-text-strong); }
+
+/* On <body>, above every page and dialog: a stop that failed must not go unseen. */
+.stop-failed { position: fixed; z-index: 260000; left: 12px; bottom: 56px; display: flex; align-items: center; gap: 8px; max-width: min(520px, calc(100vw - 24px)); box-sizing: border-box; padding: 10px 10px 10px 14px; border-radius: var(--es-r); border: 1px solid var(--es-err); background: color-mix(in srgb, var(--es-err) 14%, var(--es-surface-1)); color: var(--es-text); font: 500 12.5px/1.45 var(--es-font); }

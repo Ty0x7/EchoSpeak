@@ -192,6 +192,51 @@ def test_steer_route_needs_a_running_turn_in_that_session(monkeypatch):
     assert result["steered"] and steering.pending("steer")[0]["text"] == "focus on price"
 
 
+def test_a_claimed_follow_up_can_go_back_to_the_front(tmp_path, monkeypatch):
+    """The app claimed it, then another chat was opened before it could start."""
+    import asyncio
+
+    import api.routes.chat as chat_routes
+    from agent.state import StateStore
+
+    store = StateStore(tmp_path / "s")
+    monkeypatch.setattr(chat_routes, "get_state_store", lambda: store)
+
+    def put(message, request_id, **extra):
+        asyncio.run(chat_routes.queue_query(chat_routes.QueryQueueRequest(
+            thread_id="t", message=message, client_request_id=request_id, **extra)))
+
+    def claim():
+        return asyncio.run(chat_routes.claim_queued_query("t"))["item"]
+
+    def put_back(item):
+        put(item["message"], item["client_request_id"], claim_id=item["claim_id"])
+
+    def queued():
+        store.update_thread_state("t", title="any other update")  # used to cut the queue to 100
+        return [row["message"] for row in StateStore(tmp_path / "s").list_queued_turns("t")]
+
+    for n in range(101):  # a long queue: nothing is cut, neither the oldest nor the one that goes back
+        put(f"m{n}", f"q{n}")
+    item = claim()
+    put("added meanwhile", "late")
+    put_back(item)
+    put_back(item)  # a retried POST: no duplicate
+    everything = [*(f"m{n}" for n in range(101)), "added meanwhile"]
+    assert queued() == everything
+
+    # The first put-back worked but its answer was lost, and another client claimed the message before the retry.
+    item = claim()
+    put_back(item)
+    other = claim()
+    assert other["client_request_id"] == item["client_request_id"]
+    store = StateStore(tmp_path / "s")  # also after a backend restart
+    put_back(item)
+    assert queued() == everything[1:]
+    put_back(other)  # the other client's own claim can still go back
+    assert queued() == everything
+
+
 def test_queue_routes_edit_and_remove_by_client_id(tmp_path, monkeypatch):
     import asyncio
 

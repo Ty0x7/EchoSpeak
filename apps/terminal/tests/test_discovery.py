@@ -1,11 +1,14 @@
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
-from echospeak_cli import discovery
+from echospeak_cli import backend, discovery
 
 
 def _endpoint(directory, **over):
@@ -110,3 +113,88 @@ def test_a_lab_backends_endpoint_never_captures_the_owners_terminal(tmp_path):
 def test_files_without_a_data_folder_are_still_accepted(tmp_path):
     _endpoint(tmp_path / "rt")
     assert discovery.find_endpoint({"ECHOSPEAK_RUNTIME_DIR": str(tmp_path / "rt")})["port"] == 9123
+
+
+# ── a backend that has exited but whose terminal is still open ─────
+def _zombie(code="pass"):
+    """A child that has exited and that nobody has collected yet (its parent, this test, is still running)."""
+    child = subprocess.Popen([sys.executable, "-c", code])
+    _until(lambda: Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z")
+    return child
+
+
+def _until(done, seconds=10.0):
+    end = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < end, "did not happen in time"
+        time.sleep(0.02)
+
+
+def _gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+needs_proc = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
+
+
+@needs_proc
+def test_an_exited_backend_is_not_running_while_its_terminal_stays_open(tmp_path):
+    child = _zombie()
+    try:
+        env = {"ECHOSPEAK_RUNTIME_DIR": str(tmp_path / "rt"), "ECHOSPEAK_DATA_DIR": str(tmp_path / "data")}
+        _endpoint(tmp_path / "rt", pid=child.pid)
+        assert not discovery._pid_alive(child.pid)
+        assert discovery.find_endpoint(env) is None and not backend.status(env).running
+        assert discovery.discover(env=env).source == "default"           # so the next command starts a new one
+    finally:
+        child.wait()
+
+
+@needs_proc
+def test_stop_returns_as_soon_as_the_backend_has_exited(tmp_path):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        env = {"ECHOSPEAK_RUNTIME_DIR": str(tmp_path / "rt"), "ECHOSPEAK_DATA_DIR": str(tmp_path / "data")}
+        _endpoint(tmp_path / "rt", pid=child.pid)
+        assert backend.stop(env, any_backend=True, wait=3.0) == f"backend pid {child.pid} stopped"
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_running_process_is_alive_whoever_owns_it():
+    assert discovery._pid_alive(os.getpid())
+    assert discovery._pid_alive(1)                                        # another user's process
+    assert not discovery._pid_alive(0)
+
+
+def test_the_terminal_that_started_the_backend_collects_it_when_it_exits(tmp_path, monkeypatch):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "app.py").write_text("import time; time.sleep(60)")
+    env = {**os.environ, "ECHOSPEAK_RUNTIME_DIR": str(tmp_path / "rt"), "ECHOSPEAK_DATA_DIR": str(tmp_path / "data"),
+           "ECHOSPEAK_BACKEND_DIR": str(tmp_path / "app"), "ECHOSPEAK_BACKEND_PYTHON": sys.executable}
+    env.pop("ECHOSPEAK_LOGS_DIR", None)
+    monkeypatch.setattr(backend, "_ready", lambda _client: True)
+    started = backend.start_detached(env)
+    try:
+        assert not _gone(started.pid)
+        os.kill(started.pid, signal.SIGKILL)
+        _until(lambda: _gone(started.pid))
+    finally:
+        if not _gone(started.pid):
+            os.kill(started.pid, signal.SIGKILL)
+
+
+def test_a_backend_that_fails_to_start_still_reports_its_exit_code(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "app.py").write_text("import sys; print('no such setting'); sys.exit(3)")
+    env = {**os.environ, "ECHOSPEAK_RUNTIME_DIR": str(tmp_path / "rt"), "ECHOSPEAK_DATA_DIR": str(tmp_path / "data"),
+           "ECHOSPEAK_BACKEND_DIR": str(tmp_path / "app"), "ECHOSPEAK_BACKEND_PYTHON": sys.executable}
+    env.pop("ECHOSPEAK_LOGS_DIR", None)
+    with pytest.raises(backend.BackendError, match="exited with code 3") as failed:
+        backend.start_detached(env, wait=20)
+    assert "no such setting" in str(failed.value)

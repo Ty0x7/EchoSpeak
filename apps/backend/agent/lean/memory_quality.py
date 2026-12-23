@@ -18,6 +18,7 @@ from __future__ import annotations
 import difflib
 import functools
 import re
+import unicodedata
 from typing import Any, Iterable, Optional
 
 from agent.stopwords import STOPWORDS
@@ -470,6 +471,41 @@ def details_differ(a: str, b: str) -> bool:
         return False
 
     return unmatched(only_left, only_right) or unmatched(only_right, only_left)
+
+
+@functools.lru_cache(maxsize=4096)
+def _said(text: str) -> tuple[str, ...]:
+    """The words of a fact in order, without what may change while it says the same: case, full stops, quotes and
+    brackets, "the", "named" for "called", "doesn't" for "does not". Everything else stays: accents, signs, emoji,
+    digits, and commas ("Anna, Maria" are two people)."""
+    body = unicodedata.normalize("NFC", str(text or "")).lower().replace("\u2019", "'")
+    body = re.sub(r"(?<=[^\W\d_])[-\u2010](?=[^\W\d_])", " ", body)  # "night-shifts" / "night shifts"
+    words: list[str] = []
+    for word in body.split():
+        word = re.sub(r"(?:[.:!\u2026\u3002\uff1a\uff01)\]\u201d\u00bb]|(?<!\d)[\"'])+$", "",
+                      word.lstrip("\"'([\u201c\u2018\u00ab"))
+        if word.endswith("n't"):
+            words += [{"ca": "can", "wo": "will"}.get(word[:-3], word[:-3]), "not"]
+        elif word == "cannot":
+            words += ["can", "not"]
+        elif word and word != "the":
+            words.append("called" if word == "named" else word)
+    return tuple(words)
+
+
+def restates(a: str, b: str) -> bool:
+    """True when two facts are the same words in another form, so dropping either one loses nothing.
+
+    Stricter than same_fact and details_differ, which read near spellings as typos ("Maria" / "Marie", "Tuesday" /
+    "Thursday"), skip word order and tense, and only see Latin letters. Nobody is asked before a clean-up drops a
+    fact, so any doubt keeps both."""
+    said = _said(a)
+    return bool(said) and said == _said(b)
+
+
+def negates(a: str, b: str) -> bool:
+    """True when only one of two facts says "not" or "never"."""
+    return bool({"not", "never"} & set(_said(a))) != bool({"not", "never"} & set(_said(b)))
 
 
 def same_fact(a: str, b: str) -> bool:
