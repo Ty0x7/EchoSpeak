@@ -3909,7 +3909,8 @@ class LeanTurn:
         if consent:
             # The owner's yes on this card is the authorisation itself: asked in every approval mode, never granted ahead.
             needs, reason = True, consent
-        if not needs and settings.approval_mode() != "never" and hasattr(self.toolbox, "file_change_preview"):
+        lost = ""
+        if not consent and settings.approval_mode() != "never" and hasattr(self.toolbox, "file_change_preview"):
             # Emptying a file, or removing most of it, is deleting work: it asks like a delete does.
             from agent.lean.file_changes import lost_work
             lost = lost_work(self.toolbox.file_change_preview(name, args))
@@ -3925,9 +3926,9 @@ class LeanTurn:
         # A read outside the conversation's folders is granted per folder, read-only (agent/lean/file_access.py).
         grant = file_access.grant_key(folder) if folder is not None else policy.grant_name(name)
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
-        # content asks every time.
+        # content asks every time, and so does a call that deletes or discards work.
         grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and not approvals.always_asks(name, args) and not approvals.changes_a_device(entry, args)
-                     and not consent)
+                     and not consent and not lost and not approvals.discards_work(entry, name, args))
         if policy_reason and grantable and broker.granted(self.session_id, grant):
             policy.audit(policy.Decision("allow", policy_reason, "screen_control"), name=name, args=args,
                          session_id=self.session_id, agent=self.persona.id, outcome="allowed for this chat")

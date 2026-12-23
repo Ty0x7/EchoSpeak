@@ -274,6 +274,31 @@ def _on_the_floor(text: str) -> bool:
     return False
 
 
+# PowerShell and cmd deletes, at the start of a command (delete_check reads the Unix spellings).
+_WINDOWS_DELETE = re.compile(
+    r"""(?imx)
+    \b(?:remove-item|clear-content|clear-recyclebin)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete\b
+    |(?:^|[;&|({]|\s/[ck]\s|\s-c(?:ommand)?\s|\bdo\s)\s*["']?\s*(?:rm|del|erase|rd|ri)(?=\s)
+    """
+)
+
+
+def discards_work(entry: Any, name: str, args: Any) -> bool:
+    """A call that deletes or throws away work, or is on the floor: its card is asked every time. No "For this chat"
+    answer covers it, given earlier or on that card. The commands are the ones the sandbox card names ("this can
+    delete or overwrite files in your project"), so other commands that ask stay covered by the grant."""
+    if name in {"terminal", "terminal_run", "process_start"}:
+        from agent.lean import delete_check
+        from agent.lean.terminal import _WORKSPACE_DESTRUCTIVE
+
+        args = args if isinstance(args, dict) else {}
+        command = str(args.get("command") or args.get("cmd") or "")
+        return (catastrophic_command(command) or bool(_WORKSPACE_DESTRUCTIVE.search(command))
+                or bool(_WINDOWS_DELETE.search(command)) or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE))
+    # An MCP action keeps the grant it has (scope_for offers one per action): many are marked destructive as a whole.
+    return str(getattr(entry, "risk_level", "")) == "destructive" and str(getattr(entry, "origin", "")) != "mcp"
+
+
 # ── approval scopes: what "Always allow" and autonomous mode may cover ────
 #
 # An approval is about one call. "Always allow" stores a grant for its *scope*, a named
@@ -305,7 +330,7 @@ def scope_for(name: str, args: dict[str, Any], reason: str = "", rule: str = "",
         return DESKTOP_SCOPE
     if name in {"terminal", "terminal_run", "process_start"}:
         command = str(args.get("command") or args.get("cmd") or "")
-        if dangerous_command(command) or "delete or overwrite" in reason:
+        if dangerous_command(command) or discards_work(None, name, args) or "delete or overwrite" in reason:
             return None
         if "outside the sandbox" in reason:
             return Scope("terminal:host", "Run commands on this PC that aren't dangerous", autonomous=True)

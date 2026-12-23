@@ -192,6 +192,8 @@ Dangerous commands ask first in every mode.
 - **Approvals** decide what asks first: **Risky only** (recommended), **Autonomous**, **Every action**, or **Never**.
   Risky means deleting files, dangerous commands, messages that leave the PC, desktop control,
   and MCP actions. An approval shows in the chat with **Allow once**, **For this chat** and **Decline**.
+  **For this chat** covers the ordinary calls of that tool. Deleting, throwing away work, pushing, and commands that
+  could wipe the system ask every time, so their cards don't offer it.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.
 - **Separate reader for outside content** (Settings › Agent; **Email and apps** by default): an email,
