@@ -288,7 +288,8 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         return _resolve([str(args.get("path") or args.get("file_path") or "")], root, root)
     if name not in COMMAND_TOOLS:
         return None
-    command = str(args.get("command") or args.get("cmd") or "")
+    whole = str(args.get("command") or args.get("cmd") or "")
+    command = delete_check.acting(whole)  # without a grep for a delete, a commit message about one, a dry run
     direct, indirect = bool(_DIRECT.search(command)), bool(_INDIRECT.search(command))
     if not direct:  # /bin/rm, r''m (#452)
         direct = any(os.path.basename(words[0]) in {"rm", "rmdir", "unlink", "shred"}
@@ -297,12 +298,12 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         return None
     cwd = Path(str(args.get("cwd") or root)).expanduser()
     cwd = cwd if cwd.is_absolute() else root / cwd
-    found = Removal(indirect=indirect, command=command)
+    found = Removal(indirect=indirect, command=whole)
     if indirect:
         # Resolve what it would remove where that can be done by listing alone; otherwise it stays unresolved.
-        listed = _list_indirect(command, root, cwd)
+        listed = _list_indirect(whole, root, cwd)
         if listed is not None:
-            listed.command = command
+            listed.command = whole
             return listed
         return found
     if direct:
@@ -338,7 +339,7 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
             found.indirect = True
         # Operands it can't name (a variable, a substitution), or a changed folder (`cd x && rm y`), remove
         # things the arguments don't identify here.
-        if any(("$" in w or "`" in w) for w in words) or re.search(r"(?:^|[\s;&|(])(?:cd|pushd)\s", command):
+        if any(("$" in w or "`" in w) for w in words) or re.search(r"(?:^|[\s;&|(])(?:cd|pushd)\s", whole):
             found.indirect = True
     return found
 

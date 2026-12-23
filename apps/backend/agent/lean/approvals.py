@@ -226,8 +226,9 @@ def dangerous_command(command: str) -> bool:
 
     # The pattern list grew from PowerShell; the floor below also covers Linux disk and system wipes, and
     # delete_check reads the spellings a word pattern misses (/bin/rm, r''m, an alias, rsync --delete; #452).
-    return (bool(_DANGEROUS_COMMAND.search(command or "")) or catastrophic_command(command)
-            or delete_check.deletes(command, _DANGEROUS_COMMAND))
+    acting = delete_check.acting(command)
+    return (bool(_DANGEROUS_COMMAND.search(acting)) or catastrophic_command(command)
+            or delete_check.deletes(acting, _DANGEROUS_COMMAND))
 
 
 # ── the floor: commands that always ask, even with approvals set to "never" ──

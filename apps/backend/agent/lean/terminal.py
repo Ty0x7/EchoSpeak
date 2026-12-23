@@ -185,6 +185,7 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
         return True, "this runs directly on your PC, outside the sandbox"
     if args.get("network") and network_policy() == "ask":
         return True, "this command needs internet access"
+    command = delete_check.acting(command)  # words in a search, a message or a dry run delete nothing
     if _WORKSPACE_DESTRUCTIVE.search(command) or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE):
         return True, "this can delete or overwrite files in your project"
     return False, ""
