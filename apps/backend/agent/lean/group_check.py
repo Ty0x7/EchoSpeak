@@ -146,6 +146,7 @@ def tools(report: Callable[[bool, str], str], session_id: str) -> list["NativeTo
                                                              "If ok is false: exactly what has to be fixed."},
             }, "required": ["ok", "summary"]},
             func=report_check, ends_turn=True, always=True,
+            parallel_safe=True,  # it changes nothing, so a running command elsewhere never holds it back
         ),
         NativeTool(
             name="read_artifact",
