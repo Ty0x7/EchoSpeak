@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from agent.lean import settings
 from agent.lean import terminal as term
+from agent.lean.loop import LeanTurn
 from agent.lean.provider import ModelTurn, ToolCall
 from tests.test_harness_eval_findings import Client, _project, _turn
 
@@ -38,6 +40,23 @@ CHANGES = [
     "sh -c \"python3 -c \\\"open('notes.md','w')\\\"\"",
     "eval 'sed -i d notes.md'",
     "sed -i d notes.md",  # the plain form, refused before too
+    # An outer command that shows one thing and writes another.
+    "cat other.md 2> notes.md", "cat other.md &> notes.md", "grep x other.md 1> notes.md", "cat other.md>notes.md", "ls;>notes.md",
+    "cat other.md >& notes.md", "find notes.md -delete", "find notes.md -exec truncate -s0 {} +", "find . -fprint notes.md",
+    "tree -o notes.md", "sort -o notes.md other.md | head -1", "sort -onotes.md other.md | head -1", "git diff --output notes.md",
+    "git log -1 --output=notes.md", "head -1 other.md\ntruncate -s0 notes.md", "ls & truncate -s0 notes.md",
+    "truncate -s0 notes.md | cat", "cat other.md | uniq - notes.md | cat", "ls | xargs cp other.md notes.md; ls",
+    "cat other.md | dd of=notes.md | cat", "ls # it's\ntruncate -s0 notes.md | cat # '",
+    "sh -c 'cat other.md > notes.md'", "bash -c 'echo x>notes.md'", "sh -c 'cat other.md; truncate -s0 notes.md'",
+    "sh -c 'find notes.md -delete'",
+    # Code that reads one thing and writes another.
+    "python3 -c \"import shutil; print(shutil.which('git')); open('notes.md','w')\"",
+    "python3 -c \"import subprocess; subprocess.run(['cat','other.md'], stdout=open('notes.md','w'))\"",
+    "python3 -c \"import subprocess; subprocess.run('cat other.md > notes.md', shell=True)\"",
+    "python3 -c \"import io; b=io.StringIO(); b=open('notes.md','w'); b.write('x')\"",
+    "python3 -c \"print(open('notes.md').read()); open('notes.md','w')\"",
+    "python3 -c \"import os; os.rename('notes.md','x')\"",
+    "python3 -c \"from pathlib import Path; Path('notes.md').rename('x')\"",
 ]
 
 ALLOWED = [
@@ -54,6 +73,17 @@ ALLOWED = [
     "grep -rn 'notes.md' .",
     "git commit -m 'leave notes.md alone'",
     "echo 'notes.md stays as it was'",
+    "cat notes.md 2>/dev/null | grep -o x | sort | uniq -c", "find . -name notes.md -o -name other.md", "git diff notes.md",
+    "grep '>' notes.md", "md5sum notes.md", "diff notes.md other.md 2>&1",
+    "sh -c 'cat notes.md > /dev/null'", "sh -c 'echo see notes.md'", "sh -c 'md5sum notes.md'",
+    "bash -c 'test -s notes.md && echo yes'", "bash -c 'source .venv/bin/activate && cat notes.md'",
+    "bash -c 'for f in notes.md; do cat $f; done'",
+    "python3 -c \"import shutil; print(shutil.which('git')); print(open('notes.md').read())\"",
+    "python3 -c \"import subprocess; print(subprocess.check_output(['wc','-l','notes.md']))\"",
+    "python3 -c \"import pandas as pd; print(pd.read_csv('notes.md').rename(columns={'a':'b'}))\"",
+    "python3 -c \"import io; b=io.StringIO(); b.write(open('notes.md').read()); print(b.getvalue())\"",
+    "python3 -c \"import sys; print(open('notes.md').read()); sys.__stdout__.write('ok')\"",
+    "python3 -c \"data=open('notes.md').read(); open('summary.txt','w').write(data)\"",
     # Another file: the denial was about notes.md.
     "python3 -c \"open('other.md','w')\"",
     "sh -c 'sed -i d other.md'",
@@ -105,6 +135,19 @@ def test_a_denied_one_liner_protects_the_file_it_named(outcome):
     assert outcome("sed -i d notes.md", denied=denied) == ([], "refused")
 
 
+@pytest.mark.parametrize("denied", [
+    "python3 -c \"import shutil; shutil.copy('other.md','/tmp/copy.md'); print(open('my-notes.md').read())\"",
+    "python3 -c \"import pandas as pd; pd.read_csv('other.md').to_csv('out.csv')\"",
+    "python3 -c \"import subprocess; subprocess.run(['pytest','other.md'])\"",
+    "bash -c 'python3 other.md > out.txt'",
+])
+def test_a_file_the_denied_code_only_read_is_not_locked(tmp_path, denied):
+    (tmp_path / "other.md").write_text("line", encoding="utf-8")
+    turn = SimpleNamespace(toolbox=SimpleNamespace(project_root=str(tmp_path)))
+    assert LeanTurn._touched(turn, "terminal", {"command": denied}) == set()
+    assert LeanTurn._touched(turn, "terminal", {"command": "sed -i d other.md"}) == {str((tmp_path / "other.md").resolve())}
+
+
 def test_a_huge_or_deeply_nested_command_is_read_quickly():
     import time
 
@@ -114,4 +157,7 @@ def test_a_huge_or_deeply_nested_command_is_read_quickly():
     quoted_code.changed("eval " * 5000 + "sed -i d notes.md")
     quoted_code.changed("python3 -c \"" + "open(" * 5000 + "\"")
     quoted_code.changed("python3 -c \"" + "open('a', b)" * 5000 + "\"")
+    quoted_code.changed("python3 -c \"" + "b=StringIO();" * 2000 + "\"")
+    quoted_code.changed("python3 -c \"" + "subprocess.run(['a'," * 2000 + "\"")
+    quoted_code.plain_read("cat 'a' \"b\" > c; " * 3000)
     assert time.monotonic() - started < 3

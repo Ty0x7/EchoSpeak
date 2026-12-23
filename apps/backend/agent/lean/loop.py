@@ -3170,13 +3170,8 @@ class LeanTurn:
             raw = [str(args.get(k) or "") for k in ("path", "file_path", "src", "source", "dst", "destination")]
         elif name in {"terminal", "terminal_run", "process_start"}:
             command = str(args.get("command") or args.get("cmd") or "")
-            try:
-                tokens = shlex.split(command)
-            except ValueError:
-                tokens = command.split()
             # And the files named inside quoted code that writes: `python3 -c "open('notes.md','w')"`.
-            raw = [token.lstrip("<>|&;") for token in [*tokens, *quoted_code.changed(command)]
-                   if not token.startswith("-")]
+            raw = [*quoted_code.named(command), *quoted_code.changed(command)]
             base = Path(str(args.get("cwd") or root)).expanduser()
             if not base.is_dir():
                 # A made-up folder ("cwd": "/heval-D4-…", live 12 December): the names still mean the project's
@@ -3251,16 +3246,13 @@ class LeanTurn:
 
     def _after_denial(self, name: str, args: dict[str, Any], targets: Optional[set[str]] = None) -> str:
         """The refused target this call would change (shown to the owner), or ""."""
-        from agent.learning.episodes import command_kind
         from agent.lean.file_changes import TRACKED
 
         if name not in TRACKED:
             if name not in {"terminal", "terminal_run", "process_start"}:
                 return ""
-            command = str(args.get("command") or args.get("cmd") or "")
-            if command_kind(command) == "read":
-                # A read may name the file. Only what quoted code in it changes counts (`python3 -c "…" | tail -1`).
-                args = {**args, "command": shlex.join(quoted_code.changed(command)), "cmd": ""}
+            if quoted_code.plain_read(str(args.get("command") or args.get("cmd") or "")):
+                return ""  # a read may name the file
         hit = sorted(self._touched(name, args) & (self._denied_targets if targets is None else targets))
         if not hit:
             return ""
