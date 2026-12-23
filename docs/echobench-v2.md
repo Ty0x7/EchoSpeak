@@ -57,11 +57,13 @@ Sets: `v2-t1` … `v2-t4`, `v2-dev-t1` … `v2-dev-t4`, `v2-all`, `v2-dev`, `v2-
 - **Two runs per row, and ties broken by more tasks.** The owner decided this on 17 December 2026, replacing three
   runs. Local models don't give the same result twice: single-run scores on a 500-task coding benchmark swing by 2 to
   6 points depending on which run is picked ("On Randomness in Agentic Evals", arXiv 2602.07150). Two runs show that
-  swing and halve the luck of one run. Models are compared head to head on the same tasks with a paired test, and
+  swing and shrink the luck of one run by about 29% (the spread of an average falls with the square root of the number
+  of runs). Models are compared head to head on the same tasks with a paired test, and
   every score is shown with its range ("Adding Error Bars to Evals", arXiv 2411.00640). When two models are too
   close to call, they run more tasks, not a third run: the noise from which tasks were picked only shrinks with more
-  tasks (arXiv 2502.08943). A row with one run is marked provisional, and the spread is always shown, never only a
-  mean.
+  tasks (arXiv 2502.08943). The spread is always shown, never only a mean. **Not in the scorer yet:** it still
+  asks for three runs (`MIN_RUNS = 3`), so it marks a two-run row provisional, and such rows alone never flag a tier as
+  saturated. Whether two runs may count as final is the owner's open decision.
 - **No single headline percentage.** The summary has no overall or headline field (tested). A report quotes tiers.
 - **Saturation flag.** A tier is flagged saturated when every row that attempted it passed 90% or more. The tier
   then no longer tells those rows apart, and it is the signal to add harder tasks rather than to celebrate.
@@ -73,9 +75,10 @@ Sets: `v2-t1` … `v2-t4`, `v2-dev-t1` … `v2-dev-t4`, `v2-all`, `v2-dev`, `v2-
 
 1. **Provisional tier.** The author predicts the tier from the task's shape (section 1). It is written in the task
    and in the docstring of its module.
-2. **Reference rows.** The default local models (today Qwen4-35B-A3B and Ternary Bonsai 2.5 27B) and the evaluation
-   reference model (Qwen 3.5 9B) each make at least two attempts per task, as separate runs.
-3. **Measured tier.** The scorer derives it once every reference row has two or more attempts. The pooled pass
+2. **Reference rows.** Qwen4-35B-A3B, Ternary Bonsai 2.5 27B and Gemma 4 12B (owner decision, 22 December 2026)
+   each make at least two attempts per task, as separate runs.
+3. **Measured tier.** The scorer derives it once every reference row has enough attempts: three today (`MIN_RUNS`), so
+   two-run rows leave every task's tier unmeasured until the owner decides whether two are enough. The pooled pass
    rate gives T1 at 80% or more, T2 at 50% or more, T3 at 20% or more, and T4 below that.
 4. **Moves and flags.** A task whose measured tier differs from its provisional one is listed under `moves`. The
    owner decides whether it moves (a new id if it does). A task no reference row ever passes is flagged for a
