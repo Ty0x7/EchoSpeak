@@ -3,13 +3,17 @@
 # EchoSpeak Installation Script
 #
 # Usage:
-#   curl -sSL https://echospeak.dev/install.sh | bash
+#   curl -sSL https://raw.githubusercontent.com/Ty0x7/EchoSpeak/main/scripts/install.sh | bash
 #
 # This script:
 # 1. Checks prerequisites (Python 3.11+, Node.js 18+)
 # 2. Creates virtual environment
 # 3. Installs dependencies
 # 4. Creates a start script (setup happens in the app on first run)
+#
+# It installs into ~/.local/share/echospeak-app, or INSTALL_DIR. An existing install there is never deleted:
+# it is moved aside, and moved back if a step fails. ~/.echospeak is not touched: that folder holds the
+# user's own AGENTS.md and skills (apps/backend/agent/home.py).
 
 set -e
 
@@ -66,8 +70,59 @@ version_le() {
     [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
 }
 
+# What a failed or interrupted run has to undo (see undo_unfinished)
+STAGING=""      # where the new copy is downloaded, next to the install folder
+BACKUP=""       # where the previous install was moved
+NEW_IN_PLACE="" # set while the folder at INSTALL_DIR is this run's unfinished copy
+FINISHED=""
+
+# A name beside the install folder that nothing uses yet: beside old -> <folder>.old-20261222-190000
+beside() {
+    local path="$INSTALL_DIR.$1-$(date +%Y%m%d-%H%M%S)"
+    while [ -e "$path" ] || [ -L "$path" ]; do path="$path-1"; done
+    echo "$path"
+}
+
+# The real path of a folder that may not exist yet
+physical() {
+    if [ -d "$1" ]; then
+        (cd "$1" && pwd -P)
+    else
+        echo "$(physical "$(dirname "$1")")/$(basename "$1")"
+    fi
+}
+
+is_echospeak_copy() {
+    [ -f "$1/apps/backend/app.py" ] && [ -f "$1/apps/backend/requirements.txt" ]
+}
+
+undo_unfinished() {
+    local unfinished
+    set +e                       # one failed clean-up step must not stop the next
+    trap '' HUP INT TERM
+    [ -z "$STAGING" ] || rm -rf "$STAGING"      # only the download, nothing has run in it
+    [ -z "$FINISHED" ] || return
+    if [ -n "$NEW_IN_PLACE" ] && [ -e "$INSTALL_DIR" ]; then
+        # Not deleted: an EchoSpeak that was still running may have written into it.
+        unfinished=$(beside unfinished)
+        mv "$INSTALL_DIR" "$unfinished" && echo "  The unfinished copy was kept in: $unfinished"
+    fi
+    if [ -n "$BACKUP" ] && [ -e "$BACKUP" ]; then
+        if [ ! -e "$INSTALL_DIR" ] && mv "$BACKUP" "$INSTALL_DIR"; then
+            print_warning "Your previous install is back in place: $INSTALL_DIR"
+        else
+            print_error "Your previous install is safe, but could not be moved back. It is in: $BACKUP"
+        fi
+    fi
+}
+
 # Main installation
 main() {
+    trap undo_unfinished EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
     print_header
 
     # Check Python
@@ -110,32 +165,80 @@ main() {
     fi
 
     # Determine install directory
-    INSTALL_DIR="${INSTALL_DIR:-$HOME/.echospeak}"
-    
+    INSTALL_DIR="${INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/echospeak-app}"
     if [ -d "$INSTALL_DIR" ]; then
-        print_warning "Installation directory already exists: $INSTALL_DIR"
-        read -p "  Overwrite? [y/N] " -n 1 -r
+        INSTALL_DIR=$(cd "$INSTALL_DIR" && pwd)
+    else
+        case "$INSTALL_DIR" in
+            /*) ;;
+            *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+        esac
+        while [ "$INSTALL_DIR" != "${INSTALL_DIR%/}" ]; do INSTALL_DIR="${INSTALL_DIR%/}"; done
+    fi
+
+    # The user's own AGENTS.md and skills live here; an older version of this script installed into it.
+    OWN_DIR="${ECHOSPEAK_HOME:-$HOME/.echospeak}"
+    case "$OWN_DIR" in "~/"*) OWN_DIR="$HOME/${OWN_DIR#??}" ;; esac
+    case "$(physical "$OWN_DIR")/" in
+        "$(physical "$INSTALL_DIR")"/*)
+            print_error "$INSTALL_DIR holds your own EchoSpeak instructions and skills. Nothing was changed."
+            echo "  Choose another folder with INSTALL_DIR, or leave INSTALL_DIR out."
+            exit 1
+            ;;
+    esac
+
+    REPLACE=""
+    if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
+        if ! is_echospeak_copy "$INSTALL_DIR"; then
+            print_error "$INSTALL_DIR exists and is not an EchoSpeak copy. Nothing was changed."
+            echo "  Set INSTALL_DIR to a folder that does not exist yet."
+            exit 1
+        fi
+        print_warning "EchoSpeak is already installed in: $INSTALL_DIR"
+        echo "  It will be moved aside, not deleted. Close EchoSpeak first if it is running."
+        read -p "  Install a new copy in its place? [y/N] " -n 1 -r || true
         echo
         if [[ ! $REPLY =~ ^[Yy]$ ]]; then
             echo "  Installation cancelled."
             exit 0
         fi
-        rm -rf "$INSTALL_DIR"
+        REPLACE=1
     fi
 
     # Clone or download repository
     print_step "Downloading EchoSpeak..."
     
     if command_exists git; then
-        REPO_URL="${REPO_URL:-https://github.com/your-org/EchoSpeak.git}"
-        git clone "$REPO_URL" "$INSTALL_DIR" 2>/dev/null || {
-            print_error "Failed to clone repository"
+        REPO_URL="${REPO_URL:-https://github.com/Ty0x7/EchoSpeak.git}"
+        mkdir -p "$(dirname "$INSTALL_DIR")"
+        STAGING=$(mktemp -d "$INSTALL_DIR.new.XXXXXX")
+        git clone --quiet "$REPO_URL" "$STAGING/EchoSpeak" || {
+            print_error "Failed to clone repository: $REPO_URL"
+            [ -z "$REPLACE" ] || echo "  Your existing install was not changed."
             exit 1
         }
+        if ! is_echospeak_copy "$STAGING/EchoSpeak"; then
+            print_error "$REPO_URL is not the EchoSpeak repository"
+            exit 1
+        fi
         print_success "Cloned from $REPO_URL"
     else
         print_error "Git is required for installation."
         echo "  Install git: https://git-scm.com/downloads"
+        exit 1
+    fi
+
+    # The new copy is here: only now move the existing install aside. The Python environment is made after
+    # this because it only works in the folder it was created in.
+    if [ -n "$REPLACE" ]; then
+        BACKUP=$(beside old)
+        mv "$INSTALL_DIR" "$BACKUP"
+        print_success "Moved the existing install to $BACKUP"
+    fi
+    NEW_IN_PLACE=1
+    mv "$STAGING/EchoSpeak" "$INSTALL_DIR"
+    if ! is_echospeak_copy "$INSTALL_DIR"; then
+        print_error "Another program is using $INSTALL_DIR. Close EchoSpeak and try again."
         exit 1
     fi
 
@@ -198,6 +301,7 @@ EOF
     print_success "Created launch scripts"
 
     # Done
+    FINISHED=1
     echo ""
     echo -e "${GREEN}╭─────────────────────────────────────────────────────────────╮${NC}"
     echo -e "${GREEN}│${NC}                                                             ${GREEN}│${NC}"
@@ -212,6 +316,28 @@ EOF
     echo -e "${GREEN}│${NC}   then open http://localhost:5174/app and follow the setup. ${GREEN}│${NC}"
     echo -e "${GREEN}│${NC}                                                             ${GREEN}│${NC}"
     echo -e "${GREEN}╰─────────────────────────────────────────────────────────────╯${NC}"
+    echo ""
+    if [ -n "$BACKUP" ]; then
+        print_warning "Your previous install was kept: $BACKUP"
+        explain_old_chats "$BACKUP"
+        echo "  Delete that folder only when you no longer need them."
+        echo ""
+    fi
+    if is_echospeak_copy "$OWN_DIR"; then
+        print_warning "An older install is in $OWN_DIR. It was not changed."
+        explain_old_chats "$OWN_DIR"
+        if git -C "$OWN_DIR" ls-files --error-unmatch AGENTS.md >/dev/null 2>&1 &&
+            git -C "$OWN_DIR" diff --quiet HEAD -- AGENTS.md 2>/dev/null; then
+            echo "  EchoSpeak reads your own instructions from $OWN_DIR/AGENTS.md. The file there now came with"
+            echo "  the older install and is meant for people who work on EchoSpeak. Replace it with your own."
+            echo ""
+        fi
+    fi
+}
+
+explain_old_chats() {
+    echo "  Chats and settings made with its start script are not copied to the new install. They are in"
+    echo "  $1/apps/backend/data and $1/apps/backend/.env"
     echo ""
 }
 

@@ -289,6 +289,10 @@ def resolve_endpoint(provider: str, model_id: str = "") -> Endpoint:
         # Nothing chosen yet (fresh install): use whatever the app has loaded.
         model = first_local_model(resolved, configured_url) or model
     own = profile_base_url(resolved.value, model)
+    if not own and resolved != ModelProvider.OLLAMA and model and model != "default":
+        # No address written for it: ask which of the known local servers lists it.
+        from agent.model_runtime import model_server_url
+        own = model_server_url(resolved.value, model, configured_url)
     if own:
         # A model with its own server (another runtime, another port) keeps that address whatever the
         # shared local URL says (e.g. Qwen4-35B-A3B on 8081 beside Bonsai on 8080).
@@ -412,10 +416,17 @@ class ModelTurn:
     # Set by the chat-completions stream when it ended with neither a finish reason nor a cancel: the reply
     # broke off or the server couldn't produce it (e.g. a tool call its parser rejected). Other adapters leave it False.
     incomplete: bool = False
+    # The stream just ended, on a server that marks the end of its replies (_MARKS_THE_END): the reply was cut there.
+    broke_off: bool = False
     provider_blocks: list[dict[str, Any]] = field(default_factory=list)
     provider_state: dict[str, Any] = field(default_factory=dict)
     audio: list[dict[str, Any]] = field(default_factory=list)
 
+
+# Servers (address and model) that have marked the end of a reply since EchoSpeak started, with a finish reason or
+# [DONE]. Some never do, and their whole replies look like broken ones; so a stream that just ends, with no error,
+# counts as cut only on a server that is known to mark the end.
+_MARKS_THE_END: set[tuple[str, str]] = set()
 
 _TEXT_TOOL_PATTERNS = (
     # <tool_call>, and the near-misses deepseek-r1:8b writes in prompted mode (<toolcall>, <tool-call>, <function_call>).
@@ -653,6 +664,9 @@ class ChatClient:
         # low/medium/high set its depth. Dropped automatically if rejected.
         self.reasoning_effort = reasoning_effort
         self._live = None
+        # What the current call has cost so far ("prompt" and "completion" as the provider reports them, "chars" that
+        # arrived), for a call that ends without a reply. None until the provider accepts it: a refusal costs nothing.
+        self.partial: Optional[dict[str, int]] = None
         self.on_audio = None
         timeout = settings.request_timeout_seconds()
         self._http = httpx.Client(
@@ -707,6 +721,7 @@ class ChatClient:
         # agent can tell the user it can't look at the screenshot (owner, 15 Dec 2026), not an error.
         if has_visual and profile.get("vision") is False:
             self._text_only = True
+        self.partial = None
         raw_messages = messages
         # A model that is text-only, or already refused an image in this chat, gets text notes instead.
         messages = hydrate(messages, images=not getattr(self, "_text_only", False),
@@ -813,6 +828,7 @@ class ChatClient:
         # The interactive loop handles retraction and recovery. Side calls such
         # as compaction have no transcript to retract and use their own limits.
         repetition = _RepeatedProse() if self.endpoint.local and on_content and detect_repetition else None
+        done = False
 
         def emit_reasoning(text: str) -> None:
             if text:
@@ -830,6 +846,7 @@ class ChatClient:
             if response.status_code >= 400:
                 detail = response.read().decode("utf-8", errors="ignore")[:800]
                 raise ProviderError(response.status_code, detail.replace(self.endpoint.api_key, "[redacted]") if self.endpoint.api_key else detail, self.endpoint.provider)
+            seen = self.partial = {"prompt": 0, "completion": 0, "chars": 0}
             for line in response.iter_lines():
                 if cancel is not None and cancel.is_set():
                     turn.finish_reason = "cancelled"
@@ -838,6 +855,7 @@ class ChatClient:
                     continue
                 payload = line[5:].strip()
                 if payload == "[DONE]":
+                    done = True
                     break
                 try:
                     chunk = json.loads(payload)
@@ -855,6 +873,7 @@ class ChatClient:
                         "completion": int(usage.get("completion_tokens") or 0),
                         "total": int(usage.get("total_tokens") or 0),
                     }
+                    seen.update(prompt=turn.usage["prompt"], completion=turn.usage["completion"])
                 stalled = False
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
@@ -862,6 +881,7 @@ class ChatClient:
                         protocol_reasoning.append(delta["reasoning_content"])
                     emit_reasoning(str(delta.get("reasoning_content") or delta.get("reasoning") or ""))
                     text = delta.get("content")
+                    seen["chars"] += len(str(delta.get("reasoning_content") or delta.get("reasoning") or "")) + len(str(text or ""))
                     if isinstance(text, str) and text:
                         visible, hidden = scrubber.feed(text)
                         emit_reasoning(hidden)
@@ -903,6 +923,7 @@ class ChatClient:
                                 slot["name"] += name
                         if function.get("arguments"):
                             slot["arguments"] += str(function["arguments"])
+                            seen["chars"] += len(str(function["arguments"]))
                     if choice.get("finish_reason"):
                         turn.finish_reason = str(choice["finish_reason"])
                 if stalled and not partial_calls and not turn.finish_reason:
@@ -915,6 +936,11 @@ class ChatClient:
         turn.content = "".join(content_parts)
         turn.reasoning = "".join(reasoning_parts)
         turn.incomplete = bool(turn.stream_error) or not turn.finish_reason
+        server = (str(self.endpoint.base_url), str(self.endpoint.wire_model))
+        if done or turn.finish_reason not in {"", "cancelled", "repeated_prose"}:
+            _MARKS_THE_END.add(server)
+        elif not turn.finish_reason:
+            turn.broke_off = server in _MARKS_THE_END
         if partial_calls and turn.finish_reason == "length":
             # The model reached its output limit inside a tool call. The server is fine and the stream ended normally;
             # reporting it as an outage (HTTP 502, "overloaded") sent the owner to wait for a provider that was never
