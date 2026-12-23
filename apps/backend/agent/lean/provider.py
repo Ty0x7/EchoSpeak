@@ -202,7 +202,7 @@ def _chat_history(messages: list[dict], endpoint: Endpoint) -> list[dict]:
 def thinking_controls(provider: str, model: str, local: bool, metadata: Optional[dict] = None) -> dict:
     """Controls the current adapter can actually apply; unknown models stay disabled."""
     model = model.casefold()
-    from agent.cloud_providers import anthropic_effort_supported
+    from agent.cloud_providers import anthropic_effort_supported, openai_can_stop_thinking
     anthropic = provider == "anthropic" and anthropic_effort_supported(model)
     live = provider == "gemini" and any(x in model for x in ("live", "native-audio"))
     openai = provider == "openai" and model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
@@ -213,7 +213,7 @@ def thinking_controls(provider: str, model: str, local: bool, metadata: Optional
     metadata = metadata or {}
     template_toggle = local and metadata.get("thinking_control") == "chat_template"
     supported = openai or gemini or anthropic or (local and bool(metadata.get("thinking_supported", local_reasoner or template_toggle)))
-    toggle = supported and not (openai and not model.startswith(("gpt-5.1", "gpt-5.2", "gpt-5.6", "gpt-6-sol", "gpt-6-luna"))) and not (gemini and ("-3" in model or "pro" in model or model.startswith("gemini-4-argon")))
+    toggle = supported and not (openai and not openai_can_stop_thinking(model)) and not (gemini and ("-3" in model or "pro" in model or model.startswith("gemini-4-argon")))
     if local and (any(x in model for x in ("qwq", "deepseek-r1", "gpt-oss", "-thinking")) or re.search(r"glm[-_.]5[._-]3(?:\b|[-_.])", model)):
         toggle = False
     if local and "thinking_toggle_supported" in metadata:
@@ -243,9 +243,9 @@ def reasoning_effort_for(endpoint: Endpoint, thinking_enabled: bool, effort: str
             level = mapped
         return level if thinking_enabled else ("none" if controls["toggle"] else "low")
     model = endpoint.model.lower()
-    from agent.cloud_providers import anthropic_effort_supported
+    from agent.cloud_providers import anthropic_effort, anthropic_effort_supported
     if endpoint.provider == "anthropic" and anthropic_effort_supported(model):
-        return {"extra_high": "xhigh", "max": "max", "ultra": "max"}.get(effort, level) if thinking_enabled else "low"
+        return anthropic_effort(model, effort, level) if thinking_enabled else "low"
     # Cloud: only reasoning models accept the parameter.
     if endpoint.provider == "openai" and (model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))):
         if model.startswith(("gpt-6", "gpt-5.6")):
@@ -421,6 +421,17 @@ class ModelTurn:
     provider_blocks: list[dict[str, Any]] = field(default_factory=list)
     provider_state: dict[str, Any] = field(default_factory=dict)
     audio: list[dict[str, Any]] = field(default_factory=list)
+
+
+# What providers call "the reply reached its limit": Claude's API, Google's own name, the Responses API, some gateways.
+# The loop knows one word for it, `length`; a name it doesn't know would pass half an answer off as a finished one.
+_LIMIT_NAMES = {"length", "max_tokens", "max_output_tokens", "model_length", "model_context_window_exceeded"}
+
+
+def end_reason(value: Any) -> str:
+    """A provider's finish reason, with every name for the output limit turned into `length`."""
+    reason = str(value or "")
+    return "length" if reason.lower() in _LIMIT_NAMES else reason
 
 
 # Servers (address and model) that have marked the end of a reply since EchoSpeak started, with a finish reason or
@@ -662,11 +673,10 @@ class ChatClient:
         self.endpoint = endpoint
         # "none" turns thinking off (LM Studio honors it for Gemma/Qwen);
         # low/medium/high set its depth. Dropped automatically if rejected.
-        self.reasoning_effort = reasoning_effort
+        self._effort, self._call_effort = reasoning_effort, threading.local()
+        self._refused_efforts: set[tuple[str, str]] = set()     # (model, effort), learned once for every thread
         self._live = None
-        # What the current call has cost so far ("prompt" and "completion" as the provider reports them, "chars" that
-        # arrived), for a call that ends without a reply. None until the provider accepts it: a refusal costs nothing.
-        self.partial: Optional[dict[str, int]] = None
+        self._costs = threading.local()
         self.on_audio = None
         timeout = settings.request_timeout_seconds()
         self._http = httpx.Client(
@@ -674,6 +684,22 @@ class ChatClient:
             timeout=httpx.Timeout(timeout, connect=15.0),
             headers=(cloud_headers("anthropic", endpoint.api_key) if endpoint.provider == "anthropic" else {"Authorization": f"Bearer {endpoint.api_key or 'not-needed'}"}) | {"Content-Type": "application/json"},
         )
+
+    @property
+    def partial(self) -> Optional[dict[str, int]]:
+        """What this thread's current call has cost so far ("prompt" and "completion" as the provider reports them,
+        "chars" that arrived), for a call that ends without a reply. None until the provider accepts it: a refusal
+        costs nothing. Per thread, because agents answering side by side in a group share one client."""
+        return getattr(self._costs, "partial", None)
+
+    @partial.setter
+    def partial(self, value: Optional[dict[str, int]]) -> None:
+        self._costs.partial = value
+
+    def error_arrived(self) -> None:
+        """The stream sent an error. If nothing came before it, the provider never began a reply and bills nothing."""
+        if self.partial is not None and not any(self.partial.values()):
+            self.partial = None
 
     def close(self) -> None:
         if self._live is not None:
@@ -683,6 +709,21 @@ class ChatClient:
             self._http.close()
         except Exception:
             pass
+
+    @property
+    def reasoning_effort(self) -> str:
+        """The effort of this thread's calls. Per thread, because agents answering side by side in a group share one
+        client, and the loop changes it for a single call ("none": no new thinking phase). A cloud model that always
+        thinks would refuse "none" and gets its lowest effort. One the server already refused is not sent again: ""."""
+        effort = getattr(self._call_effort, "value", self._effort)
+        if effort == "none" and not self.endpoint.local:
+            controls = thinking_controls(self.endpoint.provider, self.endpoint.model, False)
+            effort = "low" if controls["supported"] and not controls["toggle"] else "none"
+        return "" if (self.endpoint.model, effort) in self._refused_efforts else effort
+
+    @reasoning_effort.setter
+    def reasoning_effort(self, value: str) -> None:
+        self._call_effort.value = value
 
     def _prepare_window(self) -> None:
         """Serve the owner's chosen window: point the request at the model variant that has it (once)."""
@@ -721,7 +762,6 @@ class ChatClient:
         # agent can tell the user it can't look at the screenshot (owner, 15 Dec 2026), not an error.
         if has_visual and profile.get("vision") is False:
             self._text_only = True
-        self.partial = None
         raw_messages = messages
         # A model that is text-only, or already refused an image in this chat, gets text notes instead.
         messages = hydrate(messages, images=not getattr(self, "_text_only", False),
@@ -804,8 +844,7 @@ class ChatClient:
                 return self._stream(body, on_reasoning, on_content, cancel, detect_repetition)
             if "reasoning_effort" in body and exc.status == 400 and "reason" in exc.detail.lower():
                 logger.info("Provider rejected reasoning_effort; retrying without it")
-                self.reasoning_effort = ""
-                body.pop("reasoning_effort", None)
+                self._refused_efforts.add((self.endpoint.model, body.pop("reasoning_effort")))
                 return self._stream(body, on_reasoning, on_content, cancel, detect_repetition)
             raise
 
@@ -865,7 +904,9 @@ class ChatClient:
                     # Kept, not skipped: without it a broken reply looks like an empty one.
                     err = chunk["error"]
                     turn.stream_error = str(err.get("message") if isinstance(err, dict) else err)[:300]
+                    self.error_arrived()
                     continue
+                self.partial = seen
                 usage = chunk.get("usage")
                 if isinstance(usage, dict):
                     turn.usage = {
@@ -925,7 +966,7 @@ class ChatClient:
                             slot["arguments"] += str(function["arguments"])
                             seen["chars"] += len(str(function["arguments"]))
                     if choice.get("finish_reason"):
-                        turn.finish_reason = str(choice["finish_reason"])
+                        turn.finish_reason = end_reason(choice["finish_reason"])
                 if stalled and not partial_calls and not turn.finish_reason:
                     turn.finish_reason = "repeated_prose"
                     break

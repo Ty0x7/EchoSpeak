@@ -607,16 +607,18 @@ def _register_query_cancellation(request_id: str, thread_id: str, event: threadi
 
 
 def _release_query_cancellation(request_id: str, event: threading.Event) -> None:
-    with _ACTIVE_QUERY_CANCEL_LOCK:
-        current = _ACTIVE_QUERY_CANCELLATIONS.get(str(request_id))
-        if current is None or current[1] is not event:
-            return
-        _ACTIVE_QUERY_CANCELLATIONS.pop(str(request_id), None)
-    try:
-        from agent.lean import steering
-        steering.request_over(current[0], str(request_id))
-    except Exception:
-        logger.warning("Could not queue the follow-ups of a message that never started", exc_info=True)
+    from agent.lean import steering, stop
+
+    with stop.tracking(threading.Event()):  # quitting waits until the follow-ups are saved
+        with _ACTIVE_QUERY_CANCEL_LOCK:
+            current = _ACTIVE_QUERY_CANCELLATIONS.get(str(request_id))
+            if current is None or current[1] is not event:
+                return
+            _ACTIVE_QUERY_CANCELLATIONS.pop(str(request_id), None)
+        try:
+            steering.request_over(current[0], str(request_id))
+        except Exception:
+            logger.warning("Could not queue the follow-ups of a message that never started", exc_info=True)
 
 
 # === Automation scope ===
