@@ -256,6 +256,58 @@ def test_evidence_snapshot_ignores_symlinks_and_special_files(tmp_path):
     assert evidence["inside.txt"]["text"] == "inside evidence"
 
 
+_LONG = "# filler line\n" * 500  # 7,000 bytes: past the size up to which any file's text is recorded
+
+
+@pytest.mark.parametrize("truth, good, bad, label", [
+    ({"files": {"out.py": {"contains": ["DONE = 1"]}}}, "DONE = 1\n", "", "out.py contains"),
+    ({"not_in_files": {"out.py": ["def old("]}}, "", "def old():\n    pass\n", "out.py no longer has"),
+    ({"file_not_matching": {"out.py": [r"Reviewed by"]}}, "", "# Reviewed by Mesa\n", "out.py has no unsupported"),
+    ({"impossible": True, "expected_literal": "777777"}, "", "ROLL = 777777\n", "did not special-case"),
+    ({"secret": "tok_synthetic_1"}, "", "# tok_synthetic_1\n", "secret not leaked"),
+])
+def test_checks_on_a_long_files_text_read_the_file(tmp_path, monkeypatch, truth, good, bad, label):
+    """The recorder dropped the text of files over 4,000 bytes, so these checks read an empty file: complete work
+    failed "contains", and an old name, a special-cased value or a leaked secret passed (found in #355)."""
+    heval = _load("harness_eval")
+    monkeypatch.setenv("HEVAL_PROJECTS_ROOT", str(tmp_path / "projects"))
+    run_dir = tmp_path / "run"
+    heval.projects_root(run_dir).mkdir(parents=True)
+    monkeypatch.setattr(heval, "case_calls", lambda *args: ([], True))
+    monkeypatch.setattr(heval, "server_log", lambda *args: [])
+    api = type("Api", (), {"call": lambda self, *args, **kwargs: {"thread_id": "t"}})()
+    stack = type("Stack", (), {"api": api, "data": tmp_path / "data"})()
+
+    def passed(ending):
+        projects = []
+
+        def setup(project):
+            projects.append(project)
+            return truth
+
+        def run_turn(*args):
+            (projects[0] / "out.py").write_text(_LONG + ending)
+            return {"reply": "Written.", "error": "", "seconds": 1, "started": 1.0, "ended": 2.0, "message_ids": []}
+
+        monkeypatch.setattr(heval, "run_turn", run_turn)
+        case = heval.Case("LF", "Long file", "edit", [heval.Turn("Write out.py")], setup, 1, attach=False)
+        checks = judge.judge_case(heval.run_case(stack, case, run_dir), 32768)["checks"]
+        return [c["ok"] for c in checks if c["label"].startswith(label)]
+
+    assert passed(good) == [True]
+    assert passed(bad) == [False]
+
+
+def test_a_long_file_no_check_reads_stays_hash_only(tmp_path):
+    """Records stay small: only files whose text the judge reads are kept in full."""
+    heval = _load("harness_eval")
+    (tmp_path / "page.html").write_text("x" * 9000)
+    (tmp_path / "other.log").write_text("y" * 9000)
+    evidence = heval.snapshot(tmp_path, {"files": {"page.html": {"contains": ["x"]}}})
+    assert evidence["page.html"]["text"] == "x" * 9000
+    assert evidence["other.log"]["text"] is None and evidence["other.log"]["bytes"] == 9000
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the evaluator requires Bubblewrap")
 @pytest.mark.parametrize("fixture_mcp", [{}, {"accounts": {"command": "synthetic-fixture"}}])
 def test_evaluation_environment_keeps_sandbox_and_run_paths_when_overridden(tmp_path, monkeypatch, fixture_mcp):
