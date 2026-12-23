@@ -1389,7 +1389,7 @@ export const Dashboard: React.FC<{
   /** Steer: the running turn reads it at its next step and keeps what it has done. */
   const steerFromComposer = async () => {
     const session = activeThreadIdRef.current || activeThreadId;
-    if ((await followUps.steer(input, session)) !== "failed") setInput("");
+    if ((await followUps.steer(input, session, activeRequestIdsRef.current.get(session))) !== "failed") setInput("");
   };
   const runNextQueued = async () => {
     const session = activeThreadIdRef.current || activeThreadId;

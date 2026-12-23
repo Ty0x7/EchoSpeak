@@ -6,10 +6,12 @@ import threading
 import time
 
 import pytest
+from fastapi import HTTPException
 
 from agent.lean import runtime, steering
 from agent.state import get_state_store
 from agent.threads import get_thread_manager
+from api import deps
 from api.routes import chat
 from config import config
 
@@ -290,3 +292,65 @@ def test_a_follow_up_to_the_users_own_run_is_not_kept_for_a_waiting_routine(monk
 
     asyncio.run(asyncio.wait_for(scenario(), 15))
     assert read["mine"] == ["shorter"]
+
+
+@pytest.fixture
+def two_clients(monkeypatch):
+    """The user's message A runs, and B waits behind it, sent by a client on a route that takes a second message
+    (/query, the gateway; /query/stream refuses one)."""
+    thread = get_thread_manager().create_thread(title="Echo", source="web").thread_id
+    go_on, running, read = threading.Event(), threading.Event(), {}
+
+    def run(self, message, *, persona_id):
+        running.set()
+        assert go_on.wait(20)
+        read[message] = [row["text"] for row in steering.take(self.session_id)]
+        return {"response": "ok", "success": True, "messages": [], "execution_id": ""}
+
+    monkeypatch.setattr(runtime.LeanSession, "_run_locked", run)
+    workers = []
+
+    def send(message):
+        request_id, cancel, waits = f"{thread}-{message}", threading.Event(), threading.Event()
+        deps._register_query_cancellation(request_id, thread, cancel)
+
+        def client():
+            try:
+                runtime.LeanSession(agent=None, session_id=thread, request_id=request_id, cancel=cancel,
+                                    emit=lambda _event: waits.set()).run(message)
+            finally:
+                deps._release_query_cancellation(request_id, cancel)
+        workers.append(threading.Thread(target=client, daemon=True))
+        workers[-1].start()
+        return waits
+
+    def play(during_the_wait):
+        send("A")
+        assert running.wait(5) and send("B").wait(5)
+        try:
+            asyncio.run(during_the_wait(thread))
+        finally:
+            go_on.set()
+            for worker in workers:
+                worker.join(5)
+        return read
+    return play
+
+
+def test_a_follow_up_goes_to_the_users_running_message_not_to_another_clients_waiting_one(two_clients):
+    assert two_clients(lambda thread: _steer(thread, "stop editing that file")) == {"A": ["stop editing that file"], "B": []}
+
+
+@pytest.mark.parametrize("target", ["A", "B"])
+def test_a_client_can_say_which_message_the_follow_up_is_for(two_clients, target):
+    async def steer(thread):
+        await chat.steer_query(chat.QuerySteerRequest(thread_id=thread, message="shorter", request_id=f"{thread}-{target}"))
+    assert two_clients(steer) == {"A": [], "B": [], target: ["shorter"]}
+
+
+def test_a_follow_up_for_a_message_that_is_over_is_refused_so_the_client_queues_it(two_clients):
+    async def steer(thread):
+        with pytest.raises(HTTPException) as over:
+            await chat.steer_query(chat.QuerySteerRequest(thread_id=thread, message="shorter", request_id="request-gone"))
+        assert over.value.status_code == 409
+    assert two_clients(steer) == {"A": [], "B": []}
