@@ -25,6 +25,9 @@ export function LocalPictures({ s, save, apiBase }: { s: SettingsMap; save(patch
       const kept = !m.installed && m.removable_bytes > 0;
       const facts = [m.recommended && "Recommended.", !m.tested && "Not tested here yet.", m.fits].filter(Boolean).join(" ");
       return <Row key={m.id} label={m.label} help={<>By {m.maker}. {facts}<br />{m.license.summary} <a href={m.license.url} target="_blank" rel="noreferrer">{m.license.name}</a>
+        {m.license.policy && <> · <a href={m.license.policy} target="_blank" rel="noreferrer">Usage policy</a></>}
+        {m.license.page && <> · <a href={m.license.page} target="_blank" rel="noreferrer">The maker's page</a></>}
+        {m.license.copy && <><br />{m.license.copy}</>}
         {!m.installed && <><br />Download: {gb(m.download_bytes)} GB. You have {gb(pictures.free_bytes)} GB free.</>}
         {m.license.notice && <><br /><small>{m.license.notice}</small></>}
         {!m.installed && m.license.confirm && <><br /><label><input type="checkbox" checked={Boolean(agreed[m.id])} onChange={e => setAgreed(v => ({ ...v, [m.id]: e.target.checked }))} /> {m.license.confirm}</label></>}</>}>

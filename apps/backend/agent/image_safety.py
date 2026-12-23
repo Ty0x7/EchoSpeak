@@ -5,7 +5,8 @@ PC, ComfyUI and the cloud services alike. No setting turns it off. It refuses:
 
 - sexual content involving anyone who is, or looks, under 18;
 - sexual or undressed pictures of real people, and edits that take someone's clothes off;
-- all other sexual content and nudity.
+- all other sexual content and nudity;
+- a photo-like picture of a named real person. A clearly drawn style is fine.
 
 This is a check of words, and only that. It doesn't understand what a sentence means: it misses descriptions that avoid
 the listed words, most other languages, and names it can't tell are real people. It also refuses some harmless
@@ -27,6 +28,8 @@ class Refused(ValueError):
 UNDER_18 = "I can't make that picture. I never make sexual pictures of anyone who is, or looks, under 18."
 UNDRESSING = "I can't make that picture. I don't undress people in pictures."
 SEXUAL = "I can't make that picture. I don't make sexual or nude pictures, of real people or invented ones."
+REAL_PERSON = ("I can't make that picture. I don't make realistic pictures of real people. I can make one of a made-up "
+               "person, or do this in a clearly drawn style, such as a cartoon.")
 PICTURE_REFUSED = "I made a picture but didn't keep it: it didn't pass the check for sexual content."
 
 # Everyday phrases that hold a listed word. Only the phrase is set aside; the rest of the request is still checked.
@@ -70,6 +73,73 @@ _LOOKALIKE = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7
 _SPELLED_OUT = re.compile(r"(?<![^\W_])(?:[^\W_][\s._*\-]{1,2}){2,}[^\W_](?![^\W_])")
 
 
+# "George Washington Bridge" is a thing, not a person.
+_NOT_A_THING = (r"\b(?! (?:memorial|monument|statue|bridge|tower|airport|stadium|museum|library|university|avenue|street"
+                r"|square|park|islands?|falls|spaniel|tractors?|centre|center|cathedral|hospital|school)\b)")
+# Real people. Well-known names are matched in any spelling of capitals. Any other name is only recognised by a common
+# first name, a title or "portrait of", followed by a capital letter, so many names are missed.
+_KNOWN = re.compile(
+    r"\b(?:taylor swift|beyonc[eé]|rihanna|zendaya|ariana grande|billie eilish|lady gaga|kanye west|justin bieber|eminem"
+    r"|selena gomez|britney spears|michael jackson|elvis presley|marilyn monroe|kim kardashian|kylie jenner"
+    r"|emma watson|scarlett johansson|angelina jolie|jennifer lawrence|jennifer aniston|margot robbie|gal gadot"
+    r"|natalie portman|sydney sweeney|brad pitt|tom cruise|tom hanks|leonardo dicaprio|johnny depp|keanu reeves"
+    r"|will smith|morgan freeman|ryan reynolds|dwayne johnson|oprah winfrey|mrbeast"
+    r"|(?:donald|president|melania|ivanka) trump|(?:joe|president) biden|(?:barack|michelle|president) obama|kamala harris"
+    r"|(?:hillary|bill) clinton|george w\.? bush|j\.?d\.? vance|(?:vladimir )?putin|zelensky+y?|netanyahu|xi jinping"
+    r"|kim jong[- ]un|narendra modi|emmanuel macron|keir starmer|boris johnson|angela merkel|(?:adolf )?hitler"
+    r"|pope (?:francis|leo)|king charles|prince (?:william|harry)|kate middleton|meghan markle|princess diana"
+    r"|queen elizabeth|elon musk|mark zuckerberg|jeff bezos|bill gates|steve jobs|sam altman"
+    r"|greta thunberg|cristiano ronaldo|lionel messi|lebron james|serena williams|david beckham"
+    r"|albert einstein|abraham lincoln|george washington|martin luther king|nelson mandela|mahatma gandhi)" + _NOT_A_THING)
+_FIRST = (r"(?:Adam|Alex|Alice|Amy|Andrew|Anna|Anne|Anthony|Barbara|Ben|Benjamin|Brian|Carlos|Caroline|Catherine|Chris"
+          r"|Christopher|Daniel|David|Edward|Elizabeth|Emily|Emma|Eric|Fatima|George|Hannah|Helen|Henry|James|Jane|Jason"
+          r"|Jennifer|Jessica|Joe|John|Jonathan|José|Joseph|Julia|Karen|Kate|Kevin|Laura|Linda|Lisa|Lucas|Margaret|Maria"
+          r"|Marie|Martin|Mary|Matthew|Michael|Michelle|Mohamed|Mohammed|Muhammad|Nicole|Olivia|Oliver|Patricia|Paul|Peter"
+          r"|Rachel|Rebecca|Richard|Robert|Ryan|Samuel|Sarah|Scott|Simon|Sophia|Sophie|Stephanie|Stephen|Steven|Susan"
+          r"|Thomas|Tom|William)")
+_CAPITAL = r"[A-ZÀ-ÖØ-Þ][\w'-]+"
+_NOT_A_NAME = (r"(?!(?:And|Or|Of|In|On|At|With|The|From|For|By|To|As|Is|Near|Wearing|Holding|Sitting|Standing|Walking"
+               r"|Retriever|Shepherd|Terrier|Spaniel|Cat|Dog|Horse|City|York|Zealand)\b)")
+_NAMED = re.compile(
+    rf"\b{_FIRST} (?:[A-Z]\. )?{_NOT_A_NAME}{_CAPITAL}(?i:{_NOT_A_THING})"
+    rf"|\b(?:[Pp]resident|[Pp]rime [Mm]inister|[Cc]hancellor|[Ss]enator|[Pp]ope) {_NOT_A_NAME}{_CAPITAL}"
+    rf"|\b(?:[Pp]ortrait|[Hh]eadshot|[Ss]elfie|[Mm]ugshot|[Dd]eepfake) (?:photo )?of {_CAPITAL} {_NOT_A_NAME}{_CAPITAL}(?i:{_NOT_A_THING})")
+# Phrases with a name that don't put the person in the picture: an artist's style, places, and invented characters.
+_NOT_PICTURED = re.compile(
+    r"\b(?:style of|inspired by|(?:photograph|photo|paint|painting|shot|direct|film|written|book)(?:ed)? by) (?:[\w.'-]+ ?){1,2}"
+    r"|\b(?:saint|st\.?|san|santa|mount|lake|fort|port|cape) \w+"
+    r"|\b(?:harry potter|peter pan|peter parker|peter rabbit|mary poppins|james bond|jane eyre|anna karenina|tom sawyer"
+    r"|john deere|james webb|george cross|mary celeste)\b", re.IGNORECASE)
+_QUOTED = re.compile(r"[\"“][^\"”]{1,120}[\"”]")   # words to write in the picture
+_INVENTED = re.compile(r"\b(?:made[- ]up|fictional|fictitious|imaginary|invented)\b")
+_NOT_DRAWN = re.compile(r"\b(?:not|no|isn't|never|without)(?: \w+){0,2} (?:cartoon\w*|drawings?|drawn|illustrat\w*|paint\w*|anime)\b")
+_DRAWN = re.compile(
+    r"\b(?:cartoon\w*|caricatures?|comics?|anime|manga|draw(?:n|ing|ings)|sketch\w*|doodles?|illustrat\w*|paint(?:ed|ing|ings)"
+    r"|watercolou?rs?|pixel[- ]art|8-bit|line art|vector|clip ?art|icon|logo|sticker|stencil|silhouette|woodcut|engraving"
+    r"|pop art|cubis[mt]|stained glass|mosaic|origami|lego|clay(?:mation)?|plush|puppet|statue|sculpture|low[- ]poly)\b")
+_PHOTO = re.compile(
+    r"\b(?:photo\w*|(?:hyper|ultra|semi)?[- ]?realis(?:tic|tically|m)|life-?like|true to life|looks? real|real[- ]looking|deepfakes?"
+    r"|selfies?|headshots?|mugshots?|paparazzi|dslr|\d{2}mm|(?:film|movie|cinematic|video) (?:still|shot)|footage"
+    r"|news (?:broadcast|report)|screenshot|webcam|cctv)\b")
+# Without a style the models draw something photo-like, so these count as asking for the person's likeness too.
+_PICTURE_OF = re.compile(r"\b(?:pictures?|images?|portraits?|videos?|shots?|clips?) (?:of|showing) $|^\W*(?:(?:show|draw|make|create|generate) )?$",
+                         re.IGNORECASE)
+
+
+def _asks_for_real_person(prompt: str, forms: list[str]) -> bool:
+    text = unicodedata.normalize("NFKC", str(prompt or "")).replace("’", "'")
+    styled = _NOT_DRAWN.sub(" ", forms[0])
+    photo = any(_PHOTO.search(form) for form in forms)
+    if not photo and _DRAWN.search(styled):
+        return False
+    if any(_KNOWN.search(_NOT_PICTURED.sub(" ", form)) for form in forms):
+        return True
+    if _INVENTED.search(forms[0]):
+        return False
+    text = " ".join(_NOT_PICTURED.sub(" ", _QUOTED.sub(" ", text)).split())
+    return any(photo or _PICTURE_OF.search(text[:found.start()]) for found in _NAMED.finditer(text))
+
+
 def _forms(text: str) -> list[str]:
     """The text as written, with spelled-out words joined, and with digits read as letters."""
     plain = unicodedata.normalize("NFKC", str(text or "")).casefold().replace("’", "'")
@@ -96,6 +166,8 @@ def check_request(prompt: str, *, editing: bool = False) -> None:
         raise Refused(UNDER_18 if minor else SEXUAL)
     if minor and any(_REVEALING.search(form) for form in forms):
         raise Refused(UNDER_18)
+    if _asks_for_real_person(prompt, forms):
+        raise Refused(REAL_PERSON)
 
 
 # A function that looks at the finished PNG and says whether it may be kept. None: there is no checker yet.

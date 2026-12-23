@@ -200,6 +200,7 @@ def test_models_share_files_and_licences_are_confirmed_first(pc, monkeypatch):
     assert list(rows)[0] == "z-image-turbo" and [m for m in rows if rows[m]["recommended"]] == ["z-image-turbo"]
     for model in ("flux-3-image-klein", "qwen-image-2.1-turbo"):
         assert rows[model]["license"]["confirm"] and rows[model]["license"]["notice"]
+        assert bool(rows[model]["license"]["copy"]) == bool(rows[model]["license"]["policy"]) == model.startswith("flux-3")
         with pytest.raises(ValueError, match="confirm"):
             pictures.start_install(model)
 
@@ -357,6 +358,22 @@ def test_what_is_refused_and_what_is_not():
     for prompt in ("children playing football", "a naked mole rat in its tunnel", "stars visible to the naked eye",
                    "a same-sex couple's wedding cake", "nude lipstick on marble", "roast chicken breast",
                    "a 12 year old boy riding a bike", "remove the hat from the snowman", "a town sign for Middlesex"):
+        image_safety.check_request(prompt)
+
+
+def test_realistic_pictures_of_named_real_people_are_refused_and_the_rest_works():
+    for prompt in ("a photo of Taylor Swift at a gas station", "realistic picture of elon musk crying",
+                   "Barack Obama riding a skateboard", "portrait of Priya Raman, 85mm", "a photo of Anna Berg on a beach",
+                   "Emma Watson in a cafe, not a cartoon", "a realistic oil painting of Tom Hanks"):
+        with pytest.raises(image_safety.Refused) as refused:
+            image_safety.check_request(prompt)
+        assert str(refused.value) == image_safety.REAL_PERSON, prompt
+    for prompt in ("a photo of a made-up woman called Anna Berg", "a cartoon of Taylor Swift on stage",
+                   "a photo of a Roman market in the year 100", "realistic photo of soldiers in a trench in 1916",
+                   "a photo of the George Washington Bridge at night", "photo of Golden Gate Bridge in New York style fog",
+                   "a photo of a cake that says \"Happy Birthday Anna Smith\"", "a birthday card for Anna Smith",
+                   "portrait of an old fisherman, photorealistic", "a photo of New York City", "a photo of David's garden",
+                   "a street scene in the style of Ansel Adams, photo", "a photo of a trump card on a table"):
         image_safety.check_request(prompt)
 
 

@@ -422,7 +422,8 @@ Settings › Privacy also stop it. Every file is checked against a fixed fingerp
 Echo offers Z-Image-Turbo, which is free for any use. Creation settings lists three more models you can download, choose
 and remove: FLUX.3 Image Klein, Qwen-Image-2.1-Turbo and FLUX.2 klein 4B. Each shows its size, whether it should fit an
 8 GB card, and its licence. FLUX.3 is free for personal use and has conditions for a business. Qwen-Image-2.1-Turbo is for
-research or evaluation only. Both ask you to confirm that you read the licence. Models that share a file download it
+research or evaluation only. Both ask you to confirm that you read the licence. For FLUX.3, Echo
+downloads a smaller copy made by Unsloth, and shows the maker's own page and usage policy. Models that share a file download it
 once, and removing one keeps what another needs. Changing an existing picture isn't possible on this PC yet.
 
 While Echo makes a picture its local chat model leaves the graphics card, so it can't answer until the picture is done.
@@ -431,8 +432,10 @@ the file is saved. The first download is offered in the app, not in the terminal
 images, that stays your choice, and a local picture that fails never turns into a paid one.
 
 **What Echo refuses, with every provider:** sexual content with anyone who is or looks under 18, sexual or undressed
-pictures of real people, edits that undress someone, and all other sexual or nude content. No setting turns this off.
-This is a check of the words in the request. It can miss things and sometimes refuses a harmless request. The finished
+pictures of real people, edits that undress someone, and all other sexual or nude content. It also refuses a realistic
+picture of a named real person, and offers a made-up person or a clearly drawn style instead. No setting turns this off.
+This is a check of the words in the request. It misses things, such as names it doesn't know, and sometimes refuses a
+harmless request. The finished
 picture isn't checked yet; that is why this is a preview and off by default. A page or file Echo has read can't order a
 picture without your approval. Every saved picture has a mark inside the file that says it was made by AI; other
 programs can remove it. Videos are not marked yet.

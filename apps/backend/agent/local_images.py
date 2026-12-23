@@ -67,7 +67,8 @@ class Model:
     options: tuple[str, ...]
     steps: int
     fits: str                    # on an 8 GB card, in plain words
-    license: dict[str, str]      # name, url, summary; "confirm": what the person must say yes to; "notice": shown with it
+    license: dict[str, str]      # name, url, summary; "confirm": what the person must say yes to; "notice": shown
+                                 # with it; "page" and "policy": the maker's own; "copy": who made the file we fetch
     tested: bool = False         # made pictures with these files and this engine release
     suggest: bool = True         # may be used without being chosen; False: only ever the person's own choice
 
@@ -129,10 +130,14 @@ MODELS = {m.id: m for m in (
           ("--cfg-scale", "1.0", "--sampling-method", "euler"), 16, "Should fit an 8 GB card.",
           {"name": "FLUX Kommunity License",
            "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md",
+           "page": "https://huggingface.co/black-forest-labs/flux-3-image-klein",
+           "policy": "https://bfl.ai/legal/usage-policy",
            "summary": "Free for personal use. A business may use the pictures only while it earns less than US$5 million a "
-                      "year, and must filter or review them and say they were made by AI where the law asks for it. The "
-                      "maker can end the licence.",
-           "confirm": "I've read the licence and agree to it.",
+                      "year, and must filter or review them and say they were made by AI where the law asks for it. Not for "
+                      "military use, surveillance or anything illegal. The maker can end the licence. Its own page asks "
+                      "people to accept these terms before downloading, so Echo asks you here.",
+           "copy": "The copy Echo downloads is a smaller version made by Unsloth, not by Black Forest Labs.",
+           "confirm": "I've read the licence and the usage policy, and I agree to them.",
            "notice": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright "
                      "Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR "
                      "OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN "
@@ -259,7 +264,7 @@ def status() -> dict[str, Any]:
             "id": m.id, "label": m.label, "maker": m.maker, "installed": installed(m.id),
             "recommended": m.id == RECOMMENDED, "tested": m.tested, "fits": m.fits, "download_bytes": _remaining(m),
             "removable_bytes": sum(_on_disk(f) for f in _own_files(m)),
-            "license": {"confirm": "", "notice": "", **m.license},
+            "license": {"confirm": "", "notice": "", "page": "", "policy": "", "copy": "", **m.license},
         } for m in MODELS.values()],
     }
 

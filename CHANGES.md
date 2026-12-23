@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-**Echo can make pictures on this PC (preview, off by default).** Ask for a picture and Echo offers one download, shows its size first, and then makes the picture itself: free, and nothing is uploaded. The chat model steps aside while it works, Stop frees the graphics card, and every saved picture is marked as made by AI. Sexual content, and undressing people, is now refused with every picture and video provider. Finished pictures are not checked yet, so this stays a preview. Four models to choose from, each with its own Download button, size and licence. Linux with an 8 GB NVIDIA card only.
+**Echo can make pictures on this PC (preview, off by default).** Ask for a picture and Echo offers one download, shows its size first, and then makes the picture itself: free, and nothing is uploaded. The chat model steps aside while it works, Stop frees the graphics card, and every saved picture is marked as made by AI. Sexual content, and undressing people, is now refused with every picture and video provider, and so are realistic pictures of named real people; a drawn style still works. Finished pictures are not checked yet, so this stays a preview. Four models to choose from, each with its own Download button, size and licence. Linux with an 8 GB NVIDIA card only.
 
 **Desktop: a winter look on a new chat.** From 1 December to 6 January it snows behind the message box, with a lit Christmas tree, a snowman and a hat for the 8-bit Echo. Hide at the bottom turns it off, and stays off. It stops while you can't see it, and stands still with reduced motion.
 
