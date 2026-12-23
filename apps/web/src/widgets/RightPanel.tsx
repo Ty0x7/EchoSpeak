@@ -1,112 +1,10 @@
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { LeanMessageData, LeanSegment } from "../lean/types";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { ArtifactPanel, type OpenArtifact } from "./ArtifactPanel";
 import { ResearchPanel } from "./ResearchPanel";
-import { WorkPanel } from "./WorkPanel";
+import { ActivityView, type ActivityContext, type ActivityItem } from "./Activity";
 import { ResultsPanel } from "../workbench/Results";
 import { ObservationView } from "./ObservationCard";
-import { TraceView } from "./TraceView";
 import type { ObservationRef } from "./types";
-
-/** One tool run shown in the Activity tab. */
-export type ActivityItem = {
-  id: string;
-  agent: string;
-  name: string;
-  label: string;
-  status: "running" | "done" | "failed";
-  output: string;
-  startedAt: number;
-  durationMs?: number;
-};
-
-export const TERMINAL_TOOLS = new Set(["terminal", "process_start", "process_output", "process_stop"]);
-const TERMINAL = TERMINAL_TOOLS;
-const FILES = /^(file_|artifact_|checkpoint_undo|project_)/;
-const WEB = new Set(["web_search", "safe_web_fetch", "browse_task", "youtube_transcript", "weather_live", "sports_live", "stock_history", "product_search", "video_search", "image_search"]);
-
-export type ActivityFilter = "all" | "terminal" | "files" | "web" | "timing";
-export const activityKind = (name: string): Exclude<ActivityFilter, "all"> | "other" =>
-  TERMINAL.has(name) ? "terminal" : FILES.test(name) ? "files" : WEB.has(name) ? "web" : "other";
-
-/** The newest finished reply in a chat: the one the Timing view explains. */
-export function lastReplyId(messages: (LeanMessageData | undefined)[]): string {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message && message.status !== "streaming" && /^msg_[a-f0-9]{12}$/.test(message.messageId)) return message.messageId;
-  }
-  return "";
-}
-
-/** Tool runs from a chat's messages (history + the live reply), oldest first. */
-export function collectActivity(messages: (LeanMessageData | undefined)[]): ActivityItem[] {
-  const items: ActivityItem[] = [];
-  const seen = new Set<string>();
-  for (const message of messages) {
-    if (!message) continue;
-    for (const seg of message.segments as LeanSegment[]) {
-      if (seg.kind !== "tool") continue;
-      const key = seg.id || `${message.messageId}-${seg.startedAt}-${seg.name}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push({ id: key, agent: message.agent.name || "Echo", name: seg.name, label: seg.label, status: seg.status, output: seg.output, startedAt: seg.startedAt, durationMs: seg.durationMs });
-    }
-  }
-  return items.sort((a, b) => a.startedAt - b.startedAt);
-}
-
-const fmt = (ms?: number) => (!ms ? "" : ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
-
-function ActivityRow({ item, defaultOpen }: { item: ActivityItem; defaultOpen: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const kind = activityKind(item.name);
-  return (
-    <li className="rp-act" data-status={item.status} data-kind={kind}>
-      <button type="button" className="rp-act-head" onClick={() => setOpen((v) => !v)} aria-expanded={open} disabled={!item.output}>
-        <span className="rp-act-state" aria-hidden>{item.status === "running" ? <span className="lm-spin" /> : item.status === "done" ? "✓" : "✕"}</span>
-        <span className="rp-act-label">{item.label}</span>
-        <small>{item.agent}{item.durationMs ? ` · ${fmt(item.durationMs)}` : ""}</small>
-      </button>
-      {open && item.output ? <pre className={`rp-act-out${kind === "terminal" ? " is-terminal" : ""}`}>{item.output}</pre> : null}
-    </li>
-  );
-}
-
-export function ActivityView({ items, active = true, apiBase = "", sessionId = "", replyId = "" }: { items: ActivityItem[]; active?: boolean; apiBase?: string; sessionId?: string; replyId?: string }) {
-  const [filter, setFilter] = useState<ActivityFilter>("all");
-  const listRef = useRef<HTMLDivElement>(null);
-  const shown = useMemo(() => (filter === "all" || filter === "timing" ? items : items.filter((i) => activityKind(i.name) === filter)), [items, filter]);
-  const running = items.some((i) => i.status === "running");
-  useLayoutEffect(() => {
-    const el = listRef.current;
-    if (el && running && active) el.scrollTop = el.scrollHeight;
-  }, [items, running, active]);
-  const count = (f: ActivityFilter) => (f === "all" ? items.length : items.filter((i) => activityKind(i.name) === f).length);
-  return (
-    <div className="rp-activity">
-      <div className="rp-filters" role="radiogroup" aria-label="Show">
-        {(["all", "terminal", "files", "web"] as ActivityFilter[]).map((f) => (
-          <button key={f} type="button" role="radio" aria-checked={filter === f} className={filter === f ? "is-on" : ""} onClick={() => setFilter(f)}>
-            {f === "all" ? "All" : f === "terminal" ? "Terminal" : f === "files" ? "Files" : "Web"}
-            <small>{count(f)}</small>
-          </button>
-        ))}
-        {apiBase ? <button type="button" role="radio" aria-checked={filter === "timing"} className={filter === "timing" ? "is-on" : ""} onClick={() => setFilter("timing")}>Timing</button> : null}
-      </div>
-      <div className="rp-act-list" ref={listRef}>
-        {filter === "timing" ? (
-          <TraceView apiBase={apiBase} sessionId={sessionId} messageId={replyId} />
-        ) : shown.length === 0 ? (
-          <div className="ap-empty">{items.length ? "Nothing of this kind in this chat." : "When agents run commands, edit files or search, each step shows up here."}</div>
-        ) : (
-          <ol>
-            {shown.map((item, i) => <ActivityRow key={item.id} item={item} defaultOpen={activityKind(item.name) === "terminal" && i >= shown.length - 2} />)}
-          </ol>
-        )}
-      </div>
-    </div>
-  );
-}
 
 export const RIGHT_PANEL_DEFAULT = 440;
 export const RIGHT_PANEL_MIN = 320;
@@ -151,6 +49,7 @@ export function RightPanel({
   artifact,
   observation,
   activity,
+  activityContext,
   replyId = "",
   onEditArtifact,
   onOpenArtifact = () => {},
@@ -169,7 +68,9 @@ export function RightPanel({
   artifact: OpenArtifact | null;
   observation?: ObservationRef | null;
   activity: ActivityItem[];
-  /** Newest finished reply, for the Timing view. */
+  /** What Activity says about now: the live run, the chat and the people in it. */
+  activityContext: ActivityContext;
+  /** Newest finished reply, for "Where the time went". */
   replyId?: string;
   onEditArtifact?(id: string, version: number, passage?: string): void;
   /** Open a result from the Results list. */
@@ -299,8 +200,7 @@ export function RightPanel({
           <ResearchPanel key={sessionId} apiBase={apiBase} sessionId={sessionId} active={active === "research"} />
         </div>
         <div className="rp-tab-panel" role="tabpanel" id={`${panelId}-activity`} {...(workbench ? { "aria-label": "Activity" } : { "aria-labelledby": `${panelId}-activity-tab` })} hidden={active !== "activity"}>
-          <WorkPanel apiBase={apiBase} sessionId={sessionId} active={active === "activity"} />
-          <ActivityView key={sessionId} items={activity} active={active === "activity"} apiBase={apiBase} sessionId={sessionId} replyId={replyId} />
+          <ActivityView key={sessionId} items={activity} active={active === "activity"} apiBase={apiBase} sessionId={sessionId} replyId={replyId} context={activityContext} />
         </div></>}
         </>}
       </div>

@@ -171,3 +171,81 @@ export function activityHeadline(parts: StepItem[], seconds: (ms: number) => str
   const time = ms >= 1000 ? ` for ${seconds(ms)}` : "";
   return { title: tools.length ? `Worked${time}` : `Thought${time}`, detail: stepsSummary(tools) };
 }
+
+/** Tools whose saved label is the call itself, "find_tools(query=…)": while it runs, and once done. */
+const PLAIN: Record<string, [string, string]> = {
+  find_tools: ["Looking for the right tool", "Looked for the right tool"],
+  set_objective: ["Setting the goal", "Set the goal"],
+  read_skill: ["Reading a how-to", "Read a how-to"],
+  propose_skill: ["Suggesting a how-to", "Suggested a how-to"],
+  read_output: ["Reading the rest of a result", "Read the rest of a result"],
+  chat_search: ["Searching older chats", "Searched older chats"],
+  agent_notes: ["Using its notes", "Used its notes"],
+  assign_tasks: ["Handing out the tasks", "Handed out the tasks"],
+  complete_task: ["Finishing a task", "Finished a task"],
+  message_agent: ["Writing to a teammate", "Wrote to a teammate"],
+  spawn_workers: ["Starting helpers", "Started helpers"],
+  work_status: ["Checking the task", "Checked the task"],
+  computer_action: ["Using the computer", "Used the computer"],
+  take_screenshot: ["Taking a picture of the screen", "Took a picture of the screen"],
+  read_image: ["Looking at a picture", "Looked at a picture"],
+  vision_qa: ["Looking at a picture", "Looked at a picture"],
+  propose_agent_change: ["Suggesting a change to an agent", "Suggested a change to an agent"],
+  browse_task: ["Using a web page", "Used a web page"],
+  youtube_transcript: ["Reading a video's text", "Read a video's text"],
+  weather_live: ["Checking the weather", "Checked the weather"],
+  sports_live: ["Checking the scores", "Checked the scores"],
+};
+const spaced = (text: string) => text.replace(/_+/g, " ").trim();
+
+/** A step in words. Labels that are only a call, also in older chats, become a sentence; the others stay as saved. */
+export function plainLabel(seg: Pick<ToolSeg, "name" | "label" | "doneLabel" | "status">): string {
+  const label = seg.status === "done" && seg.doneLabel ? seg.doneLabel : seg.label;
+  if (label !== seg.name && !label.startsWith(`${seg.name}(`)) return label;
+  const done = seg.status === "done" ? 1 : 0;
+  const known = PLAIN[seg.name];
+  if (known) return known[done];
+  const [, server, ...tool] = seg.name.startsWith("mcp__") ? seg.name.split("__") : [];
+  return `${done ? "Used" : "Using"} ${tool.length ? `${spaced(tool.join(" "))} from ${spaced(server)}` : spaced(seg.name)}`;
+}
+
+export type StepWords = { title: string; detail: string };
+const count = (text: string, word: string) => Number((text.match(new RegExp(`([\\d,]+) ${word}`))?.[1] || "0").replace(/,/g, ""));
+
+/** A command's result starts with "[exit code 1 · 1.2s · this PC · /folder]": how it ended and where, apart from what it printed. */
+export function commandOutput(output: string): { exit: string; where: string; text: string } {
+  const head = output.match(/^\s*\[([^\]\n]*) · (sandbox|this PC) ·[^\]\n]*\]\n?/);
+  return head ? { exit: head[1].match(/exit code (-?\d+)/)?.[1] || "", where: head[2] === "this PC" ? "on this PC" : "in sandbox", text: output.slice(head[0].length) } : { exit: "", where: "", text: output };
+}
+
+/** One line of Activity: what happened, and what came of it. */
+export function stepWords(seg: Pick<ToolSeg, "name" | "label" | "doneLabel" | "status" | "summary" | "where" | "detail"> & { output?: string }): StepWords {
+  const label = plainLabel(seg);
+  const command = label.match(/`([\s\S]+)`/)?.[1] || "";
+  const summary = seg.summary || "";
+  const title = label.replace(/`/g, "");
+  if (seg.status === "running") return { title, detail: seg.detail || "" };
+  if (seg.status === "failed" && /^\s*Not run: /.test(seg.output || "")) {
+    // "Not run: Resource project:… is held: a process another chat started is still running (…)": only the reason.
+    const why = (seg.output || "").trim().replace(/^Not run: /, "").replace(/^Resource .*? is held: /, "").split(/ \(work |\n/)[0];
+    return { title: `Did not run: ${title.replace(/^Running /, "")}`, detail: why.charAt(0).toUpperCase() + why.slice(1) };
+  }
+  if (command) {
+    const ran = commandOutput(seg.output || "");
+    const where = seg.where || ran.where;
+    // The runner's own last line counts; a failed command's saved summary is only its first line.
+    const checks = summary.startsWith("Tests:") ? summary : ran.exit && ran.exit !== "0" ? ran.text.match(/^[=\s]*((?:\d+ (?:passed|failed|errors?|skipped|warnings?),?\s*)+)(?:in [\d.]+\s*s\b.*)?[=\s]*$/m)?.[1] || "" : "";
+    const failed = count(checks, "failed");
+    const passed = count(checks, "passed");
+    if (failed || passed) return { title: failed ? `Ran the checks: ${failed} of ${failed + passed} failed` : `Ran the checks: all ${passed} passed`, detail: [command, where].filter(Boolean).join(" · ") };
+    if (ran.text.includes("Stopped by the user:")) return { title: title.replace(/^Running /, "Ran "), detail: ["Stopped by you", where].filter(Boolean).join(" · ") };
+    if (ran.exit && ran.exit !== "0") return { title: title.replace(/^Running /, "Ran "), detail: [`Ended with an error (code ${ran.exit})`, where].filter(Boolean).join(" · ") };
+  }
+  if (seg.status === "failed" && !summary) return { title, detail: seg.name === "ask_user" ? "It stopped before you answered" : "Did not finish" };
+  return { title, detail: [summary, seg.where].filter(Boolean).join(" · ") };
+}
+
+const JOINED: Record<string, string> = { file_read: "file_read", file_write: "file_edit", file_edit: "file_edit", safe_web_fetch: "safe_web_fetch" };
+/** Finished steps that read as one line when they follow each other ("Changed 2 files"); "" for the others. A delete is never folded in. */
+export const joinKind = (name: string) => JOINED[name] || "";
+export const joinedLabel = (name: string, n: number) => bucketOf(name)?.[2](n) || "";

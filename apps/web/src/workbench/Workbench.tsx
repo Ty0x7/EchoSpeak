@@ -276,9 +276,9 @@ function Changes({ apiBase }: { apiBase: string }) {
   </div>;
 }
 
-function Browser({ apiBase }: { apiBase: string }) {
-  const [address, setAddress] = useState("http://127.0.0.1:3000");
-  const [url, setUrl] = useState("");
+function Browser({ apiBase, start = "" }: { apiBase: string; start?: string }) {
+  const [address, setAddress] = useState(start || "http://127.0.0.1:3000");
+  const [url, setUrl] = useState(() => previewUrl(start, apiBase) || "");   // shown once the privacy mode is known to allow it
   const [error, setError] = useState("");
   const [allowed, setAllowed] = useState(false);
   useEffect(() => {
@@ -368,7 +368,7 @@ function ToolContent({ apiBase, active }: { apiBase: string; active: Surface }) 
     case "file": return <FileView key={active.path} apiBase={apiBase} path={active.path || ""} />;
     case "diff": return <Changes key={contextKey(context)} apiBase={apiBase} />;
     case "terminal": return <TerminalDock apiBase={apiBase} side />;
-    case "browser": return <Browser apiBase={apiBase} />;
+    case "browser": return <Browser key={active.id} apiBase={apiBase} start={active.path} />;
     case "pull_requests": return <PullRequests apiBase={apiBase} />;
     case "usage": return <Usage apiBase={apiBase} />;
     default: return null;

@@ -609,7 +609,14 @@ def _journal_response(request_id: str, session: str, after: int, replay: bool = 
 @router.get("/query/runs")
 def query_runs(thread_id: str):
     from agent.query_journal import get_query_journal
-    return {"items": get_query_journal().list(_normalize_thread_id(thread_id))}
+    session = _normalize_thread_id(thread_id)
+    items = get_query_journal().list(session)
+    if items and items[0]["status"] == "interrupted":
+        # An answer that goes on after a restart, or a routine, has no run of its own here. Without this the cut-off run
+        # stays the newest one, and every start shows it again under the later answer.
+        last = next(iter(get_state_store().list_executions(session, limit=1)), None)
+        items[0]["continued"] = bool(last and last.created_at > items[0]["updated"])
+    return {"items": items}
 
 
 @router.get("/query/runs/{request_id}/events")

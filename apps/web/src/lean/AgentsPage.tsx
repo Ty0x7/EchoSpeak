@@ -6,6 +6,7 @@ import { describeSchedule } from "../settings/SettingsPanel";
 import { agentAbilities, agentJob, agentNow, chatTitle, chatsWith, groupsWith, plainSchedule, type RoutineRow } from "../app/chatList";
 import type { OverviewRow } from "../app/sessionOverview";
 import type { LeanPersona, LeanRoom } from "./types";
+import { AllTasks } from "../widgets/work";
 import "./agentsPage.css";
 
 type Props = {
@@ -19,6 +20,7 @@ type Props = {
   onEdit(agent: LeanPersona): void;
   onNewAgent(): void;
   onRoutines(): void;
+  apiBase: string;
 };
 
 /** Seconds from the backend, milliseconds for the screen. */
@@ -43,7 +45,7 @@ function Groups({ rooms, agents, onOpen }: { rooms: LeanRoom[]; agents: LeanPers
 }
 
 /** The team: one card per agent, with its job, what it is doing now and its chats. */
-function Team({ agents, rooms, chats, onAgent, onNewChat, onOpenGroup, onNewAgent }: Props) {
+function Team({ agents, rooms, chats, onAgent, onNewChat, onOpenChat, onOpenGroup, onNewAgent, apiBase }: Props) {
   const team = agents.slice().sort((a, b) => Number(b.id === "echo") - Number(a.id === "echo"));
   const groups = groupsWith(rooms);
   return (
@@ -73,6 +75,7 @@ function Team({ agents, rooms, chats, onAgent, onNewChat, onOpenGroup, onNewAgen
       </div>
       {groups.length ? <section className="ap-section" aria-label="Working together"><h2>Working together</h2>
         <div className="ap-list"><Groups rooms={groups} agents={agents} onOpen={onOpenGroup} /></div></section> : null}
+      <AllTasks apiBase={apiBase} people={agents} onOpenChat={onOpenChat} chatName={id => { const chat = chats.find(row => row.thread_id === id); return chat ? chatTitle(chat) : ""; }} />
     </PageShell>
   );
 }

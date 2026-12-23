@@ -27,7 +27,7 @@ describe("project report references", () => {
     expect(SECTIONS).toEqual(["Work", "Files", "Conversations", "Research", "Routines"]);
   });
   it("reuses the right panel without showing an unrelated chat context", () => {
-    const html = renderToStaticMarkup(<RightPanel apiBase="http://api" sessionId="unrelated-chat" tab="research" onTab={() => {}} artifact={{ id: "report" }} activity={[]} width={460} onWidth={() => {}} measureRoom={() => ({ room: 1200, scale: 1 })} overlay={false} onClose={() => {}} resourceOnly />);
+    const html = renderToStaticMarkup(<RightPanel apiBase="http://api" sessionId="unrelated-chat" tab="research" onTab={() => {}} artifact={{ id: "report" }} activity={[]} activityContext={{ live: null, title: "", people: [], assistant: "Echo", onStop() {}, onChanged() {}, onOpenAddress() {} }} width={460} onWidth={() => {}} measureRoom={() => ({ room: 1200, scale: 1 })} overlay={false} onClose={() => {}} resourceOnly />);
     expect(html.includes('data-tab="artifact"')).toBe(true);
     expect(html.includes('data-tab="research"')).toBe(false);
     expect(html.includes('data-tab="activity"')).toBe(false);

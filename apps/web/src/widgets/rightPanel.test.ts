@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_MIN, RIGHT_PANEL_MIN, activityKind, clampPanelWidth, collectActivity } from "./RightPanel";
+import { CHAT_MIN, RIGHT_PANEL_MIN, clampPanelWidth } from "./RightPanel";
+import { collectActivity } from "./Activity";
 
 describe("right panel", () => {
   it("keeps the chat at least CHAT_MIN wide and the panel at least its minimum", () => {
@@ -17,9 +18,5 @@ describe("right panel", () => {
       undefined,
     ]);
     expect(items.map((i) => i.id)).toEqual(["t1", "t2"]);
-    expect(activityKind("terminal")).toBe("terminal");
-    expect(activityKind("file_edit")).toBe("files");
-    expect(activityKind("product_search")).toBe("web");
-    expect(activityKind("memory_save")).toBe("other");
   });
 });

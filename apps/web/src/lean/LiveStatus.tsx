@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { AgentAvatar } from "./LeanMessage";
-import { pendingInteractions, phaseOf } from "./steps";
+import { pendingInteractions, phaseOf, plainLabel } from "./steps";
 import type { LeanAgentRef, LeanLiveState, LeanMessageData, LeanSegment } from "./types";
 
 /** The same words the message shows: the running step and its live line, or the phase between steps. */
@@ -9,7 +9,7 @@ function activityOf(msg: LeanMessageData): string {
   const last = msg.segments[msg.segments.length - 1] as LeanSegment | undefined;
   if (!last) return msg.role === "merge" ? `${name} is summarizing` : `${name} is starting`;
   if (last.kind === "thinking") return `${name} is thinking it through`;
-  if (last?.kind === "tool" && last.status === "running") return last.detail ? `${last.label} · ${last.detail}` : last.label;
+  if (last?.kind === "tool" && last.status === "running") return [plainLabel(last), last.detail].filter(Boolean).join(" · ");
   if (last?.kind === "approval" && !last.decision) return last.question ? `${name} is asking you something` : `${name} needs your OK`;
   if (last?.kind === "text") return `${name} is writing the answer`;
   const phase = phaseOf({ ...msg, status: "streaming" });

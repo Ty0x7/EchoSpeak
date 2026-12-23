@@ -260,7 +260,7 @@ Settings › Advanced › Connections & skills:
   the agent's owner gave you, then **Trust**. Echo asks you before every message it sends, refuses to
   send anything if the agent's key changes, and treats replies as outside content.
 
-**Activity › Timing** shows where the last reply's time went: each model step, each tool, and time
+**Activity › Where the time went** shows where the last reply's time went: each model step, each tool, and time
 spent waiting for you. To keep traces in your own tools, set an OpenTelemetry collector address in
 Settings › Advanced › Traces. Traces never contain message text.
 

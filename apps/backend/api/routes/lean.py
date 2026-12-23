@@ -916,6 +916,26 @@ def stop_terminal_servers(session_id: str = "") -> dict[str, Any]:
     return {"stopped": stop_servers(session_id)}
 
 
+@router.get("/background")
+def background_commands(session_id: str = Query(..., min_length=1)) -> dict[str, Any]:
+    """What still runs in the background of one chat."""
+    from agent.lean.background import running_in
+
+    return {"items": running_in(session_id)}
+
+
+@router.post("/background/{process_id}/stop")
+def stop_background_command(process_id: str, session_id: str = Query(..., min_length=1)) -> dict[str, Any]:
+    from agent.lean.background import stop_one
+
+    try:
+        if stop_one(session_id, process_id):
+            return {"ok": True}
+    except LookupError:
+        raise HTTPException(404, detail="This is not running any more.") from None
+    raise HTTPException(409, detail="It could not be stopped.")
+
+
 @router.post("/resume")
 def resume_all() -> dict[str, Any]:
     from agent.lean import stop

@@ -134,20 +134,19 @@ HOLD_MARK = " is held: "
 
 def hold_message(resource: str, held: dict, why: str, *, same_chat: bool) -> str:
     """The refusal for a held resource: what holds it, from which chat, and the steps that actually clear it.
-    The old text pointed at "Activity › Agent work" only, which the terminal client doesn't have and which hides
-    another chat's work unless "All conversations" is ticked."""
+    A chat's Activity shows only its own tasks; those of every chat are on the Agents page."""
     from agent.lean.policy import redact_secrets
     launched = held.get("launched") or [{}]
     command = " ".join(str(launched[0].get("command") or "").split())
     what = f"{held['tool']} {json.dumps(redact_secrets(command)[:120])}" if command else held["tool"]
     where = "this chat" if same_chat else "another chat"
     if held["status"] == "unknown":
-        steps = ("To clear it, record what happened: in the desktop app open the right side panel › Activity › "
-                 "Agent work" + ("" if same_chat else " (tick \"All conversations\")") + ", write what you checked "
-                 "in the item's box and click Resume after reconciliation. Without the desktop app, POST "
+        steps = ("To clear it, check what happened and say so: in the desktop app open "
+                 + ("this chat's right side panel › Activity" if same_chat else "Agents › Tasks")
+                 + ", write what you found in the task's box and click Save and continue. Without the desktop app, POST "
                  f"/lean/work/{held['work_id']} with action \"ready\", its current revision and a reconciliation note.")
     else:
-        steps = "Wait for it to finish, or stop it from Activity › Agent work in the desktop app."
+        steps = f"Wait for it to finish, or stop it from {'this' if same_chat else 'that'} chat's Activity in the desktop app."
     return f"Resource {resource}{HOLD_MARK}{why} (work {held['work_id']}, {what}, from {where}). {steps}"
 
 
