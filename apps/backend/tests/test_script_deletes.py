@@ -51,6 +51,9 @@ ASKS = ["sh clean.sh", "bash clean.sh", "./clean.sh", "bash -e clean.sh", "bash 
         "./clean.sh>log.txt", "./clean.sh 2>&1", "bash<clean.sh", "cat clean.sh | bash -s", "make -j4 clean", "make -j$(nproc) clean",
         "make -C sub", "npm --prefix fe run clean", "npm run clean --prefix fe", "yarn --cwd fe clean", "pnpm --dir fe run clean",
         "sudo -u me ./clean.sh", "sudo -n ./clean.sh", "time -p bash clean.sh", "uv run -p python3.12 clean.py", "xargs -n 1 bash clean.sh", "uv run --with rich python clean.py", "uv run --frozen clean.py", "timeout -k 5 60 bash clean.sh",
+        "npm run -s clean", "yarn -s clean", "npm run clean -- --dir out", "npm --filter fe run clean", "sudo -n make clean",
+        "time -p npm run clean", "uv run -s clean.py", "uv run --env-file .env python clean.py", "make -Otarget clean",
+        "uv run --with-requirements r.txt python clean.py", "timeout --signal KILL 5 bash clean.sh", "sudo --user me ./clean.sh",
         "npx tsx clean.ts", "npx ts-node clean.ts", "env A=1 ./clean.sh", "nice -n 5 python3 clean.py", "time ./clean.sh"]
 QUIET = ["python app.py", "python other_rm.py", "node app.js", "bash run.sh", "make", "make build", "npm run build", "npm test", "cat clean.sh", "grep -c data clean.sh",
          "python missing.py", "python app.py clean.py", "ls tools", "git status", "cat notes.txt", "chmod +x clean.sh", "wc -l clean.py",
@@ -59,7 +62,7 @@ QUIET = ["python app.py", "python other_rm.py", "node app.js", "bash run.sh", "m
          "uv run ruff check clean.py", "uv run mypy clean.py", "npx eslint clean.js", "npx --yes prettier --check clean.js",
          "yarn eslint clean.js", "pnpm exec eslint ./clean.js", "timeout 60 pytest tests/test_store.py", "time cat ./clean.sh",
          "bash -n clean.sh", "node --check clean.js", "python3 -m py_compile clean.py", "python3 -m pytest tests/test_store.py",
-         "make -n clean", "make --dry-run clean", "python3 app.py > clean.py"]
+         "make -n clean", "make -kn clean", "time -p cat clean.py", "sudo -n cat clean.py", "command -v ./clean.sh", "make --dry-run clean", "python3 app.py > clean.py"]
 
 
 @pytest.fixture

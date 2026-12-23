@@ -28,11 +28,13 @@ _TYPESCRIPT = frozenset({"tsx", "ts-node"})
 # After a program that starts another one: its own words, and its options that take a value.
 _RUNNER_WORDS = frozenset({"run", "exec", "x", "dlx", "tool"})
 _RUNNER_VALUES = frozenset({"-u", "-g", "-k", "-s", "-n", "-p", "-c", "-C", "-I", "-P", "-L", "-d", "-o", "-f", "--with", "--python",
-                            "--extra", "--group", "--directory", "--project", "--package", "--cwd", "--dir", "--prefix", "--filter"})
+                            "--extra", "--group", "--directory", "--project", "--package", "--cwd", "--dir", "--prefix", "--filter",
+                            "--env-file", "--with-requirements", "--signal", "--user"})
+_NO_VALUE = {"time": "-p", "sudo": "-n"}  # the same letters without a value
 _FOLDER_OPTIONS = frozenset({"--prefix", "--cwd", "--dir", "-C"})
 # Options that only check a script, or print what would be run.
 _CHECKS_ONLY = {"shell": re.compile(r"-[a-bd-z]*n[a-bd-z]*"), "node": re.compile(r"--check|-c"),
-                "make": re.compile(r"-[a-zA-BD-Z]*[nqt]|--(?:just-print|dry-run|recon|question|touch)")}
+                "make": re.compile(r"-[bBeikLmpqrRsStvwn]*[nqt][bBeikLmpqrRsStvwn]*|--(?:just-print|dry-run|recon|question|touch)")}
 # Programs of the system and installed packages: not files saved in the project.
 _INSTALLED = re.compile(r"^/(?:usr|bin|sbin|lib\w*|opt|nix|snap)/|/(?:node_modules|site-packages|\.?venv)/")
 _CODE_DELETE = re.compile(
@@ -50,6 +52,8 @@ _CODE_DELETE = re.compile(
 # Called with no module name in these; in Python and JavaScript the words mean other things.
 _BARE_DELETE = re.compile(r"\b(?:unlink|rmdir|remove_tree)\b")
 _BARE_LANGUAGES = ("perl", "ruby", "php")
+
+_SCRIPT_NAME = re.compile(r"\.(?:py|sh|m?js|ts|rb|pl)$")
 
 Pattern = Optional[re.Pattern]
 
@@ -90,11 +94,18 @@ class _Reader:
     def _words(self, words: list[str], before: list[str], command: str, folders: list[Path], depth: int) -> str:
         # `sudo`, `timeout 5`, `uv run`: the program they start comes after them. The first other program ends the
         # search: in `uv run pytest tests/x.py` the file is what pytest reads.
-        started_by = delete_check._base(words[0]) in delete_check._RUNNERS
+        first = delete_check._base(words[0])
+        started_by = first in delete_check._RUNNERS
+        if first == "command" and words[1:2] in (["-v"], ["-V"]):
+            return ""  # only says where it is
         for at, word in enumerate(words):
             rest, program = words[at + 1:], delete_check._base(word)
-            starts = "/" in word or program in _SHELLS or delete_check._INTERPRETER.match(program)  # `sudo -n` has no value
-            if at and (word.startswith("-") or words[at - 1] in _RUNNER_VALUES and not starts or program in _RUNNER_WORDS
+            option = words[at - 1] if at else ""
+            # What can only be the program is one, also after an option that could take a value.
+            starts = ("/" in word or program in _SHELLS or program in _MAKE or program in _PACKAGE_RUNNERS or _SCRIPT_NAME.search(word)
+                      or delete_check._INTERPRETER.match(program))
+            is_value = option in _RUNNER_VALUES and option != _NO_VALUE.get(first) and not starts
+            if at and (word.startswith("-") or is_value or program in _RUNNER_WORDS
                        or delete_check._ASSIGNMENT.match(word) or re.fullmatch(r"[\d.]+[smhd]?|\{\}", word)):
                 continue
             if program in _PACKAGE_RUNNERS and (hit := self._package(program, rest, folders, depth)):
@@ -105,7 +116,7 @@ class _Reader:
                     or delete_check._INTERPRETER.match(program) and not (program == "bun" and started_by and not at)):
                 return self._interpreted(program, rest, before, command, folders, depth)
             # `uv run clean.py` starts it by name alone; without a runner, a bare name is a program on the PATH.
-            if ("/" in word or at and re.search(r"\.(?:py|sh|m?js|ts|rb|pl)$", word)) and (hit := self._file(word, "", command, folders, depth)):
+            if ("/" in word or at and _SCRIPT_NAME.search(word)) and (hit := self._file(word, "", command, folders, depth)):
                 return hit
             if not started_by or program not in delete_check._RUNNERS:
                 break
@@ -207,7 +218,9 @@ class _Reader:
             if option in _FOLDER_OPTIONS:
                 value = value or next(words, "")
                 folders = [self._path(value, folder) for folder in folders]
-            elif word in _RUNNER_VALUES:
+            elif word == "--":
+                break  # the rest is for the script itself
+            elif word == "--filter":
                 next(words, "")
             elif not word.startswith("-"):
                 names.append(word)
