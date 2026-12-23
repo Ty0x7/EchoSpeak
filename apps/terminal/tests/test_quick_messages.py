@@ -337,6 +337,30 @@ def test_a_command_that_waited_in_the_chat_you_left_does_not_run_in_the_other(mo
     session(go, Chats())
 
 
+@pytest.mark.parametrize("creating", [True, False])
+def test_a_waiting_command_does_not_follow_to_a_new_chat_from_the_list(monkeypatch, creating):
+    from prompt_toolkit.keys import Keys
+
+    async def go(tui):
+        _slow(tui, monkeypatch)
+        gates = _hold(tui, "ensure_session") if creating else {}
+        await _type(tui, "one")
+        await asyncio.sleep(0.1)
+        await _type(tui, "/new")                                # waits for the chat or for the run
+        assert tui.deferred == ["/new"]
+        tui.open_sessions()
+        tui._browser_key(Keys.ControlN)
+        await asyncio.sleep(0.1)
+        if creating:
+            gates["ensure_session"].set()
+            await asyncio.sleep(0.1)
+        assert not tui.sid and tui.deferred == [] and "/new did not run" in _notes(tui)
+        await _type(tui, "two")
+        await asyncio.sleep(0.1)
+        assert tui.client.sent == [("new-1", "one"), ("new-2", "two")]
+    session(go, Chats())
+
+
 def test_a_message_for_the_chat_you_left_that_cannot_be_sent_is_shown(monkeypatch):
     async def go(tui):
         _slow(tui, monkeypatch)

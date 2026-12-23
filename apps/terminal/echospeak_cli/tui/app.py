@@ -1760,7 +1760,7 @@ class EchoTUI:
             self.close_sessions()
         elif key == Keys.ControlN:
             self.close_sessions()
-            self._spawn(self.cmd_new([]))
+            self._spawn(self._leave_for(self.cmd_new([])))
         elif key in {Keys.Enter, Keys.ControlM}:
             row = browser.chosen()
             if row is not None:
@@ -1801,8 +1801,12 @@ class EchoTUI:
             session = await self.call(self.client.thread, str(row.get("thread_id")))
         except ApiError:
             session = row
-        waited, self.deferred = self.deferred, []       # typed for the chat being left
-        await self._switch(session)
+        await self._leave_for(self._switch(session))
+
+    async def _leave_for(self, opening) -> None:
+        """Open another chat from the session list. Commands still waiting were typed for the chat being left."""
+        waited, self.deferred = self.deferred, []
+        await opening
         if waited:
             self.note(f"{', '.join(one_line(t, 40) for t in waited)} did not run: you opened another chat")
 
