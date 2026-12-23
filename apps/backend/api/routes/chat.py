@@ -149,6 +149,8 @@ class QueryQueueRequest(BaseModel):
     thread_id: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=50000)
     client_request_id: Optional[str] = Field(default=None)
+    # From the claim, when the message couldn't start: it goes back to the front of the queue.
+    claim_id: str = Field(default="", max_length=64)
 
 
 @router.post("/query/queue")
@@ -161,6 +163,7 @@ async def queue_query(request: QueryQueueRequest):
         thread_id,
         message=request.message,
         client_request_id=request.client_request_id or str(uuid.uuid4()),
+        claim_id=request.claim_id,
     )
     queue_length = len(store.list_queued_turns(thread_id))
     return {
@@ -209,23 +212,27 @@ class QuerySteerRequest(BaseModel):
     thread_id: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=8000)
     client_request_id: Optional[str] = Field(default=None, max_length=128)
+    # The message this follows up on (its client_request_id). Without it: the one that runs, or the newest that waits.
+    request_id: Optional[str] = Field(default=None, max_length=128)
 
 
 @router.post("/query/steer")
 async def steer_query(request: QuerySteerRequest):
-    """Add an instruction to the turn running in this Session, read at its next safe checkpoint."""
+    """Add an instruction to the user's turn in this Session, read at its next safe checkpoint, or when it starts if
+    it still waits for another run."""
     from agent.lean import steering
 
     key = _normalize_thread_id(request.thread_id)
     with _ACTIVE_QUERY_CANCEL_LOCK:
-        session_active = any(owner == key for owner, _event, _execution in _ACTIVE_QUERY_CANCELLATIONS.values())
-    if not session_active:
-        raise HTTPException(status_code=409, detail="Nothing is running in this Session; send it as a message instead.")
-    try:
-        item = steering.add(key, request.message, request.client_request_id or "")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key))}
+        mine = [rid for rid, row in _ACTIVE_QUERY_CANCELLATIONS.items() if row[0] == key]
+        target = request.request_id or next((rid for rid in mine if rid == steering.running(key)), mine[-1] if mine else "")
+        if target not in mine:
+            raise HTTPException(status_code=409, detail="Nothing is running in this Session; send it as a message instead.")
+        try:   # under the lock, so the request can't end between the check and this
+            item = steering.add(key, request.message, request.client_request_id or "", target)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key, target))}
 
 
 @router.post("/query/queue/claim")

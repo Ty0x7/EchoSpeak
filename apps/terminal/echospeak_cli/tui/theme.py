@@ -67,6 +67,7 @@ class Caps:
     truecolor: bool = False
     accent_hex: str = ""           # set only when a truecolor accent was asked for
     plain_verbs: bool = False      # ECHO_TUI_VERBS=plain: no flavour verbs
+    pet: bool = True               # ECHO_TUI_PET=0: no pixel Echo beside the input (tui/pet.py)
     glyphs: Glyphs = field(default_factory=Glyphs)
     # Diff rows: background tints that differ in luminance, not hue (edit-preview.md §3.2). Truecolor only,
     # derived from the theme background (ECHO_TUI_BG or Omarchy colors.toml); ECHO_TUI_DIFF_TINT=0 turns them off.
@@ -124,7 +125,9 @@ def detect(env: Mapping[str, str] = os.environ, *, no_anim: bool = False, ascii_
         fg = fg if _HEX.match(fg) else (_omarchy_color(env, "foreground") or ("#d6d6d6" if bg else ""))
         tint = bool(bg)
     return Caps(color=color, ascii=ascii_mode, reduced_motion=reduced, truecolor=truecolor, accent_hex=accent,
-                plain_verbs=env.get("ECHO_TUI_VERBS", "") == "plain", glyphs=ASCII_GLYPHS if ascii_mode else Glyphs(),
+                plain_verbs=env.get("ECHO_TUI_VERBS", "") == "plain",
+                pet=env.get("ECHO_TUI_PET", "").strip().lower() not in {"0", "off", "no", "false"},
+                glyphs=ASCII_GLYPHS if ascii_mode else Glyphs(),
                 bg_hex=bg, fg_hex=fg, diff_tint=tint)
 
 
@@ -153,6 +156,7 @@ def pt_style_dict(caps: Caps) -> dict[str, str]:
             "tail": "", "tail.code": "bold", "chip": "reverse", "mode": "bold", "sel": "bold reverse", "key": "dim",
             "title": "bold", "search": "reverse", "bottom-toolbar": "noreverse",
             "agent.echo": "bold", "agent.scout": "bold", "agent.forge": "bold", "agent.other": "bold",
+            "pet": "bold", "pet.dim": "nobold dim", "pet.mark": "nobold", "pet.ask": "bold",
         }
     return {
         "rule": "ansibrightblack", "rule.title": "ansibrightblack", "prompt": f"bold {accent}", "prompt.dim": "dim",
@@ -165,6 +169,8 @@ def pt_style_dict(caps: Caps) -> dict[str, str]:
         "search": "reverse", "bottom-toolbar": "noreverse",
         # Who answers, as in scrollback (rich_styles): Echo plain, Jarvis blue, Glados magenta.
         "agent.echo": "bold", "agent.scout": "bold ansiblue", "agent.forge": "bold ansimagenta", "agent.other": "bold",
+        # Pixel Echo is drawn in the terminal's own text colour, like the banner's face: right on light and dark alike.
+        "pet": "bold", "pet.dim": "nobold dim", "pet.mark": f"nobold {accent}", "pet.ask": "bold ansiyellow",
     }
 
 

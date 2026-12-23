@@ -18,12 +18,9 @@
 
 EchoSpeak is an open-source AI agent for coding, research and everyday work. It runs on your computer, works with the model you choose, and asks before it does anything risky. Every step it takes is there to read: the files it changed, the commands it ran, and whether they passed.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/app-dark.webp" />
-  <img src="assets/brand/app-light.webp" alt="Echo finds why tasks due today disappear, runs the failing test, fixes the file and runs the test again" width="100%" />
-</picture>
-
-<sub>The desktop app on a small sample project. The file edits and test runs are real; the model's replies are scripted for the picture.</sub>
+<p align="center">
+  <img src="assets/brand/readme-job.svg" alt="How a job goes, with an invented example. You ask: totals are wrong, find out why and fix it. Echo does it: one line changes. You see the proof: all tests run again and the checks pass." width="100%" />
+</p>
 
 ## What it does
 

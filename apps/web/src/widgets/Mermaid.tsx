@@ -26,8 +26,8 @@ function remember(key: string, value: Drawn) {
 const THEMES: Record<Theme, Record<string, string>> = {
   dark: { background: "transparent", primaryColor: "#1d1d20", primaryTextColor: "#f4f4f5", lineColor: "#8a8a90", primaryBorderColor: "#3a3a40",
     secondaryColor: "#25252a", tertiaryColor: "#18181b", noteBkgColor: "#2a2a30", noteTextColor: "#f4f4f5" },
-  light: { background: "transparent", primaryColor: "#f4f4f6", primaryTextColor: "#1f1f24", lineColor: "#6b6b75", primaryBorderColor: "#c9c9d1",
-    secondaryColor: "#eceef3", tertiaryColor: "#fafafb", noteBkgColor: "#fff7e0", noteTextColor: "#1f1f24" },
+  light: { background: "transparent", primaryColor: "#e0eaff", primaryTextColor: "#0c3399", lineColor: "#355fc2", primaryBorderColor: "#86acf6",
+    secondaryColor: "#edf3ff", tertiaryColor: "#f8fbff", noteBkgColor: "#fff7e0", noteTextColor: "#0c3399" },
 };
 
 export function currentTheme(): Theme {

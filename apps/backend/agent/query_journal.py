@@ -7,6 +7,9 @@ import threading
 import time
 from pathlib import Path
 from config import DATA_DIR
+from loguru import logger
+
+from agent.whole_text import whole_text
 
 
 class QueryJournal:
@@ -57,16 +60,20 @@ class QueryJournal:
     def _append(db, run, event):
         seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE run=?", (run,)).fetchone()[0]
         event = {**event, "_replay_seq": seq}
-        db.execute("INSERT INTO events VALUES(?,?,?)", (run, seq, json.dumps(event, ensure_ascii=False)))
+        db.execute("INSERT INTO events VALUES(?,?,?)", (run, seq, whole_text(json.dumps(event, ensure_ascii=False))))
         db.execute("UPDATE runs SET updated=? WHERE id=?", (time.time(), run))
 
     def append(self, run, event):
-        # Bound oversized audio packets while preserving their text transcript.
-        if event.get("type") == "voice_audio" and len(json.dumps(event)) > 2_000_000:
-            event = {"type": "audio_omitted", "message": "Oversized audio frame omitted; transcript remains available."}
-        with self.lock, self.connect() as db:
-            if db.execute("SELECT 1 FROM runs WHERE id=?", (run,)).fetchone():
-                self._append(db, run, event)
+        try:
+            # Bound oversized audio packets while preserving their text transcript.
+            if event.get("type") == "voice_audio" and len(json.dumps(event)) > 2_000_000:
+                event = {"type": "audio_omitted", "message": "Oversized audio frame omitted; transcript remains available."}
+            with self.lock, self.connect() as db:
+                if db.execute("SELECT 1 FROM runs WHERE id=?", (run,)).fetchone():
+                    self._append(db, run, event)
+        except (TypeError, ValueError) as exc:
+            # One event that can't be written must not end the run (its collector stops on an error here).
+            logger.warning("Stream event {!r} can't be saved ({}) and is set aside", event.get("type"), type(exc).__name__)
 
     def clear(self, session):
         with self.lock, self.connect() as db:

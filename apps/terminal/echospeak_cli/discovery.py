@@ -57,6 +57,14 @@ def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     try:
+        # Linux: a process that has exited but that its parent has not collected yet (a zombie) still answers
+        # kill(pid, 0). It is dead for our purposes, as in the desktop app's backend.rs.
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+            if fh.read().rpartition(")")[2].split()[:1] in (["Z"], ["X"]):
+                return False
+    except OSError:
+        pass   # no /proc (macOS), or already gone: ask the kernel below
+    try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False

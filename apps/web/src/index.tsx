@@ -31,7 +31,8 @@ import { LeanMessage } from "./lean/LeanMessage";
 import { ChatFollower, distanceFromBottom, innerScrollerTakes } from "./app/chatFollow";
 import { isLeanEvent } from "./lean/liveReducer";
 import { useLeanLive } from "./lean/useLeanLive";
-import { FollowUpQueue, useFollowUps } from "./lean/FollowUps";
+import { FollowUpQueue, useFollowUps, type UnsentItem } from "./lean/FollowUps";
+import { startFollowUp } from "./lean/startFollowUp";
 import { LiveStatusPill } from "./lean/LiveStatus";
 import { TaskStrip } from "./lean/TaskStrip";
 import { leanApi } from "./lean/api";
@@ -41,6 +42,7 @@ import { AGENTS_CHANGED } from "./settings/DesktopControlOffer";
 import { COMPOSE_EVENT } from "./widgets/McpAppView";
 import type { ObservationRef } from "./widgets/types";
 import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, clampPanelWidth, collectActivity, lastReplyId, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
+import { artifactSaved, type OpenArtifact } from "./widgets/ArtifactPanel";
 import { liveAudioPlayback, type LiveAudioPacket } from "./liveVoiceTransport";
 import { ArtifactsPage, GroupChatsPage, PageCloseContext, ProjectsPage, RoutinesPage, type ArtifactSummary } from "./lean/Pages";
 import { ProjectWorkspace } from "./projects/ProjectWorkspace";
@@ -131,7 +133,7 @@ export const Dashboard: React.FC<{
   const [codeQuery, setCodeQuery] = useState("");
   const workbench = useWorkbench();
   /** The artifact shown in the side panel. */
-  const [openArtifact, setOpenArtifact] = useState<{ id: string; version?: number; auto?: boolean } | null>(null);
+  const [openArtifact, setOpenArtifact] = useState<OpenArtifact | null>(null);
   const [openObservation, setOpenObservation] = useState<ObservationRef | null>(null);
   /** Shared right side panel: selected tab, open state and remembered width. */
   const [rightTab, setRightTab] = useState<RightTab>("artifact");
@@ -386,7 +388,7 @@ export const Dashboard: React.FC<{
         for (const sid of step.refresh) {
           if (!streamControllersRef.current.has(sid)) void loadHistory(sid);
         }
-        for (const item of step.notify) void browserNotify(item.title, item.body);
+        if (step.notify.length) void browserNotify(apiBase, step.notify);
       } catch {
         // offline for a moment; the next poll catches up
       }
@@ -558,11 +560,7 @@ export const Dashboard: React.FC<{
       // does not briefly show a global/default provider before /provider has
       // returned for this Session.
       if (data.runtime_provider || data.selected_model_id) {
-        setProviderDraft((draft) => ({
-          ...draft,
-          provider: String(data.runtime_provider || draft.provider || ""),
-          model: String(data.selected_model_id || draft.model || ""),
-        }));
+        seedProviderDraft(String(data.runtime_provider || ""), String(data.selected_model_id || ""));
       }
       return data;
     } catch (e) {
@@ -761,7 +759,7 @@ export const Dashboard: React.FC<{
   };
 
   const {
-    providerInfo, setProviderModels, providerDraft, setProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
+    providerInfo, setProviderModels, providerDraft, pickModel, messageSent, seedProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
     refreshProviderInfo, showModelPicker, modelPickerOptions, modelPickerValue, modelsLoading,
   } = useProviderSettings({ apiBase, activeThreadIdRef, cancelSessionTurn });
   // How hard the model thinks is a saved setting shared with the terminal (settings.json `chat_*`); localStorage
@@ -1012,7 +1010,7 @@ export const Dashboard: React.FC<{
     };
     const runRequestId = recovery?.id || crypto.randomUUID();
     const streamProjectId = String(activeProjectIdRef.current || activeProjectId || "");
-    if (!recovery) cancelSessionTurn(streamThreadId);
+    if (!recovery) { messageSent(streamThreadId); cancelSessionTurn(streamThreadId); }
     const streamController = new AbortController();
     streamControllersRef.current.set(streamThreadId, streamController);
     activeRequestIdsRef.current.set(streamThreadId, runRequestId);
@@ -1023,7 +1021,8 @@ export const Dashboard: React.FC<{
       followerRef.current.reset(true, chatScrollRef.current || undefined);
       scrollChatToBottom(true);
     }
-    if (!recovery && !overrideText) setInput("");
+    // A follow-up, quick reply or retry sends its own text: what is being typed stays.
+    if (!recovery && (!overrideText || voiceTranscript)) setInput("");
 
     const clampContext = (t: string, n: number) => {
       const s = (t || "").replace(/\s+/g, " ").trim();
@@ -1059,7 +1058,7 @@ export const Dashboard: React.FC<{
       streamThreadId,
       (projectionRevisionRef.current.get(streamThreadId) || 0) + 1,
     );
-    if (!recovery) { appendTurnMessage(userMsg); setInput(""); }
+    if (!recovery) appendTurnMessage(userMsg);
     setStreaming(true);
     lean.start(runRequestId, streamThreadId);
     setMention(null);
@@ -1325,22 +1324,25 @@ export const Dashboard: React.FC<{
           void followUps.refresh(streamThreadId);
           if (followUps.isPaused(streamThreadId)) return;
           try {
-            const response = await fetch(
-              `${apiBase}/query/queue/claim?thread_id=${encodeURIComponent(streamThreadId)}`,
-              { method: "POST" },
-            );
-            if (!response.ok) return;
-            const payload = await response.json();
-            const message = String(payload?.item?.message || "").trim();
-            if (payload?.claimed && message && activeThreadIdRef.current === streamThreadId) {
-              void sendText(message);
-            }
+            await startNextFollowUp(streamThreadId);
           } catch {
             // The durable queue remains available for the next idle reconnect.
           }
         }, 200);
       }
     }
+  };
+
+  const startNextFollowUp = (session: string, force = false) => startFollowUp({
+    apiBase, session, force,
+    canStart: () => activeThreadIdRef.current === session && !streamControllersRef.current.has(session),
+    send: (message) => void sendText(message),
+    keep: (item) => followUps.keepUnsent(session, item),
+  });
+  const requeueUnsent = async (row: UnsentItem) => {
+    if (!(await followUps.requeueUnsent(row)) || activeThreadIdRef.current !== row.session) return;
+    void followUps.refresh(row.session);
+    if (!followUps.isPaused(row.session)) await startNextFollowUp(row.session);
   };
 
   const recoveredRunsRef = useRef(new Set<string>());
@@ -1387,18 +1389,13 @@ export const Dashboard: React.FC<{
   /** Steer: the running turn reads it at its next step and keeps what it has done. */
   const steerFromComposer = async () => {
     const session = activeThreadIdRef.current || activeThreadId;
-    if ((await followUps.steer(input, session)) !== "failed") setInput("");
+    if ((await followUps.steer(input, session, activeRequestIdsRef.current.get(session))) !== "failed") setInput("");
   };
   const runNextQueued = async () => {
     const session = activeThreadIdRef.current || activeThreadId;
     followUps.resume(session);
     try {
-      // force: Run next is the owner's explicit go-ahead after Stop.
-      const response = await fetch(`${apiBase}/query/queue/claim?thread_id=${encodeURIComponent(session)}&force=true`, { method: "POST" });
-      if (!response.ok) return;
-      const payload = await response.json();
-      const message = String(payload?.item?.message || "").trim();
-      if (payload?.claimed && message && activeThreadIdRef.current === session) void sendText(message);
+      await startNextFollowUp(session, true);
     } finally {
       void followUps.refresh(session);
     }
@@ -1418,27 +1415,16 @@ export const Dashboard: React.FC<{
   useEffect(() => {
     const sessionId = String(activeThreadId || "").trim();
     if (!sessionId || streaming || streamControllersRef.current.has(sessionId)) return;
-    let cancelled = false;
     const resumeQueued = async () => {
       void followUps.refresh(sessionId);
       if (followUps.isPaused(sessionId)) return;
       try {
-        const response = await fetch(
-          `${apiBase}/query/queue/claim?thread_id=${encodeURIComponent(sessionId)}`,
-          { method: "POST" },
-        );
-        if (!response.ok || cancelled) return;
-        const payload = await response.json();
-        const message = String(payload?.item?.message || "").trim();
-        if (payload?.claimed && message && activeThreadIdRef.current === sessionId) {
-          void sendText(message);
-        }
+        await startNextFollowUp(sessionId);
       } catch {
         // Persisted input remains queued until the Session is idle again.
       }
     };
     void resumeQueued();
-    return () => { cancelled = true; };
     // sendText intentionally follows the current render's exact Session state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeThreadId, apiBase, streaming]);
@@ -1541,7 +1527,14 @@ export const Dashboard: React.FC<{
       const resp = await fetchWithTimeout(`${apiBase}/vision/analyze`, { method: "POST" }, 6000);
       if (!resp.ok) {
         const t = await resp.text();
-        throw new Error(t || `${resp.status} ${resp.statusText}`);
+        // The backend says why (no grim on Wayland, a black frame, ...): switch the monitor off and tell him
+        // once, instead of staying "on" while reading nothing.
+        let reason = t;
+        try { reason = String(JSON.parse(t)?.detail || t); } catch { /* plain text */ }
+        setMonitoring(false);
+        setMonitorText("");
+        window.alert(`Screen monitor stopped: ${reason || `${resp.status} ${resp.statusText}`}`);
+        return;
       }
       const data = (await resp.json()) as VisionAnalyzeResponse;
       setMonitorText(String(data?.text || ""));
@@ -1809,7 +1802,8 @@ export const Dashboard: React.FC<{
           const key = `${widget.data.id}@${widget.data.version}`;
           if (seenArtifactsRef.current.has(key)) continue;
           seenArtifactsRef.current.add(key);
-          setOpenArtifact({ id: widget.data.id, auto: true });
+          const { id: savedId, version: savedVersion } = widget.data;
+          setOpenArtifact((open) => artifactSaved(open, savedId, savedVersion));
           if (!workbench.rightOpen) setRightTab("artifact");
         }
       }
@@ -2346,6 +2340,8 @@ export const Dashboard: React.FC<{
                       onSend={() => void (streaming ? queueFromComposer() : sendText())}
                       busy={streaming} onSteer={() => void steerFromComposer()}
                       queue={<FollowUpQueue items={followUps.items} paused={followUps.paused} notice={followUps.notice} busy={streaming}
+                        unsent={followUps.unsent} chatName={(id) => threads.find((thread) => thread.id === id)?.name || "another chat"}
+                        onRequeue={(row) => void requeueUnsent(row).catch(() => undefined)} onDropUnsent={followUps.dropUnsent}
                         onEdit={(id, message) => void followUps.edit(id, message)} onRemove={(id) => void followUps.remove(id)}
                         onResume={() => void runNextQueued()} />}
                       activeRoom={activeRoom} roomMembers={roomMembers} mention={mention} setMention={setMention}
@@ -2358,7 +2354,7 @@ export const Dashboard: React.FC<{
                           voiceInputLevel={voiceInputLevel} startMic={() => void start()} stopMic={() => void stop()}
                           monitoring={monitoring} toggleMonitor={toggleMonitor}
                           speechEnabled={speechEnabled} setSpeechEnabled={setSpeechEnabled}
-                          providerDraft={providerDraft} setProviderDraft={setProviderDraft}
+                          providerDraft={providerDraft} pickModel={pickModel}
                           setProviderModels={setProviderModels} switchingProvider={switchingProvider}
                           lmStudioOnly={lmStudioOnly} providerInfo={providerInfo}
                           modelPickerValue={modelPickerValue} modelPickerOptions={modelPickerOptions}

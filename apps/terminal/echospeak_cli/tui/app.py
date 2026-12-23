@@ -45,6 +45,7 @@ from . import blocks as B
 from . import diffview as DV
 from . import layout as L
 from . import motion as M
+from . import pet as PET
 from . import sessionpage
 from . import tasks as TK
 from .commands import COMMANDS, KEYS_HELP, SHORTCUTS, filter_commands, lookup, visible
@@ -335,6 +336,9 @@ class EchoTUI:
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._plan_cache: Optional[tuple[tuple[int, int], dict[str, int]]] = None
         self._tail_cache: Optional[tuple[tuple[str, int], list]] = None   # the tail redraws ~20×/s
+        self.pet = PET.Pet(self.now())   # pixel Echo beside the input (tui/pet.py)
+        self._started = False            # a conversation has begun in this terminal
+        self._moving_shown: Any = None   # what _moving() returned at the last redraw it asked for
         self.app = self._build_app()
 
     # ── small helpers ────────────────────────────────────────────────
@@ -527,11 +531,20 @@ class EchoTUI:
                                  filter=shown("menu")),
             ConditionalContainer(Window(FormattedTextControl(self._shortcuts_text), dont_extend_height=True),
                                  filter=shown("shortcuts")),
-            ConditionalContainer(dialog, filter=dialog_open),
-            ConditionalContainer(composer, filter=~dialog_open & ~browser_open),
-            ConditionalContainer(Window(FormattedTextControl(self._ctxbar_text), height=1), filter=shown("ctxbar")),
-            ConditionalContainer(Window(FormattedTextControl(self._footer_text), dont_extend_height=True),
-                                 filter=shown("footer")),
+            # Echo has a column of his own beside the input and the footer: he can't cover anything, and the block is
+            # exactly as high as its text, whatever he is doing (tui/pet.py).
+            VSplit([
+                HSplit([
+                    ConditionalContainer(dialog, filter=dialog_open),
+                    ConditionalContainer(composer, filter=~dialog_open & ~browser_open),
+                    ConditionalContainer(Window(FormattedTextControl(self._ctxbar_text), height=1), filter=shown("ctxbar")),
+                    ConditionalContainer(Window(FormattedTextControl(self._footer_text), dont_extend_height=True),
+                                         filter=shown("footer")),
+                ]),
+                ConditionalContainer(HSplit([Window(), Window(FormattedTextControl(self._pet_text), height=PET.ROWS)],
+                                            width=lambda: D.exact(self.width() - self._live_w())),
+                                     filter=Condition(lambda: self._pet_size() is not None)),
+            ], height=lambda: D.exact(self._block_rows())),
         ])
         root = HSplit([ConditionalContainer(root, ~browser_open),
                        ConditionalContainer(self.session_page_window, browser_open)])
@@ -545,6 +558,7 @@ class EchoTUI:
         app.timeoutlen = 0.08
         app.before_render += lambda _a: self._forget_plan()
         app.after_render += lambda _a: self._forget_plan()
+        app.key_processor.before_key_press += lambda _k: self._on_key()
         return app
 
     def _style(self) -> dict:
@@ -558,6 +572,42 @@ class EchoTUI:
 
     def _rows(self, name: str) -> int:
         return self._plan().get(name, 0)
+
+    # ── pixel Echo beside the input (tui/pet.py) ─────────────────────
+    def _pet_size(self) -> Optional[PET.Size]:
+        """The size that fits here, or None: no conversation yet, no room, or ECHO_TUI_PET=0. Never depends on his
+        mood, so nothing beside him moves when that changes."""
+        started = self.welcome is None and (self._started or bool(self.sid))
+        if not self.caps.pet or not (started or not A.BANNER_FACE) or self.browser is not None:
+            return None
+        return PET.size_for(self.width(), self.height())
+
+    def _live_w(self) -> int:
+        """The width of the input, a dialog and the footer: all of it, less Echo's column when he is there."""
+        size = self._pet_size()
+        return self.width() - (size.column if size is not None else 0)
+
+    def _block_rows(self) -> int:
+        plan = self._plan()
+        return sum(plan.get(name, 0) for name in ("dialog", "top_rule", "input", "search", "bottom_rule", "ctxbar",
+                                                  "footer", "mode_line"))
+
+    def _asking(self) -> bool:
+        return self.dialog is not None and self.dialog.kind in {"approval", "question"}
+
+    def _pet_rows(self) -> list[StyleAndTextTuples]:
+        size = self._pet_size()
+        return [] if size is None else self.pet.rows(self.run, self.now(), size, self.caps, self._asking())
+
+    def _pet_text(self) -> StyleAndTextTuples:
+        return self._join(self._pet_rows())
+
+    def _on_key(self) -> None:
+        """Any key: Echo wakes up, and an entrance still going is finished at once."""
+        now = self.now()
+        self.pet.touched = now
+        if self.welcome is not None and self.welcome_t0 is not None:
+            self.welcome_t0 = min(self.welcome_t0, now - A.ENTRANCE_MS / 1000)
 
     def _searching(self) -> bool:
         try:
@@ -589,8 +639,7 @@ class EchoTUI:
                 wants.append(L.Want("tasks", self._tasks_natural(), 1, 4))
             # A single running step already names the activity and shows its elapsed time. An open approval
             # or question says what it waits for in its own title, so the status line doesn't repeat it.
-            asking = self.dialog is not None and self.dialog.kind in {"approval", "question"}
-            if run.stopping or (not asking and (not tools or run.needs_ok() or len(run.working()) > 1)):
+            if run.stopping or (not self._asking() and (not tools or run.needs_ok() or len(run.working()) > 1)):
                 wants.append(L.Want("status", 1, 1, 1))
         if self.pending:
             wants.append(L.Want("pending", len(self._pending_lines()), 1, 3))
@@ -616,7 +665,7 @@ class EchoTUI:
         else:
             natural = self._dialog_natural()
             wants.append(L.Want("dialog", natural, min(natural, self._dialog_minimum()), 0))
-        lines = M.footer_lines(self._footer_input(bar=self._ctxbar_wanted()), w, self.caps)
+        lines = M.footer_lines(self._footer_input(bar=self._ctxbar_wanted()), self._live_w(), self.caps)
         wants.append(L.Want("footer", 1, 1, 1))
         if len(lines) > 1:
             wants.append(L.Want("mode_line", 1, 0, 7))  # the footer already says the mode
@@ -626,7 +675,7 @@ class EchoTUI:
 
     def _input_rows(self) -> int:
         """Rows the draft needs at this width (the prompt takes PROMPT_W cells), at most 8."""
-        w = max(1, self.width() - PROMPT_W)
+        w = max(1, self._live_w() - PROMPT_W)
         text = self.buffer.text
         if not text:
             return 1
@@ -651,7 +700,7 @@ class EchoTUI:
         return [("", " " * PROMPT_W)]
 
     def _placeholder(self) -> str:
-        room = max(0, self.width() - PROMPT_W - 1)   # never wraps: a wrapped placeholder would grow the composer
+        room = max(0, self._live_w() - PROMPT_W - 1)   # never wraps: a wrapped placeholder would grow the composer
         if self.running:
             text = "Steer Echo, or tab to queue a follow-up" if self.agent_name == "Echo" else \
                 f"Steer {self.agent_name}, or tab to queue a follow-up"
@@ -675,10 +724,10 @@ class EchoTUI:
         return title or ("new session" if not self.sid else "untitled")
 
     def _top_rule(self) -> StyleAndTextTuples:
-        return M.rule(self.width(), self._title(), self.caps)
+        return M.rule(self._live_w(), self._title(), self.caps)
 
     def _bottom_rule(self) -> StyleAndTextTuples:
-        return M.rule(self.width(), "", self.caps)
+        return M.rule(self._live_w(), "", self.caps)
 
     def _tail_indent(self) -> int:
         return 2 if self.width() >= L.MICRO else 0
@@ -949,7 +998,7 @@ class EchoTUI:
         if not self._ctxbar_wanted():
             return []
         prompt, limit = self.context
-        return M.context_bar(prompt, limit, self.width(), self.caps)
+        return M.context_bar(prompt, limit, self._live_w(), self.caps)
 
     def _footer_input(self, bar: Optional[bool] = None) -> M.FooterInput:
         notice = self.notice[0] if self.notice[1] > self.now() else ""
@@ -962,7 +1011,7 @@ class EchoTUI:
                              notice=notice, quiet=self.dialog is not None or self.browser is not None)
 
     def _footer_text(self) -> StyleAndTextTuples:
-        lines = M.footer_lines(self._footer_input(bar=self._rows("ctxbar") > 0), self.width(), self.caps)
+        lines = M.footer_lines(self._footer_input(bar=self._rows("ctxbar") > 0), self._live_w(), self.caps)
         rows = self._rows("footer") + self._rows("mode_line")
         return self._join(lines[:max(1, rows)])
 
@@ -1039,7 +1088,7 @@ class EchoTUI:
         if d is None:
             return []
         two = self._two_col()
-        w = self._left_w() if two else self.width()
+        w = self._left_w() if two else self._live_w()
         g = self.caps.glyphs
         style = "class:attention.rule" if d.attention else "class:rule"
         rule = M.rule(w, d.title, self.caps, style=style,
@@ -1106,10 +1155,10 @@ class EchoTUI:
         d = self.dialog
         longest = max((M.width_of(o.label) + 7 + (M.width_of(o.key) + 4 if o.key else 0) for o in (d.options if d else [])),
                       default=0)
-        return max(TWO_COL_LEFT, min(64, longest + 2, self.width() - 60))
+        return max(TWO_COL_LEFT, min(64, longest + 2, self._live_w() - 60))
 
     def _diff_w(self) -> int:
-        return max(20, self.width() - self._left_w()) - 2
+        return max(20, self._live_w() - self._left_w()) - 2
 
     def _ansi_rows(self, lines, width: int) -> list[StyleAndTextTuples]:
         return [_crop(list(to_formatted_text(ANSI(row))), width) for row in DV.to_ansi(lines, width, self.caps)]
@@ -1155,7 +1204,7 @@ class EchoTUI:
         """(page, width, indent) of the diff on screen now, for PgUp/PgDn."""
         if self._two_col():
             return max(1, self._dialog_rows() - 1), self._diff_w(), 1
-        w = self.width()
+        w = self._live_w()
         return self._stacked_page(w), w, 4 if w >= L.NARROW else 1
 
     def _diff_pane_text(self) -> StyleAndTextTuples:
@@ -1164,7 +1213,7 @@ class EchoTUI:
         if d is None or d.change is None or not self._two_col():
             return []
         g = self.caps.glyphs
-        width = max(20, self.width() - self._left_w())
+        width = max(20, self._live_w() - self._left_w())
         rows = self._diff_rows(d.change, width - 2, 1)
         page = max(1, self._dialog_rows() - 1)
         top = max(0, min(d.diff_top, max(0, len(rows) - page)))
@@ -1194,7 +1243,7 @@ class EchoTUI:
             text = d.footer
         else:
             text = f"{self.caps.glyphs.arrow_up_down} choose · enter confirm · esc cancel"
-        line = [("class:dim", M.truncate(" " + text, self.width()))]
+        line = [("class:dim", M.truncate(" " + text, self._live_w()))]
         total = self._rows("dialog")
         blank = self._dialog_chrome(total) - (1 if d.text_mode else 0) > 1
         return ([("", "\n")] if blank else []) + line
@@ -1492,6 +1541,7 @@ class EchoTUI:
     def _on_text_changed(self) -> None:
         if self.buffer.text:
             self.typed = True
+            self.pet.typed = self.now()
             self.show_shortcuts = False
         token = self._menu_token()
         if token != self.menu_dismissed:
@@ -1823,6 +1873,7 @@ class EchoTUI:
     def _begin_run(self, rid: str) -> None:
         self.run_gen += 1
         session_agent = self.core.agent_id or ""
+        self._started = True
         self.run = Run(rid, self.now(), glyphs=self.caps.glyphs, session_agent=session_agent, verbose=self.verbose)
         self._held_base = self.held
         self.app.invalidate()
@@ -1948,6 +1999,7 @@ class EchoTUI:
                 asyncio.ensure_future(self._speak(run.final_text))
         self.session_tokens["runs"] += 1
         self.run = None
+        self.pet.run_ended(run, status, self.now())
         self.follow_abandon = None
         self.drop_dialogs(lambda d: d.kind in {"approval", "question"})
         steers = [p for p in self.pending if p.kind == "steer"]
@@ -2011,7 +2063,7 @@ class EchoTUI:
             self._spawn(self.send(text))            # not awaited: send may be the caller, and it is one at a time
             return
         try:
-            await self.call(self.client.steer, self.sid, text)
+            await self.call(self.client.steer, self.sid, text, self.run.request_id if self.run else "")
             self.pending.append(PendingInput("steer", text))
         except ApiError as exc:
             if exc.status not in {400, 409}:
@@ -2347,6 +2399,7 @@ class EchoTUI:
         self.start_ms = self.now() * 1000
         await self._refresh_model()
         self.welcome, self.welcome_t0 = self._banner(), None
+        self.pet.leave()
         self._forget_plan()
         self.app.invalidate()
 
@@ -3132,76 +3185,58 @@ class EchoTUI:
         self.emit(B.Table(rows, header=True, title=title))
 
     async def cmd_model(self, args) -> None:
-        await self._load_settings()
-        active = await self.call(self.client.get, "/provider", session_id=self.sid or "default")
-        active_provider = str(active.get("provider") or "ollama")
-        provider = active_provider
+        """One list of every connected model; choosing one uses it. Which program serves it never needs an answer."""
+        args = list(args)
+        only_chat = "--chat" in args
+        if only_chat:
+            args.remove("--chat")
         if len(args) > 2:
-            raise LookupError("Use /model or /model [provider] <model>.")
-        if len(args) == 2:
-            provider = args.pop(0)
-        if not args:
-            providers = [p for p in active.get("available_providers", [])
-                         if p.get("id") in {"ollama", "localai", "lmstudio", "vllm"} or p.get("id") == active_provider]
-            if len(providers) > 1:
-                labels = {"localai": "LocalAI / llama-server"}
-                runtimes = [Option(labels.get(p["id"], p["name"]), p["id"]) for p in providers]
-                choice = await self.ask("Choose a model runtime", runtimes,
-                                        selected=next((i for i, p in enumerate(providers) if p["id"] == provider), 0))
-                if choice.kind != "choose":
-                    return
-                provider = choice.value
-        res = await self.call(self.client.get, "/provider/models", provider=provider)
-        if res.get("provider"):
-            provider = str(res["provider"])
-        models = res.get("models") or []
+            raise LookupError("Use /model, or /model <name>. Add --chat to change this chat only.")
+        await self._load_settings()
+        self.note("looking for connected models…", "class:dim")
+        models, _default = await self.call(control.connected_models, self.client)
+        active = await self.call(self.client.get, "/provider", session_id=self.sid or "default")
+        current = (str(active.get("provider") or ""), str(active.get("model") or ""))
         if args:
-            if models and args[0] not in models:
-                raise LookupError(f"{args[0]} is not listed by {provider}. Use /model to see available models.")
-            await self._apply_model(args[0], provider)
+            wanted = control.find_model(models, args[-1], args[0] if len(args) == 2 else "", current[0])
+            if wanted is None:
+                raise LookupError(f"{args[-1]} isn't connected. Use /model to see what is.")
+            await self._apply_model(wanted, only_chat)
             return
         if not models:
-            self.note(f"No models listed by {provider}. Check its server or provider settings.")
+            self.note(control.NO_MODELS, "bold", "!")
             return
-        current = active.get("model") if provider == active_provider else None
-        opts = [Option(name, name, hint="current" if name == current else "") for name in models]
-        action = await self.ask("Choose a model", opts, selected=models.index(current) if current in models else 0)
-        if action.kind == "choose":
-            await self._apply_model(action.value, provider)
+        wanted = await self._pick_model(models, current)
+        if wanted is not None:
+            await self._apply_model(wanted, only_chat)
 
-    async def _apply_model(self, name: str, provider: str) -> None:
-        is_local = provider in {"ollama", "localai", "lmstudio", "vllm"}
-        if not is_local:
-            if not self.sid:
-                raise LookupError("Start a conversation first, or change cloud defaults in Settings.")
-            await self.call(control.switch_session_model, self.client, self.sid, provider, name)
-            await self._refresh_model()
-            self.note(f"model: {name} for this chat", "bold")
-            return
-        opts = [Option("For this chat and as the default for new chats", "both")] if self.sid else []
-        opts.append(Option("As the default for new chats" if self.sid else "Use it (default for new chats)", "default"))
+    async def _pick_model(self, models, current, body=None, attention=False):
+        vram = await self.call(control.gpu_vram_mib)
+        control.with_hints(models, vram, current)
+        opts = [Option(m.name, m, hint=m.hint) for m in models]
+        sel = next((i for i, m in enumerate(models) if (m.provider, m.name) == current), 0)
+        action = await self.ask("Choose a model", opts, body=body, selected=sel, attention=attention, kind="picker",
+                                filterable=len(models) > 9,
+                                footer=f"{self.caps.glyphs.arrow_up_down} choose · enter use it · esc cancel")
+        return action.value if action.kind == "choose" else None
+
+    async def _apply_model(self, model, only_chat: bool = False) -> None:
+        if not model.local and not self.sid:
+            raise LookupError("Start a conversation first, or change cloud defaults in Settings.")
+        if only_chat and not self.sid:
+            raise LookupError("There is no chat yet. Leave out --chat to use it for new chats.")
+        # A cloud model costs money, so it never becomes the default from here.
+        default = model.local and not only_chat
+        if default:
+            await self.call(control.save_default_model, self.client, model)
         if self.sid:
-            opts.append(Option("For this chat only", "session"))
-        action = await self.ask(f"Use {name}", opts, selected=0,
-                                footer=f"{self.caps.glyphs.arrow_up_down} choose · enter confirm · esc cancel")
-        if action.kind != "choose":
-            return
-        scope = action.value
-        if scope in {"both", "default"}:
-            await self.call(control.put_setting_many, self.client, {
-                "use_local_models": True,
-                "local": {"provider": provider, "model_name": name},
-            })
-            if provider == "ollama":
-                await self.call(control.confirm_model, self.data_dir, f"ollama:{name}", self.env)
-        if scope in {"both", "session"} and self.sid:
-            res = await self.call(control.switch_session_model, self.client, self.sid, provider, name)
+            res = await self.call(control.switch_session_model, self.client, self.sid, model.provider, model.name)
             if res.get("cancelled_turns"):
                 self.note("the running task was stopped to switch models")
         await self._load_settings()
         await self._refresh_model()
-        where = {"both": "this chat and new chats", "default": "new chats", "session": "this chat"}[scope]
-        self.note(f"model: {name} for {where}", "bold")
+        where = "this chat and new chats" if default and self.sid else "new chats" if default else "this chat"
+        self.note(f"model: {model.name} for {where}", "bold", self.caps.glyphs.ok)
 
     # ── session switching ───────────────────────────────────────────
     async def _switch(self, session: dict) -> None:
@@ -3328,8 +3363,8 @@ class EchoTUI:
     def _model_line(self) -> str:
         provider, default = control.current_model(self.settings)
         text = f"{self.model or default or 'not chosen'}"
-        if self.provider:
-            text += f" ({self.provider})"
+        if self.provider in control.CLOUD_PROVIDERS:
+            text += " (cloud)"
         if default and self.model and default != self.model:
             text += f" · default for new chats: {default}"
         return text
@@ -3355,13 +3390,11 @@ class EchoTUI:
 
     # ── Echo's entrance (tui/avatar.py) ──────────────────────────────
     def _welcome_lines(self) -> list[StyleAndTextTuples]:
-        """The banner as it will be printed, with the face at this moment of the entrance."""
+        """The banner as it will be printed, with the face at this moment of the entrance, or blinking after it."""
         b = self.welcome
         if b is None:
             return []
-        animate = (not self.caps.ascii and self.width() >= L.NARROW and self.height() >= 14)
-        t = (self.now() - self.welcome_t0) * 1000 if animate and self.welcome_t0 is not None else A.ENTRANCE_MS
-        face = A.terminal_face(self.caps, t)
+        face = self._welcome_face()
         key = (face, self.width(), id(b))
         if self._welcome_cache is not None and self._welcome_cache[0] == key:
             return self._welcome_cache[1]
@@ -3372,6 +3405,10 @@ class EchoTUI:
         self._welcome_cache = (key, lines)
         return lines
 
+    def _welcome_face(self) -> tuple[str, str, str]:
+        animate = self.width() >= L.NARROW and self.height() >= 14 and self.welcome_t0 is not None
+        return A.terminal_face(self.caps, (self.now() - self.welcome_t0) * 1000 if animate else A.ENTRANCE_MS, live=animate)
+
     def _commit_welcome(self) -> None:
         if self.welcome is not None:
             self._screen_blocks.append((self.welcome, False))
@@ -3381,7 +3418,7 @@ class EchoTUI:
     def _banner(self) -> B.Banner:
         cwd = _home(os.getcwd())
         model = self.model or control.current_model(self.settings)[1] or "no model yet"
-        prov = f" ({self.provider})" if self.provider and self.provider not in {"cloud"} else ""
+        prov = " (cloud)" if self.provider in control.CLOUD_PROVIDERS else ""
         return B.Banner(version=self.version, agent=self.agent_name, agent_title=self.agent_title, model=model + prov,
                         cwd=cwd, project=self.project_name,
                         mode_label=M.MODE_LABEL.get(self.approval_mode, self.approval_mode),
@@ -3486,48 +3523,38 @@ class EchoTUI:
         await self._activate_project(project, activated=bool(self.sid))
 
     async def _model_setup(self) -> None:
-        provider, model = control.current_model(self.settings)
-        if provider not in {"", "ollama"}:
+        """Connect by itself: nothing is asked while the saved model is there. A question only when it isn't."""
+        if control.current_model(self.settings)[0] in {"cloud", "llama_cpp"}:
             return
-        base = control.ollama_base(self.settings)
+        before = control.current_model(self.settings)[1]
         try:
-            models = await self.call(control.ollama_models, base)
-        except (OSError, ValueError):
-            self.note("Ollama is not reachable at " + base + "; start it, then use /model", "bold", "!")
+            models, default = await self.call(control.connected_models, self.client)
+        except (ApiError, ConnectError):
             return
-        confirmed = control.confirmed_model(self.data_dir, self.env)
-        saved, saved_ctx = await self.call(control.model_saved, self.client)
-        reason = control.model_setup_reason(self.settings, [m.name for m in models], confirmed, saved)
-        if not reason:
-            return
+        models = [m for m in models if m.local]
         if not models:
-            self.note("No models are installed in Ollama. Install one (ollama pull qwen3.5:9b), then use /model.", "bold", "!")
+            self.note(control.NO_MODELS, "bold", "!")
             return
-        vram = await self.call(control.gpu_vram_mib)
-        control.with_hints(models, vram)
-        opts = [Option(m.name, m.name, hint=(m.hint or "") + (" · configured" if m.name == model else ""),
-                       style="dim" if m.fits is False else "") for m in models]
-        sel = next((i for i, m in enumerate(models) if m.name == model and m.fits is not False),
-                   next((i for i, m in enumerate(models) if m.fits), 0))
+        reason = control.model_setup_reason(default, models)
+        if not reason:
+            if default.get("model") != before:      # the backend just connected to what is running
+                await self._load_settings()
+                await self._refresh_model()
+                self.note(f"connected to {default['model']} · /model to change it", "bold", self.caps.glyphs.ok)
+            return
+        chosen = await self._pick_model(models, ("", ""), body=[("", reason)], attention=True)
+        if chosen is None:
+            self.note("No model chosen yet · /model when you're ready", "bold", "!")
+            return
         # Keep the window already saved (the app or /context may have set 64K); the default only when none is.
-        ctx = int(saved_ctx or self.env.get("ECHOSPEAK_CONTEXT_LENGTH") or control.DEFAULT_CONTEXT)
-        body = [("", reason), ("class:dim", f"Saved for EchoSpeak (the app too) with a {ctx:,}-token context window. "
-                                           "Change it later with /model.")]
-        action = await self.ask("Choose Echo's model", opts, body=body, selected=sel, attention=True, kind="picker",
-                                footer=f"{self.caps.glyphs.arrow_up_down} choose · enter use it · esc decide later")
-        if action.kind != "choose":
-            self.note("No model confirmed yet · /model when you're ready", "bold", "!")
-            return
-        await self.call(control.save_default_model, self.client, action.value, base, ctx)
-        await self.call(control.confirm_model, self.data_dir, f"ollama:{action.value}", self.env)
-        if self.sid:
-            try:
-                await self.call(control.switch_session_model, self.client, self.sid, "ollama", action.value)
-            except ApiError as exc:
-                self._report(exc)
-        await self._load_settings()
-        await self._refresh_model()
-        self.note(f"model: {action.value} · context {ctx:,} tokens", "bold", self.caps.glyphs.ok)
+        _saved, ctx = await self.call(control.model_saved, self.client)
+        if not ctx:
+            ctx = int(self.env.get("ECHOSPEAK_CONTEXT_LENGTH") or control.DEFAULT_CONTEXT)
+            await self.call(control.save_context_length, self.client, ctx)
+        try:
+            await self._apply_model(chosen)
+        except ApiError as exc:
+            self._report(exc)
 
     # ── redraw and pager ───────────────────────────────────────────────
     async def _ticker(self) -> None:
@@ -3539,25 +3566,47 @@ class EchoTUI:
             if self.now() - self._settings_polled_at >= 3:
                 self._settings_polled_at = self.now()
                 self.app.create_background_task(self._watch_settings())
-            appearing = (self.welcome is not None and self.welcome_t0 is not None
-                         and not A.done((self.now() - self.welcome_t0) * 1000, self.caps.reduced_motion))
-            page_appearing = (self.browser is not None and self.browser.mode == "page"
-                              and not A.done((self.now() - self.browser.opened_at) * 1000, self.caps.reduced_motion))
-            if (appearing or page_appearing) and not self.caps.ascii:
-                interval = 0.033
-                self.app.invalidate()
-            elif self.run is not None:
-                interval = 1.0 if self.caps.reduced_motion else 0.05
-                self.app.invalidate()
-            elif not self.typed and not self.caps.reduced_motion and not self.buffer.text and self.dialog is None:
-                interval = 0.05
-                self.app.invalidate()
-            else:
-                interval = 0.25
-                if self.notice[0] and self.notice[1] < self.now():
-                    self.notice = ("", 0.0)
-                    self.app.invalidate()
-            await asyncio.sleep(interval)
+            await asyncio.sleep(self._animate())
+
+    def _animate(self) -> float:
+        """Redraw what moves by itself; returns the seconds until the next look."""
+        appearing = (self.welcome is not None and self.welcome_t0 is not None
+                     and not A.done((self.now() - self.welcome_t0) * 1000, self.caps.reduced_motion))
+        page_appearing = (self.browser is not None and self.browser.mode == "page"
+                          and not A.done((self.now() - self.browser.opened_at) * 1000, self.caps.reduced_motion))
+        if page_appearing:
+            self.app.invalidate()
+            return 0.033
+        if self.run is not None and not appearing:
+            self.app.invalidate()
+            return 1.0 if self.caps.reduced_motion else 0.05
+        if self.notice[0] and self.notice[1] < self.now():
+            self.notice = ("", 0.0)
+            self.app.invalidate()
+        if self.browser is not None:
+            return 0.25
+        # Nothing runs: look often enough to catch every step, but only redraw when something looks different.
+        shown = self._moving()
+        if shown != self._moving_shown:
+            self._moving_shown = shown
+            self.app.invalidate()
+        if appearing:
+            return 0.033
+        if self.caps.reduced_motion:
+            return 0.25
+        if self._typewriting():
+            return 0.05
+        if self._pet_size() is not None:
+            return self.pet.interval()
+        return 0.08 if self.welcome is not None and A.BANNER_FACE else 0.25
+
+    def _typewriting(self) -> bool:
+        return not self.typed and not self.caps.reduced_motion and not self.buffer.text and self.dialog is None
+
+    def _moving(self) -> tuple:
+        """Everything on screen that changes without anything happening, as it looks at this moment."""
+        return (self._placeholder() if self._typewriting() else "",
+                self._welcome_face() if self.welcome is not None else (), self._pet_rows())
 
     async def _watch_settings(self) -> None:
         """Hear about a setting the app (or another terminal) changed: the footer, Shift+Tab and read-aloud then
