@@ -113,7 +113,8 @@ class EchoSpeakAgent:
             mcp_mgr = get_mcp_manager()
             self._mcp_manager = mcp_mgr
             if getattr(config, "mcp_servers", None):
-                mcp_mgr.initialize_servers(config.mcp_servers)
+                # Other chats may be using these servers: a new chat only starts what isn't running.
+                mcp_mgr.initialize_servers(config.mcp_servers, force=False)
         except Exception as e:
             logger.warning(f"Failed to initialize MCP servers: {e}")
 

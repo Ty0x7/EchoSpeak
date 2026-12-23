@@ -1,5 +1,6 @@
 import React, { Suspense, useLayoutEffect } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
+import { EchoBench } from "./bench/EchoBench";
 import { Docs } from "./Docs";
 import { PixelEcho } from "./echo/PixelEcho";
 import { Home } from "./Home";
@@ -35,6 +36,7 @@ function SiteRoutes() {
         <Route path="/updates/:slug" element={<UpdatePage />} />
         <Route path="/research" element={<ResearchIndex />} />
         <Route path="/research/:slug" element={<ResearchPost />} />
+        <Route path="/echobench" element={<EchoBench />} />
         {/* Unpublished launch pages: none unless the site is built with VITE_SITE_DRAFTS=1 (launch/drafts.ts). */}
         {DRAFT_PAGES.map(({ path, Page }) => (
           <Route key={path} path={path} element={<Suspense fallback={null}><Page /></Suspense>} />

@@ -166,13 +166,27 @@ _WORKSPACE_DESTRUCTIVE = re.compile(
 )
 
 
+class BoundPlace(str):
+    """Where the turn's terminal really runs this call, set by Toolbox.normalize_call. A call's own arguments come from
+    JSON and are plain strings, so they can't pass for one."""
+
+
+def runs_on_this_pc(args: dict[str, Any]) -> bool:
+    """Whether this command will run outside the sandbox. A BoundPlace settles it: the sandbox check or the setting can
+    say something else by now, and doesn't count. What the call itself says can only add a card, never spare one."""
+    where = args.get("where")
+    if isinstance(where, BoundPlace):
+        return where == "host"
+    return str(where or "").lower() == "host" or resolved_mode() == "host"
+
+
 def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
     """When a terminal command needs the user's OK. Called by approvals.py."""
     from agent.lean import delete_check
     from agent.lean.approvals import dangerous_command
 
     command = str(args.get("command") or args.get("cmd") or "")
-    if resolved_mode() == "host":
+    if runs_on_this_pc(args) and resolved_mode() == "host":
         if dangerous_command(command):
             return True, "this command can change or delete things"
         if execution_mode() == "auto":
