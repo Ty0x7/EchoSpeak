@@ -112,13 +112,15 @@ def test_a_daily_time_in_the_hour_that_happens_twice_fires_once(manager, zone):
     assert _fired(manager, "2026-10-31", 3) == ["2026-10-31 01:30", "2026-11-01 01:30", "2026-11-02 01:30"]
 
 
-def test_an_hourly_routine_runs_every_hour_through_both_changes(manager, zone):
+@pytest.mark.parametrize("schedule", ["0 * * * *", "0 */1 * * *", "0 0-23 * * *", "@hourly"])
+def test_an_hourly_routine_runs_every_hour_through_both_changes(manager, zone, schedule):
     zone("America/New_York")
     _at("2026-10-31T23:30")
-    routine = manager.create_routine(name="hourly", schedule="0 * * * *")
+    routine = manager.create_routine(name="hourly", schedule=schedule)
     assert len(_fired(manager, "2026-11-01", 1)) == 25  # that day has 25 hours
     _at("2027-03-13T23:30")
-    manager.update_routine(routine.id, schedule="0 * * * *")
+    routine.next_run = None  # its next time is worked out again from here
+    manager.update_routine(routine.id, name="hourly")
     assert len(_fired(manager, "2027-03-14", 1)) == 23
 
 
@@ -176,14 +178,19 @@ def test_a_reminder_in_the_hour_that_happens_twice_takes_the_next_one(manager, z
 
 
 # ── what older versions saved ───────────────────────────────────────────────
-def _saved(manager, routine, **fields):
-    """Write a routine the way an older version left it, then start EchoSpeak again."""
-    for key, value in fields.items():
-        setattr(routine, key, value)
-    manager._save_routine(routine)
+def _restart(manager, routine):
     manager._cache.clear()
     manager._load_all()
     return manager.get_routine(routine.id)
+
+
+def _saved(manager, routine, *, at: str, **fields):
+    """Write a routine the way an older version left it at a local time, then start EchoSpeak again."""
+    stamp = REAL.fromisoformat(at).astimezone(UTC).isoformat()
+    for key, value in {"created_at": stamp, "updated_at": stamp, "exact_offsets": False, **fields}.items():
+        setattr(routine, key, value)
+    manager._save_routine(routine)
+    return _restart(manager, routine)
 
 
 def test_a_saved_reminder_is_moved_to_the_time_that_was_confirmed(manager, zone):
@@ -191,9 +198,9 @@ def test_a_saved_reminder_is_moved_to_the_time_that_was_confirmed(manager, zone)
     _at("2026-12-22T12:00")
     routine = reminders.create(message="Dentist", at=REAL.fromisoformat("2027-04-05T16:00-04:00"))
     old = "2027-04-05T16:00:00-05:00"  # December's offset: it would ring at 5 PM
-    loaded = _saved(manager, routine, run_at=old, next_run=old, created_at="2026-12-22T17:00:00+00:00")
+    loaded = _saved(manager, routine, at="2026-12-22T12:00", run_at=old, next_run=old)
     assert loaded.next_run == loaded.run_at == "2027-04-05T16:00:00-04:00"
-    assert _saved(manager, loaded).next_run == "2027-04-05T16:00:00-04:00"  # and only once
+    assert _restart(manager, loaded).next_run == "2027-04-05T16:00:00-04:00"
 
 
 def test_a_saved_reminder_set_in_another_time_zone_keeps_its_moment(manager, zone):
@@ -201,14 +208,48 @@ def test_a_saved_reminder_set_in_another_time_zone_keeps_its_moment(manager, zon
     _at("2026-12-22T12:00")
     routine = reminders.create(message="Call", at=REAL.fromisoformat("2027-04-05T16:00-08:00"))
     old = "2027-04-05T16:00:00-08:00"  # set on the west coast
-    assert _saved(manager, routine, created_at="2026-12-22T17:00:00+00:00").next_run == old
+    assert _saved(manager, routine, at="2026-12-22T12:00").next_run == old
+    zone("America/Los_Angeles")  # back on the west coast: it was looked at once, and that is settled
+    assert _restart(manager, routine).next_run == old
+
+
+def test_a_time_this_version_saved_survives_a_move_to_another_zone(manager, zone):
+    zone("America/Chicago")
+    _at("2026-12-22T12:00")
+    _set({"message": "Call", "when": "2027-04-05T16:00"})
+    [once] = manager.list_routines()
+    monthly = manager.create_routine(name="rent", schedule="0 9 1 * *")
+    was = once.next_run, monthly.next_run
+    zone("America/New_York")
+    assert (_restart(manager, once).next_run, _restart(manager, monthly).next_run) == was
+
+
+@pytest.mark.parametrize("schedule", ["0 9 * * *", "0 9 14 * *"])
+def test_updating_between_the_right_time_and_the_saved_one_still_runs_it_once(manager, zone, schedule):
+    zone("America/New_York")
+    _at("2027-03-13T12:00")
+    routine = manager.create_routine(name="r", schedule=schedule)
+    _at("2027-03-14T09:30")
+    _saved(manager, routine, at="2027-03-13T12:00", next_run="2027-03-14T09:00:00-05:00")  # 10:00 that day
+    assert _fired(manager, "2027-03-14T09:30", 1)[0] == "2027-03-14 09:30"
+    assert manager.get_routine(routine.id).run_count == (2 if schedule == "0 9 * * *" else 1)  # the daily one next at 9:00
+
+
+def test_a_saved_monthly_run_is_not_lost_after_a_move_east(manager, zone):
+    zone("America/New_York")
+    _at("2026-11-30T12:00")
+    routine = manager.create_routine(name="rent", schedule="0 9 1 * *")
+    zone("Europe/London")
+    _at("2026-12-01T12:00")
+    due = "2026-12-01T09:00:00-05:00"
+    assert _saved(manager, routine, at="2026-11-30T17:00", next_run=due).next_run == due
 
 
 def test_a_saved_routine_does_not_fire_twice_on_the_day_of_the_change(manager, zone):
     zone("America/New_York")
     _at("2026-10-31T12:00")
     routine = manager.create_routine(name="daily", schedule="0 9 * * *")
-    _saved(manager, routine, next_run="2026-11-01T09:00:00-04:00")  # 8:00 once the clocks go back
+    _saved(manager, routine, at="2026-10-31T09:00", next_run="2026-11-01T09:00:00-04:00")  # 8:00 once the clocks go back
     assert _fired(manager, "2026-10-31T12:00", 2) == ["2026-11-01 09:00", "2026-11-02 09:00"]
 
 
@@ -218,4 +259,38 @@ def test_a_saved_run_that_was_missed_is_still_caught_up(manager, zone):
     routine = manager.create_routine(name="daily", schedule="0 9 * * *")
     due = "2026-12-21T09:00:00-05:00"
     _at("2026-12-22T12:00")
-    assert _saved(manager, routine, next_run=due).next_run == due
+    assert _saved(manager, routine, at="2026-12-20T12:00", next_run=due).next_run == due
+
+
+def test_a_run_left_waiting_on_the_eve_of_the_change_is_followed_by_one_run(manager, zone):
+    zone("America/New_York")
+    _at("2026-10-31T06:00")
+    routine = manager.create_routine(name="daily", schedule="0 9 * * *")
+    manager.set_run_callback(lambda routine: {"deferred": True, "work_id": "w", "status": "waiting_approval"})
+    _at("2026-10-31T09:00")
+    manager._check_scheduled_routines()
+    assert routine.open_runs and routine.next_run == "2026-11-01T09:00:00-05:00"
+    routine.open_runs = {}
+    assert _fired(manager, "2026-11-01", 1) == ["2026-11-01 09:00"]
+
+
+def test_a_catch_up_after_the_change_uses_the_day_the_run_was_missed(manager, zone):
+    zone("America/New_York")
+    _at("2026-10-30T06:00")
+    routine = manager.create_routine(name="daily", schedule="0 9 * * *")
+    # Interrupted on the 30th; EchoSpeak starts again after the clocks went back.
+    manager.set_run_callback(lambda routine: {"deferred": True, "work_id": "w", "status": "interrupted", "started_earlier": True})
+    _at("2026-11-01T08:30")
+    manager._check_scheduled_routines()
+    assert routine.next_run == "2026-10-31T09:00:00-04:00"  # the last one missed, not 8:00 today
+
+
+def test_the_last_time_a_schedule_came_round_matches_the_next_one(zone):
+    for name in ("America/New_York", "Australia/Sydney", "Australia/Lord_Howe"):
+        zone(name)
+        for schedule in ("0 9 * * *", "30 1 * * *", "30 2 * * *", "0 * * * *", "0 9 1 * *"):
+            at = REAL(2026, 9, 28, tzinfo=UTC)
+            for _ in range(300):
+                following = REAL.fromisoformat(routines.next_time(schedule, at))
+                assert REAL.fromisoformat(routines.next_time(schedule, following + timedelta(minutes=1), back=True)) == following
+                at = following

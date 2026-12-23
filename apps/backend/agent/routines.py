@@ -35,14 +35,18 @@ def _default_routines_dir() -> Path:
     return ROUTINES_DIR
 
 
-def next_time(schedule: str, after: Optional[datetime] = None) -> str:
-    """The next time a cron schedule comes round on the local clock, with that day's UTC offset (ISO 8601)."""
+def next_time(schedule: str, after: Optional[datetime] = None, *, back: bool = False) -> str:
+    """The next time a cron schedule comes round on the local clock, with that day's UTC offset (ISO 8601).
+
+    ``back``: the last time it came round before then, instead."""
     times = croniter(schedule, (after or datetime.now(timezone.utc)).astimezone(LOCAL))
-    at = times.get_next(datetime)
-    every_hour = schedule.split()[1:2] == ["*"] or schedule.strip().lower() == "@hourly"
-    while at.fold and not every_hour:
+    step = times.get_prev if back else times.get_next
+    at = step(datetime)
+    every_hour = croniter.expand(schedule)[0][1] == ["*"]  # "*", "*/1" and "0-23" alike
+    while at.fold and at.utcoffset() != at.replace(fold=0).utcoffset() and not every_hour:
         # The clocks went back and this hour comes a second time: a routine for a set hour already had its turn.
-        at = times.get_next(datetime)
+        # (croniter sets fold on every time it finds going back, so the offsets decide.)
+        at = step(datetime)
     return at.isoformat()
 
 
@@ -75,6 +79,9 @@ class Routine(BaseModel):
     # Occurrences that started and now wait for the owner (interrupted, an approval, a question): the time each
     # was due -> its work ID. The schedule goes on without them.
     open_runs: Dict[str, str] = Field(default_factory=dict)
+    # Its times carry the UTC offset of their own day. Versions that didn't write this used the offset of the day
+    # they were saved (RoutineManager._correct_offset).
+    exact_offsets: bool = False
 
 
 class RoutineManager:
@@ -100,7 +107,8 @@ class RoutineManager:
                     data = json.loads(file.read_text(encoding="utf-8"))
                     routine = Routine(**data)
                     self._cache[routine.id] = routine
-                    self._correct_offset(routine)
+                    if not routine.exact_offsets:
+                        self._correct_offset(routine)
                 except Exception as e:
                     self._fail_corrupt_routine(file, e)
         except Exception as e:
@@ -109,31 +117,26 @@ class RoutineManager:
             raise RuntimeError(f"Failed to load Routines from {self.routines_dir}: {e}") from e
 
     def _correct_offset(self, routine: Routine) -> None:
-        """Older versions saved a time across a clock change with the wrong UTC offset, so it was an hour off.
+        """Once, for a routine an older version saved: a time across a clock change had the wrong UTC offset, an hour off.
 
-        A run that is already due is left alone."""
+        The clock time saved is the one the owner chose, so it stays and gets its own day's offset. If that moment
+        has passed, it runs at the next check. Left alone: a run that is already due (it may have started, and its
+        time is its identity), and a time saved in another time zone."""
+        routine.exact_offsets = True
         try:
-            now = datetime.now(timezone.utc)
             due = datetime.fromisoformat(str(routine.next_run or "").replace("Z", "+00:00"))
-            if due <= now:
-                return
-            if routine.trigger_type == "schedule" and routine.schedule and croniter:
-                right = next_time(routine.schedule, now)
-            elif routine.trigger_type == "once":
-                # The clock time saved is the one the owner was told. It was saved with the offset of the day it was
-                # set; any other offset means it was set in another time zone, and then its moment is kept.
-                saved_on = datetime.fromisoformat(routine.created_at.replace("Z", "+00:00")).astimezone()
-                if due.utcoffset() != saved_on.utcoffset() or due.utcoffset() == due.astimezone().utcoffset():
-                    return
-                right = due.replace(tzinfo=None).astimezone().isoformat()
-                routine.run_at = right
-            else:
-                return
-            if right != routine.next_run:
-                routine.next_run = right
-                self._save_routine(routine)
+            saved = routine.created_at if routine.trigger_type == "once" else routine.updated_at  # when due was worked out
+            then = datetime.fromisoformat(saved.replace("Z", "+00:00")).astimezone()
+            if due > datetime.now(timezone.utc) and due.utcoffset() == then.utcoffset() != due.astimezone().utcoffset():
+                routine.next_run = due.replace(tzinfo=None).astimezone().isoformat()
+                if routine.trigger_type == "once":
+                    routine.run_at = routine.next_run
         except Exception as e:
             logger.debug(f"Left the next run of routine {routine.id} as it was: {e}")
+        try:
+            self._save_routine(routine)  # with the mark, also when nothing changed: after a move it would look wrong
+        except OSError:
+            pass  # logged there; it is looked at again on the next start
 
     def _fail_corrupt_routine(self, path: Path, error: Exception) -> None:
         quarantine = self.routines_dir / "corrupt-state" / f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
@@ -212,6 +215,7 @@ class RoutineManager:
             project_id=str(project_id or ""),
             session_id=str(session_id or ""),
             missed_run_policy=str(missed_run_policy or "run_next"),
+            exact_offsets=True,
         )
         
         # Calculate next run time for scheduled routines
@@ -359,12 +363,12 @@ class RoutineManager:
         It is not started again by itself, because some of its actions may already have happened."""
         routine.open_runs[due] = str(result["work_id"])
         try:
-            routine.next_run = croniter(routine.schedule, datetime.now().astimezone()).get_next(datetime).isoformat()
+            routine.next_run = next_time(routine.schedule)
             if result.get("started_earlier"):
                 # EchoSpeak was closed since, so a later time may have been missed: run the last one, once.
-                missed = croniter(routine.schedule, checked_at.astimezone()).get_prev(datetime)
-                if missed > datetime.fromisoformat(due):
-                    routine.next_run = missed.isoformat()
+                missed = next_time(routine.schedule, checked_at, back=True)
+                if datetime.fromisoformat(missed) > datetime.fromisoformat(due):
+                    routine.next_run = missed
         except Exception as e:
             logger.warning(f"Could not schedule the next run of routine {routine.name}: {e}")
         self._save_routine(routine)
