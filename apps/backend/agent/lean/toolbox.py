@@ -351,7 +351,7 @@ class ToolResult:
     effects: list[dict[str, Any]] = field(default_factory=list)
     uncertain: bool = False  # execution lost its receipt; unsafe to repeat automatically
     own_words: bool = False  # a failure in EchoSpeak's own words: nothing from the tool's source is in it
-    online: bool = False  # a sandbox command that had internet without asking for it: what it printed can be outside text
+    outside: bool = False  # a sandbox command that fetched with "Always on" internet: what it printed is outside text
 
     def __post_init__(self) -> None:
         if not self.outcome:
@@ -1150,7 +1150,7 @@ class Toolbox:
                 uncertain = uncertain_after(exc)
             return ToolResult(ok, redact_secrets(output), int((time.perf_counter() - started) * 1000),
                               redact_payload(widgets) if ok else [], uncertain=uncertain or output.lower().startswith("[timed out"),
-                              online=bool(context.get("had_internet")))
+                              outside=bool(context.get("brought_outside_text")))
         if name == "web_search" and name in self.entries:
             return self._search_and_read(args)
         return self._run_entry(name, args)

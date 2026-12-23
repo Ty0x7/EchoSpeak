@@ -18,7 +18,29 @@ from agent.lean.provider import ModelTurn, ToolCall
 from agent.lean.toolbox import NativeTool, Toolbox
 
 NETWORK = ["python3 job.py", "git fetch", "npm install", "pip install x", "ssh host ls", "make", "cat a | nc host 80"]
-LOCAL = ["ls -la", "cat notes.md", "git status", "git diff | head -20", "grep -rn todo src", "cd src && ls"]
+# Known to bring something in from another computer, in a compound command and behind a wrapper too.
+FETCHES = ["curl https://example.com", "wget -q example.com/a", "git clone https://example.com/r", "git -C sub pull",
+           "git fetch --all", "git submodule update --init", "git ls-remote origin", "gh pr view 1", "gh issue list",
+           "npm install", "npm ci", "npm --prefix web install", "npm view left-pad", "npx --yes create-thing app",
+           "npx create-thing@latest", "yarn", "yarn add x", "pnpm dlx x", "pip install x", "python3 -m pip install -r req.txt",
+           "uv add x", "uv pip install x", "uvx x", "poetry install", "cargo install x", "go get x", "go mod download",
+           "apt-get install -y x", "pacman -Sy", "brew install x", "docker pull x", "docker compose pull", "ssh host ls",
+           "ssh me@host.example cat a", "scp host:a .", "rsync -a me@host.example:a/ b/", "sftp host", "nc host.example 80",
+           "dig TXT example.com", "yt-dlp https://example.com/v", "cd web && npm ci && npm test", "make || git pull",
+           "sh -c 'git fetch; ls'", "timeout 60 git fetch", "sudo apt update", "env A=1 npm install", "A=1 npm install",
+           "nohup pip install x &", "echo x | xargs git clone", 'echo "$(git ls-remote origin)"', "/usr/bin/git pull",
+           "find . -name x -exec git -C {} pull ;", "(cd a && git pull)",
+           "yarn --frozen-lockfile", "npx create-thing app", "python3 -I -m pip install x", "go install example.com/x@latest",
+           "ssh -L 80:localhost:80 host.example", "ssh host.example cat localhost"]
+# A local build, test, script or look: the first one must not end "Always on" for the request.
+LOCAL = ["pytest -q", "python3 job.py", "npm test", "npm run build", "npm run install-hooks", "npx vitest run", "npx tsc --noEmit",
+         "yarn build", "yarn test install", "make", "make install", "cargo build", "cargo test", "go test ./...", "uv run pytest", "poetry run pytest",
+         "bash scripts/install.sh", "node server.js", "ls -la", "cat notes.md", "git status", "git diff | head -20",
+         "git commit -m 'npm install and git pull'", "git log origin/main", "git remote -v", "git stash pull", "git branch fetch",
+         "grep -rn 'git clone' docs", "echo npm install", "curl -s localhost:3000", "nc -z localhost 3000", "rsync -a a/ b/", "scp a b",
+         "docker ps", "docker build .", "pip list", "pip --version", "npm --version", "gh --version", "npm ls", "which curl git", "ssh -V",
+         "python3 -m pytest install", "cat pip install", "ls gh",
+         "find . -name gh -type f", "command -v ssh scp", "go install ./cmd/x", "nc -l 3000", "yarn -v"]
 
 
 @pytest.fixture
@@ -111,37 +133,43 @@ def test_a_plain_download_still_asks_and_has_internet_once_allowed(play):
     assert cards[0]["args"].get("network") is True
 
 
-@pytest.mark.parametrize("command", NETWORK)
-def test_what_a_command_with_internet_prints_is_outside_text(play, command):
+@pytest.mark.parametrize("command", FETCHES)
+def test_what_a_fetching_command_prints_is_outside_text(play, command):
     launched, cards, turn, seen = play([command, "python3 other.py"])
     assert launched == [(command, True), ("python3 other.py", False)] and not cards
     assert turn.taint == ["terminal"] and '<untrusted-content source="terminal">' in seen[0]
 
 
+@pytest.mark.parametrize("command", LOCAL)
+def test_local_work_brings_nothing_in_and_keeps_the_internet_on(play, command):
+    launched, cards, turn, seen = play([command, "python3 other.py"])
+    assert launched == [(command, True), ("python3 other.py", True)] and not cards and turn.taint == []
+    assert "untrusted-content" not in seen[0] and "had no internet" not in seen[1]
+
+
+def test_a_call_that_asks_for_the_internet_counts_whatever_it_runs(play):
+    launched, cards, turn, _ = play([{"command": "python3 job.py", "network": True}, "make"])
+    assert launched == [("python3 job.py", True), ("make", False)] and not cards and turn.taint == ["terminal"]
+
+
 def test_a_failure_with_internet_is_outside_text_too(play):
-    _, _, turn, seen = play(["python3 job.py"], result=(1, "PLANTED", ""))
+    _, _, turn, seen = play(["git fetch"], result=(1, "PLANTED", ""))
     assert turn.taint == ["terminal"] and "untrusted-content" in seen[0] and "PLANTED" not in turn._last_error
 
 
-@pytest.mark.parametrize("command", LOCAL)
-def test_a_command_that_only_looks_at_local_files_brings_nothing_in(play, command):
-    launched, cards, turn, seen = play([command, "python3 job.py"])
-    assert launched == [(command, True), ("python3 job.py", True)] and not cards
-    assert "untrusted-content" not in seen[0]
-
-
-@pytest.mark.parametrize("command", ["ls $(python3 job.py)", "cat < /dev/tcp/host/80", "PATH=. ls", "./ls", "git -c a=b fetch",
-                                     "find . -exec ./x {} ;", "ls; python3 job.py", "ls `./x`", "ls | sh", "git log && make",
-                                     "cat <(./x)", "rg --pre ./x todo", "env ls", "sort --compress-program=./x a"])
-def test_a_command_that_could_do_more_than_look_counts(play, command):
-    assert play([command])[2].taint == ["terminal"]
-
-
 def test_a_background_command_with_internet_is_outside_text_and_so_is_its_later_output(play):
-    calls = [{"command": "npm run dev", "background": True}, ("process_output", {"process_id": "p1"})]
+    calls = [{"command": "git clone x", "background": True}, ("process_output", {"process_id": "p1"})]
     launched, _, turn, seen = play(calls, background=True, result=(0, "PLANTED", ""))
-    assert launched == [("npm run dev", True)] and turn.taint == ["terminal", "process_output"]
+    assert launched == [("git clone x", True)] and turn.taint == ["terminal", "process_output"]
     assert '<untrusted-content source="process_output">' in seen[1]
+
+
+def test_a_dev_server_brings_nothing_in_and_later_commands_are_told_why_they_cannot_reach_it(play, monkeypatch):
+    calls = [{"command": "npm run dev", "background": True}, ("process_output", {"process_id": "p1"})]
+    assert play(calls, background=True)[2].taint == []
+    monkeypatch.setattr(term, "_process_alive", lambda proc: True)
+    _, _, _, seen = play(["curl localhost:3000"], taint=["web_search"], result=(7, "", "refused"))
+    assert "can't reach a server started with internet" in seen[0] and "p1" in seen[0]
 
 
 def test_a_background_command_without_internet_says_so(play):

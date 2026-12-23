@@ -160,30 +160,13 @@ def _outside_text_read() -> bool:
 
 
 OFFLINE_NOTE = ("Note: this command had no internet. This request already holds text from outside (a web page, an email, "
-                "a download, or what a command with internet printed), and from then on a command gets internet only when "
+                "or what a download or another internet command printed), and from then on a command gets internet only when "
                 "the call asks for it. If this one needs it, run it again with network=true: the user is asked first. "
                 "Don't guess what it would have returned.")
 _ON_UNTIL_OUTSIDE = ("internet on, until this request holds text from outside such as a web page, an email or a command's "
                      "download; after that set network=true for commands that need the internet, and the user is asked")
 _NO_INTERNET = ("could not resolve host", "temporary failure in name resolution", "name or service not known",
                 "network is unreachable", "getaddrinfo enotfound", "eai_again")
-# Programs that only look at files here, with the options that would make them run or fetch something else.
-_LOOKS = frozenset({"ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "find", "wc", "sort", "uniq", "cut", "stat",
-                    "file", "du", "df", "pwd", "cd", "echo", "which", "date", "tree", "diff"})
-_LOOKS_GIT = frozenset({"status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "blame"})
-_RUNS_MORE = re.compile(r"[`(){}]|/dev/(?:tcp|udp)/|(?:^|[\s;&|])\w+\+?=|\s-(?:exec|ok)(?:dir)?\b|\s--(?:pre|compress-program|ext-diff)\b")
-
-
-def only_looks(command: str) -> bool:
-    """A command that only lists or prints what is already here (`ls`, `git status`): internet or not, nothing it
-    prints was fetched. Narrow on purpose: anything else counts as able to go online."""
-    from agent.lean.delete_check import simple_commands
-
-    if _RUNS_MORE.search(command):
-        return False
-    parts = list(simple_commands(command))
-    return bool(parts) and all(words[0] in _LOOKS or words[0] == "git" and len(words) > 1 and words[1] in _LOOKS_GIT
-                               for words in parts)
 
 
 def docker_network() -> str:
@@ -1605,9 +1588,10 @@ class BackgroundProcess:
     server: bool = False
     # Runs in the chat's loopback-only sandbox network: later sandbox commands reach it, this PC's browser doesn't.
     chat_network: bool = False
-    # It had internet through "Always on", so what it prints later is outside text too; or it was kept offline because
-    # the request already held some (_outside_text_read).
+    # It had internet through "Always on"; what it prints is outside text (it is known to fetch, or the call asked for
+    # the internet); or it was kept offline because the request already held outside text (_outside_text_read).
     online: bool = False
+    outside: bool = False
     kept_offline: bool = False
 
 
@@ -2002,6 +1986,8 @@ class Terminal:
         if where == "host" and str(args.get("shell") or "").lower() == "bash" and os.name == "nt" and not git_bash():
             return None, ("Error: not run. Git Bash isn't installed on this PC, so bash commands can't run here. Write "
                           "it for PowerShell instead. " + POWERSHELL_EQUIVALENTS), cwd, where
+        from agent.lean import web_commands
+
         want_net = kept_offline = False
         setting = network_policy() if where != "host" else ""
         if setting == "on" and _outside_text_read():
@@ -2026,21 +2012,22 @@ class Terminal:
         self._checkpoint_redirects(command, cwd)
         launch = self._launch(command, cwd, wait, where, network=want_net, shell=self.shell_for(args, where))
         launch.kept_offline = kept_offline
-        online = want_net and setting == "on" and not only_looks(command)
-        if online:
-            self._had_internet()
+        online = want_net and setting == "on"
+        outside = online and (bool(args.get("network")) or web_commands.fetches(command))
+        if outside:
+            self._brought_outside_text()
         if launch.proc is not None:
-            launch.proc.online, launch.proc.kept_offline = online, kept_offline
+            launch.proc.online, launch.proc.outside, launch.proc.kept_offline = online, outside, kept_offline
         return launch, "", cwd, where
 
     @staticmethod
-    def _had_internet() -> None:
-        """Tell the toolbox that this result can hold text from the internet (ToolResult.online)."""
+    def _brought_outside_text() -> None:
+        """Tell the toolbox that this result can hold text from the internet (ToolResult.outside)."""
         from agent.tools import _tool_execution_context
 
         context = _tool_execution_context.get()
         if context is not None:
-            context["had_internet"] = True
+            context["brought_outside_text"] = True
 
     def _offline_note(self, kept_offline: bool, failed: bool, text: str) -> str:
         """Why a command had no internet: the first time, and whenever one fails or its output says so."""
@@ -2144,8 +2131,8 @@ class Terminal:
             _release_network(proc)
         urls = browser_urls(proc.session_id) if proc.chat_network and proc.server and _process_alive(proc) else []
         reach = f"\nYour browser can open it at {'; '.join(urls)}." if urls else ""
-        if proc.online:
-            self._had_internet()
+        if proc.outside:
+            self._brought_outside_text()
         shown = _clip(_tail(proc), 6000)
         note = self._offline_note(proc.kept_offline, not _process_alive(proc) and bool(_exit_code(proc)), shown)
         return (f"Process {proc.id} is {state}: {proc.command}\nRecent output:\n"
