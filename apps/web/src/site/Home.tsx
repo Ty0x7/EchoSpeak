@@ -29,7 +29,7 @@ function Hero() {
 
 /** What Echo can do, in the words of the user guide (docs/GUIDE.md). */
 const CONTROLS = [
-  { scene: "sandbox", title: "Commands stay in the sandbox.", text: "On Linux, Echo’s commands can change your project and package caches, and none of your other files. Credential folders, keyrings and browser profiles are hidden. The internet is off, and a command only leaves the sandbox if you allow it." },
+  { scene: "sandbox", title: "Commands stay in the sandbox.", text: "On Linux, Echo’s commands can change your project and package caches, and none of your other files. Common credential folders, keyrings, and Chrome, Chromium, Brave and Firefox profiles are hidden; other files can still be read. The internet is off, and a command only leaves the sandbox if you allow it. Without bubblewrap or Docker there is no sandbox, and each command asks first." },
   { scene: "deny", title: "A no stays a no.", text: "By default, risky actions wait for your answer. After you decline, Echo says so and moves on." },
   { scene: "checklist", title: "Follow the plan.", text: "On longer work, Echo can keep a checklist that ticks off as it goes." },
 ] as const;

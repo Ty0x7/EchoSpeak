@@ -5,7 +5,7 @@ import "./abilities.css";
 /**
  * What Echo does: six short jobs that play in a terminal, one after another, while pixel Echo acts each one out beside
  * the title. The wording of the steps is the terminal client's own (tui/state.py, tui/theme.py); the jobs are made up.
- * It plays only while it is on screen and can be paused. With reduced motion nothing moves by itself: the first job
+ * It plays only while it is on screen. Paused, the job that is chosen is simply there, finished. With reduced motion nothing moves by itself: the first job
  * is there, finished, and the others open when they are pressed.
  */
 const Ask = ({ children }: { children: React.ReactNode }) => <p className="t-ask"><i>›</i><span>{children}</span></p>;
@@ -28,14 +28,14 @@ const ABILITIES = [
   },
   {
     act: "check", title: "Says what was checked",
-    text: "After project work, you see whether the result was verified, partly verified or not verified. “Done” needs a check behind it.",
+    text: "After project work, you see whether the result was verified, partly verified or not verified. Work that wasn’t checked is marked not verified.",
     lines: [
       <Ask>Tidy the order code, and explain it in the guide.</Ask>,
       <Step><strong>Edited order.py</strong> · +4 −9</Step>,
-      <Step><strong>Edited guide.md</strong> · +6 −0</Step>,
       <Step>Ran python -m unittest · OK · in sandbox</Step>,
-      <Say>The tests cover the code. Nothing checked the guide, so please read it.</Say>,
-      <End>◇ Partly verified</End>,
+      <Step><strong>Edited guide.md</strong> · +6 −0</Step>,
+      <Say>The code passed its tests. Nothing has checked the guide yet.</Say>,
+      <End>◇ Finished (not verified)</End>,
     ],
   },
   {
@@ -58,7 +58,7 @@ const ABILITIES = [
       <Step>Saved to memory</Step>,
       <Say>Got it. Short answers.</Say>,
       <Ask>/memory</Ask>,
-      <p className="t-dim">Memory · 2 items</p>,
+      <p className="t-dim">Memory · 2 item(s)</p>,
       <dl className="ab-table"><dt>preference</dt><dd>Likes short answers</dd><dt>note</dt><dd>Shop prices include tax</dd></dl>,
     ],
   },
@@ -79,7 +79,7 @@ const ABILITIES = [
     text: "Use the desktop app, the terminal or your voice, and connect other apps through MCP.",
     lines: [
       <Ask>/voice on</Ask>,
-      <p className="t-dim">read aloud is on</p>,
+      <p className="t-dim">Echo reads replies aloud</p>,
       <Ask>What’s left on the shop?</Ask>,
       <Say>Two things: the receipt email, and the guide.</Say>,
       <Ask>/sessions</Ask>,
@@ -111,6 +111,7 @@ const FOLLOWER = "abilities";
 
 export function Abilities() {
   const area = useRef<HTMLDivElement>(null);
+  const head = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
   const [round, setRound] = useState(0);
   const [playing, setPlaying] = useState(true);
@@ -119,21 +120,18 @@ export function Abilities() {
   const show = (next: number) => { setIndex(next); setRound((n) => n + 1); };
 
   useEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const watch = new IntersectionObserver(([entry]) => {
-      setVisible(entry.isIntersecting);
-      if (!still) setVisiting(FOLLOWER, entry.isIntersecting);
-    }, { threshold: 0.3 });
-    watch.observe(el);
-    return () => { watch.disconnect(); setVisiting(FOLLOWER, false); };
+    if (!area.current || !head.current) return;
+    const watch = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { threshold: 0.3 });
+    const title = new IntersectionObserver(([entry]) => setVisiting(FOLLOWER, entry.isIntersecting));
+    watch.observe(area.current);
+    title.observe(head.current);
+    return () => { watch.disconnect(); title.disconnect(); setVisiting(FOLLOWER, false); };
   }, []);
 
   return (
     <section className="shell h-does" aria-labelledby="does-title">
-      <div className="ab" ref={area} data-run={visible && playing} data-seen={visible}>
-        <div className="ab-head">
+      <div className="ab" ref={area} data-playing={playing} data-seen={visible}>
+        <div className="ab-head" ref={head}>
           <h2 id="does-title">What Echo <span>does</span></h2>
           <div className="px ab-echo" data-act={act} key={`echo-${round}`} aria-hidden="true">
             <i className="px-shadow" /><span className="ab-body"><PixelSprite /></span>{PROPS[act]}
@@ -154,7 +152,7 @@ export function Abilities() {
           <ol className="ab-list">
             {ABILITIES.map(({ title, text }, i) => (
               <li key={title} data-on={i === index}>
-                <h3><button type="button" aria-expanded={i === index} aria-controls={`does-${i}`} onClick={() => { show(i); setPlaying(true); }}>{title}</button></h3>
+                <h3><button type="button" aria-expanded={i === index} aria-controls={`does-${i}`} onClick={() => show(i)}>{title}</button></h3>
                 <div className="ab-text" id={`does-${i}`}><p>{text}</p></div>
                 {i === index ? <i className="ab-bar" key={round} onAnimationEnd={() => show((index + 1) % ABILITIES.length)} /> : null}
               </li>

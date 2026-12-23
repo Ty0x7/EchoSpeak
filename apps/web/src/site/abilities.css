@@ -34,7 +34,7 @@
 .ab-idea { left: calc(var(--u) * 15); bottom: calc(var(--u) * 3); width: calc(var(--u) * 9); opacity: 0; transform-origin: 50% 100%; }
 .ab-check { left: calc(var(--u) * 10); bottom: calc(var(--u) * 8); width: calc(var(--u) * 9); }
 .ab-glass { left: calc(var(--u) * 5); bottom: calc(var(--u) * 1); width: calc(var(--u) * 10); }
-.ab-note { left: calc(var(--u) * 2); bottom: calc(var(--u) * 13); width: calc(var(--u) * 8); }
+.ab-note { left: calc(var(--u) * 2); bottom: calc(var(--u) * 10); width: calc(var(--u) * 8); }
 .ab-mate { position: absolute; bottom: 0; width: calc(var(--u) * 7); height: calc(var(--u) * 7); left: calc(var(--u) * -8); }
 .ab-mate + .ab-mate { left: calc(var(--u) * 13); }
 .ab-mate .px-w { fill: #1b53d6; } .ab-mate :is(.px-eyes, .px-shut) { fill: #fff; }
@@ -66,7 +66,8 @@
   .ab-mate { animation: px-bounce .84s steps(1) infinite; } .ab-mate + .ab-mate { animation-delay: .56s; }
   [data-act="dance"] .ab-body { animation: ab-dance 1.6s steps(1) infinite; }
   .ab-tune { animation: ab-tune 1.6s steps(8) infinite; } .ab-tune + .ab-tune { animation-delay: -.8s; }
-  .ab[data-run="false"] :is(.ab-stage, .ab-echo) *, .ab[data-run="false"] .ab-echo { animation-play-state: paused; }
+  .ab[data-seen="false"] :is(.ab-stage, .ab-echo) *, .ab[data-seen="false"] .ab-echo { animation-play-state: paused; }
+  .ab[data-playing="false"] :is(.ab-stage, .ab-echo) *, .ab[data-playing="false"] .ab-echo { animation: none; }
 }
 @keyframes ab-bar { from { transform: scaleX(0); } }
 @keyframes ab-line { from { opacity: 0; } }
@@ -98,7 +99,7 @@
   .ab-stage { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .ab-list { display: block; }
 }
-@media (max-width: 520px) {
+@media (max-width: 640px) {
   .ab-head { position: relative; gap: 0; margin-bottom: 22px; }
   .site .ab-head h2 { font-size: 3.25rem; } .ab-head h2 span { display: block; margin-top: 16px; }
   .ab-echo { --u: 4px; position: absolute; left: 172px; bottom: 0; margin-bottom: 4px; }
@@ -108,3 +109,4 @@
   .ab-text p { min-height: 0; }
   [data-on="true"] .ab-text p { min-height: 6.4em; }
 }
+@media (max-width: 370px) { .ab-echo { left: 154px; } }

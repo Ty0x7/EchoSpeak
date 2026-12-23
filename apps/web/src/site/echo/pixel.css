@@ -6,7 +6,8 @@
 .px-shut { visibility: hidden; }
 
 .px { width: 48px; height: 48px; }
-.px-echo { position: fixed; left: 0; bottom: 8px; z-index: 90; cursor: pointer; will-change: transform; }
+.px-echo { position: fixed; left: 0; bottom: 8px; z-index: 90; pointer-events: none; will-change: transform; }
+.px-echo .px-jump { pointer-events: auto; cursor: pointer; }
 .px-jump { position: relative; display: block; transform-origin: 50% 100%; }
 .px-eyes, .px-shut { transform: translate(calc(var(--lx, 0) * 1px), calc(var(--ly, 0) * 1px)); }
 .px-shadow { position: absolute; left: 0; right: 0; bottom: -4px; height: 4px; background: var(--px-line); opacity: .28; }
@@ -66,7 +67,7 @@
 
 /* One that moves starts off screen; one that stands still waits in the corner. */
 @media (prefers-reduced-motion: no-preference) { .px-echo { transform: translateX(-56px); } }
-@media (prefers-reduced-motion: reduce) { .px-echo { left: auto; right: 16px; cursor: auto; } }
+@media (prefers-reduced-motion: reduce) { .px-echo { left: auto; right: 16px; } .px-echo .px-jump { cursor: auto; } .px-echo[data-gone] { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) and (hover: none) { .px-echo .px-jump { transform: translateY(28px); } .px-echo .px-shadow { display: none; } }
 @media (max-width: 520px) { .px-echo { transform-origin: 0 100%; scale: .75; } }
 @media print { .px-echo { display: none; } }

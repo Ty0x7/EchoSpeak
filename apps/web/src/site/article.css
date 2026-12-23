@@ -30,7 +30,8 @@
 .a-more a { display: grid; align-content: start; gap: 5px; padding: 20px 22px; border-radius: var(--round); background: var(--panel-2); transition: background-color .25s, translate .25s var(--glide); }
 .a-more a:hover { background: var(--wash); translate: 0 -3px; }
 .a-more span { color: var(--dim); font-size: .9375rem; }
-.a-more strong { color: var(--text); font-size: 1.125rem; font-weight: 650; line-height: 1.28; }
+.a-more strong::first-letter { text-transform: uppercase; }
+.a-more strong { display: block; color: var(--text); font-size: 1.125rem; font-weight: 650; line-height: 1.28; }
 @media (max-width: 860px) {
   .a-columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .a-contents { position: static; margin-bottom: 36px; }

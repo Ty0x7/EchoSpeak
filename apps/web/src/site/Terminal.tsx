@@ -50,11 +50,13 @@ export function TerminalShow() {
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const watch = new IntersectionObserver(([entry]) => {
       setVisible(entry.isIntersecting);
-      if (!still) setVisiting("terminal", entry.isIntersecting);
       if (entry.isIntersecting && !still && !started.current) { started.current = true; setStage(0); }
     }, { threshold: 0.35 });
+    const mine = el.querySelector(".t-echo");
+    const guest = new IntersectionObserver(([entry]) => setVisiting("terminal", entry.isIntersecting));
     watch.observe(el);
-    return () => { watch.disconnect(); setVisiting("terminal", false); };
+    if (mine) guest.observe(mine);
+    return () => { watch.disconnect(); guest.disconnect(); setVisiting("terminal", false); };
   }, []);
 
   useEffect(() => {
@@ -71,7 +73,7 @@ export function TerminalShow() {
           <p>Type <code>echospeak</code> in any folder. It’s the same Echo, with the same chats, agents and settings, so you can start in the terminal and carry on in the desktop app.</p>
           <div className="t-actions">
             <Link className="text-link" to="/docs/terminal-setup">Set up the terminal<Icon name="arrow" size={16} /></Link>
-            {stage >= LAST ? <button type="button" className="t-again" onClick={() => setStage(0)}>Play it again</button> : null}
+            <button type="button" className="t-again" aria-disabled={stage < LAST} onClick={() => { if (stage >= LAST) setStage(0); }}>{stage >= LAST ? "Play it again" : "Playing…"}</button>
           </div>
         </div>
         <div className="t-window" role="img" aria-label="An example in the terminal: Echo is asked to fix a price that goes below zero. It reads the file, changes one line, runs the tests in the sandbox, and reports that the checks pass.">

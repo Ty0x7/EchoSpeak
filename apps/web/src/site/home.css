@@ -16,6 +16,7 @@
   .h-hero h1 span:first-child { animation-delay: .22s; } .h-hero h1 span:last-child { animation-delay: .36s; }
   .h-hero p:not(.ef-line) { animation-delay: .52s; } .h-hero .platform-actions { animation-delay: .62s; }
 }
+@media (min-width: 761px) and (max-width: 1023px) { .h-hero p:not(.ef-line) { max-width: 50%; } }
 @keyframes h-rise { from { opacity: 0; transform: translateY(34px); } }
 
 .h-agents, .h-local, .h-research { margin-top: var(--rhythm); }
@@ -70,7 +71,7 @@
 .h-download p { max-width: 40ch; margin: 20px 0 26px; font-size: 1.0625rem; text-wrap: pretty; }
 
 @media (max-width: 760px) {
-  .h-hero { align-items: flex-end; min-height: min(96svh, 760px); }
+  .h-hero { --hero-f: clamp(108px, min(34vw, 20svh), 170px); align-items: flex-end; min-height: min(96svh, 760px); padding-top: calc(var(--header-h) + 52px + var(--hero-f) + 26px); }
   .site .h-hero h1 { font-size: clamp(2.9rem, 14vw, 4.9rem); }
   .h-hero p:not(.ef-line) { margin: 18px 0 22px; }
   .h-controls, .h-research { grid-template-columns: minmax(0, 1fr); }

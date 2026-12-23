@@ -33,6 +33,7 @@ html, body { margin: 0; background: var(--es-bg); scroll-behavior: smooth; }
 .site a { color: inherit; text-decoration: none; }
 .site button { font: inherit; color: inherit; }
 .site :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+.site :is([data-field], .h-download-panel, .h-run-plot) :focus-visible { outline-color: #fff; }
 .site h1, .site h2, .site h3 { font-family: var(--display); color: var(--text); letter-spacing: -0.032em; font-weight: 700; text-wrap: balance; }
 .shell { width: min(1180px, calc(100% - var(--site-gutter) * 2)); margin-inline: auto; }
 .kicker { display: inline-block; color: var(--accent); font: 600 11.5px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; }
