@@ -216,19 +216,20 @@ class QuerySteerRequest(BaseModel):
 
 @router.post("/query/steer")
 async def steer_query(request: QuerySteerRequest):
-    """Add an instruction to the turn running in this Session, read at its next safe checkpoint."""
+    """Add an instruction to the user's turn in this Session, read at its next safe checkpoint, or when it starts if
+    it still waits for another run."""
     from agent.lean import steering
 
     key = _normalize_thread_id(request.thread_id)
     with _ACTIVE_QUERY_CANCEL_LOCK:
-        session_active = any(owner == key for owner, _event, _execution in _ACTIVE_QUERY_CANCELLATIONS.values())
-    if not session_active:
-        raise HTTPException(status_code=409, detail="Nothing is running in this Session; send it as a message instead.")
-    try:
-        item = steering.add(key, request.message, request.client_request_id or "")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key))}
+        newest = next((rid for rid, row in reversed(_ACTIVE_QUERY_CANCELLATIONS.items()) if row[0] == key), "")
+        if not newest:
+            raise HTTPException(status_code=409, detail="Nothing is running in this Session; send it as a message instead.")
+        try:   # under the lock, so the request can't end between the check and this
+            item = steering.add(key, request.message, request.client_request_id or "", newest)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key, newest))}
 
 
 @router.post("/query/queue/claim")

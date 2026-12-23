@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from agent.lean import runtime
+from agent.lean import runtime, steering
 from agent.state import get_state_store
 from agent.threads import get_thread_manager
 from api.routes import chat
@@ -199,3 +199,94 @@ def test_a_wait_that_fails_does_not_block_the_chat(monkeypatch, busy_chat):
     release.set()
     worker.join(5)
     assert ran == [("next", False)]
+
+
+@pytest.fixture
+def routine_and_message(monkeypatch):
+    """A routine running in the chat and a message waiting behind it. Each turn reads its steers when told to go on."""
+    monkeypatch.setattr(chat, "get_agent", lambda _thread: object())
+    thread = get_thread_manager().create_thread(title="Echo", source="web").thread_id
+    go_on, running, read = threading.Event(), threading.Event(), {}
+
+    def run(self, message, *, persona_id):
+        running.set()
+        assert go_on.wait(20)
+        read[message] = [row["text"] for row in steering.take(self.session_id)]
+        return {"response": "ok", "success": True, "messages": [], "execution_id": ""}
+
+    monkeypatch.setattr(runtime.LeanSession, "_run_locked", run)
+    routine = runtime.LeanSession(agent=None, session_id=thread, request_id="routine-1", emit=lambda _event: None,
+                                  cancel=threading.Event())
+    worker = threading.Thread(target=routine.run, args=("routine",), daemon=True)
+    worker.start()
+    assert running.wait(5)
+    yield thread, go_on, read
+    go_on.set()
+    worker.join(5)
+
+
+def _steer(thread, text):
+    return chat.steer_query(chat.QuerySteerRequest(thread_id=thread, message=text))
+
+
+def _queued(thread):
+    return [row["message"] for row in get_state_store().list_queued_turns(thread)]
+
+
+def test_a_follow_up_during_the_wait_goes_to_the_waiting_message(routine_and_message):
+    thread, go_on, read = routine_and_message
+
+    async def scenario():
+        response = await chat.query_stream(chat.QueryRequest(message="mine", thread_id=thread))
+
+        async def on_event(event):
+            if event["type"] == "session_wait":
+                assert (await _steer(thread, "in French, please"))["pending"] == 1
+                go_on.set()
+        return await _collect(response, on_event)
+
+    asyncio.run(asyncio.wait_for(scenario(), 15))
+    assert read == {"routine": [], "mine": ["in French, please"]}
+    assert _queued(thread) == []
+
+
+def test_a_follow_up_to_a_message_stopped_while_it_waited_is_queued(routine_and_message):
+    thread, go_on, read = routine_and_message
+
+    async def scenario():
+        response = await chat.query_stream(chat.QueryRequest(message="mine", thread_id=thread, client_request_id="req-follow"))
+
+        async def on_event(event):
+            if event["type"] == "session_wait":
+                await _steer(thread, "in French, please")
+                await chat.cancel_query(chat.QueryCancelRequest(thread_id=thread, request_id="req-follow"))
+        return await _collect(response, on_event)
+
+    asyncio.run(asyncio.wait_for(scenario(), 15))
+    go_on.set()
+    deadline = time.monotonic() + 5
+    while "mine" not in read and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert read["routine"] == [] and _queued(thread) == ["in French, please"]
+
+
+def test_a_follow_up_to_the_users_own_run_is_not_kept_for_a_waiting_routine(monkeypatch):
+    monkeypatch.setattr(chat, "get_agent", lambda _thread: object())
+    thread = get_thread_manager().create_thread(title="Echo", source="web").thread_id
+    read = {}
+
+    def run(self, message, *, persona_id):
+        if message == "mine":
+            _send(thread, "routine")
+            asyncio.run(_steer(thread, "shorter"))
+        read[message] = [row["text"] for row in steering.take(self.session_id)]
+        return {"response": "ok", "success": True, "messages": [], "execution_id": ""}
+
+    monkeypatch.setattr(runtime.LeanSession, "_run_locked", run)
+
+    async def scenario():
+        return await _collect(await chat.query_stream(chat.QueryRequest(message="mine", thread_id=thread)),
+                              lambda _event: asyncio.sleep(0))
+
+    asyncio.run(asyncio.wait_for(scenario(), 15))
+    assert read["mine"] == ["shorter"]

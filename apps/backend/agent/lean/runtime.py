@@ -325,12 +325,14 @@ class LeanSession:
         with _session_lock(self.session_id):
             with _LOCKS_GUARD:
                 _ACTIVITY["running"] += 1
+            from agent.lean import steering
+            before = steering.turn_starts(self.session_id, self.request_id)
             try:
                 return self._run_locked(message, persona_id=persona_id)
             finally:
+                steering.turn_ends(self.session_id, before)
                 try:
                     # Instructions sent too late for this turn (or before Stop) become queued follow-ups.
-                    from agent.lean import steering
                     steering.to_queue(self.session_id)
                 except Exception:
                     logger.warning("Could not move unread steering to the queue", exc_info=True)

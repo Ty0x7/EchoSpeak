@@ -9,7 +9,9 @@ approvals are kept. Nothing is injected in the middle of a tool call.
 
 The inbox lives in memory, per chat. Whatever is left when the turn ends (the
 agent finished first, or the user pressed Stop) moves to the durable queue, so a
-steer is never silently lost. Like a queued message it is the owner's input;
+steer is never silently lost. While the user's message waits for another run in
+the chat (a routine, a check-in), a steer is held for that message: it reads it
+when it starts, and the other run never sees it. Like a queued message it is the owner's input;
 it is never treated as outside content.
 """
 
@@ -22,16 +24,21 @@ from typing import Any
 
 _LOCK = threading.Lock()
 _INBOX: dict[str, list[dict[str, Any]]] = {}
+_RUNNING: dict[str, str] = {}                               # the request whose turn runs in a chat
+_HELD: dict[tuple[str, str], list[dict[str, Any]]] = {}     # (chat, request): steers for a message that still waits
 MAX_PENDING = 20
 
 
-def add(session_id: str, text: str, client_id: str = "") -> dict[str, Any]:
+def add(session_id: str, text: str, client_id: str = "", request_id: str = "") -> dict[str, Any]:
+    """``request_id`` is the user's request this is for; it is held for it while another run has the chat."""
     body = str(text or "").strip()
     if not body:
         raise ValueError("Steering needs a message.")
     item = {"id": str(client_id or f"steer_{uuid.uuid4().hex[:10]}")[:128], "text": body[:8000], "at": time.time()}
+    session = str(session_id or "default")
     with _LOCK:
-        pending = _INBOX.setdefault(str(session_id or "default"), [])
+        waits = request_id and _RUNNING.get(session, request_id) != request_id
+        pending = _HELD.setdefault((session, request_id), []) if waits else _INBOX.setdefault(session, [])
         if any(row["id"] == item["id"] for row in pending):
             return next(row for row in pending if row["id"] == item["id"])
         if len(pending) >= MAX_PENDING:
@@ -46,14 +53,55 @@ def take(session_id: str) -> list[dict[str, Any]]:
         return _INBOX.pop(str(session_id or "default"), [])
 
 
-def pending(session_id: str) -> list[dict[str, Any]]:
+def pending(session_id: str, request_id: str = "") -> list[dict[str, Any]]:
+    session = str(session_id or "default")
     with _LOCK:
-        return [dict(row) for row in _INBOX.get(str(session_id or "default"), [])]
+        return [dict(row) for row in _INBOX.get(session, []) + _HELD.get((session, request_id), [])]
+
+
+def turn_starts(session_id: str, request_id: str) -> str:
+    """This request has the chat now, and reads what was held for it. Returns the request that had it (a run inside
+    a run), for turn_ends."""
+    session = str(session_id or "default")
+    with _LOCK:
+        before = _RUNNING.get(session, "")
+        _RUNNING[session] = request_id
+        if held := _HELD.pop((session, request_id), []):
+            _INBOX.setdefault(session, []).extend(held)
+        return before
+
+
+def turn_ends(session_id: str, before: str = "") -> None:
+    session = str(session_id or "default")
+    with _LOCK:
+        if before:
+            _RUNNING[session] = before
+        else:
+            _RUNNING.pop(session, None)
+
+
+def forget(session_id: str) -> None:
+    """The chat was deleted."""
+    session = str(session_id or "default")
+    with _LOCK:
+        _INBOX.pop(session, None)
+        for key in [key for key in _HELD if key[0] == session]:
+            del _HELD[key]
 
 
 def to_queue(session_id: str) -> list[dict[str, Any]]:
     """Move unread steers to the durable follow-up queue when the turn ends."""
-    left = take(session_id)
+    return _enqueue(session_id, take(session_id))
+
+
+def request_over(session_id: str, request_id: str) -> list[dict[str, Any]]:
+    """A request that never got its turn (stopped, or failed while it waited): what was held for it is queued."""
+    with _LOCK:
+        held = _HELD.pop((str(session_id or "default"), request_id), [])
+    return _enqueue(session_id, held)
+
+
+def _enqueue(session_id: str, left: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not left:
         return []
     from agent.state import get_state_store
