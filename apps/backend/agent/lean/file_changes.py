@@ -296,7 +296,13 @@ def applied(snap: Optional[Snapshot], root: str = "") -> Optional[dict[str, Any]
 
 
 # ── proposed changes: a dry run for the approval card ────────────────
-def _proposed_edit(text: str, args: dict[str, Any]) -> tuple[Optional[str], str]:
+_ENCODING = ("the file isn't UTF-8 and its encoding can't be told for certain, so the edit will fail without changing "
+             "the file")
+
+
+def _proposed_edit(text: str, args: dict[str, Any], unknown_encoding: bool = False) -> tuple[Optional[str], str]:
+    from agent.lean.coding import _loose_match, _safe_in_any_encoding
+
     old = str(args.get("old_text") if args.get("old_text") is not None else args.get("old_string") or "")
     new = str(args.get("new_text") if args.get("new_text") is not None else args.get("new_string") or "")
     if not old:
@@ -310,16 +316,18 @@ def _proposed_edit(text: str, args: dict[str, Any]) -> tuple[Optional[str], str]
             old, new = crlf_old, new.replace("\r\n", "\n").replace("\n", "\r\n")
     count = text.count(old)
     if count == 1 or (count > 1 and args.get("replace_all")):
+        if unknown_encoding and not _safe_in_any_encoding(text, old, new):
+            return None, _ENCODING
         return (text.replace(old, new) if args.get("replace_all") else text.replace(old, new, 1)), ""
     if count > 1:
         return None, f"the text to replace appears {count} times; the edit will ask for a unique match"
     try:
-        from agent.lean.coding import _loose_match
-
         updated, _how, places = _loose_match(text, old, new)
     except Exception:
         updated, places = None, 0
     if updated is not None:
+        if unknown_encoding and not _safe_in_any_encoding(text, text, updated):
+            return None, _ENCODING
         return updated, ""
     if places > 1:
         return None, "the text to replace matches several places"
@@ -392,7 +400,11 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
                          withheld_reason="the file doesn't exist, so the edit will fail")
         if before.text is None:
             return build(path=path, op="edit", before=before, after=Side(), root=root, status="proposed")
-        updated, problem = _proposed_edit(before.text, args)
+        from agent.lean.coding import _UNKNOWN, _read_encoded
+
+        _text, encoding, unreadable = _read_encoded(path)
+        updated, problem = ((None, "the file can't be read as text, so the edit will fail without changing it") if unreadable
+                            else _proposed_edit(before.text, args, encoding == _UNKNOWN))
         if updated is None:
             return build(path=path, op="edit", before=before, after=before, root=root, status="proposed",
                          withheld_reason=problem)

@@ -119,9 +119,12 @@ def _atomic_write(path: Path, data: bytes, reason: str) -> None:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    with create_beside(temp, path) as handle:
-        handle.write(data)
-    atomic_replace(temp, path)
+    try:
+        with create_beside(temp, path) as handle:
+            handle.write(data)
+        atomic_replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)  # still there only when that failed, e.g. on a full disk
 
 
 def _diff(before: str, after: str, name: str, limit: int = 60) -> str:

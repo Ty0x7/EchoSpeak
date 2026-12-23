@@ -6,13 +6,14 @@ UTF-8 and dropped the byte order mark.
 """
 from __future__ import annotations
 
+import errno
 import os
 import stat
 
 import pytest
 
 from agent import checkpoints
-from agent.lean import coding
+from agent.lean import coding, file_changes
 from agent.lean.coding import file_edit
 from agent.tools import _tool_execution_context, file_write
 from config import config
@@ -164,6 +165,67 @@ def test_a_four_byte_wide_file_is_not_edited_as_utf16(root):
     path.write_bytes(before)
     assert _edit(path, "1", "2").startswith("Error:")
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("before", [
+    "日本語。テスト、\nx=1\n".encode("shift_jis"),      # 。 and 、 are bytes cp1252 has no character for
+    "Ђорђе\nx=1\n".encode("cp1251"),
+], ids=["shift-jis", "cp1251"])
+def test_older_text_that_cannot_be_read_at_all_is_refused_and_untouched(root, before):
+    path = root / "file.txt"
+    path.write_bytes(before)
+    assert "not valid text" in _edit(path, "x=1", "x=2")
+    assert path.read_bytes() == before
+
+
+def _preview(path, old, new, **more) -> dict:
+    return file_changes.proposed("file_edit", {"path": path.name, "old_text": old, "new_text": new, **more}, str(path.parent))
+
+
+@pytest.mark.parametrize("before, old, new, more", [
+    ("name=Zoë\nx=1\n".encode("cp1252"), "x=1", "x=é", {}),
+    ("name=Zoë\n  x=1\nend\n".encode("cp1252"), "x=1  \nend", "x=é\nend", {}),
+    ("x=1 é\nx=1 ü\n".encode("cp1252"), "x=1", "x=ß", {"replace_all": True}),
+    (b"\xff\xfe\x00\x00" + "x=1\n".encode("utf-32-le"), "1", "2", {}),
+], ids=["exact", "loose", "every-place", "utf-32"])
+def test_the_card_says_when_the_edit_will_be_refused(root, before, old, new, more):
+    path = root / "file.txt"
+    path.write_bytes(before)
+    card = _preview(path, old, new, **more)
+    assert card["hunks"] == [] and "will fail without changing" in card["withheld_reason"]
+    assert _edit(path, old, new, **more).startswith("Error:") and path.read_bytes() == before
+
+
+def test_the_card_shows_an_edit_the_tool_will_make(root):
+    path = root / "file.txt"
+    path.write_bytes("x=1 é\nx=1 ü\n".encode("cp1252"))
+    card = _preview(path, "x=1", "x=2", replace_all=True)
+    assert (card["added"], card["removed"]) == (2, 2) and "withheld_reason" not in card
+
+
+def test_a_full_disk_leaves_the_file_and_no_temporary_one(root, monkeypatch):
+    path = root / "a.txt"
+    path.write_text("one\n")
+
+    class Full:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.handle.close()
+
+        def write(self, data):
+            self.handle.write(data[:1])
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    real = coding.create_beside
+    monkeypatch.setattr(coding, "create_beside", lambda temp, target: Full(real(temp, target)))
+    with pytest.raises(OSError):
+        _edit(path, "one", "two")
+    assert path.read_text() == "one\n" and list(root.iterdir()) == [path]
 
 
 # ── line endings ────────────────────────────────────────────────────────────────────────────────────────────────────
