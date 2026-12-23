@@ -31,7 +31,7 @@ import { LeanMessage } from "./lean/LeanMessage";
 import { ChatFollower, distanceFromBottom, innerScrollerTakes } from "./app/chatFollow";
 import { isLeanEvent } from "./lean/liveReducer";
 import { useLeanLive } from "./lean/useLeanLive";
-import { FollowUpQueue, useFollowUps } from "./lean/FollowUps";
+import { FollowUpQueue, useFollowUps, type UnsentItem } from "./lean/FollowUps";
 import { startFollowUp } from "./lean/startFollowUp";
 import { LiveStatusPill } from "./lean/LiveStatus";
 import { TaskStrip } from "./lean/TaskStrip";
@@ -1340,7 +1340,13 @@ export const Dashboard: React.FC<{
     apiBase, session, force,
     canStart: () => activeThreadIdRef.current === session && !streamControllersRef.current.has(session),
     send: (message) => void sendText(message),
+    keep: (item) => followUps.keepUnsent(session, item),
   });
+  const requeueUnsent = async (row: UnsentItem) => {
+    if (!(await followUps.requeueUnsent(row)) || activeThreadIdRef.current !== row.session) return;
+    void followUps.refresh(row.session);
+    if (!followUps.isPaused(row.session)) await startNextFollowUp(row.session);
+  };
 
   const recoveredRunsRef = useRef(new Set<string>());
   useEffect(() => {
@@ -2329,6 +2335,8 @@ export const Dashboard: React.FC<{
                       onSend={() => void (streaming ? queueFromComposer() : sendText())}
                       busy={streaming} onSteer={() => void steerFromComposer()}
                       queue={<FollowUpQueue items={followUps.items} paused={followUps.paused} notice={followUps.notice} busy={streaming}
+                        unsent={followUps.unsent} chatName={(id) => threads.find((thread) => thread.id === id)?.name || "another chat"}
+                        onRequeue={(row) => void requeueUnsent(row).catch(() => undefined)} onDropUnsent={followUps.dropUnsent}
                         onEdit={(id, message) => void followUps.edit(id, message)} onRemove={(id) => void followUps.remove(id)}
                         onResume={() => void runNextQueued()} />}
                       activeRoom={activeRoom} roomMembers={roomMembers} mention={mention} setMention={setMention}

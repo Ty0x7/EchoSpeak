@@ -479,6 +479,8 @@ class ThreadSessionState(BaseModel):
     # Set by Stop, cleared by the owner's next message or "Run next": queued follow-ups
     # never start by themselves after a Stop, even after a reconnect or restart.
     queue_paused: bool = False
+    # Claims whose follow-up went back to the queue, so a repeated put-back can't queue it twice.
+    returned_claims: list[str] = Field(default_factory=list)
     # Owner inbox choice, tied to the exact Code activity it acknowledged.
     code_inbox: dict[str, str] = Field(default_factory=dict)
     pending_approval_id: str = ""
@@ -1727,7 +1729,6 @@ class StateStore:
             state.failed_actions = list(state.failed_actions or [])[-40:]
             state.plan_steps = list(state.plan_steps or [])[-80:]
             state.ledger = list(state.ledger or [])[-120:]
-            state.queued_turns = list(state.queued_turns or [])[-100:]
             state.updated_at = time.time()
             self._thread_state[key] = state
             self._persist_records("thread_state", self._thread_state, [key])
@@ -1739,9 +1740,9 @@ class StateStore:
         *,
         message: str,
         client_request_id: str,
-        first: bool = False,
+        claim_id: str = "",
     ) -> dict[str, Any]:
-        """Add a follow-up. ``first`` puts back one that was claimed but couldn't start."""
+        """Add a follow-up. With the ``claim_id`` of a claim that couldn't start, it goes back to the front, once."""
         key = str(thread_id or "default").strip() or "default"
         text = str(message or "").strip()
         request_id = str(client_request_id or "").strip()
@@ -1767,7 +1768,11 @@ class StateStore:
                 "created_at": time.time(),
             }
             pending = list(state.queued_turns or [])
-            state.queued_turns = [item, *pending] if first else [*pending, item][-100:]
+            if claim_id:
+                if claim_id in state.returned_claims:
+                    return dict(item)  # it did go back, and another client has claimed it since
+                state.returned_claims = [*state.returned_claims, claim_id][-100:]
+            state.queued_turns = [item, *pending] if claim_id else [*pending, item]
             state.updated_at = time.time()
             self._thread_state[key] = state
             self._persist_thread_state()
@@ -1827,7 +1832,9 @@ class StateStore:
             return bool(state.queue_paused) if state is not None else False
 
     def claim_queued_turn(self, thread_id: Optional[str], *, force: bool = False) -> Optional[dict[str, Any]]:
-        """Atomically remove and return the oldest queued follow-up (none while paused, unless forced)."""
+        """Atomically remove and return the oldest queued follow-up (none while paused, unless forced).
+
+        Its ``claim_id`` lets ``enqueue_turn`` put it back if it can't start."""
         key = str(thread_id or "default").strip() or "default"
         with self._lock:
             self._require_live_session(key)
@@ -1849,7 +1856,7 @@ class StateStore:
             state.updated_at = time.time()
             self._thread_state[key] = state
             self._persist_thread_state()
-            return item
+            return {**item, "claim_id": uuid.uuid4().hex}
 
     def ensure_session_model_binding(
         self,

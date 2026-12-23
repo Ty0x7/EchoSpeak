@@ -149,7 +149,8 @@ class QueryQueueRequest(BaseModel):
     thread_id: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=50000)
     client_request_id: Optional[str] = Field(default=None)
-    first: bool = False  # claimed but couldn't start: back to the front of the queue
+    # From the claim, when the message couldn't start: it goes back to the front of the queue.
+    claim_id: str = Field(default="", max_length=64)
 
 
 @router.post("/query/queue")
@@ -162,7 +163,7 @@ async def queue_query(request: QueryQueueRequest):
         thread_id,
         message=request.message,
         client_request_id=request.client_request_id or str(uuid.uuid4()),
-        first=request.first,
+        claim_id=request.claim_id,
     )
     queue_length = len(store.list_queued_turns(thread_id))
     return {
