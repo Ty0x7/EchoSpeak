@@ -3425,7 +3425,8 @@ class EchoTUI:
         vram = await self.call(control.gpu_vram_mib)
         control.with_hints(models, vram, current)
         opts = [Option(m.name, m, hint=m.hint) for m in models]
-        sel = next((i for i, m in enumerate(models) if (m.provider, m.name) == current), 0)
+        # A question that opens by itself highlights nothing, as approval cards do: Enter alone never picks a model.
+        sel = next((i for i, m in enumerate(models) if (m.provider, m.name) == current), 0) if kind == "picker" else -1
         action = await self.ask("Choose a model", opts, body=body, selected=sel, attention=attention, kind=kind,
                                 filterable=len(models) > 9,
                                 footer=f"{self.caps.glyphs.arrow_up_down} choose · enter use it · esc cancel")
