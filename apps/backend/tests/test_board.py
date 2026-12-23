@@ -202,6 +202,18 @@ def test_an_agent_is_shown_five_titles_its_own_first(monkeypatch, on):
     assert board_mod.start_note(board, SimpleNamespace(id="scout", name="Jarvis")) == ""  # not its own posts
 
 
+def test_who_asked_hears_of_the_answer_once(board):
+    jarvis, echo = SimpleNamespace(id="scout", name="Jarvis"), SimpleNamespace(id="echo", name="Echo")
+    _post(board, "Which pot is free?", kind="question")
+    board.answer("b1", **JARVIS, request_id="r", text="I looked in the shed already.")
+    assert board_mod.start_note(board, jarvis) == ""      # its own addition is no news
+    board.answer("b1", author="Echo", author_id="echo", request_id="r", text="The blue one.")
+    assert "(yours, new answer) b1 question by Jarvis, 2 answered: Which pot is free?" in board_mod.start_note(board, jarvis)
+    assert "yours" not in board_mod.start_note(board, echo)
+    board.open("b1", by="scout")
+    assert board_mod.start_note(board, jarvis) == ""
+
+
 def test_deleting_the_project_removes_its_board_only(board):
     _post(board, "Ferns need shade")
     other = Board(board.ledger, "project:p2")
