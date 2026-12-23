@@ -571,6 +571,31 @@ def test_unused_lessons_retire(store):
     assert playbook.retire_stale() == 1 and store.get_lesson(lesson.id).status == "retired"
 
 
+def test_a_lesson_the_owner_restores_is_not_retired_again_at_the_next_upkeep(store):
+    old = time.time() - 61 * 86400
+    lesson = _lesson(store, "Old", "An old unproven lesson nobody used.", created_at=old, last_used_at=old, uses=1)
+    assert playbook.retire_stale() == 1
+    learning.lesson_action(lesson.id, "restore")
+    assert playbook.retire_stale() == 0
+    restored = store.get_lesson(lesson.id)
+    assert restored.status == "probation" and restored.last_used_at == old  # put back, not used
+    # Still unused a full term after it was put back: it goes again.
+    assert playbook.retire_stale(now=time.time() + 59 * 86400) == 0
+    assert playbook.retire_stale(now=time.time() + 61 * 86400) == 1
+
+
+def test_undoing_a_clean_up_of_an_old_lesson_lasts_past_the_next_upkeep(store):
+    old = time.time() - 61 * 86400
+    stale = _lesson(store, "Old", "An old unproven lesson nobody used.", created_at=old)
+    waiting = _lesson(store, "Waiting", "A lesson nobody reviewed in time.", "pending_review", created_at=old, trusted=False)
+    assert playbook.retire_stale() == 2
+    for lesson in (stale, waiting):
+        learning.rollback_lesson(lesson.id, store.lesson_events(lesson.id)[-1]["id"])
+    assert playbook.retire_stale() == 0
+    assert (store.get_lesson(stale.id).status, store.get_lesson(waiting.id).status) == ("probation", "pending_review")
+    assert playbook.retire_stale(now=time.time() + 61 * 86400) == 2
+
+
 # ── feedback ────────────────────────────────────────────────────────────
 
 def test_feedback_confirms_or_overturns_without_double_counting(monkeypatch, store, tools):
