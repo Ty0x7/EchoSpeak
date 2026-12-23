@@ -112,14 +112,69 @@ _HISTORY_MESSAGES = 30
 
 
 _LOCKS_GUARD = threading.Lock()
-_SESSION_LOCKS: dict[str, threading.RLock] = {}
 
 
-def _session_lock(session_id: str) -> threading.RLock:
-    """One turn at a time per chat; different chats run in parallel."""
+class _TurnLock:
+    """A reentrant lock that is given out in the order it was asked for. A place in the line can be waited on in steps,
+    and by another thread than the one that took it."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._line: list[object] = []
+        self._owner: int | None = None
+        self._depth = 0
+
+    def join_line(self) -> object:
+        place = object()
+        with self._changed:
+            self._line.append(place)
+        return place
+
+    def leave_line(self, place: object) -> None:
+        with self._changed:
+            if place in self._line:
+                self._line.remove(place)
+                self._changed.notify_all()
+
+    def wait(self, place: object, timeout: float | None = None) -> bool:
+        """True once it is this place's turn. If waiting itself fails, the place is given up."""
+        me = threading.get_ident()
+        with self._changed:
+            try:
+                if self._owner != me and not self._changed.wait_for(
+                        lambda: self._owner is None and self._line[0] is place, timeout):
+                    return False
+            except BaseException:
+                self.leave_line(place)
+                raise
+            self._line.remove(place)
+            self._owner = me
+            self._depth += 1
+            return True
+
+    def release(self) -> None:
+        with self._changed:
+            self._depth -= 1
+            if not self._depth:
+                self._owner = None
+                self._changed.notify_all()
+
+    def __enter__(self) -> "_TurnLock":
+        self.wait(self.join_line())
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
+_SESSION_LOCKS: dict[str, _TurnLock] = {}
+
+
+def _session_lock(session_id: str) -> _TurnLock:
+    """One turn at a time per chat, in the order they were sent; different chats run in parallel."""
     key = str(session_id or "default")
     with _LOCKS_GUARD:
-        return _SESSION_LOCKS.setdefault(key, threading.RLock())
+        return _SESSION_LOCKS.setdefault(key, _TurnLock())
 
 
 # Requests running now, and when the last one ended. Background work that needs
@@ -232,15 +287,52 @@ class LeanSession:
 
     # ── public ──────────────────────────────────────────────────────────
     def run(self, message: str, *, persona_id: str = "") -> dict[str, Any]:
+        lock = _session_lock(self.session_id)
+        place = lock.join_line()
+        try:
+            if not lock.wait(place, 0):
+                # A routine, a check-in or a channel turn is running in this chat. Say so, so the wait is not taken for
+                # a model that doesn't answer (the stream's start-up limit).
+                self.emit({"type": "session_wait"})
+                while not lock.wait(place, 0.2):
+                    if self.cancel.is_set():
+                        return self._stopped_while_waiting(message, persona_id, lock, place)
+        except BaseException:
+            lock.leave_line(place)   # or nothing in this chat would run again
+            raise
+        try:
+            return self._run_turn(message, persona_id=persona_id)
+        finally:
+            lock.release()
+
+    def _stopped_while_waiting(self, message: str, persona_id: str, lock: _TurnLock, place: object) -> dict[str, Any]:
+        """Stop ends the wait now. The message keeps its place and is filed as stopped when its turn comes: doing it now
+        would mark the turn that is still running as superseded."""
+        def file_it() -> None:
+            lock.wait(place)
+            try:
+                self._run_turn(message, persona_id=persona_id)
+            except Exception:
+                logger.warning("Could not record a message stopped while it waited", exc_info=True)
+            finally:
+                lock.release()
+
+        self._emit = lambda _event: None
+        threading.Thread(target=file_it, name="stopped-wait", daemon=True).start()
+        return {"execution_id": "", "success": False, "response": "", "messages": [], "error": ""}
+
+    def _run_turn(self, message: str, *, persona_id: str = "") -> dict[str, Any]:
         with _session_lock(self.session_id):
             with _LOCKS_GUARD:
                 _ACTIVITY["running"] += 1
+            from agent.lean import steering
+            before = steering.turn_starts(self.session_id, self.request_id)
             try:
                 return self._run_locked(message, persona_id=persona_id)
             finally:
+                steering.turn_ends(self.session_id, before)
                 try:
                     # Instructions sent too late for this turn (or before Stop) become queued follow-ups.
-                    from agent.lean import steering
                     steering.to_queue(self.session_id)
                 except Exception:
                     logger.warning("Could not move unread steering to the queue", exc_info=True)
