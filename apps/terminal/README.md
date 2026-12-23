@@ -16,17 +16,64 @@ Run `echospeak --version` to identify the installed terminal client. Run `echosp
 
 ## Install
 
+This is separate from the desktop app: the app's packages do not contain the `echospeak` command. You need:
+
+- a checkout of this repository, which you keep (the command runs from it);
+- [`uv`](https://docs.astral.sh/uv/), or Python 3.12 as `python3` with its `venv` module (a separate
+  `python3-venv` package on Debian and Ubuntu);
+- internet access during the install, to download the pinned packages;
+- `~/.local/bin` on your PATH, for the `echospeak` link.
+
 ```sh
 apps/terminal/install.sh            # creates apps/terminal/.venv (Python 3.12) with pinned, hash-checked deps,
                                     # then asks before linking ~/.local/bin/echospeak
 apps/terminal/install.sh --no-link  # venv only; run apps/terminal/echospeak directly
+apps/terminal/install.sh --with-backend  # also creates apps/backend/.venv, a much larger download
 ```
+
+`--with-backend` lets `echospeak` start a backend by itself. Without it, open the desktop app first and
+`echospeak` connects to the app's backend. It needs Python 3.12, as `python3.12` or installed through `uv`.
 
 The launcher (`apps/terminal/echospeak`) uses `apps/terminal/.venv/bin/python` when it exists and falls back to
 the system `python3` (plain REPL, with a one-line hint about `install.sh`). Dependencies: `prompt_toolkit 3.0.53`,
 `rich 15.0.0`, `wcwidth 0.9.4` (+ `pygments`, `markdown-it-py`, `mdurl`), pinned with hashes in
 `requirements.txt` (`requirements.in` is the source; recompile with
 `uv pip compile requirements.in --generate-hashes --python-version 3.12 -o requirements.txt`).
+
+## Update
+
+`echospeak` runs from your checkout, so an update is a `git pull` and an install. It does not update the
+desktop app; [that is separate](../desktop/LINUX.md#update). Update both at the same time.
+
+```sh
+echospeak backend stop              # stops a backend the terminal started
+echospeak backup                    # a checked copy of your data in ~/echospeak-backups
+git rev-parse HEAD                  # note this: it is the version you are leaving
+git pull
+apps/terminal/install.sh --link
+echospeak --version
+```
+
+If you installed `--with-backend`, also bring the backend's packages up to date. `install.sh --with-backend`
+leaves a working `apps/backend/.venv` as it is, so run this instead:
+
+```sh
+apps/desktop/scripts/build-sidecar.sh --venv-only apps/backend/.venv
+```
+
+## Go back to an earlier version
+
+An older version may not be able to read data that a newer one has saved, so also put back the backup you made
+before the update. [The Linux guide](../desktop/LINUX.md#go-back-to-an-earlier-version) has those steps (step 3).
+
+```sh
+echospeak backend stop
+git checkout <the commit you noted>
+apps/terminal/install.sh --link
+apps/desktop/scripts/build-sidecar.sh --venv-only apps/backend/.venv   # only if you use --with-backend
+```
+
+`git checkout main` brings you back to the newest version; then follow [Update](#update).
 
 ## One backend, shared with the app
 
