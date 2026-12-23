@@ -16,6 +16,11 @@ describe("reminder feed", () => {
     expect(step.notify.map((i) => i.seq)).toEqual([2, 3]);
   });
 
+  it("skips items the OS, the app or another page already showed", () => {
+    const shown = { ...item(3, "a"), shown_by: "os" };
+    expect(applyFeed(1, { items: [item(2, "a"), shown], latest: 3 }, "a", false).notify.map((i) => i.seq)).toEqual([2]);
+  });
+
   it("leaves notifications to the desktop shell in the desktop app", () => {
     expect(applyFeed(1, { items: [item(2, "a")], latest: 2 }, "a", true).notify).toEqual([]);
   });

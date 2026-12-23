@@ -5,6 +5,8 @@
 #   apps/terminal/install.sh            # venv + deps, then asks about the symlink
 #   apps/terminal/install.sh --no-link  # venv + deps only
 #   apps/terminal/install.sh --link     # venv + deps + symlink without asking
+#   add --desktop-entry /path/to/EchoSpeak.AppImage to write or refresh that AppImage's menu entry and icons
+#   (apps/desktop/scripts/install-desktop-entry.sh; the entry is overwritten on every run)
 #   add --with-backend to also create apps/backend/.venv (the backend's own hash-checked environment),
 #   which `echospeak` needs to start a backend from this checkout
 set -euo pipefail
@@ -15,8 +17,11 @@ BIN_DIR="${ECHOSPEAK_BIN_DIR:-$HOME/.local/bin}"
 LINK="$BIN_DIR/echospeak"
 MODE="ask"
 WITH_BACKEND=0
-for arg in "$@"; do
+DESKTOP_ENTRY=""
+while [ $# -gt 0 ]; do
+  arg="$1"; shift
   case "$arg" in
+    --desktop-entry) DESKTOP_ENTRY="${1:?--desktop-entry needs the AppImage path}"; shift ;;
     --link) MODE="link" ;;
     --no-link) MODE="skip" ;;
     --with-backend) WITH_BACKEND=1 ;;
@@ -48,6 +53,10 @@ if [ "$WITH_BACKEND" = 1 ]; then
     # Same Linux-filtered, hash-checked lock as the desktop build (one place for the pin list).
     "$HERE/../desktop/scripts/build-sidecar.sh" --venv-only "$BACKEND_VENV"
   fi
+fi
+
+if [ -n "$DESKTOP_ENTRY" ]; then
+  "$HERE/../desktop/scripts/install-desktop-entry.sh" --appimage "$DESKTOP_ENTRY"
 fi
 
 link() {
