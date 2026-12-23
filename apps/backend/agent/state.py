@@ -18,6 +18,8 @@ from typing import Any, Optional
 from loguru import logger
 from pydantic import BaseModel, Field, model_validator
 
+from agent.whole_text import whole_text
+
 try:
     from config import DATA_DIR
 except Exception:
@@ -601,6 +603,8 @@ class StateStore:
         # Per (kind, id), the JSON of a write that didn't land ("" for a removal). The next save that works
         # writes these records (see _retry_unsaved). Like the maps above, only touched while holding self._lock.
         self._unsaved: dict[tuple[str, str], str] = {}
+        # Records that can't be written as JSON. Logged once; a general save passes over them until they can.
+        self._set_aside: set[tuple[str, str]] = set()
         self._events_saved = 0
         self._open_db()
         self._deleted_sessions = {row[0] for row in self._db.execute("SELECT id FROM deleted_sessions")}
@@ -683,7 +687,7 @@ class StateStore:
         scanners. Keep the previous valid destination if replacement fails.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
-        serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        serialized = whole_text(json.dumps(payload, indent=2, ensure_ascii=False)) + "\n"
         store_id = id(self)
         max_attempts = 8
         last_error: Optional[Exception] = None
@@ -808,11 +812,22 @@ class StateStore:
         saved = self._saved[kind]
         keys = list(ids) if ids is not None else list(mapping.keys())
         upserts: list[tuple[str, str, str, float, str]] = []
+        unwritable: Optional[Exception] = None
         for key in keys:
             record = mapping.get(key)
             if record is None:
                 continue
-            row = self._record_row(kind, key, record)
+            try:
+                row = self._record_row(kind, key, record)
+            except _UNSTORABLE as exc:
+                if (kind, key) not in self._set_aside:
+                    self._set_aside.add((kind, key))
+                    logger.warning("State record {} {!r} can't be saved ({}) and is set aside", kind, key, type(exc).__name__)
+                    unwritable = exc
+                elif ids is not None:
+                    unwritable = exc
+                continue
+            self._set_aside.discard((kind, key))
             # A general save leaves a record that failed as it is now to _retry_unsaved, so it can't fail this one.
             if saved.get(key) == row[4] or (ids is None and self._unsaved.get((kind, key)) == row[4]):
                 continue
@@ -822,10 +837,24 @@ class StateStore:
             self._write_records(kind, upserts, removed)
         if self._unsaved:
             self._retry_unsaved()
+        if unwritable is not None:
+            raise unwritable  # after the others are safe
 
     @staticmethod
-    def _record_row(kind: str, key: str, record: Any) -> tuple[str, str, str, float, str]:
-        body = json.dumps(record.model_dump(), ensure_ascii=False)
+    def _body(record: BaseModel) -> str:
+        """A record or event as the JSON that is saved. Half a character in its text is replaced here, and in
+        the record itself, so the running app shows what a restart will."""
+        raw = json.dumps(record.model_dump(), ensure_ascii=False)
+        body = whole_text(raw)
+        if body != raw:
+            clean = type(record)(**json.loads(body))
+            for field in type(record).model_fields:
+                setattr(record, field, getattr(clean, field))
+        return body
+
+    @classmethod
+    def _record_row(cls, kind: str, key: str, record: Any) -> tuple[str, str, str, float, str]:
+        body = cls._body(record)
         owner = str(getattr(record, "session_id", "") or getattr(record, "thread_id", "") or "")
         return (kind, key, owner, float(getattr(record, "created_at", 0.0) or 0.0), body)
 
@@ -872,7 +901,7 @@ class StateStore:
                 self._unsaved.pop((kind, key), None)
                 if row is not None:
                     saved[key] = row[4]  # not tried again until it changes
-                logger.warning("State record {} {} can't be stored: {}", kind, key, exc)
+                logger.warning("State record {} {!r} can't be saved ({}) and is set aside", kind, key, type(exc).__name__)
             except sqlite3.Error as exc:
                 logger.debug("State record {} {} still not saved: {}", kind, key, exc)
                 return
@@ -901,8 +930,12 @@ class StateStore:
         if not new:
             return
         with self._db_lock, self._db:
-            self._db.executemany("INSERT INTO events(body) VALUES (?)",
-                                 [(json.dumps(event.model_dump(), ensure_ascii=False),) for event in new])
+            for event in new:
+                try:
+                    self._db.execute("INSERT INTO events(body) VALUES (?)", (self._body(event),))
+                except _UNSTORABLE as exc:
+                    logger.warning("State event {} {!r} can't be saved ({}) and is set aside",
+                                   event.event_type, event.id, type(exc).__name__)
             self._db.execute(
                 "DELETE FROM events WHERE seq <= (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?)",
                 (_EVENTS_KEPT,),
