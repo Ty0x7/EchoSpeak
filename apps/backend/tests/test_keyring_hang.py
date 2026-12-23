@@ -95,6 +95,19 @@ def test_the_first_key_saved_does_not_stop_the_server_either(hanging):
     assert hanging == ["lookup"] and stood_still < 0.5
 
 
+def test_a_keyring_that_worked_at_the_start_and_then_hangs_does_not_matter_for_a_switch(hanging, monkeypatch):
+    key = (config_module.DATA_DIR / "credentials" / "wrapping.key").read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(credential_posix.subprocess, "run",
+                      lambda command, **_kwargs: subprocess.CompletedProcess(command, 0, key, b""))
+        config.reload()
+        assert config.github_token == "ghp_fake"
+    response, stood_still = asyncio.run(_request("PUT", "/settings", json={"voice_read_aloud": True}))
+    assert response.status_code == 200, response.text
+    assert hanging == [] and stood_still < 0.5
+    assert read_runtime_override_payload() == {**SAVED, "voice_read_aloud": True}
+
+
 def test_the_keyring_is_asked_again_after_the_pause(hanging, monkeypatch):
     read_runtime_override_payload()
     read_runtime_override_payload()

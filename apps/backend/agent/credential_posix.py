@@ -146,6 +146,8 @@ def wrapping_key(root: Path, backend: str = "", *, create: bool) -> tuple[bytes,
             raise WrappingKeyUnavailable("the key file is missing" if used == KEYFILE_BACKEND else
                                          "your desktop keyring is locked, or it no longer has EchoSpeak's key")
         _KEYS[cache_id] = _KEYS[f"{root}|{used}"] = (key, used)
+        if used == (KEYFILE_BACKEND if keyfile_opted_in() else KEYRING_BACKEND):
+            _KEYS[f"{root}|"] = (key, used)   # saving names no backend; it must not ask again for the key reading has
         return key, used
 
 
