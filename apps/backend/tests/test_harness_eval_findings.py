@@ -969,9 +969,11 @@ def test_a_true_download_and_memory_save_keep_their_reply(tmp_path):
         ModelTurn(content=claim),
     ])
     events: list[dict[str, Any]] = []
-    turn = _turn(_with_memory(box, saved), client, ["allow"], events)
+    turn = _turn(_with_memory(box, saved), client, ["allow", "allow"], events)
     turn.memory_repair = True
     result = turn.run("Download notes.md from example.com and remember where you put it.")
+    # A download on this PC is outside content, so the memory save after it asks too (#357).
+    assert [e["tool"] for e in events if e["type"] == "approval_request"] == ["terminal", "memory_save"]
     assert ran and saved and result.text == claim
     assert not any(e["type"] in {"claim_nudge", "memory_repair", "claim_unverified"} for e in events)
 
@@ -990,9 +992,11 @@ def test_a_true_download_with_an_unsaved_memory_claim_is_still_made_true_in_plac
         ModelTurn(content="Saved."),
     ])
     events: list[dict[str, Any]] = []
-    turn = _turn(_with_memory(box, saved), client, ["allow"], events)
+    turn = _turn(_with_memory(box, saved), client, ["allow", "allow"], events)
     turn.memory_repair = True
     result = turn.run("Download notes.md from example.com and remember where you put it.")
+    # A download on this PC is outside content, so the memory save after it asks too (#357).
+    assert [e["tool"] for e in events if e["type"] == "approval_request"] == ["terminal", "memory_save"]
     assert ran and saved and result.text.startswith(claim)
     assert any(e["type"] == "memory_repair" for e in events)
     assert "stays as it is" in client.calls[3][-1]["content"]
