@@ -13,6 +13,7 @@ import os
 import secrets
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -125,6 +126,8 @@ def start_detached(env: Mapping[str, str] = os.environ, wait: float = 180.0,
         child = subprocess.Popen([python, "app.py", "--mode", "api", "--host", "127.0.0.1", "--port", str(port)],
                                  cwd=str(root), env=child_env, stdout=log, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    # Collect it when it exits, however long this terminal stays open; otherwise it lingers as a zombie.
+    threading.Thread(target=child.wait, name="echospeak-backend-reaper", daemon=True).start()
     _write_record(env, {"pid": child.pid, "port": port, "started_at": time.time(), "log": str(log_path),
                         "data_dir": child_env["ECHOSPEAK_DATA_DIR"]})
     client = Client(f"http://127.0.0.1:{port}", key, timeout=3)

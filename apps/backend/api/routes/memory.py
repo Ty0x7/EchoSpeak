@@ -477,7 +477,7 @@ async def delete_documents(request: DocumentDeleteRequest):
 
 
 @router.post("/memory/rebuild-index")
-async def memory_rebuild_index():
+def memory_rebuild_index():  # not async: it embeds, and must not hold up other requests
     """Rebuild FAISS from active canonical records only (forgotten stay out)."""
     agent = get_agent(None)
     if not hasattr(agent, "memory") or agent.memory is None:
@@ -576,6 +576,19 @@ def _resolve_memory_read_scope(
             scoped_project_id = ""
     project_path = str(getattr(state, "project_path", "") or "").strip()
     return session_id, scoped_project_id, project_path
+
+
+def _resolve_memory_write_scope(thread_id: Optional[str], project_id: str = "") -> tuple[str, str]:
+    """Scope for changing memories: what GET /memory lists for this chat, with or without a Project.
+
+    Stricter than the list in one way: a named Project must be the one the chat is in. The chat id is
+    never empty, because AgentMemory reads an empty scope as "every record".
+    """
+    session_id, scoped_project_id, _path = _resolve_memory_read_scope(thread_id, project_id)
+    active_project_id = str(get_state_store().get_thread_state(session_id).active_project_id or "").strip()
+    if str(project_id or "").strip() not in ("", active_project_id):
+        raise HTTPException(status_code=409, detail="Session is not bound to the requested Project")
+    return session_id, scoped_project_id
 
 
 def _memory_item_from_payload(payload: dict) -> Optional[MemoryItem]:
@@ -903,8 +916,7 @@ async def memory_doctor(
 @router.post("/memory/delete")
 async def delete_memory(request: MemoryDeleteRequest):
     try:
-        session_id = _normalize_thread_id(request.thread_id)
-        scoped_project_id = _require_automation_project_scope(session_id, request.project_id)
+        session_id, scoped_project_id = _resolve_memory_write_scope(request.thread_id, request.project_id)
         agent = get_agent(session_id)
         deleted = agent.memory.delete_items(
             request.ids,
@@ -933,8 +945,7 @@ async def delete_memory(request: MemoryDeleteRequest):
 @router.post("/memory/update")
 async def update_memory(request: MemoryUpdateRequest):
     try:
-        session_id = _normalize_thread_id(request.thread_id)
-        scoped_project_id = _require_automation_project_scope(session_id, request.project_id)
+        session_id, scoped_project_id = _resolve_memory_write_scope(request.thread_id, request.project_id)
         agent = get_agent(session_id)
         ok = agent.memory.update_item(
             request.id,
@@ -965,23 +976,17 @@ async def clear_memory(
     thread_id: Optional[str] = Query(default=None),
     project_id: str = Query(default=""),
 ):
+    """Forget this chat's memories and, in a Project, the Project's. Memories shared by every chat are kept."""
     try:
-        session_id = _normalize_thread_id(thread_id)
-        scoped_project_id = _require_automation_project_scope(session_id, project_id)
+        session_id, scoped_project_id = _resolve_memory_write_scope(thread_id, project_id)
         agent = get_agent(session_id)
         deleted = agent.memory.clear_scope(
             project_id=scoped_project_id,
             thread_id=session_id,
             include_global=False,
         )
-        return {
-            "success": True,
-            "deleted": deleted,
-            "memory_count": agent.memory.count_items(
-                thread_id=session_id,
-                project_id=scoped_project_id,
-            ),
-        }
+        kept = agent.memory.count_items(thread_id=session_id, project_id=scoped_project_id)
+        return {"success": True, "deleted": deleted, "kept": kept, "memory_count": kept}
     except HTTPException:
         raise
     except Exception as e:

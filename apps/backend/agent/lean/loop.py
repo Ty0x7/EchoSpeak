@@ -611,6 +611,7 @@ class LeanTurn:
         self._original_text: dict[Path, str] = {}
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
         self._outcomes_by_call: dict[str, str] = {}
+        self._outside_calls: set[str] = set()   # this step's calls whose result holds outside text (_note_source)
         self._screen_changed: Optional[float] = None
         # Something opened for the user this turn, and how far the evidence goes (agent/lean/job.py Presented).
         self._presented = Presented()
@@ -2105,6 +2106,7 @@ class LeanTurn:
         from agent.lean.verification import check_kind
 
         prepared: list[tuple[Any, str, dict[str, Any], str]] = []
+        self._outside_calls.clear()   # per step: some local models reuse call IDs
         # Screens change, so the same screenshot or key press can rightly repeat.
         computer_names = policy.NATIVE_COMPUTER_ACT | policy.NATIVE_COMPUTER_LOOK
         for call in calls:
@@ -2223,7 +2225,7 @@ class LeanTurn:
                     results[call.id] = (result.ok, result.output)
                     visual_results[call.id] = result.observations if result.ok else []
                     self._own_reads[call.id] = self._own_document(name, args)
-                    self._note_source(name, args, result.ok, own=self._own_reads[call.id])
+                    self._note_source(call.id, name, args, result, own=self._own_reads[call.id])
                     self._tool_finished(call, name, args, step, result.ok, result.output, result.duration_ms, result.widgets,
                                         meta=result.meta, outcome=result.outcome, effects=result.effects)
         else:
@@ -2423,16 +2425,15 @@ class LeanTurn:
             visual_results[call.id] = result.observations if result.ok else []
             self._tool_finished(call, name, args, step, result.ok, result.output, result.duration_ms, result.widgets,
                                 meta=result.meta, outcome=result.outcome, effects=result.effects)
-            self._note_source(name, args, result.ok, own=self._own_reads[call.id])
+            self._note_source(call.id, name, args, result, own=self._own_reads[call.id])
 
         limit = tool_outputs.RESULT_LIMIT
         reader = quarantine.mode()
         for call, name, _args, _ in prepared:
             ok, output = results.get(call.id, (False, "No result."))
             with self._as_tool():
-                untrusted = (ok and policy.is_untrusted_source(name, self.toolbox.entry(name), _args)
-                             and not self._own_reads.get(call.id, False))
-                screened = untrusted and quarantine.applies(name, self.toolbox.entry(name), reader, _args)
+                untrusted = call.id in self._outside_calls  # a failure's text too (policy.holds_outside_text)
+                screened = ok and untrusted and quarantine.applies(name, self.toolbox.entry(name), reader, _args)
             document = self._read_target(_args) if screened and name == "file_read" else None
             seen = (document, hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()) if document else None
             whole = len(output) <= quarantine.READ_LIMIT
@@ -3437,12 +3438,16 @@ class LeanTurn:
             args = {"url": str(args.get("url")).strip().rstrip("/").lower()}
         return hashlib.sha1(f"{name}:{json.dumps(args, sort_keys=True, default=str)}".encode()).hexdigest()
 
-    def _note_source(self, name: str, args: dict[str, Any], ok: bool, own: bool = False) -> None:
-        if not ok or own or name in self.taint:
+    def _note_source(self, call_id: str, name: str, args: dict[str, Any], result: ToolResult, own: bool = False) -> None:
+        """Mark a result that holds outside text (its message is wrapped), and the request with it (Rule of Two)."""
+        if own:
             return
         with self._as_tool():
-            if policy.is_untrusted_source(name, self.toolbox.entry(name), args):
-                self.taint.append(name)
+            if not policy.holds_outside_text(name, self.toolbox.entry(name), args, result):
+                return
+        self._outside_calls.add(call_id)
+        if name not in self.taint:
+            self.taint.append(name)
 
     @contextlib.contextmanager
     def _as_tool(self):
