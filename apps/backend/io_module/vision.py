@@ -33,31 +33,79 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import config
 
 
+class ScreenCaptureError(RuntimeError):
+    """The screen could not be captured; the message says why, in words for the owner."""
+
+
+_last_error = ""
+
+
+def last_capture_error() -> str:
+    """Why the last capture_screen() returned None ('' if it didn't)."""
+    return _last_error
+
+
+def _capture_wayland(env: dict) -> "np.ndarray":
+    """Every output through the compositor's screencopy (grim). mss goes through XWayland, which gives a black
+    frame on Hyprland with no error, so it is never used on a Wayland session."""
+    import shutil
+    import subprocess
+
+    grim = shutil.which("grim", path=env.get("PATH"))
+    if not grim:
+        raise ScreenCaptureError("Screen capture on this Wayland desktop needs grim (the compositor's screenshot "
+                                 "tool), and it isn't installed.")
+    try:
+        result = subprocess.run([grim, "-t", "png", "-"], capture_output=True, timeout=15, env=env)
+    except subprocess.TimeoutExpired as exc:
+        raise ScreenCaptureError("The screen capture (grim) took too long and was stopped.") from exc
+    if result.returncode or not result.stdout:
+        detail = result.stderr.decode(errors="replace").strip()[:300]
+        raise ScreenCaptureError("The screen capture (grim) failed" + (f": {detail}" if detail else "."))
+    image = cv2.imdecode(np.frombuffer(result.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ScreenCaptureError("The screen capture (grim) returned something that isn't an image.")
+    return image
+
+
+def capture_screen_checked() -> "np.ndarray":
+    """Capture the screen or raise ScreenCaptureError saying why. A completely black frame is an error."""
+    if not CV2_AVAILABLE:
+        raise ScreenCaptureError("OpenCV isn't available for screen capture.")
+    from agent.desktop_open import session_env
+
+    env, _ = session_env()
+    if env.get("WAYLAND_DISPLAY"):
+        img = _capture_wayland(env)
+    else:
+        try:
+            import mss
+
+            with mss.mss() as sct:
+                img = cv2.cvtColor(np.array(sct.grab(sct.monitors[1])), cv2.COLOR_BGRA2BGR)
+        except Exception as e:
+            raise ScreenCaptureError(f"Screen capture failed: {e}") from e
+    if not img.size or int(img.max()) == 0:
+        raise ScreenCaptureError("The screen capture came back completely black, so there is nothing to read. "
+                                 "The desktop may be locked or the capture tool is blocked.")
+    return img
+
+
 def capture_screen() -> Optional[np.ndarray]:
     """
     Capture the current screen.
 
     Returns:
-        Screen image as numpy array or None on failure.
+        Screen image as numpy array, or None on failure (last_capture_error() says why).
     """
-    if not CV2_AVAILABLE:
-        logger.error("OpenCV not available for screen capture")
-        return None
-
+    global _last_error
     try:
-        import mss
-        import mss.tools
-
-        with mss.mss() as sct:
-            monitor = sct.monitors[1]
-            screenshot = sct.grab(monitor)
-
-            img = np.array(screenshot)
-            img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-            logger.debug("Screen captured successfully")
-            return img
-
+        img = capture_screen_checked()
+        _last_error = ""
+        logger.debug("Screen captured successfully")
+        return img
     except Exception as e:
+        _last_error = str(e)
         logger.error(f"Screen capture failed: {e}")
         return None
 
@@ -247,7 +295,7 @@ def analyze_screen_content(image: Optional[np.ndarray] = None) -> dict:
     if image is None:
         image = capture_screen()
         if image is None:
-            return {"error": "Failed to capture screen"}
+            return {"error": last_capture_error() or "Failed to capture screen"}
 
     ocr_text = perform_ocr(image)
 
@@ -309,7 +357,7 @@ class VisionManager:
         """
         image = capture_screen()
         if image is None:
-            return {"error": "Screen capture failed"}
+            return {"error": last_capture_error() or "Screen capture failed"}
 
         self.last_capture = image
         return analyze_screen_content(image)
@@ -323,7 +371,7 @@ class VisionManager:
         """
         image = capture_screen()
         if image is None:
-            return "Failed to capture screen"
+            return last_capture_error() or "Failed to capture screen"
 
         return perform_ocr(image)
 

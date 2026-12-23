@@ -146,6 +146,11 @@ def _endpoint_watch(stop: "threading.Event") -> None:
 _ENDPOINT_WATCH_STOP = threading.Event()
 
 
+def os_delivery_wanted() -> bool:
+    """Show reminders through the desktop's notifications from the backend: Linux only, never in tests."""
+    return sys.platform.startswith("linux") and os.environ.get("ECHOSPEAK_TESTING") != "1"
+
+
 def _unpublish_endpoint() -> None:
     if _SERVE_ADDRESS is None:
         return
@@ -205,6 +210,12 @@ async def lifespan(app: FastAPI):
         companion_service.start()  # reads the Claude Code / Codex hook spool; never blocks startup
     except Exception:
         logger.warning("Echo Companion's observer did not start", exc_info=True)
+    if os_delivery_wanted():
+        # Reminders while no desktop app is open: the backend shows them itself (agent/notifications.py).
+        from agent import notifications as _notifications
+
+        threading.Thread(target=_notifications.run_os_delivery, args=(_ENDPOINT_WATCH_STOP,),
+                         name="os-notifications", daemon=True).start()
     build_id = (
         os.environ.get("ECHOSPEAK_BUILD_ID")
         or os.environ.get("ECHOSPEAK_DESKTOP_INSTANCE_ID")
