@@ -6,7 +6,7 @@ import { startUsageRefresh } from "../code/usageRefresh";
 import { runtimeName } from "../code/model";
 import { request } from "../projects/model";
 import { isDesktopRuntime, openDesktopExternalUrl } from "../desktop/bridge";
-import { contextKey, previewUrl, surfaceTitle, useWorkbench, workbenchUrl, type SurfaceKind } from "./store";
+import { contextKey, homeOf, isNative, previewUrl, surfaceTitle, useWorkbench, workbenchUrl, type HomeTab, type Surface, type ToolKind } from "./store";
 import { WorkbenchIcon } from "./icons";
 import { TerminalDock } from "./Terminal";
 import "./workbench.css";
@@ -49,7 +49,7 @@ export function WorkbenchControls({ apiBase }: { apiBase: string }) {
   return <div className="wb-layout-controls" role="group" aria-label="Workspace layout">
     <button ref={anchor} aria-label="Workspace details" title="Workspace details" aria-expanded={store.detailsOpen} onClick={store.toggleDetails}><WorkbenchIcon kind="details" /></button>
     <button aria-label="Toggle bottom terminal" title="Toggle terminal (Ctrl+`)" aria-pressed={store.bottomOpen} onClick={store.toggleBottom}><WorkbenchIcon kind="bottom" /></button>
-    <button aria-label={store.unseen ? "Toggle workspace sidebar, new activity" : "Toggle workspace sidebar"} title={store.unseen ? "New activity: open the workspace sidebar" : "Toggle workspace sidebar"} aria-pressed={store.rightOpen} onClick={store.toggleRight}><WorkbenchIcon kind="right" />{store.unseen ? <span className="wb-unseen" aria-hidden /> : null}</button>
+    <button aria-label={store.unseen ? "Toggle side panel, something new" : "Toggle side panel"} title={store.unseen ? "Something new: open the side panel" : "Toggle side panel"} aria-pressed={store.rightOpen} onClick={store.toggleRight}><WorkbenchIcon kind="right" />{store.unseen ? <span className="wb-unseen" aria-hidden /> : null}</button>
     {store.detailsOpen ? <WorkspacePopover anchor={anchor} label="Workspace details" width={380} onClose={() => useWorkbench.setState({ detailsOpen: false })}>
       <WorkspaceDetails apiBase={apiBase} />
     </WorkspacePopover> : null}
@@ -166,52 +166,54 @@ export function WorkspaceDetails({ apiBase }: { apiBase: string }) {
   </div>;
 }
 
-const SURFACES: SurfaceKind[] = ["browser", "terminal", "files", "diff", "pull_requests", "linked_prs", "device", "research", "activity", "usage"];
-export function SurfacePicker({ nativeAllowed = true }: { nativeAllowed?: boolean }) {
-  const store = useWorkbench();
-  return <div className="wb-surface-picker" onKeyDown={event => { if (event.ctrlKey || event.metaKey || event.altKey) return; const index = ["b", "t", "f", "d", "p", "l", "m", "r", "a", "u"].indexOf(event.key.toLowerCase()); if (index >= 0) { event.preventDefault(); event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[index]?.click(); } }}><strong>Open a surface</strong>{SURFACES.map((kind, index) => <button key={kind}
-    disabled={!nativeAllowed && !store.context.external_session_id && ["research", "activity"].includes(kind)} onClick={() => {
-      if (kind === "terminal") useWorkbench.setState({ bottomOpen: false });
-      store.open(kind);
-    }}><WorkbenchIcon kind={kind} /><span>{surfaceTitle[kind]}</span><kbd>{["B", "T", "F", "D", "P", "L", "M", "R", "A", "U"][index]}</kbd></button>)}</div>;
+const TOOLS: { kind: ToolKind; hint: string }[] = [
+  { kind: "browser", hint: "Look at a page you are building" },
+  { kind: "terminal", hint: "Run commands yourself" },
+  { kind: "files", hint: "The folder of this project" },
+  { kind: "diff", hint: "Check and save changes" },
+  { kind: "pull_requests", hint: "Yours and this branch's" },
+];
+/** What the + offers: the owner's own tools. */
+export function ToolMenu({ onPick }: { onPick?(): void }) {
+  const open = useWorkbench(state => state.open);
+  return <div className="wb-tools"><strong>{onPick ? "Open next to this chat" : "Open a tool"}</strong>{TOOLS.map(({ kind, hint }) => <button key={kind} type="button" onClick={() => {
+    if (kind === "terminal") useWorkbench.setState({ bottomOpen: false });
+    open(kind); onPick?.();
+  }}><WorkbenchIcon kind={kind} /><span><b>{surfaceTitle[kind]}</b><small>{hint}</small></span></button>)}</div>;
 }
 
-export function WorkbenchTabs({ onNativeTab, nativeAllowed = true }: { onNativeTab(kind: string): void; nativeAllowed?: boolean }) {
+/** One row: the fixed tabs, then the tools the owner opened, then the +. ``homes`` are the fixed tabs this page can show. */
+export function WorkbenchTabs({ homes, running = 0 }: { homes: readonly HomeTab[]; running?: number }) {
   const store = useWorkbench();
-  const [picker, setPicker] = useState(false);
+  const [menu, setMenu] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
-  const tabs = store.tabs.filter(tab => tab.kind !== "surfaces");
-  const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [store.active]);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const ids = [...homes, ...store.tabs.map(tab => tab.id)];
+  const current = homeOf(store.active) || store.active;
+  const focusable = ids.includes(current) ? current : ids[0];
+  useEffect(() => { toolsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [current, store.tabs.length]);
   return <div className="wb-tabs">
-    <div ref={listRef} className="wb-tab-list" role="tablist" aria-label="Workspace surfaces" onKeyDown={event => {
+    <div className="wb-tab-list" role="tablist" aria-label="Side panel" onKeyDown={event => {
       if (!(event.target as HTMLElement).matches('[role="tab"]')) return;
-      const index = Array.from(event.currentTarget.querySelectorAll('[role="tab"]')).indexOf(event.target as HTMLElement);
-      const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
-        : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
-        : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
-      if (next < 0 || !tabs[next]) return;
-      event.preventDefault();
-      store.select(tabs[next].id);
-      onNativeTab(tabs[next].kind);
-      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+      const all = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      const index = all.indexOf(event.target as HTMLButtonElement);
+      const next = event.key === "ArrowRight" ? (index + 1) % ids.length : event.key === "ArrowLeft" ? (index + ids.length - 1) % ids.length
+        : event.key === "Home" ? 0 : event.key === "End" ? ids.length - 1 : -1;
+      if (next < 0 || !ids[next]) return;
+      event.preventDefault(); store.select(ids[next]); all[next]?.focus();
     }}>
-      {tabs.map((tab, index) => <div className="wb-tab" key={tab.id}>
-        <button role="tab" aria-selected={store.active === tab.id} tabIndex={store.active === tab.id || (store.active === "surfaces" && index === 0) ? 0 : -1}
-          title={tab.title} onClick={() => { store.select(tab.id); onNativeTab(tab.kind); }}>
-          <WorkbenchIcon kind={tab.kind} /><span>{tab.title}</span>
-        </button>
-        <button type="button" className="rp-close wb-tab-close" aria-label={`Close ${tab.title}`} title={`Close ${tab.title}`} onClick={() => store.close(tab.id)}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden><path d="m6 6 12 12M18 6 6 18" /></svg>
-        </button>
-      </div>)}
+      {homes.map(kind => <button key={kind} type="button" role="tab" className="wb-home" aria-selected={current === kind} tabIndex={focusable === kind ? 0 : -1} onClick={() => store.select(kind)}>
+        {surfaceTitle[kind]}
+        {kind === "activity" && running ? <span className="rp-live" role="img" aria-label={`${running} running`} /> : null}
+        {kind === "results" && store.unseen && current !== "results" ? <span className="wb-new" role="img" aria-label="Something new" /> : null}
+      </button>)}
+      {store.tabs.length ? <div ref={toolsRef} className="wb-tool-tabs" role="presentation">{store.tabs.map(tab => <button key={tab.id} type="button" role="tab" className="wb-tool-tab" aria-selected={store.active === tab.id} aria-label={tab.title}
+        title={tab.title} tabIndex={focusable === tab.id ? 0 : -1} onClick={() => store.select(tab.id)}><WorkbenchIcon kind={tab.kind} /></button>)}</div> : null}
     </div>
-    <button ref={anchor} type="button" className="rp-close wb-new-surface" aria-label="Add a surface" title="Add a surface" aria-expanded={picker} onClick={() => setPicker(value => !value)}>
+    <button ref={anchor} type="button" className="rp-close wb-new-surface" aria-label="Open a tool" title="Open a tool" aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(value => !value)}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden><path d="M12 5v14M5 12h14" /></svg>
     </button>
-    {picker ? <WorkspacePopover anchor={anchor} label="Open a surface" width={260} onClose={() => setPicker(false)}><div onClick={() => setPicker(false)}><SurfacePicker nativeAllowed={nativeAllowed} /></div></WorkspacePopover> : null}
+    {menu ? <WorkspacePopover anchor={anchor} label="Open a tool" width={280} onClose={() => setMenu(false)}><ToolMenu onPick={() => setMenu(false)} /></WorkspacePopover> : null}
   </div>;
 }
 
@@ -297,13 +299,15 @@ function Browser({ apiBase }: { apiBase: string }) {
   </div>;
 }
 
-function PullRequests({ apiBase, linked }: { apiBase: string; linked: boolean }) {
+function PullRequests({ apiBase }: { apiBase: string }) {
+  const [linked, setLinked] = useState(false);
   const { data, error } = useResource<{ available: boolean; reason?: string; items: { number: number; title: string; url: string; state: string; isDraft: boolean; headRefName: string }[] }>(apiBase, "pull-requests");
   const { data: summary } = useResource<Summary>(apiBase, "summary");
   const [search, setSearch] = useState("");
   const [state, setState] = useState("ALL");
   const rows = data?.items.filter(row => (!linked || row.headRefName === summary?.git.branch) && (state === "ALL" || row.state === state) && `${row.number} ${row.title} ${row.headRefName}`.toLowerCase().includes(search.toLowerCase()));
   return <div className="wb-prs"><div className="wb-search-row"><input aria-label="Search pull requests" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search pull requests" /><select aria-label="Filter pull requests" value={state} onChange={event => setState(event.target.value)}><option>ALL</option><option>OPEN</option><option>MERGED</option><option>CLOSED</option></select><button aria-label="Refresh pull requests" onClick={useWorkbench.getState().refresh}>↻</button></div>
+    <label className="wb-switch"><input type="checkbox" checked={linked} disabled={!summary?.git.branch} onChange={event => setLinked(event.target.checked)} />Only this branch{summary?.git.branch && summary.git.branch !== "HEAD" ? <small>{summary.git.branch}</small> : null}</label>
     {error ? <p className="wb-error" role="alert">{error}</p> : null}{data && !data.available ? <p className="wb-muted">{data.reason}</p> : null}
     {rows?.map(row => <a key={row.number} className="wb-pr-row" href={/^https:\/\/github\.com\//.test(row.url) ? row.url : undefined} target="_blank" rel="noopener noreferrer"
       onClick={event => { if (isDesktopRuntime()) { event.preventDefault(); if (/^https:\/\/github\.com\//.test(row.url)) void openDesktopExternalUrl(row.url); } }}>
@@ -314,7 +318,7 @@ function PullRequests({ apiBase, linked }: { apiBase: string; linked: boolean })
 
 export function Usage({ apiBase }: { apiBase: string }) {
   const { data, error } = useResource<{ accounts?: {runtime:string;plan?:string;subscription_usage?:SubscriptionUsage}[]; runtimes: { runtime: string; session_id: string; subscription_usage?: SubscriptionUsage; usage?: Record<string, unknown>; scope?: string; reported_cost_usd?: number | null; observed_at?: number }[]; note: string; diagnostics?: { resources: { cpu_percent?: number; memory_total_bytes?: number; memory_available_bytes?: number; backend_rss_bytes?: number } } }>(apiBase, "usage");
-  return <div className="wb-usage"><header><strong>Usage &amp; limits</strong><button aria-label="Refresh usage" onClick={useWorkbench.getState().refresh}>↻</button></header>
+  return <div className="wb-usage"><header><button aria-label="Refresh usage" onClick={useWorkbench.getState().refresh}>↻</button></header>
     {error ? <p role="alert" className="wb-error">{error}</p> : null}
     {data?.accounts?.map(row => <section key={row.runtime}><div className="wb-runtime-line"><RuntimeMark runtime={row.runtime}/><strong>{runtimeName(row.runtime)}</strong><small>{row.plan || "Account observation"}</small></div><RuntimeUsage usage={row.subscription_usage}/></section>)}
     {data?.runtimes.map(row => {
@@ -343,23 +347,30 @@ function AgentActivity({ apiBase, research }: { apiBase: string; research: boole
     <small className="wb-footnote">Activity belongs to the selected native agent session. Earlier events may leave its bounded replay window.</small></div>;
 }
 
-export function WorkbenchContent({ apiBase, nativeAllowed }: { apiBase: string; nativeAllowed: boolean }) {
+/** What an opened tool shows. The fixed tabs and results are drawn by the panel itself (widgets/RightPanel.tsx). */
+export function WorkbenchContent({ apiBase }: { apiBase: string }) {
   const store = useWorkbench();
   const active = store.tabs.find(tab => tab.id === store.active);
-  const { data: summary } = useResource<Summary>(apiBase, "summary");
-  if (!active || active.kind === "surfaces") return <SurfacePicker nativeAllowed={nativeAllowed} />;
-  if (!store.context.project_id && !["browser", "research", "activity"].includes(active.kind)) return <div className="wb-empty"><strong>Choose a project</strong><p>Attach or select a folder to open this workspace surface.</p><button className="es-btn" onClick={() => window.dispatchEvent(new CustomEvent("echospeak:workbench-add-folder"))}>Add project folder</button></div>;
+  if (store.context.external_session_id && (store.active === "activity" || store.active === "research")) return <AgentActivity apiBase={apiBase} research={store.active === "research"} />;
+  if (!active || isNative(store.active)) return <ToolMenu />;
+  return <div className="wb-tool">
+    <header className="wb-tool-head"><strong>{active.title}</strong><button type="button" className="rp-close" aria-label={`Close ${active.title}`} title={`Close ${active.title}`} onClick={() => store.close(active.id)}>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden><path d="m6 6 12 12M18 6 6 18" /></svg></button></header>
+    <ToolContent apiBase={apiBase} active={active} />
+  </div>;
+}
+
+function ToolContent({ apiBase, active }: { apiBase: string; active: Surface }) {
+  const context = useWorkbench(state => state.context);
+  if (!context.project_id && active.kind !== "browser") return <div className="wb-empty"><strong>Choose a project</strong><p>{active.title} needs a folder. Add one to this chat first.</p><button className="es-btn" onClick={() => window.dispatchEvent(new CustomEvent("echospeak:workbench-add-folder"))}>Add project folder</button></div>;
   switch (active.kind) {
     case "files": return <Files apiBase={apiBase} />;
     case "file": return <FileView key={active.path} apiBase={apiBase} path={active.path || ""} />;
-    case "diff": return <Changes key={contextKey(store.context)} apiBase={apiBase} />;
+    case "diff": return <Changes key={contextKey(context)} apiBase={apiBase} />;
     case "terminal": return <TerminalDock apiBase={apiBase} side />;
     case "browser": return <Browser apiBase={apiBase} />;
-    case "pull_requests": return <PullRequests apiBase={apiBase} linked={false} />;
-    case "linked_prs": return <PullRequests apiBase={apiBase} linked />;
+    case "pull_requests": return <PullRequests apiBase={apiBase} />;
     case "usage": return <Usage apiBase={apiBase} />;
-    case "activity": case "research": return store.context.external_session_id ? <AgentActivity apiBase={apiBase} research={active.kind === "research"} /> : <div className="wb-empty">Open a conversation to view its research and activity.</div>;
-    case "device": return <div className="wb-device"><WorkbenchIcon kind="device" /><strong>{summary?.computer || "This computer"}</strong><p>{summary?.system}</p><p>{summary?.name}</p><small>Current local workspace host. Screen observations remain in Echo's permission-controlled Screen surface.</small></div>;
-    default: return nativeAllowed ? null : <div className="wb-empty">Open a conversation to view its research and activity.</div>;
+    default: return null;
   }
 }

@@ -329,13 +329,6 @@ html.echospeak-desktop-root #root {
   background: var(--es-surface-1) !important;
 }
 
-/* The desktop composer keeps Session/Project attachment implicit in the
-   selected sidebar item. The compatibility strip remains available to the web
-   shell, but it must not add a second information rail to the desktop chat. */
-.desktop-window .desktop-single-workspace .session-folder-strip {
-  display: none !important;
-}
-
 .desktop-window .desktop-single-workspace .input-field {
   border-radius: 6px !important;
   min-height: 46px !important;

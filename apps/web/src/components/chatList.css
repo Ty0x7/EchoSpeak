@@ -1,0 +1,43 @@
+/* The left bar's one list of chats (ChatList.tsx). Colours come from theme/tokens.css. */
+.cl { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; border-top:1px solid var(--es-border-soft); padding-top:8px; }
+.cl[hidden] { display:none; }
+.cl-head { display:flex; align-items:center; gap:8px; padding:0 8px 2px 10px; color:var(--es-text-2); font:600 12px/1.4 var(--es-font); }
+.cl-head select { margin-left:auto; max-width:150px; padding:4px 4px 4px 7px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--es-text-3); font:500 12px/1.3 var(--es-font); cursor:pointer; }
+.cl-head select:hover { background:var(--es-surface-2); color:var(--es-text); }
+.cl-head select option { background:var(--es-surface-2); color:var(--es-text); }
+.cl-scroll { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 2px 8px; scrollbar-width:thin; scrollbar-color:var(--es-border) transparent; }
+.cl-group h2 { margin:0; padding:10px 10px 4px; color:var(--es-text-3); font:600 11.5px/1.4 var(--es-font); letter-spacing:0; }
+.cl-row { position:relative; border-radius:10px; }
+.cl-row:hover { background:var(--es-surface-2); }
+.cl-row.is-active { background:var(--es-surface-3); }
+:root[data-es-theme="light"] .cl-row.is-active { background:#fff; box-shadow:0 0 0 1px rgba(64,145,255,.35); }
+.cl-open { display:flex; align-items:center; gap:10px; width:100%; min-height:46px; padding:6px 10px; border:0; border-radius:10px; background:none; color:var(--es-text); font:inherit; text-align:left; cursor:pointer; }
+.cl :is(.cl-open,.cl-actions button,select):focus-visible { outline:2px solid var(--es-focus); outline-offset:-2px; }
+.cl-text { flex:1 1 auto; min-width:0; display:grid; gap:1px; }
+.cl-text :is(strong,small) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cl-text strong { font:550 13px/1.4 var(--es-font); color:var(--es-text); }
+.cl-text small { font:400 11.5px/1.4 var(--es-font); color:var(--es-text-3); }
+.cl-text b { font-weight:600; color:var(--cl-warn); } .cl-text b.is-failed { color:var(--es-err-text); }
+.cl { --cl-warn:#ffc876; } :root[data-es-theme="light"] .cl { --cl-warn:#8f4f00; }
+.cl-dot { flex:none; width:8px; height:8px; border-radius:50%; background:var(--es-accent); }
+.cl-dot.is-needs { background:var(--cl-warn); } .cl-dot.is-failed { background:var(--es-err); }
+@media (prefers-reduced-motion:no-preference) { .cl-dot.is-working { animation:cl-work 1.4s ease-in-out infinite; } }
+@keyframes cl-work { 50% { opacity:.3; } }
+.cl-actions { position:absolute; right:5px; top:9px; display:flex; opacity:0; pointer-events:none; border-radius:7px; background:var(--es-surface-2); }
+.cl-row.is-active .cl-actions { background:var(--es-surface-3); } :root[data-es-theme="light"] .cl-row.is-active .cl-actions { background:#fff; }
+.cl-row:is(:hover,:focus-within) .cl-actions { opacity:1; pointer-events:auto; }
+.cl-actions button { display:grid; place-items:center; width:27px; height:28px; padding:0; border:0; border-radius:7px; background:none; color:var(--es-text-3); cursor:pointer; }
+.cl-actions button:hover { background:var(--es-surface-3); color:var(--es-text); }
+@media (hover:none) { .cl-row .cl-actions { opacity:1; pointer-events:auto; position:static; } .cl-row { display:flex; } .cl-open { min-width:0; } }
+
+.cl-faces { position:relative; flex:none; display:inline-block; }
+.cl-faces.is-pair .lm-avatar { position:absolute; } .cl-faces.is-pair .lm-avatar:first-child { left:0; top:0; } .cl-faces.is-pair .lm-avatar:last-child { right:0; bottom:0; }
+
+/* New chat, first and always in reach. */
+.es-side-start { order:0; display:flex; align-items:center; gap:6px; }
+.es-side-start .es-nav-new { flex:1; min-width:0; margin:0; }
+.echo-root.echo-root .es-side-start .es-nav-new { height:38px; min-height:38px; padding:0 12px; border-radius:10px; font-size:13px; color:var(--es-text); }
+:root:not([data-es-theme="light"]) .echo-root.echo-root .es-side-start .es-nav-new { background:var(--es-surface-3); border:1px solid var(--es-border); }
+.es-side-start kbd { flex:none; font:500 11px/1 var(--es-font); opacity:.75; }
+.echo-root.echo-root .es-nav-item small.is-warn { padding:3px 7px; border-radius:999px; background:rgba(214,130,20,.16); color:#ffc876; font:600 10.5px/1 var(--es-font); }
+:root[data-es-theme="light"] .echo-root.echo-root .es-nav-item small.is-warn { background:#fff3df; color:#8f4f00; }

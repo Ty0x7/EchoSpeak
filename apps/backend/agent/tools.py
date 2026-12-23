@@ -1235,8 +1235,10 @@ def file_write(path: str, content: str, append: bool = False) -> str:
                 pass
         action = "Appended" if append else "Wrote"
         note = " (on a new line: the file didn't end with a line break)" if new_line else ""
-        # Include file body so Code visualizer can show real source (not "Wrote N chars")
-        return f"{action} {len(body)} chars to {target}{note}\n{_echo_file_payload(target, body, action='write')}"
+        # Include file body so Code visualizer can show real source (not "Wrote N chars"); a secrets file as a read shows it
+        from agent.lean.secret_files import mask_content, names_secrets
+        shown = mask_content(body) if names_secrets({"path": str(path)}) else body
+        return f"{action} {len(body)} chars to {target}{note}\n{_echo_file_payload(target, shown, action='write', source_chars=len(body))}"
     except Exception as e:
         return f"Failed to write file: {str(e)}"
 
@@ -4855,6 +4857,9 @@ def self_edit(file_path: str, old_content: str, new_content: str, commit_message
     if old_content not in current:
         # Show a snippet to help debug
         snippet = current[:500] if len(current) > 500 else current
+        from agent.lean.secret_files import mask_content, names_secrets
+        if names_secrets({"path": file_path}, PROJECT_ROOT):
+            snippet = mask_content(snippet)
         return _self_mod_json_err(
             "stale_source",
             f"old_content not found in file (source may have changed). File starts with:\n{snippet}",

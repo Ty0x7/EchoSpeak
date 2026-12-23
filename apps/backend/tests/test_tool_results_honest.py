@@ -275,3 +275,13 @@ def test_the_card_says_which_file_is_replaced(root, monkeypatch, name, dst, repl
 def test_the_card_says_nothing_when_no_file_is_replaced(root, monkeypatch, args):
     for card in _cards(monkeypatch, root, "file_move", args):
         assert "replaces" not in card["reason"]
+
+
+def test_a_link_at_the_destination_is_named_only_when_the_file_behind_it_is_replaced(root):
+    """A copy writes into the file the link leads to; a move only takes the link's place, and that file stays."""
+    (root / "link.txt").symlink_to(root / "b.txt")
+    box = _box(root, file_copy=file_copy, file_move=file_move)
+    args = {"src": "a.txt", "dst": "link.txt", "overwrite": True}
+    assert box.replaced_file("file_copy", args) == "b.txt"
+    assert box.replaced_file("file_move", args) == ""
+    assert box.run("file_move", args).ok and (root / "b.txt").read_text() == "old\n"

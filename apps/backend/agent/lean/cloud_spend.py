@@ -43,18 +43,20 @@ class CloudMeter:
         self._open: dict[str, list[int]] = {}       # agent -> [tokens, calls] of the step not judged yet
         self._told: set[str] = set()
         self._warned = False
+        self.estimated = False                      # some of it is a guess: a call ended without the provider's count
 
     @property
     def total(self) -> int:
         return self.sent + self.received
 
-    def add(self, prompt: int, completion: int, agent: str = "") -> bool:
+    def add(self, prompt: int, completion: int, agent: str = "", *, estimated: bool = False) -> bool:
         """Count one call of `agent`. True once, when WARN_SHARE of the limit is passed."""
         with self._lock:
             spent = max(0, int(prompt)) + max(0, int(completion))
             self.sent += max(0, int(prompt))
             self.received += max(0, int(completion))
             self.calls += 1
+            self.estimated = self.estimated or estimated
             step = self._open.setdefault(agent, [0, 0])
             step[0] += spent
             step[1] += 1
@@ -110,4 +112,5 @@ class CloudMeter:
             return ""
         limit = f" of your {self.limit:,} limit" if self.limit else ""
         return (f"Paid model: {self.total:,} tokens{limit} ({self.sent:,} sent, context re-sent on each step included; "
-                f"{self.received:,} received) in {self.calls} call{'s' if self.calls != 1 else ''}.")
+                f"{self.received:,} received) in {self.calls} call{'s' if self.calls != 1 else ''}"
+                f"{', partly estimated' if self.estimated else ''}.")

@@ -157,7 +157,7 @@ def routine_runner(agent_factory: AgentFactory) -> Callable[[Any], dict[str, Any
             untrusted.append("webhook")
         # Which occurrence this is, fixed before anything below can change the routine: it is the run's identity
         # in the work ledger, and one that names another day makes that day's run look already done.
-        occurrence = f"routine:{routine.id}:{(routine.metadata or {}).get('event_id') or routine.next_run or routine.last_run or 'manual'}"
+        occurrence = _occurrence(routine.id, (routine.metadata or {}).get("event_id") or routine.next_run or routine.last_run or "manual")
         session_id = str(getattr(routine, "session_id", "") or "").strip()
         if not session_id or not _thread_exists(session_id):
             session_id = _ensure_chat(f"Routine · {routine.name}")
@@ -180,6 +180,22 @@ def routine_runner(agent_factory: AgentFactory) -> Callable[[Any], dict[str, Any
             return {"success": False, "error": str(exc), "session_id": session_id}
 
     return run
+
+
+def _occurrence(routine_id: str, event: str) -> str:
+    return f"routine:{routine_id}:{event}"
+
+
+def event_already_ran(routine_id: str, event_id: str) -> bool:
+    """Whether this event's run has started or finished. The work ledger never runs it a second time, so this only
+    lets the answer say so. "ready" is a run that was recorded but never began: sending it again starts it."""
+    from agent.state import get_state_store
+
+    ledger = get_state_store().coordination
+    try:
+        return ledger.get(ledger.work_id_for(_occurrence(routine_id, event_id)))["status"] != "ready"
+    except (KeyError, PermissionError):
+        return False
 
 
 def _thread_exists(thread_id: str) -> bool:

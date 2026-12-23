@@ -88,6 +88,7 @@ def test_settings_app_change_moves_the_port_with_it(monkeypatch):
 
     stored: dict = {"use_local_models": True, "local": {"provider": "ollama", "base_url": "http://localhost:11434", "model_name": "llama3.2"}}
     patch_api(monkeypatch, "_read_runtime_settings", lambda: stored)
+    patch_api(monkeypatch, "settings_to_change", lambda: stored)
     monkeypatch.setattr(settings_routes, "write_runtime_override_payload", lambda payload: stored.update(payload))
     monkeypatch.setattr(server.config, "reload", lambda: None)
 
@@ -114,6 +115,7 @@ def test_first_run_setup_picks_the_running_app_once(monkeypatch):
 
     stored: dict = {}
     patch_api(monkeypatch, "_read_runtime_settings", lambda: stored)
+    patch_api(monkeypatch, "settings_to_change", lambda: stored)
     monkeypatch.setattr(settings_routes, "write_runtime_override_payload", lambda payload: (stored.clear(), stored.update(payload)))
     monkeypatch.setattr(server.config, "reload", lambda: None)
     monkeypatch.setattr(server.config.openai, "api_key", "", raising=False)
