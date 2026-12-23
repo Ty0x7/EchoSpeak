@@ -600,6 +600,30 @@ def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: 
     return public_payload
 
 
+def look_up_keys(payload: dict[str, Any] | None = None) -> None:
+    """Ask the keyring for the key that reading the settings, or saving ``payload``, will need. It can take until the
+    keyring's time limit, so async code runs this in a thread first; the read or save itself then has the answer."""
+    if os.name == "nt":
+        return
+    from agent import credential_posix
+    from agent.credential_broker import get_credential_broker
+
+    public_payload = _read_json_dict(SETTINGS_PATH)
+    refs = public_payload.get(_CREDENTIAL_REFS_KEY)
+    credential_ref = str((refs if isinstance(refs, dict) else {}).get(_SETTINGS_CREDENTIAL_REF_KEY) or "").strip()
+    try:
+        if credential_ref:
+            _saved_secrets(credential_ref)
+    except Exception:
+        pass   # the read or save says so where it matters
+    try:
+        if (_extract_secret_overrides(payload or {}) or _extract_secret_overrides(public_payload)
+                or _read_json_dict(SETTINGS_SECRETS_PATH)):   # these will be sealed
+            credential_posix.wrapping_key(get_credential_broker().root, create=False)
+    except Exception:
+        pass
+
+
 def _changes_secrets(payload: dict[str, Any], existing_public: dict[str, Any]) -> bool:
     """Whether a payload read without its secrets sets or clears one. A changed connector counts: its keys belong to
     the server they were entered for."""
@@ -648,11 +672,8 @@ def write_runtime_override_payload(overrides: dict[str, Any]) -> None:
                 get_credential_broker().delete(current_ref)
             except Exception:
                 pass
-        try:
-            if SETTINGS_SECRETS_PATH.exists():
-                _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
-        except Exception:
-            pass
+        if _read_json_dict(SETTINGS_SECRETS_PATH):   # a failure here is an error: the cleared key would come back
+            _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
 
 
 class DiscordUserRole(str, Enum):
@@ -1446,8 +1467,12 @@ class Config:
             self.api_auth_key = host_key
 
     def reload(self) -> None:
-        self._load_env_vars()
-        self._load_runtime_overrides()
+        """Read everything again, then take it over at once. Loading starts from the defaults and may wait for the
+        keyring; nobody may see those in between, least of all a looser privacy mode."""
+        fresh = Config.__new__(Config)
+        fresh._load_env_vars()
+        fresh._load_runtime_overrides()
+        self.__dict__.update(fresh.__dict__)
 
     def apply_overrides(self, overrides: dict[str, Any]) -> None:
         if not isinstance(overrides, dict):
@@ -1867,12 +1892,6 @@ class Config:
             "runway_api_key",
             "vertex_project_id",
         }
-
-    def write_runtime_overrides(self, overrides: dict[str, Any]) -> None:
-        try:
-            write_runtime_override_payload(overrides)
-        except Exception:
-            return
 
     @property
     def memory_path(self) -> Path:

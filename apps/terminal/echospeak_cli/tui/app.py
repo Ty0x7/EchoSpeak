@@ -49,7 +49,7 @@ from . import pet as PET
 from . import sessionpage
 from . import tasks as TK
 from .commands import COMMANDS, KEYS_HELP, SHORTCUTS, filter_commands, lookup, visible
-from .dialog import Action, Dialog, Option, approval_options, question_options
+from .dialog import CARD_GUARD_S, GUARD_S, Action, Dialog, Option, approval_options, question_options
 from .sessions import SessionBrowser, from_thread, plain_recap  # noqa: F401 (plain_recap: re-exported)
 from .state import Run
 from .theme import Caps
@@ -116,6 +116,11 @@ def _home(path: str) -> str:
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
 
+def _more_lines(n: int) -> str:
+    return f"… {n} more line{'s' * (n != 1)} · ctrl+g"
+
+
+_MOUSE = {Keys.Vt100MouseEvent, Keys.WindowsMouseEvent, Keys.ScrollUp, Keys.ScrollDown}
 _WORDS = re.compile(r"(\s+)")
 
 
@@ -556,6 +561,8 @@ class EchoTUI:
                           erase_when_done=True, color_depth=color_depth, include_default_pygments_style=False)
         app.ttimeoutlen = 0.05
         app.timeoutlen = 0.08
+        app.key_processor.before_key_press += self._before_key
+        app.key_processor.after_key_press += self._after_key
         app.before_render += lambda _a: self._forget_plan()
         app.after_render += lambda _a: self._forget_plan()
         app.key_processor.before_key_press += lambda _k: self._on_key()
@@ -1123,17 +1130,21 @@ class EchoTUI:
 
         if rows is None:
             return [rule] + body(None) + options
+        self._body_shown = 0
         left = rows - len(options)
         out = [rule] if left >= 1 and rows >= 3 else []
         left -= len(out)
         if left > 0 and d.body:
             full = body(None)
+            whole = len(full) - 1 <= left
             if len(full) > left:
                 text_only = len(body(0))
                 diff_room = left - text_only
                 full = body(diff_room if diff_room >= 3 else 0)
                 if len(full) > left:
-                    if left == 1:
+                    if d.kind == "approval" and d.change is None and len(d.body) > 1:
+                        full = self._cut_card(d, full, left, w)
+                    elif left == 1:
                         # The title line (the question, "Edit a file") whole on one line beats a hint.
                         st, text = d.body[0]
                         full = [[(st, M.truncate(" " + one_line(text, 400), w))]] if st != DIFF_MARK else full[:1]
@@ -1142,7 +1153,41 @@ class EchoTUI:
                     else:
                         full = full[:left - 1] + [[("class:dim", M.truncate(" … ctrl+g for everything", w))]]
             out += full
+            self._body_shown = 99 if whole else len(full)
         return out + options[:max(0, rows - len(out))] if len(out) + len(options) > rows else out + options
+
+    def _cut_card(self, d: Dialog, full: list[StyleAndTextTuples], left: int, w: int) -> list[StyleAndTextTuples]:
+        """A command (or arguments) card in ``left`` rows, fewer than it needs: its title on one line, then what
+        it would run, then how much is missing. With one row left, a command goes before the title."""
+        st, title = d.body[0]
+        rows = full[len(_wrap(title, max(1, w - 2))):-1]
+        head = [[(st, M.truncate(" " + title, w))]]
+        if left == 1:
+            # Plain arguments start with "{", which says less than the title.
+            rows, head = rows if d.body[1][1].startswith("$ ") else head + rows, []
+        room = left - len(head)
+        counted = d.hidden and any(row and row[0][0] == "class:attention" for row in rows[:max(1, room - 1)])
+        missing = d.hidden - 1 if d.hidden and not counted else 0
+        if len(rows) <= room:
+            return head + rows
+        if room > 1:
+            return head + rows[:room - 1] + [[("class:attention", M.truncate(" " + _more_lines(len(rows) - room + 1 + missing), w))]]
+        missing += len(rows) - 1
+        more = f" … +{missing} line{'s' * (missing != 1)} · ctrl+g" if w >= 40 else f" +{missing} ctrl+g"
+        more = M.truncate(more, max(1, w // 2))
+        st, text = rows[0][0]
+        return head + [[(st, M.truncate(text, max(1, w - M.width_of(more)))), ("class:attention", more)]]
+
+    def _action_unseen(self) -> bool:
+        """The window is too small to show what an approval would allow (its command, arguments or file)."""
+        d = self.dialog
+        if d is None or d.kind != "approval" or self._two_col():
+            return False
+        self._dialog_lines(self._dialog_rows())        # fits the card to the window, and counts what is on it
+        command = len(d.body) > 1 and d.body[1][1].startswith("$ ")
+        # A command is on the card from one row; a file change needs its title and the file; the first line of
+        # plain arguments is only "{".
+        return self._body_shown < (1 if command else 2 if d.change is not None else 3)
 
     # ── approval diff (two columns or stacked) ─────────────────────
     def _two_col(self) -> bool:
@@ -1239,6 +1284,9 @@ class EchoTUI:
             return []
         if d.text_mode:
             text = "enter to send · esc " + ("to deny without a note" if d.kind == "approval" else "to go back")
+        elif self._action_unseen():
+            what = "change" if d.change is not None else "command" if d.body[1:] and d.body[1][1].startswith("$ ") else "action"
+            text = f"{what} not shown · ctrl+g shows it · only once or no in a window this small"
         elif d.footer:
             text = d.footer
         else:
@@ -1453,7 +1501,9 @@ class EchoTUI:
         def _suspend(event) -> None:
             event.app.suspend_to_background()
 
-        @kb.add(Keys.BracketedPaste, filter=composer)
+        card_open = Condition(lambda: self.dialog is not None and self.dialog.is_card and not self.dialog.text_mode)
+
+        @kb.add(Keys.BracketedPaste, filter=composer | card_open)
         def _paste(event) -> None:
             data = event.data.replace("\r\n", "\n").replace("\r", "\n")
             lines = data.rstrip("\n").count("\n") + 1
@@ -1470,9 +1520,13 @@ class EchoTUI:
         @kb.add("enter", filter=nav)
         @kb.add("escape", filter=nav, eager=True)
         def _dialog_keys(event) -> None:
+            d = self.dialog
+            before = None if d is None or d.guarded(self.now()) else (d.selected, d.text_mode)
             key = {"up": "up", "down": "down", "c-m": "enter", "escape": "escape"}.get(event.key_sequence[0].key,
                                                                                       event.key_sequence[0].key)
             self._dialog_key(key)
+            if before is not None:    # a key that changed nothing on the card was typing
+                self._card_key = self.dialog is not d or (d.selected, d.text_mode) != before
 
         @kb.add("pageup", filter=nav)
         @kb.add("pagedown", filter=nav)
@@ -1483,14 +1537,19 @@ class EchoTUI:
             page, width, indent = self._scroll_page()
             total = len(self._diff_rows(d.change, width, indent))
             step = max(1, page - 2)
+            top = d.diff_top
             d.scroll_diff(step if event.key_sequence[0].key == Keys.PageDown else -step, total, page)
+            self._card_key = d.diff_top != top and not d.guarded(self.now())
             self.app.invalidate()
 
         @kb.add("backspace", filter=nav)
         def _dialog_backspace(event) -> None:
             if self.dialog and self.dialog.filterable and self.dialog.filter_text:
+                self._card_key = not self.dialog.guarded(self.now())
                 self.dialog.filter_text = self.dialog.filter_text[:-1]
                 self._refilter()
+            elif self.dialog and self.dialog.is_card:
+                self.buffer.delete_before_cursor()   # a card has no use for it: it corrects the message
 
         @kb.add(Keys.Any, filter=nav)
         def _dialog_char(event) -> None:
@@ -1498,9 +1557,14 @@ class EchoTUI:
             d = self.dialog
             if d is None or not data or not data.isprintable():
                 return
-            if d.filterable:
+            if d.is_card and any(k.key != Keys.CPRResponse for k in event.key_processor.input_queue):
+                # More keys came in the same read: a script, or a paste in a terminal that doesn't mark one.
+                self._not_an_answer(d.ignore(data, self.now()))
+                return
+            if d.filterable and not (d.is_card and d.guarded(self.now())):
                 d.filter_text += data
                 self._refilter()
+                self._card_key = True
                 return
             self._dialog_key(data)
 
@@ -1519,6 +1583,23 @@ class EchoTUI:
 
         return kb
 
+    def _before_key(self, keys) -> None:
+        self._card_key = False
+        self._keyed = (self.dialog, getattr(keys, "_previous_key_sequence", None))
+
+    def _after_key(self, keys) -> None:
+        """Any key that did not move over or answer the open card is typing: its quiet moment starts again.
+
+        A rule over every key, so a new shortcut or an editing key can't be forgotten. The mouse is not typing.
+        """
+        d, before = self._keyed
+        if self._card_key or d is None or d is not self.dialog or not d.is_card or d.text_mode:
+            return
+        last = getattr(keys, "_previous_key_sequence", None)
+        if last and last is not before and last[-1].key in _MOUSE:
+            return
+        d.ignore("", self.now())
+
     def _refilter(self) -> None:
         d = self.dialog
         if d is None:
@@ -1532,11 +1613,22 @@ class EchoTUI:
         if d is None:
             return
         action = d.key(key, self.now())
+        if action.kind == "choose" and action.value in ("always", "persist") and self._action_unseen():
+            self.say_notice("only once: the card can't show what it would allow here")
+            return
         if d.text_mode:
             self.dialog_buffer.reset()
             self.app.layout.focus(self.dialog_text_window)
             return
+        if d.is_card and action.kind == "none" and action.text:
+            self._not_an_answer(action)
         self._close_dialog(action)
+
+    def _not_an_answer(self, action: Action) -> None:
+        """A character the card ignored: the rest of a message being typed, so it stays in that message."""
+        if self.buffer.text:
+            self.buffer.insert_text(action.text)
+        self.say_notice("the card takes an answer after a short pause")
 
     def _on_text_changed(self) -> None:
         if self.buffer.text:
@@ -1754,6 +1846,7 @@ class EchoTUI:
                 fut.set_result(action)
 
         self.open_dialog(Dialog(title=title, options=options, body=body or [], attention=attention, footer=footer,
+                                guard=GUARD_S if kind == "picker" else CARD_GUARD_S,
                                 selected=selected, filterable=filterable, kind=kind, on_result=done,
                                 text_prompt=text_prompt))
         return fut
@@ -1784,10 +1877,7 @@ class EchoTUI:
         display = raw[1:] if raw.startswith("//") else raw
         if raw.startswith("//"):
             text = text[1:]
-        if self.running:
-            self._spawn(self._steer(text))
-        else:
-            self._spawn(self.send(text, display=display))
+        self._spawn(self.send(text, display=display))
 
     def _spawn(self, coro) -> None:
         task = asyncio.ensure_future(coro)
@@ -1838,14 +1928,19 @@ class EchoTUI:
 
     # ── runs ─────────────────────────────────────────────────────────
     async def send(self, text: str, request_id: str = "", queued: bool = False, display: str = "") -> None:
-        # One at a time: until the first message has its conversation and its run, a second one sent right
-        # after it would start its own. It waits, and then joins the run like any message sent during one.
+        # One at a time and in the order typed: until the first message has its conversation and its run, a
+        # second one would start its own. It waits, and then joins the run like any message sent during one.
+        started = False
         async with self._sending:
-            busy = self.running
-            started = not busy and await self._start(text, request_id, queued, display)
-        if busy:
-            await self._steer(text)
-        elif started:
+            try:
+                if self.running:
+                    await self._steer(text)
+                else:
+                    started = await self._start(text, request_id, queued, display)
+            finally:
+                if not self.running:
+                    await self._run_deferred()      # a command that waited for a run that never started
+        if started:
             await self._refresh_title()
 
     async def _start(self, text: str, request_id: str, queued: bool, display: str) -> bool:
@@ -2058,10 +2153,10 @@ class EchoTUI:
 
     async def _steer(self, text: str) -> None:
         if not self.running or not self.sid:
-            await self.send(text)
+            self._spawn(self.send(text))            # not awaited: send may be the caller, and it is one at a time
             return
         try:
-            await self.call(self.client.steer, self.sid, text)
+            await self.call(self.client.steer, self.sid, text, self.run.request_id if self.run else "")
             self.pending.append(PendingInput("steer", text))
         except ApiError as exc:
             if exc.status not in {400, 409}:
@@ -2071,7 +2166,7 @@ class EchoTUI:
 
     async def _queue(self, text: str) -> None:
         if not self.sid:
-            await self.send(text)
+            self._spawn(self.send(text))
             return
         res = await self.call(self.client.queue, self.sid, text)
         self.pending.append(PendingInput("queue", text, str((res or {}).get("client_request_id") or "")))
@@ -2157,11 +2252,12 @@ class EchoTUI:
             opts = question_options(evt)
             d = Dialog(title=f"{agent} is asking", options=opts, body=body, kind="question", payload=evt,
                        selected=-1, footer=f"{g.arrow_up_down} choose · enter confirm · esc to leave it for later",
-                       full_text=full)
+                       guard=CARD_GUARD_S, full_text=full)
         else:
             args = evt.get("args") if isinstance(evt.get("args"), dict) else {}
             change = DV.parse(evt.get("file_change"))
             command = args.get("command") or args.get("cmd")
+            hidden = 0
             if change is not None:
                 # A file tool: the proposed change itself instead of its JSON arguments (edit-preview.md §3.3).
                 body.append(("class:title", DV.ask_title(change) + count))
@@ -2184,8 +2280,13 @@ class EchoTUI:
             if change is not None:
                 pass   # the diff replaces the arguments (ctrl+g still shows them)
             elif command:
-                for line in sanitize(command).splitlines()[:6] or [""]:
+                lines = sanitize(command).splitlines()
+                for line in lines[:6] or [""]:
                     body.append(("", f"$ {line}"))
+                hidden = max(0, len(lines) - 6)
+                if hidden:
+                    body.append(("class:attention", _more_lines(hidden)))
+                    full += "\n\nThe whole command\n" + "\n".join(lines)
                 where = args.get("cwd") or args.get("workdir")
                 if where:
                     body.append(("class:dim", f"in {_home(one_line(where, 200))}"))
@@ -2193,8 +2294,9 @@ class EchoTUI:
                 lines = B.args_text(args)
                 for line in lines[:12]:
                     body.append(("class:dim", line))
-                if len(lines) > 12:
-                    body.append(("class:dim", f"… {len(lines) - 12} more lines · ctrl+g"))
+                hidden = max(0, len(lines) - 12)
+                if hidden:
+                    body.append(("class:attention", _more_lines(hidden)))
             if len(str(evt.get("reason") or "").split()) > 2:   # "action tool" says nothing
                 body.append(("class:dim", "Why: " + one_line(evt.get("reason"), 400)))
             if evt.get("recovered"):
@@ -2204,11 +2306,13 @@ class EchoTUI:
             if change is not None and change.hunks:
                 footer = (f"y/n or {g.arrow_up_down} then enter {g.sep} pgup/pgdn diff {g.sep} ctrl+g full diff "
                           f"{g.sep} esc: tell {agent} instead")
+            elif hidden:
+                footer = f"ctrl+g to read all of it {g.sep} " + footer
             elif full:
                 footer += " · ctrl+g full arguments"
             d = Dialog(title=f"{agent} needs your OK", options=approval_options(evt, agent), body=body, kind="approval",
                        payload=evt, selected=-1, escape_value="__steer__", full_text=full, footer=footer,
-                       change=change)
+                       change=change, guard=CARD_GUARD_S, hidden=hidden)
         d.text_prompt = f"Tell {agent} what to do instead:" if not is_q else "Your answer:"
 
         async def decided(action: Action) -> None:
@@ -2309,7 +2413,7 @@ class EchoTUI:
         if cmd is None:
             self.note(f"unknown command {one_line(name, 40)} · /help lists them")
             return
-        if self.running and not cmd.live:
+        if (self.running or self._sending.locked()) and not cmd.live:
             self.deferred.append(text)
             self.say_notice(f"{cmd.name} runs after this turn", 3)
             return
@@ -3183,76 +3287,58 @@ class EchoTUI:
         self.emit(B.Table(rows, header=True, title=title))
 
     async def cmd_model(self, args) -> None:
-        await self._load_settings()
-        active = await self.call(self.client.get, "/provider", session_id=self.sid or "default")
-        active_provider = str(active.get("provider") or "ollama")
-        provider = active_provider
+        """One list of every connected model; choosing one uses it. Which program serves it never needs an answer."""
+        args = list(args)
+        only_chat = "--chat" in args
+        if only_chat:
+            args.remove("--chat")
         if len(args) > 2:
-            raise LookupError("Use /model or /model [provider] <model>.")
-        if len(args) == 2:
-            provider = args.pop(0)
-        if not args:
-            providers = [p for p in active.get("available_providers", [])
-                         if p.get("id") in {"ollama", "localai", "lmstudio", "vllm"} or p.get("id") == active_provider]
-            if len(providers) > 1:
-                labels = {"localai": "LocalAI / llama-server"}
-                runtimes = [Option(labels.get(p["id"], p["name"]), p["id"]) for p in providers]
-                choice = await self.ask("Choose a model runtime", runtimes,
-                                        selected=next((i for i, p in enumerate(providers) if p["id"] == provider), 0))
-                if choice.kind != "choose":
-                    return
-                provider = choice.value
-        res = await self.call(self.client.get, "/provider/models", provider=provider)
-        if res.get("provider"):
-            provider = str(res["provider"])
-        models = res.get("models") or []
+            raise LookupError("Use /model, or /model <name>. Add --chat to change this chat only.")
+        await self._load_settings()
+        self.note("looking for connected models…", "class:dim")
+        models, _default = await self.call(control.connected_models, self.client)
+        active = await self.call(self.client.get, "/provider", session_id=self.sid or "default")
+        current = (str(active.get("provider") or ""), str(active.get("model") or ""))
         if args:
-            if models and args[0] not in models:
-                raise LookupError(f"{args[0]} is not listed by {provider}. Use /model to see available models.")
-            await self._apply_model(args[0], provider)
+            wanted = control.find_model(models, args[-1], args[0] if len(args) == 2 else "", current[0])
+            if wanted is None:
+                raise LookupError(f"{args[-1]} isn't connected. Use /model to see what is.")
+            await self._apply_model(wanted, only_chat)
             return
         if not models:
-            self.note(f"No models listed by {provider}. Check its server or provider settings.")
+            self.note(control.NO_MODELS, "bold", "!")
             return
-        current = active.get("model") if provider == active_provider else None
-        opts = [Option(name, name, hint="current" if name == current else "") for name in models]
-        action = await self.ask("Choose a model", opts, selected=models.index(current) if current in models else 0)
-        if action.kind == "choose":
-            await self._apply_model(action.value, provider)
+        wanted = await self._pick_model(models, current)
+        if wanted is not None:
+            await self._apply_model(wanted, only_chat)
 
-    async def _apply_model(self, name: str, provider: str) -> None:
-        is_local = provider in {"ollama", "localai", "lmstudio", "vllm"}
-        if not is_local:
-            if not self.sid:
-                raise LookupError("Start a conversation first, or change cloud defaults in Settings.")
-            await self.call(control.switch_session_model, self.client, self.sid, provider, name)
-            await self._refresh_model()
-            self.note(f"model: {name} for this chat", "bold")
-            return
-        opts = [Option("For this chat and as the default for new chats", "both")] if self.sid else []
-        opts.append(Option("As the default for new chats" if self.sid else "Use it (default for new chats)", "default"))
+    async def _pick_model(self, models, current, body=None, attention=False, kind="picker"):
+        vram = await self.call(control.gpu_vram_mib)
+        control.with_hints(models, vram, current)
+        opts = [Option(m.name, m, hint=m.hint) for m in models]
+        sel = next((i for i, m in enumerate(models) if (m.provider, m.name) == current), 0)
+        action = await self.ask("Choose a model", opts, body=body, selected=sel, attention=attention, kind=kind,
+                                filterable=len(models) > 9,
+                                footer=f"{self.caps.glyphs.arrow_up_down} choose · enter use it · esc cancel")
+        return action.value if action.kind == "choose" else None
+
+    async def _apply_model(self, model, only_chat: bool = False) -> None:
+        if not model.local and not self.sid:
+            raise LookupError("Start a conversation first, or change cloud defaults in Settings.")
+        if only_chat and not self.sid:
+            raise LookupError("There is no chat yet. Leave out --chat to use it for new chats.")
+        # A cloud model costs money, so it never becomes the default from here.
+        default = model.local and not only_chat
+        if default:
+            await self.call(control.save_default_model, self.client, model)
         if self.sid:
-            opts.append(Option("For this chat only", "session"))
-        action = await self.ask(f"Use {name}", opts, selected=0,
-                                footer=f"{self.caps.glyphs.arrow_up_down} choose · enter confirm · esc cancel")
-        if action.kind != "choose":
-            return
-        scope = action.value
-        if scope in {"both", "default"}:
-            await self.call(control.put_setting_many, self.client, {
-                "use_local_models": True,
-                "local": {"provider": provider, "model_name": name},
-            })
-            if provider == "ollama":
-                await self.call(control.confirm_model, self.data_dir, f"ollama:{name}", self.env)
-        if scope in {"both", "session"} and self.sid:
-            res = await self.call(control.switch_session_model, self.client, self.sid, provider, name)
+            res = await self.call(control.switch_session_model, self.client, self.sid, model.provider, model.name)
             if res.get("cancelled_turns"):
                 self.note("the running task was stopped to switch models")
         await self._load_settings()
         await self._refresh_model()
-        where = {"both": "this chat and new chats", "default": "new chats", "session": "this chat"}[scope]
-        self.note(f"model: {name} for {where}", "bold")
+        where = "this chat and new chats" if default and self.sid else "new chats" if default else "this chat"
+        self.note(f"model: {model.name} for {where}", "bold", self.caps.glyphs.ok)
 
     # ── session switching ───────────────────────────────────────────
     async def _switch(self, session: dict) -> None:
@@ -3379,8 +3465,8 @@ class EchoTUI:
     def _model_line(self) -> str:
         provider, default = control.current_model(self.settings)
         text = f"{self.model or default or 'not chosen'}"
-        if self.provider:
-            text += f" ({self.provider})"
+        if self.provider in control.CLOUD_PROVIDERS:
+            text += " (cloud)"
         if default and self.model and default != self.model:
             text += f" · default for new chats: {default}"
         return text
@@ -3434,7 +3520,7 @@ class EchoTUI:
     def _banner(self) -> B.Banner:
         cwd = _home(os.getcwd())
         model = self.model or control.current_model(self.settings)[1] or "no model yet"
-        prov = f" ({self.provider})" if self.provider and self.provider not in {"cloud"} else ""
+        prov = " (cloud)" if self.provider in control.CLOUD_PROVIDERS else ""
         return B.Banner(version=self.version, agent=self.agent_name, agent_title=self.agent_title, model=model + prov,
                         cwd=cwd, project=self.project_name,
                         mode_label=M.MODE_LABEL.get(self.approval_mode, self.approval_mode),
@@ -3539,48 +3625,38 @@ class EchoTUI:
         await self._activate_project(project, activated=bool(self.sid))
 
     async def _model_setup(self) -> None:
-        provider, model = control.current_model(self.settings)
-        if provider not in {"", "ollama"}:
+        """Connect by itself: nothing is asked while the saved model is there. A question only when it isn't."""
+        if control.current_model(self.settings)[0] in {"cloud", "llama_cpp"}:
             return
-        base = control.ollama_base(self.settings)
+        before = control.current_model(self.settings)[1]
         try:
-            models = await self.call(control.ollama_models, base)
-        except (OSError, ValueError):
-            self.note("Ollama is not reachable at " + base + "; start it, then use /model", "bold", "!")
+            models, default = await self.call(control.connected_models, self.client)
+        except (ApiError, ConnectError):
             return
-        confirmed = control.confirmed_model(self.data_dir, self.env)
-        saved, saved_ctx = await self.call(control.model_saved, self.client)
-        reason = control.model_setup_reason(self.settings, [m.name for m in models], confirmed, saved)
-        if not reason:
-            return
+        models = [m for m in models if m.local]
         if not models:
-            self.note("No models are installed in Ollama. Install one (ollama pull qwen3.5:9b), then use /model.", "bold", "!")
+            self.note(control.NO_MODELS, "bold", "!")
             return
-        vram = await self.call(control.gpu_vram_mib)
-        control.with_hints(models, vram)
-        opts = [Option(m.name, m.name, hint=(m.hint or "") + (" · configured" if m.name == model else ""),
-                       style="dim" if m.fits is False else "") for m in models]
-        sel = next((i for i, m in enumerate(models) if m.name == model and m.fits is not False),
-                   next((i for i, m in enumerate(models) if m.fits), 0))
+        reason = control.model_setup_reason(default, models)
+        if not reason:
+            if default.get("model") != before:      # the backend just connected to what is running
+                await self._load_settings()
+                await self._refresh_model()
+                self.note(f"connected to {default['model']} · /model to change it", "bold", self.caps.glyphs.ok)
+            return
+        chosen = await self._pick_model(models, ("", ""), body=[("", reason)], attention=True, kind="confirm")
+        if chosen is None:
+            self.note("No model chosen yet · /model when you're ready", "bold", "!")
+            return
         # Keep the window already saved (the app or /context may have set 64K); the default only when none is.
-        ctx = int(saved_ctx or self.env.get("ECHOSPEAK_CONTEXT_LENGTH") or control.DEFAULT_CONTEXT)
-        body = [("", reason), ("class:dim", f"Saved for EchoSpeak (the app too) with a {ctx:,}-token context window. "
-                                           "Change it later with /model.")]
-        action = await self.ask("Choose Echo's model", opts, body=body, selected=sel, attention=True, kind="picker",
-                                footer=f"{self.caps.glyphs.arrow_up_down} choose · enter use it · esc decide later")
-        if action.kind != "choose":
-            self.note("No model confirmed yet · /model when you're ready", "bold", "!")
-            return
-        await self.call(control.save_default_model, self.client, action.value, base, ctx)
-        await self.call(control.confirm_model, self.data_dir, f"ollama:{action.value}", self.env)
-        if self.sid:
-            try:
-                await self.call(control.switch_session_model, self.client, self.sid, "ollama", action.value)
-            except ApiError as exc:
-                self._report(exc)
-        await self._load_settings()
-        await self._refresh_model()
-        self.note(f"model: {action.value} · context {ctx:,} tokens", "bold", self.caps.glyphs.ok)
+        _saved, ctx = await self.call(control.model_saved, self.client)
+        if not ctx:
+            ctx = int(self.env.get("ECHOSPEAK_CONTEXT_LENGTH") or control.DEFAULT_CONTEXT)
+            await self.call(control.save_context_length, self.client, ctx)
+        try:
+            await self._apply_model(chosen)
+        except ApiError as exc:
+            self._report(exc)
 
     # ── redraw and pager ───────────────────────────────────────────────
     async def _ticker(self) -> None:

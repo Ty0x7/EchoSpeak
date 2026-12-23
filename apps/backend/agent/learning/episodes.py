@@ -47,7 +47,7 @@ BOOKKEEPING_TOOLS = {"complete_task", "assign_tasks", "delegate_to_agent", "proj
 _NOT_RUN = (
     "blocked by echospeak's safety policy", "you already called", "the user denied permission",
     "the user did not respond to the approval", "the user stopped this request",
-    "cancelled by the user before", "has more than 64 kib of arguments", "no result.",
+    "cancelled by the user before", "echospeak closed before", "has more than 64 kib of arguments", "no result.",
     # Refused by a setting or held for the owner: the owner's call, not the agent's failure.
     "blocked by the user's privacy setting", "not run:",
 )

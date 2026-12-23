@@ -9,10 +9,10 @@ Text that only mentions a delete (`grep "shutil.rmtree" src`) is not a delete: i
 an interpreter is given code on the command line or on its input. Other checks search a command's raw words. They skip
 that only when `only_text` can prove that the whole command prints, searches or stores text.
 
-Limits: it reads the command, not the files it runs, so `python cleanup.py`, `make clean` and a program name
-decoded at run time (`echo cm0= | base64 -d | sh`) are not seen. Overwriting files is overwrite_scope.py's job,
-except git commands that throw away uncommitted work (`git checkout .`), which count here as deletes: git keeps no
-copy. `git checkout name` counts when the name is written like a path, not like a branch.
+Limits: it reads the command, not the files it runs (script_deletes.py does that), and a program name decoded at run
+time (`echo cm0= | base64 -d | sh`) is not seen. Overwriting files is overwrite_scope.py's job, except git commands that
+throw away uncommitted work (`git checkout .`), which count here as deletes: git keeps no copy. `git checkout name`
+counts when the name is written like a path, not like a branch.
 """
 from __future__ import annotations
 

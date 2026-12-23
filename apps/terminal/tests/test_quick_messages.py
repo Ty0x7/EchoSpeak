@@ -35,10 +35,11 @@ class SlowBackend(RecordingClient):
     def thread(self, thread_id):
         return {"thread_id": thread_id, "title": "t", "environment": "chat"}
 
-    def steer(self, thread_id, message):
+    def steer(self, thread_id, message, request_id=""):
         if self.steer_refused:
             raise ApiError(409, "no active run")
         self.steered.append((thread_id, message))
+        self.steered_for = request_id
 
     def queue(self, thread_id, message):
         self.queued.append((thread_id, message))
@@ -74,6 +75,7 @@ def test_two_quick_messages_in_a_new_chat_share_one_conversation(monkeypatch):
         c = tui.client
         assert c.created == ["first question"] and c.sent == [("new-1", "first question")]
         assert c.steered == [("new-1", "second line"), ("new-1", "third line")]        # added to the running answer
+        assert c.steered_for == tui.run.request_id
         assert len(followed) == 1 and tui.run.request_id == followed[0]                # the one whose answer is shown
         assert [b.text for b in tui.transcript if isinstance(b, B.UserLine)] == ["first question"]
         assert [p.text for p in tui.pending] == ["second line", "third line"]
@@ -104,6 +106,90 @@ def test_when_the_first_message_cannot_be_sent_the_second_still_goes(monkeypatch
         assert tui.client.created == ["two"] and tui.client.sent == [("new-1", "two")] and len(followed) == 1
         assert any("cannot reach the backend" in str(getattr(b, "text", "")) for b in tui.transcript)
     session(go, SlowBackend(fail_first=1))
+
+
+# ── what is typed while the first message is on its way keeps its order ──
+def test_a_message_typed_while_the_first_is_being_submitted_does_not_overtake(monkeypatch):
+    async def go(tui):
+        _slow(tui, monkeypatch)
+        slow = {"ensure_session": 0.04, "<lambda>": 0.2}        # <lambda> is submit
+
+        async def call(fn, *args, **kwargs):
+            await asyncio.sleep(slow.get(getattr(fn, "__name__", ""), 0.01))
+            return fn(*args, **kwargs)
+        tui.call = call
+        for text in ("one", "two", "three"):
+            press(tui, *text, Keys.Enter)
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.06)
+        assert tui.running                                      # "one" is being submitted
+        await _say(tui, "four")
+        assert tui.client.sent == [("new-1", "one")]
+        assert [text for _sid, text in tui.client.steered] == ["two", "three", "four"]
+        assert [p.text for p in tui.pending] == ["two", "three", "four"]
+    session(go, SlowBackend())
+
+
+def test_added_messages_arrive_in_order_even_when_one_is_slow(monkeypatch):
+    async def go(tui):
+        _slow(tui, monkeypatch)
+        await _say(tui, "one")
+        pauses = iter([0.1, 0.01, 0.01])
+
+        async def call(fn, *args, **kwargs):
+            await asyncio.sleep(next(pauses, 0.01))
+            return fn(*args, **kwargs)
+        tui.call = call
+        await _say(tui, "two", "three", "four")
+        assert [text for _sid, text in tui.client.steered] == ["two", "three", "four"]
+    session(go, SlowBackend())
+
+
+def test_new_typed_while_the_chat_is_being_created_waits_for_the_turn_and_then_runs(monkeypatch):
+    async def go(tui):
+        _slow(tui, monkeypatch)
+        await _say(tui, "one", "/new")
+        assert tui.sid == "new-1" and tui.deferred == ["/new"] and tui.running      # as during any run
+        tui.run = None                                          # the turn ends
+        await tui._run_deferred()
+        assert not tui.sid and tui.deferred == []
+        await _say(tui, "two")
+        assert tui.client.sent == [("new-1", "one"), ("new-2", "two")]
+    session(go, SlowBackend())
+
+
+def test_new_still_runs_when_the_first_message_could_not_be_sent(monkeypatch):
+    async def go(tui):
+        _slow(tui, monkeypatch, new=False)
+        monkeypatch.setattr(A, "submit", lambda client, sid, text, rid, agent: (_ for _ in ()).throw(ConnectError("gone"))
+                            if text == "one" else client.sent.append((sid, text)))
+        await _say(tui, "one", "/new", "two")
+        assert tui.deferred == [] and tui.client.sent == [("new-1", "two")]         # /new first, then the message
+    session(go, SlowBackend())
+
+
+def test_a_command_typed_while_nothing_is_sent_runs_at_once(monkeypatch):
+    async def go(tui):
+        _slow(tui, monkeypatch, new=False)
+        await _say(tui, "/new")
+        assert not tui.sid and tui.deferred == []
+    session(go, SlowBackend())
+
+
+def test_a_message_added_just_as_the_run_ends_starts_the_next_one(monkeypatch):
+    async def go(tui):
+        _slow(tui, monkeypatch, new=False)
+        await _say(tui, "one")
+        tui.client.steer_refused = True
+
+        def ended(thread_id, message, request_id=""):           # the run ended and the chat was left meanwhile
+            tui.run, tui.core.session = None, None
+            raise ApiError(409, "no active run")
+        tui.client.steer = ended
+        await _say(tui, "two")
+        await _say(tui, "three")
+        assert tui.client.sent[1:] == [("new-1", "two"), ("new-2", "three")] and not tui._sending.locked()
+    session(go, SlowBackend())
 
 
 # ── how a run ends ──────────────────────────────────────────────────

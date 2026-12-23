@@ -493,6 +493,16 @@ def _list_git_clean(tokens: list[str], root: Path, cwd: Path) -> Removal | None:
     return found
 
 
+def real_path(path: str) -> Path:
+    """``path`` without its "..", each one judged where it really leads: after a link that is not the folder the link is
+    in, so with way -> deep/inner, way/../x is deep/x. The last name stays as written: a link is still the link."""
+    plain = Path(os.path.normpath(path))
+    if os.path.realpath(path) == os.path.realpath(plain):
+        return plain
+    named = Path(path)
+    return Path(os.path.realpath(path)) if named.name == ".." else Path(os.path.realpath(named.parent)) / named.name
+
+
 def _resolve(words: list[str], root: Path, cwd: Path) -> Removal:
     found = Removal()
     seen: set[Path] = set()
@@ -504,7 +514,7 @@ def _resolve(words: list[str], root: Path, cwd: Path) -> Removal:
         pattern = pattern if os.path.isabs(pattern) else str(cwd / pattern)
         matches = glob.glob(pattern, include_hidden=False) if glob.has_magic(pattern) else [pattern]
         for match in matches:
-            path = Path(os.path.normpath(match))
+            path = real_path(match)
             if path in protected or path.resolve() in protected:
                 found.project = True
                 continue
