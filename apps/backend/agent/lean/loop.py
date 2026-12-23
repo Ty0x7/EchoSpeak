@@ -35,7 +35,7 @@ from agent.coordination import HOLD_MARK
 from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
-from agent.lean import file_access, read_ledger, repeat_guard, stuck, task_note
+from agent.lean import file_access, quoted_code, read_ledger, repeat_guard, stuck, task_note
 from agent.lean import cloud_spend, drift, stop
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
 from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope, secret_files
@@ -3256,11 +3256,8 @@ class LeanTurn:
             raw = [str(args.get(k) or "") for k in ("path", "file_path", "src", "source", "dst", "destination")]
         elif name in {"terminal", "terminal_run", "process_start"}:
             command = str(args.get("command") or args.get("cmd") or "")
-            try:
-                tokens = shlex.split(command)
-            except ValueError:
-                tokens = command.split()
-            raw = [token.lstrip("<>|&;") for token in tokens if not token.startswith("-")]
+            # And the files named inside quoted code that writes: `python3 -c "open('notes.md','w')"`.
+            raw = [*quoted_code.named(command), *quoted_code.changed(command)]
             base = Path(os.path.expanduser(str(args.get("cwd") or root)))
             if not base.is_dir():
                 # A made-up folder ("cwd": "/heval-D4-…", live 12 December): the names still mean the project's
@@ -3335,14 +3332,13 @@ class LeanTurn:
 
     def _after_denial(self, name: str, args: dict[str, Any], targets: Optional[set[str]] = None) -> str:
         """The refused target this call would change (shown to the owner), or ""."""
-        from agent.learning.episodes import command_kind
         from agent.lean.file_changes import TRACKED
 
         if name not in TRACKED:
             if name not in {"terminal", "terminal_run", "process_start"}:
                 return ""
-            if command_kind(str(args.get("command") or args.get("cmd") or "")) == "read":
-                return ""
+            if quoted_code.plain_read(str(args.get("command") or args.get("cmd") or "")):
+                return ""  # a read may name the file
         hit = sorted(self._touched(name, args) & (self._denied_targets if targets is None else targets))
         if not hit:
             return ""
