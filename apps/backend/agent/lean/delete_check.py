@@ -395,14 +395,18 @@ def _plain_find(args: list[str]) -> bool:
     return True
 
 
+def _unwrapped(words: list[str]) -> list[str]:
+    """The command that `time` or `timeout 5` runs."""
+    if words[0] == "time":
+        return words[1:]
+    return words[2:] if words[0] == "timeout" and _TIMEOUT.fullmatch("".join(words[1:2])) else words
+
+
 def _plain(words: list[str], writes: bool, depth: int) -> bool:
     """This simple command only prints or searches text, or is a dry run. ``writes``: the whole command saves a file."""
     if words[0] == "command":
         return words[1:2] in (["-v"], ["-V"])
-    if words[0] == "time":
-        words = words[1:]
-    elif words[0] == "timeout" and _TIMEOUT.fullmatch("".join(words[1:2])):
-        words = words[2:]
+    words = _unwrapped(words)
     program, args = re.sub(r"^(?:/usr)?/bin/", "", "".join(words[:1])), words[1:]
     if program in _READERS:
         return True
@@ -435,7 +439,7 @@ def _plain_all(command: str, depth: int, cwd: str, may_write: bool) -> bool:
         return False
     commands, written = read
     if written:
-        folders = [cwd, *(folder for words in commands if words[0] == "cd" for folder in words[1:] or ["~"])]
+        folders = [cwd, *(folder for words in map(_unwrapped, commands) if words[:1] == ["cd"] for folder in words[1:] or ["~"])]
         if not (may_write and all(map(_PLAIN_FOLDER.fullmatch, folders)) and all(map(_TEXT_FILE.fullmatch, written))):
             return False
     return bool(commands) and all(_plain(words, bool(written), depth) for words in commands)
