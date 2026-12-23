@@ -176,7 +176,7 @@ def test_stop_pauses_the_queue_durably_until_run_next(tmp_path, monkeypatch):
     assert run_next["claimed"] and run_next["item"]["message"] == "next thing" and run_next["paused"] is False
 
 
-def test_steer_route_needs_a_running_turn_in_that_session(monkeypatch):
+def test_steer_route_needs_an_open_request_in_that_session_and_reaches_its_turn(monkeypatch):
     import asyncio
 
     import api.routes.chat as chat_routes
@@ -189,7 +189,17 @@ def test_steer_route_needs_a_running_turn_in_that_session(monkeypatch):
     assert idle.value.status_code == 409  # nothing to steer: the UI sends it as a message instead
     monkeypatch.setitem(deps._ACTIVE_QUERY_CANCELLATIONS, "run-1", ("steer", threading.Event(), "exec-1"))
     result = asyncio.run(chat_routes.steer_query(request))
-    assert result["steered"] and steering.pending("steer")[0]["text"] == "focus on price"
+    assert result["steered"] and result["pending"] == 1
+    # Its turn has not started: only that turn gets the text, not another one that starts before it.
+    steering.turn_starts("steer", "a-routine")
+    assert steering.take("steer") == []
+    steering.turn_ends("steer")
+    steering.turn_starts("steer", "run-1")
+    assert [row["text"] for row in steering.take("steer")] == ["focus on price"]
+    # And while it runs, the text is there for its next step.
+    asyncio.run(chat_routes.steer_query(request.model_copy(update={"message": "and on size", "client_request_id": "r2"})))
+    assert [row["text"] for row in steering.take("steer")] == ["and on size"]
+    steering.turn_ends("steer")
 
 
 def test_a_claimed_follow_up_can_go_back_to_the_front(tmp_path, monkeypatch):

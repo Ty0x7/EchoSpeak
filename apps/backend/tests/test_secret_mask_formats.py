@@ -344,14 +344,22 @@ def test_a_numbered_listing_is_not_taken_for_a_secrets_path(shell_project):
 
 
 def test_many_long_grep_lines_stay_fast():
+    """File lookups are capped (20,000 for one output), so twenty times the lines must not take twenty times as long.
+    Compared with a short output on the same machine, in processor time: a fixed limit in seconds failed at random on a
+    slow or busy one."""
     import time
 
     from agent.lean.secret_files import guard_output as guard
 
-    output = "\n".join(f"dir{n}/f{n}-a-b-c-d-e-f-g:{n}:zz-yy-xx" for n in range(50_000))
-    started = time.monotonic()
-    guard("terminal", {"command": "grep -rn zz ."}, output)
-    assert time.monotonic() - started < 4.0
+    def seconds(lines: int) -> float:
+        output = "\n".join(f"dir{n}/f{n}-a-b-c-d-e-f-g:{n}:zz-yy-xx" for n in range(lines))
+        started = time.thread_time()
+        guard("terminal", {"command": "grep -rn zz ."}, output)
+        return time.thread_time() - started
+
+    seconds(100)  # first use: imports
+    lookups_used_up = min(seconds(2_500) for _ in range(2))  # 8 lookups a line
+    assert seconds(50_000) < 8 * lookups_used_up  # about 3 times; 20 times without the cap
 
 
 # PR #344 review round 4.

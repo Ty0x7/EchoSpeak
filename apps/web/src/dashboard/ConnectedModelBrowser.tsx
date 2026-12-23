@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from "react";
 import { fallbackProviders, fetchWithTimeout } from "../app/runtime";
 import type { ProviderInfo, ProviderModelsResponse } from "../app/types";
 import { RuntimeMark } from "../components/RuntimeMark";
+import { saveProblem } from "../settings/settingsLive";
 
 type Model = { id: string; provider: string; providerName: string; model: string; local: boolean };
 const FAVORITES = "echospeak.favoriteModels";
@@ -74,7 +75,7 @@ export function ConnectedModelBrowser({ apiBase, info, provider, model, locked, 
     try {
       const response = await fetch(`${apiBase}/settings`, { method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ [agent.provider]: { api_key: key.trim() } }) });
-      if (!response.ok) throw new Error((await response.text()) || `Couldn't save the key (${response.status})`);
+      if (!response.ok) throw new Error((await saveProblem(response)).message);
       setKey("");
       window.dispatchEvent(new CustomEvent("echospeak:settings-saved", { detail: { [agent.provider]: { api_key: "***" } } }));
       setReload(value => value + 1);

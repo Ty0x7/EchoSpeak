@@ -212,23 +212,27 @@ class QuerySteerRequest(BaseModel):
     thread_id: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=8000)
     client_request_id: Optional[str] = Field(default=None, max_length=128)
+    # The message this follows up on (its client_request_id). Without it: the one that runs, or the newest that waits.
+    request_id: Optional[str] = Field(default=None, max_length=128)
 
 
 @router.post("/query/steer")
 async def steer_query(request: QuerySteerRequest):
-    """Add an instruction to the turn running in this Session, read at its next safe checkpoint."""
+    """Add an instruction to the user's turn in this Session, read at its next safe checkpoint, or when it starts if
+    it still waits for another run."""
     from agent.lean import steering
 
     key = _normalize_thread_id(request.thread_id)
     with _ACTIVE_QUERY_CANCEL_LOCK:
-        session_active = any(owner == key for owner, _event, _execution in _ACTIVE_QUERY_CANCELLATIONS.values())
-    if not session_active:
-        raise HTTPException(status_code=409, detail="Nothing is running in this Session; send it as a message instead.")
-    try:
-        item = steering.add(key, request.message, request.client_request_id or "")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key))}
+        mine = [rid for rid, row in _ACTIVE_QUERY_CANCELLATIONS.items() if row[0] == key]
+        target = request.request_id or next((rid for rid in mine if rid == steering.running(key)), mine[-1] if mine else "")
+        if target not in mine:
+            raise HTTPException(status_code=409, detail="Nothing is running in this Session; send it as a message instead.")
+        try:   # under the lock, so the request can't end between the check and this
+            item = steering.add(key, request.message, request.client_request_id or "", target)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"steered": True, "thread_id": key, "item": item, "pending": len(steering.pending(key, target))}
 
 
 @router.post("/query/queue/claim")
@@ -570,6 +574,7 @@ async def query_stream(request: QueryRequest):
 
 def _journal_response(request_id: str, session: str, after: int, replay: bool = False):
     from agent.query_journal import get_query_journal
+    from api.stream_shutdown import TURNS_CLOSED
     journal = get_query_journal()
     if not journal.get(request_id, session):
         raise HTTPException(404, "Run not found in this chat, or its replay expired.")
@@ -594,6 +599,8 @@ def _journal_response(request_id: str, session: str, after: int, replay: bool = 
                         continue
                     yield (json.dumps({"type": "journal_done", "status": run["status"] if run else "expired", "_replay_seq": cursor}) + "\n").encode()
                     return
+                if TURNS_CLOSED.is_set():
+                    return  # the server is stopping and this turn didn't end in time; the reader asks again later
                 await anyio.sleep(0.2)
 
     return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Request-Id": request_id})

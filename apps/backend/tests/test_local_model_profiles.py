@@ -51,7 +51,14 @@ def test_the_owners_profile_wins_over_the_built_in_one(monkeypatch):
     assert reasoning_effort_for(BONSAI, True, "low") == "xhigh"
 
 
+def _no_server_answers(monkeypatch):
+    from agent import model_runtime
+    model_runtime._MODEL_SERVERS.clear()
+    monkeypatch.setattr(model_runtime, "_server_rows", lambda *args: {})
+
+
 def test_a_model_with_its_own_server_keeps_its_address_and_others_keep_the_shared_one(no_owner_profiles, monkeypatch):
+    _no_server_answers(monkeypatch)
     monkeypatch.setattr(config.local, "base_url", "http://127.0.0.1:8080")
     assert resolve_endpoint("localai", "Qwen4-35B-A3B").base_url == "http://127.0.0.1:8081/v1"
     assert resolve_endpoint("localai", "Ternary-Bonsai-2.5-27B").base_url == "http://localhost:8080/v1"
@@ -59,6 +66,7 @@ def test_a_model_with_its_own_server_keeps_its_address_and_others_keep_the_share
 
 
 def test_only_a_loopback_server_is_honoured(monkeypatch):
+    _no_server_answers(monkeypatch)
     monkeypatch.setattr(config, "model_capability_profiles", {
         "localai:far": {"base_url": "http://192.168.1.9:8081"}, "localai:odd": {"base_url": "file:///etc"}})
     monkeypatch.setattr(config.local, "base_url", "http://127.0.0.1:8080")

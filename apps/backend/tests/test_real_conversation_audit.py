@@ -451,7 +451,7 @@ def test_the_terminal_tool_puts_the_opener_note_on_a_successful_run(tmp_path, mo
     from agent.lean import terminal as terminal_module
 
     class Done:
-        finished, code, out, err = True, 0, "", ""
+        finished, code, out, err, kept_offline = True, 0, "", "", False
 
     term = terminal_module.Terminal(str(tmp_path))
     monkeypatch.setattr(term, "_start", lambda command, args, wait: (Done(), "", tmp_path, "host"))

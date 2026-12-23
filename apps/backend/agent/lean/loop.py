@@ -36,9 +36,9 @@ from agent.lean import policy, settings, verification
 from agent.lean import quarantine, read_commands, read_outline, tool_outputs, tool_prompting, tracing, window
 from agent.lean import approvals, steering
 from agent.lean import file_access, quoted_code, read_ledger, repeat_guard, stuck, task_note
-from agent.lean import cloud_spend, drift
+from agent.lean import cloud_spend, drift, stop
 from agent.lean.approvals import get_approval_broker, tool_needs_approval
-from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope
+from agent.lean import ask, evidence, outbound, overwrite_scope, removal_scope, secret_files
 from agent.lean.job import (CHECK_TOOLS, READ_ONLY_TOOLS, Presented, changed_code_file, check_nudge, claim_nudge, file_claim_note,
                             beyond_memory, is_promise_without_action, memory_repair_after_claim,
                             missing_file_link, named_files, promise_nudge, denial_promise_nudge, denial_claim_nudge, unbacked_claim,
@@ -622,6 +622,7 @@ class LeanTurn:
         # Each call's outcome (agent/lean/evidence.py), and how much the screen changed after the latest action.
         self._outcomes_by_call: dict[str, str] = {}
         self._outside_calls: set[str] = set()   # this step's calls whose result holds outside text (_note_source)
+        self._fetched_calls: set[str] = set()    # and the sandbox commands among them that fetched it (ToolResult.outside)
         self._screen_changed: Optional[float] = None
         # Something opened for the user this turn, and how far the evidence goes (agent/lean/job.py Presented).
         self._presented = Presented()
@@ -1611,8 +1612,8 @@ class LeanTurn:
                     break
                 cause = empty_cause(turn, settings.context_tokens(getattr(self.client, "endpoint", None)))
                 self._empty_cause = cause
-                # An isolated failure after a successful tool step can recover. Cap both the
-                # consecutive retries and their total so a flaky provider can't keep the turn alive.
+                # An isolated failure after a successful tool step can recover. Cap both the consecutive retries and
+                # their total since the last progress, so a flaky provider can't keep the turn alive.
                 if empty_retries < 2 and empty_retries_total < 6:
                     empty_retries += 1
                     empty_retries_total += 1
@@ -1710,6 +1711,8 @@ class LeanTurn:
             if self.progress is not None and self._stuck(messages, step):
                 stop_reason = "stuck"
                 break
+            if self.progress is not None and self.progress.last == "progress":
+                empty_retries_total = 0     # a long task that moves on isn't ended by a few empty replies along the way
             list_only = bool(calls) and all(call.name == "task_list" for call in calls)
             if (list_only and self.task_list is not None
                     and self._free_steps < 2 * self.task_list.created_total + 4):
@@ -1831,7 +1834,7 @@ class LeanTurn:
         empty = bool(self._handed_off and not visible and error in {"", "cancelled"})
         if not visible and not empty:
             if error == "cancelled":
-                visible = "Stopped."
+                visible = stop.CLOSED_REASON + "." if stop.closing() else "Stopped."
             elif error:
                 visible = _friendly_error(error)
             else:
@@ -1842,6 +1845,9 @@ class LeanTurn:
                                        "Try a shorter request, a new chat, or a model with a larger window."),
                     "output_limit": ("The model used its whole output allowance thinking and never wrote an answer. "
                                      "Try again, or turn thinking down for this model."),
+                    "reasoning_only": ("I stopped because the model kept thinking without writing an answer. Try again, "
+                                       "or try another model."),
+                    "empty": ("I stopped because the model kept sending empty replies. Try again, or try another model."),
                 }.get(self._empty_cause if stop_reason == "no_answer" else "",
                       "I couldn't put together a reply this time. Try asking again or rephrasing.")
             self._append_text("text", step, visible)
@@ -1850,7 +1856,7 @@ class LeanTurn:
             # Every way a turn ends leaves the list finished or stopped with the reason (SPEC §3.4, §3.6).
             if success and not error and not self.cancel.is_set() and not stop_reason:
                 self.task_list.on_answer()
-            reason = ("stopped by you" if self.cancel.is_set() else
+            reason = (("EchoSpeak closed" if stop.closing() else "stopped by you") if self.cancel.is_set() else
                       {"max_steps": "step limit", "repeat_reads": "the same reads again", "stuck": "going in circles",
                        "cloud_limit": "saving paid-model tokens", "refusals": "refused actions",
                        "held": "held by an earlier action",
@@ -2178,6 +2184,8 @@ class LeanTurn:
 
         prepared: list[tuple[Any, str, dict[str, Any], str]] = []
         self._outside_calls.clear()   # per step: some local models reuse call IDs
+        self._fetched_calls.clear()
+        self.toolbox.taint = self.taint   # the sandbox's "Always on" internet respects it (terminal._outside_text_read)
         # Screens change, so the same screenshot or key press can rightly repeat.
         computer_names = policy.NATIVE_COMPUTER_ACT | policy.NATIVE_COMPUTER_LOOK
         for call in calls:
@@ -2308,7 +2316,7 @@ class LeanTurn:
             if call.id in results:
                 continue
             if self.cancel.is_set():
-                results[call.id] = (False, "Cancelled by the user before this tool ran.")
+                results[call.id] = (False, stop.did_not_run("Cancelled by the user before this tool ran."))
                 self._outcomes_by_call[call.id] = "skipped"
                 continue
             failed_before = any(not results.get(cid, (True, ""))[0] for cid in computer_calls)
@@ -2580,7 +2588,7 @@ class LeanTurn:
             shown_view = None
             if ok and not untrusted and not refused:
                 text, shown_view, _whole = self._not_again(call.id, name, _args, output, text, step, messages)
-                if name == "file_read" and not _whole and (again := self._read_since_write(output, step, text)):
+                if name == "file_read" and not _whole and (again := self._read_since_write(output, step, text, _args)):
                     text, shown_view = again, None
             if name in TERMINAL_READERS and (reads := self._terminal_reads.pop(call.id, None)) and ok:
                 for path, _total, numbered in reads:
@@ -2841,7 +2849,7 @@ class LeanTurn:
                 "Use the evidence to make a small, authorized repair and rerun the check. If a cause is still "
                 "uncertain, choose a targeted check that can distinguish it, or report the remaining blocker.")
 
-    def _read_since_write(self, output: str, step: int, shown: str = "") -> str:
+    def _read_since_write(self, output: str, step: int, shown: str = "", args: Optional[dict[str, Any]] = None) -> str:
         """A2.0: a read whose every shown line was already shown REREAD_VIEWS times since the file last changed (its
         stamp) is answered with what was read and what the file still lacks instead of the lines. Counted per line,
         so a shifted window counts too, and only for lines actually shown: lines the ledger pointed to (still on
@@ -2890,6 +2898,12 @@ class LeanTurn:
                 f"I stopped here: I kept reading the same lines of {name} ({total} lines) without changing it, and "
                 f"going on would only repeat that. {missing} Say \"continue\" to go on from here; a larger context "
                 "window would let the whole file and the request fit at once.").replace("  ", " ")
+        with self._as_tool():  # by the name the call used too: a link named .env.local to an ordinary file
+            command = str((args or {}).get("command") or (args or {}).get("cmd") or "")
+            secret = (secret_files.is_secret_path(path) or secret_files.names_secrets(args or {}) or bool(
+                command and secret_files.secret_paths_in_command(command, base=secret_files.command_base(args or {}))))
+        if secret:
+            lines, shape = [secret_files.mask_content(line) for line in lines], []
         tail = "\n".join(f"{n:>6}| {line[:200]}" for n, line in list(enumerate(lines, 1))[-12:])
         if crowded:
             return (f"[EchoSpeak: lines {first}–{last} of {name} were already shown to you since it last changed, and "
@@ -2946,7 +2960,7 @@ class LeanTurn:
         out = []
         for files, stages in reads:
             paths = tuple((target if target.is_absolute() else base / target).resolve()
-                          for target in (Path(f).expanduser() for f in files))
+                          for target in (Path(os.path.expanduser(f)) for f in files))
             out.append((paths, stages))
         return out
 
@@ -2999,7 +3013,7 @@ class LeanTurn:
             return ""
         path, total, numbered = reads[0]
         shown = f"{path} ({total} lines)\n" + "\n".join(f"{n:>6}| {line}" for n, line in numbered)
-        again = self._read_since_write(shown, step)
+        again = self._read_since_write(shown, step, args=args)
         if not again:
             self._terminal_reads[call_id] = reads
             return ""
@@ -3037,7 +3051,7 @@ class LeanTurn:
         (review of #399)."""
         changed = set()
         for path in paths or ():
-            base = Path(str(path)).expanduser()
+            base = Path(os.path.expanduser(str(path)))
             changed.add(str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)))
         for path in list(self._paged):
             if str(Path(path).resolve(strict=False)) in changed:
@@ -3049,7 +3063,7 @@ class LeanTurn:
         if not where or where in (".", "./"):
             self._paged.clear()
             return
-        base = Path(where).expanduser()
+        base = Path(os.path.expanduser(where))
         prefix = str((base if base.is_absolute() else self._project_root() / base).resolve(strict=False)).rstrip("/")
         for path in list(self._paged):
             resolved = str(Path(path).resolve(strict=False))
@@ -3244,7 +3258,7 @@ class LeanTurn:
             command = str(args.get("command") or args.get("cmd") or "")
             # And the files named inside quoted code that writes: `python3 -c "open('notes.md','w')"`.
             raw = [*quoted_code.named(command), *quoted_code.changed(command)]
-            base = Path(str(args.get("cwd") or root)).expanduser()
+            base = Path(os.path.expanduser(str(args.get("cwd") or root)))
             if not base.is_dir():
                 # A made-up folder ("cwd": "/heval-D4-…", live 12 December): the names still mean the project's
                 # files. Without this the denied file was not recorded, and nothing after the denial applied.
@@ -3259,7 +3273,7 @@ class LeanTurn:
         for token in raw:
             if not token.strip():
                 continue
-            path = Path(token).expanduser()
+            path = Path(os.path.expanduser(token))
             path = path if path.is_absolute() else base / path
             try:
                 resolved = path.resolve()
@@ -3279,7 +3293,7 @@ class LeanTurn:
             raw = str(args.get(key) or "").strip().rstrip("/")
             if not raw:
                 continue
-            path = Path(raw).expanduser()
+            path = Path(os.path.expanduser(raw))
             # Still the user's own location (the refused path, beside it, or under it): the boundary refuses it again.
             places = {item for item in refused} | {item.parent for item in refused if item.suffix}
             if any(path == place or place in path.parents for place in places):
@@ -3306,7 +3320,7 @@ class LeanTurn:
             raw = str(args.get(key) or "").strip().rstrip("/")
             if not raw:
                 continue
-            path = Path(raw).expanduser()
+            path = Path(os.path.expanduser(raw))
             named = {raw, str(path)}
             folder = str(path.parent)
             if "/" in folder and folder != "/":
@@ -3510,7 +3524,7 @@ class LeanTurn:
         if own:
             return
         with self._as_tool():
-            if not policy.holds_outside_text(name, self.toolbox.entry(name), args, result):
+            if call_id not in self._fetched_calls and not policy.holds_outside_text(name, self.toolbox.entry(name), args, result):
                 return
         self._outside_calls.add(call_id)
         if name not in self.taint:
@@ -3573,8 +3587,10 @@ class LeanTurn:
 
     @staticmethod
     def _file_digest(path: Path) -> str:
+        from agent.lean.file_changes import file_digest
+
         try:
-            return hashlib.sha256(path.read_bytes()).hexdigest()
+            return file_digest(path)
         except OSError:
             return ""
 
@@ -3819,14 +3835,14 @@ class LeanTurn:
             return
         for key, tokens in (("prompt", prompt), ("completion", completion), ("total", prompt + completion)):
             self.usage[key] += tokens
-        self._count_paid(prompt, completion, judged=False)
+        self._count_paid(prompt, completion, judged=False, estimated=estimated)
         self.emit({"type": "side_usage", "kind": "cut_off" if cut else "failed" if exc is not None else "unreported",
                    "prompt": prompt, "completion": completion, "estimated": bool(estimated)})
 
-    def _count_paid(self, prompt: int, completion: int, *, judged: bool = True) -> None:
+    def _count_paid(self, prompt: int, completion: int, *, judged: bool = True, estimated: bool = False) -> None:
         if getattr(self, "cloud", None) is None or not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return
-        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", "") if judged else "")
+        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", "") if judged else "", estimated=estimated)
         self.emit({"type": "cloud_usage", "sent": self.cloud.sent, "received": self.cloud.received,
                    "limit": self.cloud.limit, "near_limit": near})
 
@@ -3891,7 +3907,8 @@ class LeanTurn:
         if not keys or name not in getattr(self.toolbox, "entries", {}):
             return ""
         try:
-            from agent.tools import _file_change_refusal, _safe_file_path, _tool_execution_context
+            from agent.tools import (_file_change_refusal, _kept_folder_refusal, _safe_file_path, _safe_item_path,
+                                     _tool_execution_context)
         except Exception:
             return ""
         # Under this conversation's own tool context (its attached project and folders), exactly as the tool runs.
@@ -3899,8 +3916,12 @@ class LeanTurn:
         try:
             for key in keys:
                 raw = str(args.get(key) or "")
-                if raw and _safe_file_path(raw) is None:
+                own = (name, key) in {("file_delete", "path"), ("file_move", "src")}  # these act on a link itself
+                item = (_safe_item_path if own else _safe_file_path)(raw) if raw else None
+                if raw and item is None:
                     return _file_change_refusal(raw, verb)
+                if own and item is not None and (kept := _kept_folder_refusal(item, "delete" if key == "path" else "move")):
+                    return kept
         except Exception:
             return ""
         finally:
@@ -3922,7 +3943,7 @@ class LeanTurn:
                 tokens = shlex.split(command)
             except ValueError:
                 tokens = command.split()
-            base = Path(str(args.get("cwd") or getattr(self.toolbox, "project_root", "") or ".")).expanduser()
+            base = Path(os.path.expanduser(str(args.get("cwd") or getattr(self.toolbox, "project_root", "") or ".")))
             for token in tokens:
                 token = token.lstrip("<>|&;")
                 if "/" in token or token.startswith("~"):
@@ -4020,6 +4041,12 @@ class LeanTurn:
             lost = lost_work(self.toolbox.file_change_preview(name, args))
             if lost:
                 needs, reason = True, lost
+        script = ""
+        if settings.approval_mode() != "never" and hasattr(self.toolbox, "script_delete"):
+            # A delete saved in a file asks like the same delete typed as a command (agent/lean/script_deletes.py).
+            script = self.toolbox.script_delete(name, args)
+            if script:
+                needs, reason = True, script if not needs or reason == "action tool" else f"{reason}; {script}"
         context = self.work_context
         if context and context.coordinator.consume_approval(context, name, args):
             return True, "", ""
@@ -4031,7 +4058,7 @@ class LeanTurn:
         grant = file_access.grant_key(folder) if folder is not None else policy.grant_name(name)
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
         # content asks every time, and so does a call that deletes or discards work.
-        discards = approvals.discards_work(entry, name, args) or (
+        discards = bool(script) or approvals.discards_work(entry, name, args) or (
             needs and hasattr(self.toolbox, "replaces_existing") and self.toolbox.replaces_existing(name, args))
         grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and not approvals.always_asks(name, args) and not approvals.changes_a_device(entry, args)
                      and not consent and not lost and not discards)
@@ -4130,9 +4157,23 @@ class LeanTurn:
         if len(json.dumps(args, ensure_ascii=False, default=str).encode("utf-8")) > 65536:
             return False, f"{name} has more than 64 KiB of arguments and cannot be shown safely for approval.", "skipped"
         # File tools also show the change they would make (a dry run against the current file).
+        from agent.lean import file_changes
         preview_change = self.toolbox.file_change_preview(name, args) if hasattr(self.toolbox, "file_change_preview") else None
         if preview_change:
             preview_change = {**preview_change, "tool_call_id": call.id}
+        # A whole-file write or a delete takes the file as the card shows it (an edit or append goes on top of what is there).
+        whole = name in file_changes.WHOLE_FILE and not overwrite_scope.write_appends(args)
+        target = Path(str(preview_change["path"])) if preview_change and whole else None
+        shown = ""
+        if target:
+            shown = (preview_change.get("base_sha256")
+                     or ("" if preview_change["op"] == "create" else file_changes.content_mark(target)))
+            if shown == "folder":
+                target = None  # its files aren't compared here: the work record's own check stays in charge
+
+        def same_file() -> bool:
+            return self.toolbox.leads_to(name, args, str(preview_change["path"]))
+
         approval = broker.open(
             session_id=self.session_id,
             request_id=self.request_id,
@@ -4144,6 +4185,8 @@ class LeanTurn:
             grantable=grantable,
             scope=scope,
             file_change=preview_change,
+            compares_file=target is not None,
+            same_file=same_file if preview_change else None,
         )
         if self.ensure_work and self.work_context is None:
             self.work_context = self.ensure_work()
@@ -4164,11 +4207,27 @@ class LeanTurn:
             if item.get("kind") == "approval" and item.get("id") == approval.id:
                 item["decision"] = decision
         self.emit({"type": "approval_resolved", "id": approval.id, "decision": decision, "tool_call_id": call.id})
+        moved = decision == "allow" and preview_change and not same_file()
+        changed = moved or decision == "allow" and target and file_changes.content_mark(target) != shown
+        if self.work_context:
+            # The answer was for this call only. Left open, an Allow that isn't used here would let the same call run
+            # later without a card.
+            try:
+                if decision == "allow" and not changed:
+                    self.work_context.coordinator.consume_approval(self.work_context, name, args)
+            finally:
+                self.work_context.coordinator.retire_approval(approval.id)
+        if moved:
+            return False, (f"Not run: the path of this {name} leads to another file than its approval card showed, so nothing "
+                           "was changed. Read the file again, then make the change if it is still needed."), "skipped"
+        if changed:
+            # Someone, most likely the owner, changed the file while the card waited: that change must not be lost.
+            return False, (f"Not run: {preview_change.get('display_path') or target.name} changed while its approval card "
+                           f"was open, and this {name} would lose that change. The file was left as it is now. Read the "
+                           "file again, then make the change on top of what it holds now if it is still needed."), "skipped"
         if decision == "allow":
             if folder is not None:
                 self._read_once[call.id] = str(folder)  # "Allow once": this call, this folder, reading only
-            if self.work_context:
-                self.work_context.coordinator.consume_approval(self.work_context, name, args)
             return True, "", ""
         if folder is not None and decision in {"deny", "timeout"}:
             self._declined_folders.add(str(folder))
@@ -4179,7 +4238,7 @@ class LeanTurn:
         if decision == "timeout":
             return False, f"The user did not respond to the approval request for {name}, so it was not run.", "denied"
         if decision == "cancelled":
-            return False, "The user stopped this request.", "skipped"
+            return False, stop.did_not_run("The user stopped this request."), "skipped"
         clause = self.task_list.denied(name) if self.task_list is not None else ""
         return False, denial_message(name) + clause, "denied"
 
@@ -4264,7 +4323,7 @@ class LeanTurn:
                 context.coordinator.consume_answer(context, args)
             return True, f"The user answered: {pending.answer}" + ask.answer_caveat(pending.answer)
         if decision == "cancelled":
-            return False, "The user stopped this request."
+            return False, stop.did_not_run("The user stopped this request.", "EchoSpeak closed before the user answered.")
         return False, ("The user didn't answer. Don't ask again right away: go ahead with the safest option, "
                        "or end your reply saying what you need from them.")
 
@@ -4333,6 +4392,8 @@ class LeanTurn:
             try:
                 with work_scope(context), launch_scope(launched):
                     result = self.toolbox.run(name, args)
+                    if getattr(result, "outside", False):
+                        self._fetched_calls.add(call.id)
                 # Before the result goes anywhere: the model's next request, the saved output, the stream and the record.
                 result.output = whole_text(result.output or "")
             except BaseException:
@@ -4372,6 +4433,8 @@ class LeanTurn:
         target = call_target(args)
         if target:
             item["target"] = target
+        if hasattr(self.toolbox, "recorded_args"):
+            args = self.toolbox.recorded_args(args)  # everything below is saved
         # A short, redacted copy of the arguments, so a saved chat can become a replay case (agent/lean/replays.py).
         item["args"] = policy.redact_payload(safe_args_preview(args, 200))
         self.timeline.append(item)
@@ -4483,7 +4546,7 @@ class LeanTurn:
             # For the task note: which tool failed (EchoSpeak's fact) and the first line of its output, quoted as data.
             # From an untrusted source (web pages, outside files: the Rule-of-Two taint) the output is left out.
             with self._as_tool():
-                tainted = policy.is_untrusted_source(name, self.toolbox.entry(name), args)
+                tainted = call.id in self._fetched_calls or policy.is_untrusted_source(name, self.toolbox.entry(name), args)
             first = next((line.strip() for line in str(output or "").splitlines() if line.strip()), "")
             quoted = "" if tainted or not first else ': "' + task_note.neutralize(first[:200]).replace('"', "'") + '"'
             self._last_error = f"{label} (step {step}) failed" + quoted

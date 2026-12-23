@@ -13,6 +13,9 @@ from __future__ import annotations
 import threading
 
 SHUTTING_DOWN = threading.Event()
+# Set once the running turns have ended, or ran out of time to (api/server.py). A chat's stream waits for this
+# instead of SHUTTING_DOWN, so its reader still gets the turn's last events.
+TURNS_CLOSED = threading.Event()
 MAX_STREAM_SECONDS = 15 * 60
 _installed = False
 

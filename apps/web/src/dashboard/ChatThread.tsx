@@ -27,6 +27,8 @@ type ChatThreadProps = {
   onQuickReply(text: string): void;
   onLeanApproval(id: string, decision: string): Promise<void> | void;
   actions?: MessageActionProps;
+  /** Approvals and questions that outlived their turn. */
+  waiting?: React.ReactNode;
   voiceStage?: React.ReactNode;
   contextBar?: React.ReactNode;
   /** Shown while new content arrives below and the user has scrolled up to read. */
@@ -39,7 +41,7 @@ export function ChatThread({
   activeThreadId, streaming, scrollRef, onScroll, onWheel, onKeyDown, onTouchStart, onTouchEnd,
   activeRoom, agents, onEditRoom, timeline, live, providerInfo, onQuickReply,
   onLeanApproval,
-  actions, voiceStage, contextBar, showJumpToLatest, onJumpToLatest,
+  actions, waiting, voiceStage, contextBar, showJumpToLatest, onJumpToLatest,
 }: ChatThreadProps) {
   const pending = pendingInteractions(live);
   return (
@@ -88,7 +90,7 @@ export function ChatThread({
           <InteractionCard key={segment.id} seg={segment} agent={message.agent} onDecide={onLeanApproval} />
         ))}
       </aside>
-    ) : null}
+    ) : waiting}
     {showJumpToLatest && onJumpToLatest ? (
       <button type="button" className="chat-jump-latest" onClick={onJumpToLatest} aria-label="Jump to the latest message">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 5v14M6 13l6 6 6-6" /></svg>
