@@ -1594,6 +1594,27 @@ def _kill_group(popen: subprocess.Popen, grace: float = 3.0) -> None:
         pass
 
 
+def process_state(process_id: str, session_id: str) -> Optional[tuple[bool, str]]:
+    """(still running, recent output) of a process this session started; None when there is no such process."""
+    proc = _PROCESSES.get(str(process_id or ""))
+    if proc is None or proc.session_id != session_id:
+        return None
+    try:
+        return _process_alive(proc), _tail(proc)
+    except Exception:
+        logger.debug("Reading the state of process {} failed", proc.id, exc_info=True)
+        return None
+
+
+def job_running(session_id: str) -> str:
+    """The command of a background job of this session that is still running and will end; '' without one."""
+    try:
+        return next((p.command for p in session_processes(session_id) if not p.server and _process_alive(p)), "")
+    except Exception:
+        logger.debug("Looking for a running job failed", exc_info=True)
+        return ""
+
+
 def _owner() -> tuple[Optional[threading.Event], str]:
     """The running turn's Stop event and session, for a process it starts (None and '' outside a turn)."""
     from agent.lean import progress

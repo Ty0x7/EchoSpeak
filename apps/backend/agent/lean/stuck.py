@@ -12,7 +12,10 @@ least one of its calls did one of these:
   must bring mostly new lines; the same lines under another query, offset or flag bring none;
 - finished a checklist step the harness accepted, or followed a new instruction from the owner.
 
-Waiting on a running process is neither progress nor a lack of it. A turn is stuck after STOP_AT steps in a row without
+Waiting on a running process is neither progress nor a lack of it: it never stops a turn, and the agent is told after
+every WAIT_NOTE checks in a row that showed nothing new. A call that was not run (the same one again, arguments nobody
+can read) or that only updates the checklist is a step without progress. A call the owner stopped, or a question they
+left unanswered, says nothing about the agent and is not counted. A turn is stuck after STOP_AT steps in a row without
 progress (LOOKUP_STOP while it only looks things up: that ends in an answer), or when a window of WINDOW steps held
 fewer than WINDOW_MIN of them. The agent is told at each of NOTE_AT, with the evidence, so it can change course first:
 in a private replay of recorded turns one circled for 26 steps, then made the fix, so the stop is set above that. There is no total: a turn that keeps progressing is never stopped here.
@@ -35,6 +38,7 @@ NOTE_AT = (8, 18)       # steps in a row without progress: tell the agent
 STOP_AT = 30            # ... and then stop
 LOOKUP_STOP = 12        # a turn that only looks things up: it ends in an answer from what it found
 WINDOW, WINDOW_MIN = 60, 6
+WAIT_NOTE = 10          # checks in a row on something still running, with nothing new: tell the agent
 SAME_FAILURES = 4       # the same failing result this often: more edits to the same files don't count until it moves
 VARIATION = 0.6         # word overlap with an earlier call that makes a call "a small variation" of it
 VARIATIONS = 3          # this many earlier look-alikes before a variation has to bring mostly new lines
@@ -51,6 +55,10 @@ _PROSE = (".md", ".txt", ".rst", ".adoc", ".tex", ".csv", ".json", ".yaml", ".ym
 _FAILED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:failed|failures?|failing|errors?)\b|\b(?:failed|failures|errors)\s*[=:]\s*(\d+)")
 _PASSED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:passed|passing)\b|\bpassed\s*[=:]\s*(\d+)")
 _ONLY_SAYS = re.compile(r"(?i)^\s*(?:(?:echo|printf|true|:|sleep|date)\b[^|;&<>]*(?:&&|;|$)\s*)+$")
+
+
+def only_sleeps(command: str) -> bool:
+    return "sleep" in command and bool(_ONLY_SAYS.match(command))
 
 
 def _count(pattern: re.Pattern, text: str) -> Optional[int]:
@@ -102,18 +110,22 @@ class Progress:
         self._why: deque[str] = deque(maxlen=STOP_AT)
         self._window: deque[bool] = deque(maxlen=WINDOW)
         self.idle = 0                   # steps in a row without progress
+        self.waits = 0                  # steps that only waited since the last progress
         self.last = ""                  # the step just closed: "progress", "waiting", "idle" or "" (it ran nothing)
         self.steps = self.useful = 0
 
     # ── evidence ────────────────────────────────────────────────────────
     def call(self, name: str, args: dict[str, Any], ok: bool, output: str, *, files: Optional[dict[str, str]] = None,
-             check: bool = False, refused: bool = False, waiting: bool = False, tree_changed: bool = False) -> bool:
+             check: bool = False, refused: bool = False, waiting: bool = False, tree_changed: bool = False,
+             skipped: str = "") -> bool:
         """Judge one finished call. `files`: the text now in each file it changed. `check`: it ran a command.
-        `tree_changed`: the project's files differ from before it (a command that edits files says so nowhere else)."""
+        `tree_changed`: the project's files differ from before it (a command that edits files says so nowhere else).
+        `skipped`: it brought nothing because it was not run or is bookkeeping, and this says so to the owner."""
         with self._lock:
             self._step_calls += 1
-            good, why = self._judge(name, args, ok, str(output or ""), files or {}, check, refused, tree_changed)
-            if waiting and ok and not good:
+            good, why = (False, skipped) if skipped else self._judge(
+                name, args, ok, str(output or ""), files or {}, check, refused, tree_changed)
+            if waiting and (ok or skipped) and not good:
                 self._step_waiting = True
             elif not good:
                 self._why.append(why)
@@ -206,7 +218,7 @@ class Progress:
     def fresh_start(self) -> None:
         """A new instruction from the owner: what came before no longer counts against the turn."""
         with self._lock:
-            self.idle = 0
+            self.idle = self.waits = 0
             self._window.clear()
             self._why.clear()
 
@@ -221,10 +233,11 @@ class Progress:
                 return ""
             self.steps += 1
             if waiting and not good:
+                self.waits += 1
                 return ""
             self._window.append(good)
             if good:
-                self.idle = 0
+                self.idle = self.waits = 0
                 self.useful += 1
                 self._why.clear()
             else:

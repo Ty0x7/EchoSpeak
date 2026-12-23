@@ -1,0 +1,182 @@
+"""A step whose calls were all skipped is a step without progress (stuck.py, cloud_spend.py).
+
+Before, a turn that repeated the identical call, sent arguments nobody can read, or only updated its checklist was never
+judged, so it never stopped. The other side matters as much: waiting for a running process is not going in circles.
+"""
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from agent.lean import ask, stuck, terminal
+from agent.lean.cloud_spend import CloudMeter
+from agent.lean.provider import ModelTurn, ToolCall
+from agent.lean.task_list import TaskList
+from tests.test_stuck_not_budget import CLOUD, Model, call, tool, turn_for, word
+
+@pytest.fixture(autouse=True)
+def terminal_allowed(monkeypatch):
+    from config import config
+    for name in ("enable_system_actions", "allow_terminal_commands"):
+        monkeypatch.setattr(config, name, True)
+
+
+CAP = 90            # far past every stop: a turn that gets here would never have stopped
+
+
+def play(script, tools, usage=None, endpoint=None, **attrs):
+    box = {}
+
+    def capped(n):
+        if n >= CAP:
+            box["turn"].cancel.set()
+        return script(n)
+
+    model = Model(capped, usage=usage, endpoint=endpoint)
+    turn, events = turn_for(model, tools, **attrs)
+    box["turn"] = turn
+    return turn.run("Do the work"), model, turn, events
+
+
+def verdicts(events):
+    return [e["verdict"] for e in events if e["type"] == "progress_check"]
+
+
+# ── stuck: it stops, and names the call ─────────────────────────────────
+def test_the_identical_call_every_step_is_noted_then_stopped_and_named():
+    result, model, _, events = play(lambda n: call(n, "file_read", path="src/main.js"), [tool("file_read", lambda a: "same text", path="")])
+    assert result.stop_reason == "stuck" and model.n < 35 and verdicts(events) == ["note", "note", "stuck"]
+    assert "the same call again and again (Reading src/main.js)" in result.text
+
+
+def test_arguments_nobody_can_read_every_step_are_stopped_and_named():
+    broken = lambda n: ModelTurn(tool_calls=[ToolCall(f"c{n}", "work", '{"part": "' + word(n))])
+    result, model, _, _ = play(broken, [tool("work", lambda a: "built", part="")])
+    assert result.stop_reason == "stuck" and model.n < 35
+    assert "calls to work whose arguments could not be read" in result.text
+
+
+def test_only_updating_the_checklist_is_stopped_and_named():
+    script = lambda n: call(n, "task_list", tasks=[f"Do part {word(n)}", "Then the rest"])
+    checklist = TaskList()
+    result, model, _, _ = play(script, [checklist.tool()], task_list=checklist)
+    assert result.stop_reason == "stuck" and model.n < 35
+    assert "checklist updates with no work in between" in result.text
+
+
+def test_a_paid_model_repeating_the_identical_call_is_stopped_as_waste():
+    result, model, turn, _ = play(lambda n: call(n, "work", part="x"), [tool("work", lambda a: "same", part="")],
+                                  usage={"prompt": 100_000, "completion": 100}, endpoint=CLOUD, cloud=CloudMeter(0))
+    assert result.stop_reason == "cloud_limit" and model.n <= 16 and turn.cloud.sent < 2_000_000
+
+
+# ── real work with skipped calls in it goes on ──────────────────────────
+def test_a_long_task_that_repeats_a_call_beside_real_work_finishes():
+    def script(n):
+        if n > 80:
+            return ModelTurn(content="All done.")
+        both = [ToolCall(f"a{n}", "file_read", '{"path": "a"}'), ToolCall(f"b{n}", "work", '{"part": "%s"}' % word(n))]
+        return ModelTurn(tool_calls=both)
+
+    tools = [tool("file_read", lambda a: "same text", path=""), tool("work", lambda a: f"built {a['part']}", part="")]
+    result, _, _, events = play(script, tools)
+    assert result.success and result.text == "All done." and not verdicts(events)
+
+
+def test_a_checklist_update_between_steps_of_work_costs_nothing():
+    def script(n):
+        if n > 80:
+            return ModelTurn(content="All done.")
+        return call(n, "work", part=word(n)) if n % 2 else call(n, "task_list", note=word(n))
+
+    checklist = TaskList()
+    tools = [checklist.tool(), tool("work", lambda a: f"built {a['part']}", part="")]
+    result, _, turn, events = play(script, tools, task_list=checklist)
+    assert result.success and not verdicts(events) and turn.progress.idle <= 1
+
+
+def test_what_the_owner_left_open_or_cancelled_is_not_counted():
+    turn, _ = turn_for(Model(lambda n: ModelTurn(content="Done.")), [])
+    turn.progress = stuck.Progress()
+    for text in ("The user didn't answer. Don't ask again right away.", "The user stopped this request."):
+        turn._judge_progress(ToolCall("q", ask.ASK_USER, "{}"), ask.ASK_USER, {}, False, text, "skipped", [])
+        turn.progress.end_step()
+        assert turn.progress.idle == 0 and turn.progress.last == ""
+
+
+# ── waiting for a process is not going in circles ───────────────────────
+@pytest.fixture()
+def job(tmp_path):
+    """A real process this chat started, silent until told otherwise."""
+    log, err = tmp_path / "out", tmp_path / "err"
+    log.write_text("compiling\n"), err.write_text("")
+    popen = subprocess.Popen(["sleep", "120"])
+    proc = terminal.BackgroundProcess(id="p-stuck", command="make all", cwd=str(tmp_path), mode="host", log_path=log,
+                                      err_path=err, popen=popen, session_id="t")
+    terminal._PROCESSES[proc.id] = proc
+    yield proc
+    popen.kill()
+    popen.wait()
+    terminal._PROCESSES.pop(proc.id, None)
+
+
+def poll_tool():
+    def poll(args):
+        proc = terminal._PROCESSES[args["process_id"]]
+        alive = terminal._process_alive(proc)
+        return f"Process {proc.id} is {'still running (5s so far)' if alive else 'finished (ok)'}: {proc.command}\nRecent output:\n{terminal._tail(proc)}"
+    return tool("process_output", poll, process_id="")
+
+
+def test_a_long_silent_build_is_waited_for_and_its_end_is_seen(job):
+    """70 checks with the same arguments and nothing new; then it ends. The result must reach the agent."""
+    seen = []
+
+    def script(n):
+        seen.append(model_box[0].prompts[-1])
+        if n == 70:
+            job.log_path.write_text("compiling\nbuild complete\n")
+            job.popen.kill()
+            job.popen.wait()
+        return ModelTurn(content="Built.") if n > 71 else call(n, "process_output", process_id=job.id)
+
+    model = Model(script)
+    model_box = [model]
+    turn, events = turn_for(model, [poll_tool()])
+    result = turn.run("Build it")
+    assert result.success and result.text.startswith("Built.") and "stuck" not in verdicts(events)
+    assert "build complete" in seen[-1]             # before: the third identical check on was refused for good
+
+
+def test_waiting_that_nothing_answers_is_noted_to_the_agent_and_the_owner_but_not_stopped(job):
+    result, model, _, events = play(lambda n: call(n, "process_output", process_id=job.id), [poll_tool()])
+    assert result.stop_reason != "stuck" and model.n == CAP
+    assert "waiting" in verdicts(events) and any("shown nothing new" in p for p in model.prompts)
+    notes = [e["note"] for e in events if e["type"] == "answer_note"]
+    assert len([n for n in notes if "make all" in n]) == 1
+
+
+def test_a_check_worded_differently_each_time_is_waiting_too(job):
+    """With no project attached, a check used to pass for a command that may have changed files."""
+    poll = poll_tool()
+    poll.parameters["properties"]["wait"] = {}
+    result, model, turn, events = play(lambda n: call(n, "process_output", process_id=job.id, wait=n), [poll])
+    assert result.stop_reason != "stuck" and model.n == CAP and "waiting" in verdicts(events) and turn.progress.useful == 1
+
+
+def test_sleeping_while_its_job_runs_is_waiting_and_sleeping_for_nothing_is_not(job):
+    sleeper = lambda n: call(n, "terminal", command="sleep 60")
+    result, model, _, _ = play(sleeper, [tool("terminal", lambda a: "[ok · 60.0s · sandbox · /p]\n(no output)", command="")])
+    assert result.stop_reason != "stuck" and model.n == CAP
+    job.server = True                               # a server never finishes: sleeping beside it waits for nothing
+    result, model, _, _ = play(sleeper, [tool("terminal", lambda a: "[ok · 60.0s · sandbox · /p]\n(no output)", command="")])
+    assert result.stop_reason == "stuck" and model.n < 35
+
+
+def test_checking_a_process_that_already_ended_is_stopped_and_named(job):
+    job.popen.kill()
+    job.popen.wait()
+    result, model, _, _ = play(lambda n: call(n, "process_output", process_id=job.id), [poll_tool()])
+    assert result.stop_reason == "stuck" and model.n < 35
+    assert "the same call again and again (Checking process p-stuck)" in result.text
