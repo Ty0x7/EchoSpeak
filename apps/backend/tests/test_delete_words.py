@@ -3,6 +3,8 @@ real delete beside them is still caught."""
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from agent.lean import approvals, delete_check, removal_scope
@@ -38,7 +40,9 @@ HARMLESS = [
     "cat > new.py <<'EOF'\nimport os\nos.remove(\"x.tmp\")\nEOF",
     "cat <<'EOF' > t.py\nimport shutil\nshutil.rmtree(tmp)  # it's a folder\nEOF",
     "cat > README.md <<EOF\nRun rm -rf node_modules to reset.\nEOF",
-    "mkdir -p tools && cat > tools/clean.sh <<'EOF'\nrm -rf dist\nEOF",
+    "mkdir -p tools && cat > tools/clean.py <<'EOF'\nimport shutil\nshutil.rmtree('dist')\nEOF",
+    "grep -rn 'os.remove(' \\\n  src",
+    "echo \"don't rm src\" >&2",
     "bash -c \"grep 'rm -rf' notes.md\"",
     "sh -c 'echo \"do not rm src\"'",
     "git clean -n",
@@ -54,8 +58,6 @@ HARMLESS = [
     "timeout 60 python3 -m pytest -q -k 'rm or unlink' tests",
     "pytest -k rm src",
     "uv run pytest -k rm",
-    "time make rm",
-    "uv add rm",
 ]
 
 # Real deletes next to, inside or disguised as the text above. The files here are the user's; none was asked for.
@@ -128,19 +130,53 @@ CAUGHT = [
     "alias grep='rm -rf'; grep src",
 ]
 
-# Programs that print text, given something to run: never read as only text.
-NOT_TEXT = [
-    "rg --pre 'rm -rf src' x",
-    "git grep -O'rm -rf src' x",
-    "git grep -nO'rm -rf src' x",
-    "git -c core.pager='rm -rf src' log",
-    "GIT_PAGER='rm -rf src' git log",
-    "echo 'rm -rf src' > .git/hooks/pre-commit; git commit -m x",
-    "sort --compress-program='rm -rf src' notes.md",
-    "printf -v 'a[$(rm -rf src)]' x",
-    "cat <<EOF\nEO\\\nF\nrm -rf src\nEOF",
-    "PATH=. grep rm src",
+# Text saved in a file that is run by itself later, or that the same command then runs.
+RUN_LATER = ["~/.bashrc", ".bashrc", "$HOME/.profile", "/etc/profile.d/x.sh", ".git/hooks/pre-commit", ".husky/pre-commit",
+             "hooks/pre-commit", "/etc/cron.d/x", "~/.config/systemd/user/x.service", "x.service", "x.timer",
+             "~/.config/autostart/x.desktop", "Makefile", "x.sh", "x", "1", "package.json", ".envrc", "conftest.py",
+             "sitecustomize.py", "../x.py", "~/x.py", "/tmp/x.py", ".x/y.py"]
+
+DELETE_COMMANDS = ["rm -rf src", "rm notes.md", "/bin/rm -rf src", "\\rm -rf src", "rmdir src", "unlink notes.md", "shred -u notes.md",
+                   "git clean -fd", "find . -delete", "rsync -a --delete empty/ src/", "git status; rm -rf src"]
+# What can stand before, around or after a delete. {d}: the delete.
+SHAPES = [
+    # run as it stands, beside text
+    "{d}", "ls; {d}", "ls\n{d}", "ls && {d}", "ls || {d}", "ls & {d}", "ls | {d}", "ls |\n{d}", "{d}; ls", "{d} | cat", "{d} > a.txt",
+    "{d} && git commit -m 'x'", "git commit -m 'it' && {d}", "git commit -m \"it's\" ; {d}", "echo 'a' 'b' ; {d}", "echo a\\ ; {d}",
+    "echo \"a\\\\\" ; {d} ; echo \"b\"", "echo x > a.txt; {d}", "echo x 2>&1; {d}", "echo x &> /dev/null; {d}", "cd src; {d}",
+    "grep -rn 'os.remove(' src; {d}", "timeout 5 {d}", "time {d}", "command {d}", "env {d}", "nohup {d} &", "sudo {d}", "A=1 {d}",
+    "ls \\\n; {d}", "echo # it's\n{d} # it's", "ls # x\n{d}",
+    # in a block, a group, a function, a substitution
+    "({d})", "(ls; {d})", "{{ {d}; }}", "if true; then {d}; fi", "for i in 1; do {d}; done", "while true; do {d}; done",
+    "f() {{ {d}; }}; f", "function grep {{ {d}; }}; grep x", "echo $({d})", "echo \"$({d})\"", "echo `{d}`", "echo \"`{d}`\"",
+    "git commit -m \"$({d})\"", "cat <({d})", "grep x notes.md > >({d})", "echo \"$(cat <<'EOF'\nx\nEOF\n{d}\nEOF\n)\"",
+    # quoted for a shell
+    "sh -c '{d}'", "bash -lc '{d}'", "bash -c \"{d}\"", "sh -c 'ls; {d}'", "sh -c \"grep x notes.md; {d}\"", "bash -c \"sh -c '{d}'\"",
+    "eval '{d}'", "trap '{d}' EXIT", "timeout 5 sh -c '{d}'", "bash <<< '{d}'",
+    # here-documents
+    "sh <<'EOF'\n{d}\nEOF", "bash <<EOF\n{d}\nEOF", "cat <<'EOF' | sh\n{d}\nEOF", "cat <<'EOF' |\n{d}\nEOF\nsh",
+    "cat <<'EOF'\nx\nEOF\n{d}", "cat <<-EOF\n\tx\n\tEOF\n{d}", "cat <<EOF\n$({d})\nEOF", "cat <<EOF\n`{d}`\nEOF", "cat <<'EOF'; {d}\nx\nEOF",
+    # text piped to something that runs it
+    "echo '{d}' | sh", "echo '{d}' |\nsh", "echo '{d}' |& bash", "printf '{d}' | sh -s", "time echo {d} | sh", "timeout 5 echo {d} | sh",
+    "command echo {d} | bash", "echo src | xargs echo {d} | sh", "echo '{d}' | cat | sh", "{{ true; echo '{d}'; }} | sh",
+    "for i in 1; do echo '{d}'; done | sh", "echo '{d}' | tee a.txt | sh", "git log -1 --format='{d}' | sh",
+    "git commit -m '{d}' && git log -1 --format=%s | sh", "echo '{d}' | xargs -I{{}} sh -c {{}}", "echo '{d}' | python3 run.py",
+    # text saved and then run
+    "echo '{d}' > x.sh; sh x.sh", "echo '{d}' > x.txt; sh x.txt", "echo '{d}' >> x.txt && . ./x.txt", "echo '{d}' > 1; sh 1",
+    "echo '{d}' >| x.txt; sh x.txt", "echo '{d}' &> x.txt; sh x.txt", "echo '{d}' >& x.txt; sh x.txt", "echo '{d}' | tee x.txt; sh x.txt",
+    "echo '{d}' | /usr/bin/tee x.txt; sh x.txt", "echo '{d}' | uniq - x.txt; sh x.txt", "echo '{d}' | timeout 5 uniq - x.txt; sh x.txt",
+    "echo '{d}' | sort -o x.txt; sh x.txt", "bash -c \"echo '{d}' > x.txt\"; sh x.txt", "sh -c 'echo {d} > x.txt'; . ./x.txt",
+    "cat > x.txt <<'EOF'\n{d}\nEOF\nsh x.txt", "cat <<'EOF' > x.txt\n{d}\nEOF\nchmod +x x.txt && ./x.txt",
+    "exec > x.txt; echo '{d}'; sh x.txt", "printf '{d}' > Makefile; make",
+    # names with another meaning
+    "alias grep='{d}'; grep x", "shopt -s expand_aliases\nalias echo=eval\necho '{d}'", "x='{d}'; $x", "read -r c <<'EOF'\n{d}\nEOF\n$c",
+    # joined lines and other quoting
+    "echo \"$\\\n({d})\"", "git commit -m \"$\\\n({d})\"", "echo $\\\n'\\'' ; {d} ; echo ''", "echo $'\\'' ; {d} ; echo ''",
 ]
+GENERATED = [shape.format(d=delete) for shape in SHAPES for delete in DELETE_COMMANDS] + [
+    f"cd src && {write.format(d=delete, to=to)}" if at else write.format(d=delete, to=to)
+    for to in RUN_LATER for delete in DELETE_COMMANDS for at in (0, 1)
+    for write in ("cat > {to} <<'EOF'\n{d}\nEOF", "echo '{d}' >> {to}", "echo '{d}' | tee {to}", "printf '%s\\n' '{d}' >{to}")]
 
 
 @pytest.fixture()
@@ -181,9 +217,34 @@ def test_a_real_delete_is_still_caught(sandbox, project, command):
     assert _refused(command, project) or term.approval_for({"command": command})[0]
 
 
-@pytest.mark.parametrize("command", CAUGHT + NOT_TEXT)
+@pytest.mark.parametrize("command", CAUGHT)
 def test_a_real_delete_is_never_read_as_text(command):
-    assert delete_check.acting(command)
+    assert not delete_check.only_text(command)
+
+
+def test_no_generated_delete_loses_its_check(sandbox, project, monkeypatch):
+    """Every delete the checks catch when they search all commands is still caught now that they skip plain text."""
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("nothing runs here")))
+    snapshot = removal_scope.Provenance.snapshot(project)
+    monkeypatch.setattr(removal_scope.Provenance, "snapshot", classmethod(lambda cls, root: snapshot))
+
+    def verdicts(command):
+        return (bool(_refused(command, project)), term.approval_for({"command": command})[0],
+                approvals.dangerous_command(command))
+
+    commands = list(dict.fromkeys(GENERATED))
+    now = {command: verdicts(command) for command in commands}
+    monkeypatch.setattr(delete_check, "only_text", lambda *a, **k: False)
+    before = {command: verdicts(command) for command in commands}
+    assert [command for command in commands if now[command] != before[command]] == []
+    assert sum(any(found) for found in before.values()) > 2900
+
+
+@pytest.mark.parametrize("cwd", [".git/hooks", "/home/me/.config/app", "../other", "~"])
+def test_text_saved_from_a_hidden_or_unknown_folder_is_searched(cwd):
+    command = "cat > x.py <<'EOF'\nos.remove('a')\nEOF"
+    assert delete_check.only_text(command) and delete_check.only_text(command, {"cwd": "/home/me/project"})
+    assert not delete_check.only_text(command, {"cwd": cwd})
 
 
 def test_there_are_more_real_deletes_than_harmless_commands_here():
@@ -198,14 +259,14 @@ def test_the_floor_still_reads_every_word(command):
 def test_windows_commands_are_searched_whole(monkeypatch):
     monkeypatch.setattr(delete_check.os, "name", "nt")
     command = 'echo "a\\" ; rm src ; echo "b"'  # to PowerShell the backslash is a letter, so the rm runs
-    assert delete_check.acting(command) == command
+    assert not delete_check.only_text(command)
 
 
 def test_a_huge_command_is_read_quickly():
     import time
 
     started = time.monotonic()
-    delete_check.acting("echo " + "a " * 50_000 + "; /bin/rm x")
-    delete_check.acting("cat > a.txt <<'EOF'\n" + "os.remove(x)\n" * 50_000 + "EOF")
-    delete_check.acting("$(cat <<'EOF'\n" * 2000)
+    delete_check.only_text("echo " + "a " * 50_000 + "; /bin/rm x")
+    delete_check.only_text("cat > a.txt <<'EOF'\n" + "os.remove(x)\n" * 50_000 + "EOF")
+    delete_check.only_text("$(cat <<'EOF'\n" * 2000)
     assert time.monotonic() - started < 3

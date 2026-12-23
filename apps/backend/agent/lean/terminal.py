@@ -173,7 +173,7 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
 
     command = str(args.get("command") or args.get("cmd") or "")
     if resolved_mode() == "host":
-        if dangerous_command(command):
+        if dangerous_command(command, args):
             return True, "this command can change or delete things"
         if execution_mode() == "auto":
             # Auto fell back because Docker isn't running. Running on this PC was never the owner's choice,
@@ -185,7 +185,8 @@ def approval_for(args: dict[str, Any]) -> tuple[bool, str]:
         return True, "this runs directly on your PC, outside the sandbox"
     if args.get("network") and network_policy() == "ask":
         return True, "this command needs internet access"
-    command = delete_check.acting(command)  # words in a search, a message or a dry run delete nothing
+    if delete_check.only_text(command, args):
+        return False, ""  # words in a search, a message or a dry run delete nothing
     if _WORKSPACE_DESTRUCTIVE.search(command) or delete_check.deletes(command, _WORKSPACE_DESTRUCTIVE):
         return True, "this can delete or overwrite files in your project"
     return False, ""
