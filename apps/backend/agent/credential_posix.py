@@ -24,6 +24,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 MAGIC = b"ESK1"
@@ -31,6 +32,8 @@ KEYRING_BACKEND = "secret_service_aes256gcm"
 KEYFILE_BACKEND = "posix_keyfile_0600"
 _AAD = b"EchoSpeak.ConnectionCredential.v1|"
 _TIMEOUT = 15
+PAUSE_SECONDS = 30.0   # a keyring that didn't answer in time isn't asked again for this long
+_ASK_AGAIN_AT = 0.0
 _KEYS: dict[str, tuple[bytes, str]] = {}
 _LOCK = threading.Lock()
 
@@ -50,14 +53,19 @@ def _attributes(root: Path) -> list[str]:
 
 
 def _secret_tool(args: list[str], *, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    global _ASK_AGAIN_AT
     tool = shutil.which("secret-tool")
     if not tool:
         raise WrappingKeyUnavailable("secret-tool (libsecret) is not installed")
     if not os.getenv("DBUS_SESSION_BUS_ADDRESS") and not os.getenv("XDG_RUNTIME_DIR"):
         raise WrappingKeyUnavailable("there is no desktop session bus")
+    if time.monotonic() < _ASK_AGAIN_AT:
+        raise WrappingKeyUnavailable("the keyring did not answer a moment ago")
     try:
         return subprocess.run([tool, *args], input=stdin, capture_output=True, timeout=_TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            _ASK_AGAIN_AT = time.monotonic() + PAUSE_SECONDS
         raise WrappingKeyUnavailable(f"the keyring did not answer ({type(exc).__name__})") from exc
 
 
@@ -160,5 +168,7 @@ def open_sealed(root: Path, identifier: str, blob: bytes, backend: str) -> bytes
 
 
 def forget_cached_keys() -> None:
+    global _ASK_AGAIN_AT
     with _LOCK:
+        _ASK_AGAIN_AT = 0.0
         _KEYS.clear()

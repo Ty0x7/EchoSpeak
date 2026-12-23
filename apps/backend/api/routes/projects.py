@@ -10,7 +10,7 @@ from loguru import logger
 
 from config import config, read_runtime_override_payload, write_runtime_override_payload
 from agent.state import get_state_store
-from api.deps import _apply_thread_scope, get_agent, get_existing_agent
+from api.deps import _apply_thread_scope, _look_up_keys, get_agent, get_existing_agent
 
 router = APIRouter()
 
@@ -367,6 +367,7 @@ async def set_workspace(request: WorkspaceChangeRequest):
             raise HTTPException(status_code=400, detail=f"Path does not exist: {new_root}")
         if not new_root.is_dir():
             raise HTTPException(status_code=400, detail=f"Path is not a directory: {new_root}")
+        await _look_up_keys()
         config.file_tool_root = str(new_root)
         try:
             overrides = read_runtime_override_payload(include_secrets=True, migrate_legacy=True)

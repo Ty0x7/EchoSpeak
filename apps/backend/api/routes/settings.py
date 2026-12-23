@@ -38,6 +38,7 @@ from api.deps import (
     _ensure_session_model_binding,
     _is_lmstudio_only_enabled,
     _normalize_thread_id,
+    _look_up_keys,
     _read_runtime_settings,
     _reconcile_discord_bot_runtime,
     _reconcile_heartbeat_runtime,
@@ -521,6 +522,7 @@ def _settings_response() -> "SettingsResponse":
 @router.get("/settings", response_model=SettingsResponse)
 async def get_settings():
     """Return the effective settings (redacted) and the current override patch."""
+    await _look_up_keys()
     return _settings_response()
 
 
@@ -843,6 +845,7 @@ async def put_settings(req: Request):
     if rejected:
         raise HTTPException(status_code=422, detail="Not settings EchoSpeak knows: " + ", ".join(rejected))
     patch = _sanitize_incoming_settings(patch if isinstance(patch, dict) else {})
+    await _look_up_keys(patch)
     privacy_before = privacy_snapshot()
     try:
         _apply_settings_patch(patch)
@@ -1031,6 +1034,7 @@ async def get_provider_info(session_id: Optional[str] = Query(default=None)):
     """
     from agent.model_runtime import list_available_providers, resolve_model_profile
 
+    await _look_up_keys()
     if not _local_setup_chosen():
         await asyncio.to_thread(_autoconfigure_local_provider)
     providers = list_available_providers()
@@ -1315,6 +1319,7 @@ async def set_preset_context_window(req: Request):
         raise HTTPException(status_code=404, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    await _look_up_keys()
     try:
         _apply_settings_patch({"local": {"context_length": tokens}})
     except OSError as exc:
