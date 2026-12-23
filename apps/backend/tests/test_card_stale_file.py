@@ -58,7 +58,7 @@ def play(tmp_path, monkeypatch):
             shutil.rmtree(target) if target.is_dir() else target.unlink()
             return f"Deleted {a['path']}"
 
-        session = "stale-" + uuid.uuid4().hex[:8]
+        session = run.session = "stale-" + uuid.uuid4().hex[:8]
         box = Toolbox(toolsets=["none"], session_id=session, project_root=str(root))
         box.native = {name: NativeTool(name, "", {"type": "object"}, func)
                       for name, func in {"file_write": write, "file_edit": edit, "file_delete": delete}.items()}
@@ -299,3 +299,23 @@ def test_a_very_large_file_changed_with_its_save_time_put_back_is_noticed(tmp_pa
     big.write_text("after!")
     os.utime(big, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert big.stat().st_mtime_ns == stat.st_mtime_ns and file_changes.content_mark(big) != before
+
+
+@pytest.mark.parametrize("tool, args", [("file_write", {"path": "plan.md", "content": NEW}), ("file_delete", {"path": "plan.md"})])
+def test_with_the_real_tools_an_edit_is_kept_and_an_allowed_change_can_be_undone(play, monkeypatch, tool, args):
+    from agent import checkpoints, tools
+    from agent.tools import _tool_execution_context
+
+    def run(name, call):
+        _tool_execution_context.get()["allowed_tool_names"].append(name)
+        return getattr(tools, name).func(**call)
+
+    native = NativeTool
+    monkeypatch.setitem(globals(), "NativeTool", lambda name, text, schema, _: native(name, text, schema, lambda a: run(name, a)))
+    root, output, _ = play(tool, args, _owner_edits, work=True)
+    assert (root / "plan.md").read_text() == OWNER and "changed while its approval card was open" in output
+    shutil.rmtree(root)
+    root, output, errors = play(tool, args, lambda root: None, work=True)
+    assert not errors and (not (root / "plan.md").exists() if tool == "file_delete" else (root / "plan.md").read_text() == NEW), output
+    checkpoints.undo_last_change(play.session, str(root))
+    assert (root / "plan.md").read_text() == OLD
