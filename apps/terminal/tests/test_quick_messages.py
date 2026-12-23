@@ -182,7 +182,7 @@ def test_a_message_added_just_as_the_run_ends_starts_the_next_one(monkeypatch):
         await _say(tui, "one")
         tui.client.steer_refused = True
 
-        def ended(thread_id, message):                          # the run ended and the chat was left meanwhile
+        def ended(thread_id, message, request_id=""):           # the run ended and the chat was left meanwhile
             tui.run, tui.core.session = None, None
             raise ApiError(409, "no active run")
         tui.client.steer = ended
