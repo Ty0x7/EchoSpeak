@@ -376,15 +376,18 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
                 inline = part.get("inlineData") or {}
                 if inline.get("data") and str(inline.get("mimeType", "")).startswith("audio/pcm"):
                     audio({"kind": "pcm", "data": inline["data"], "mime_type": inline.get("mimeType", "audio/pcm;rate=24000")})
+                    seen["chars"] += 1      # no text to estimate from, but the reply has begun
                 if part.get("thought"):
                     thought = part.get("text", "")
                     turn.reasoning += thought
+                    seen["chars"] += len(thought)
                     if thought and on_reasoning:
                         on_reasoning(thought)
                 elif not transcribed:
                     text += part.get("text", "")
             if text:
                 turn.content += text
+                seen["chars"] += len(text)
                 if on_content:
                     on_content(text)
             if server.get("turnComplete"):

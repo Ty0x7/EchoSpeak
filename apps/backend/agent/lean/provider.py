@@ -742,7 +742,6 @@ class ChatClient:
         # agent can tell the user it can't look at the screenshot (owner, 15 Dec 2026), not an error.
         if has_visual and profile.get("vision") is False:
             self._text_only = True
-        self.partial = None
         raw_messages = messages
         # A model that is text-only, or already refused an image in this chat, gets text notes instead.
         messages = hydrate(messages, images=not getattr(self, "_text_only", False),

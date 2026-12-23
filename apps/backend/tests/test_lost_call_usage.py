@@ -246,3 +246,107 @@ def test_the_count_says_when_part_of_it_is_an_estimate(monkeypatch):
     assert any("in 2 calls, partly estimated." in e.get("note", "") for e in events)
     _, _, _, events, _ = _serve(monkeypatch, HALF_CALL + _row(finish="length") + REPORTED, DONE)
     assert any("in 2 calls." in e.get("note", "") for e in events) and "estimated" not in str([e.get("note") for e in events])
+
+
+# ── Gemini Live, and a call that is refused before it is made ───────────
+def _live(monkeypatch, *packets):
+    import websockets.sync.client
+    from agent import privacy
+    monkeypatch.setattr(privacy, "require", lambda *_a, **_k: None)
+    asked = []
+
+    class Socket:
+        def __init__(self, *_a, **_k):
+            asked.append(self)
+            self.rows = [{"setupComplete": {}}, *packets, {"error": {"code": 500, "message": "boom"}}]
+
+        def send(self, *_a):
+            pass
+
+        def recv(self, timeout=None):
+            return json.dumps(self.rows.pop(0))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(websockets.sync.client, "connect", Socket)
+    client = ChatClient(Endpoint("https://simulated.invalid/v1", "k", "gemini-live-simulated", "gemini", False))
+    meter = CloudMeter(0)
+    turn, _ = turn_for(client, [], cloud=meter, system_prompt="s" * 30_600)
+    turn.run("Do the work")
+    return meter, len(asked)
+
+
+@pytest.mark.parametrize("server, received", [
+    ({"outputTranscription": {"text": "y" * 340}}, 100),
+    ({"modelTurn": {"parts": [{"text": "y" * 340}]}}, 100),
+    ({"modelTurn": {"parts": [{"text": "y" * 340, "thought": True}]}}, 100),
+    ({"modelTurn": {"parts": [{"inlineData": {"mimeType": "audio/pcm", "data": "AAAA"}}]}}, 0)], ids=["transcript", "text", "thought", "audio"])
+def test_a_live_reply_that_began_and_then_failed_counts(monkeypatch, server, received):
+    meter, asked = _live(monkeypatch, {"serverContent": server})
+    assert meter.calls == asked >= 1 and meter.sent > 8_500 * asked and meter.received == received * asked
+
+
+def test_a_live_session_that_only_answers_with_an_error_costs_nothing(monkeypatch):
+    meter, asked = _live(monkeypatch)
+    assert asked >= 1 and (meter.calls, meter.total) == (0, 0)
+
+
+class _Work:
+    """A work budget that refuses every model call once `spent` is set."""
+    spent = False
+
+    def check(self, _context):
+        if self.spent:
+            raise PermissionError("Work budget exhausted")
+
+    def account(self, *_a):
+        pass
+
+
+def _after_one_paid_call(monkeypatch, *replies):
+    """A turn whose last call cost 9,000 tokens in and 700 out, and whose budget is then used up."""
+    from types import SimpleNamespace
+    _, meter, turn, events, asked = _serve(monkeypatch, *replies)
+    assert (meter.sent, meter.received, meter.calls) == (9_000, 700, 1)
+    turn.work_context = SimpleNamespace(coordinator=_Work())
+    turn._history_in_messages, turn.cancel = 0, threading.Event()
+    return turn, meter, events, asked
+
+
+STEPS = [{"role": "system", "content": "s"}, {"role": "user", "content": "go"}, *(
+    m for n in range(8) for m in ({"role": "assistant", "content": f"step {n}"}, {"role": "tool", "name": "work", "content": "x" * 400}))]
+
+
+def test_a_summary_that_is_refused_before_it_is_sent_costs_nothing(monkeypatch):
+    turn, meter, events, asked = _after_one_paid_call(monkeypatch, DONE)
+    turn.work_context.coordinator.spent = True
+    assert not turn._compact_turn([dict(m) for m in STEPS], keep_steps=3)
+    # Before: the cost of the call before it was still there, and was counted a second time.
+    assert len(asked) == 1 and (meter.sent, meter.received, meter.calls) == (9_000, 700, 1)
+    assert not [e for e in events if e["type"] == "side_usage"]
+
+
+def test_a_summary_that_was_sent_counts_its_own_cost_once(monkeypatch):
+    turn, meter, _, asked = _after_one_paid_call(monkeypatch, DONE, Dropped(_row({"content": "y" * 340})), DONE)
+    assert not turn._compact_turn([dict(m) for m in STEPS], keep_steps=3)
+    assert len(asked) == 2 and meter.calls == 2 and meter.received == 700 + 100 and 9_000 < meter.sent < 11_000
+    turn._compact_failures = 0
+    assert turn._compact_turn([dict(m) for m in STEPS], keep_steps=3)
+    assert len(asked) == 3 and meter.calls == 3 and meter.received == 700 + 100 + 700
+
+
+def test_a_step_that_is_refused_before_it_is_sent_costs_nothing(monkeypatch):
+    turn, meter, _, asked = _after_one_paid_call(monkeypatch, DONE)
+    work = turn.work_context.coordinator
+    checks = []
+
+    def check(_context):                    # the loop's own check passes; the one inside the call refuses
+        checks.append(1)
+        if len(checks) > 1:
+            raise PermissionError("Work budget exhausted")
+
+    work.check = check
+    with pytest.raises(PermissionError):
+        turn._call_model([{"role": "user", "content": "go"}], [], 2)
+    assert len(asked) == 1 and (meter.sent, meter.received, meter.calls) == (9_000, 700, 1)
