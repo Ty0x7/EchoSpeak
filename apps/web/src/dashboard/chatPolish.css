@@ -107,8 +107,6 @@
 /* ── Composer card (11.3): strip, text box and one tool row in a single card ── */
 .echo-root.echo-root .composer-card { display: flex; flex-direction: column; gap: 0; padding: 4px 6px 6px; border: 1px solid var(--es-line-2); border-radius: 16px; background: var(--es-surface-2); box-shadow: var(--es-sheen); transition: border-color var(--es-dur) var(--es-ease), box-shadow var(--es-dur) var(--es-ease); }
 .echo-root.echo-root .composer-card:focus-within { border-color: var(--es-line-3); box-shadow: var(--es-sheen), 0 0 0 4px rgba(var(--es-edge-rgb), calc(0.04 * var(--es-edge-k))); }
-/* The card's last row (theme/workspace.css orders it third): room below its text, and the text box's 16px side inset. */
-.echo-root.echo-root .composer-card .session-folder-strip { border: 0; background: transparent; padding: 6px 16px 9px; border-radius: 0; font-size: 10px; }
 .echo-root.echo-root .composer-card .input-field,
 .echo-root.echo-root .desktop-single-workspace .composer-card .input-field { border: 0 !important; background: transparent !important; box-shadow: none !important; border-radius: 0 !important; padding: 8px 8px 6px !important; min-height: 40px !important; }
 .echo-root.echo-root .composer-bottom { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 2px; }

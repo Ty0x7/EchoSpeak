@@ -1,4 +1,4 @@
-/* A new chat: who answers and where (NewChatBar.tsx), and the 8-bit Echo on the message box (ComposerEcho.tsx). */
+/* A new chat: who answers (NewChatBar.tsx), where a chat works (ProjectChip.tsx), and the 8-bit Echo on the message box (ComposerEcho.tsx). */
 .echo-root.echo-root .composer-card:has(.composer-echo) { position:relative; }
 .nc-bar { order:0; display:flex; flex-wrap:wrap; align-items:center; gap:7px; padding:11px 14px 2px; }
 .nc-word { color:var(--es-text-3); font:400 12.5px/1.4 var(--es-font); }
@@ -31,6 +31,33 @@
   .echo-root .conversation-welcome.has-echo { padding-inline:0; margin-bottom:52px; }
 }
 .welcome-title { min-height:1.3em; }
-.echo-root.echo-root .composer-card.is-new textarea.input-field { min-height:64px !important; }
-.nc-drop { order:0; border-radius:17px 17px 0 0; } .nc-drop.is-drop-active { background:var(--es-accent-soft); }
-.nc-provider { display:block; padding:4px 16px 0; }
+
+/* Where the chat works, in the tool row. When the row gets short, the model's name gives way first
+   (the header has it too), then the project's, then the labels. */
+.echo-root.echo-root .input-row { container:composer / inline-size; }
+.echo-root.echo-root .composer-card .composer-tools>* { flex:none; }
+.echo-root.echo-root .composer-card .composer-tools>.composer-model-trigger { flex:0 40 auto; min-width:76px; }
+.echo-root.echo-root .composer-card .composer-tools>.composer-tool:not(.composer-model-trigger,.composer-effort-trigger,.composer-permissions) { min-width:26px; padding:0 4px; }
+.echo-root.echo-root .composer-card :is(.composer-effort-trigger,.composer-permissions) { margin-left:2px; padding:0 5px 0 8px; gap:6px; }
+.echo-root.echo-root .composer-card :is(.composer-project-pick,.composer-model-trigger) { padding:0 4px; gap:6px; }
+.echo-root.echo-root .composer-card .composer-tools>.composer-project { flex:0 1 auto; display:inline-flex; align-items:center; min-width:62px; max-width:190px; margin-left:2px; padding-left:4px; border-left:1px solid var(--es-border-soft); }
+.echo-root.echo-root .composer-project-pick { min-width:0; }
+.composer-project-pick>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+:is(.composer-project-pick,.composer-model-trigger)>svg { flex:none; }
+.echo-root.echo-root .composer-card .composer-project-clear { flex:none; min-width:18px; width:18px; padding:0; }
+.composer-bottom.is-drop-active { background:var(--es-accent-soft); border-radius:0 0 17px 17px; }
+.composer-provider-error { order:0; padding:8px 16px 0; color:var(--es-warn); font:500 12px/1.4 var(--es-font); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@container composer (max-width:640px) { .echo-root .composer-permissions>span { display:none; } }
+@container composer (max-width:540px) {
+  .echo-root .composer-effort-trigger>:is(span,svg:last-child),.echo-root .composer-model-trigger>svg:last-child { display:none; }
+  .echo-root.echo-root .composer-card .composer-project-clear { display:none; }  /* "No project" in its list does the same */
+}
+/* A phone-wide window: one icon each. The header above has the model's and the project's name. */
+@container composer (max-width:400px) {
+  .echo-root.echo-root .composer-card .composer-tools>:is(.composer-tool,.composer-model-trigger,.composer-effort-trigger,.composer-permissions):is(button),
+  .echo-root.echo-root .composer-card .composer-project-pick { min-width:24px; margin:0; padding:0 3px; border:0; }
+  .echo-root.echo-root .composer-card .composer-tools>.composer-project { min-width:24px; margin:0; padding:0; border:0; }
+  .echo-root .composer-model-trigger>span:last-of-type,.composer-project-pick>:is(span,svg:last-child:not(:first-child)),.echo-root .composer-trailing .ctx { display:none; }
+  .echo-root.echo-root .composer-bottom { padding-inline:8px; gap:4px; }
+  .echo-root.echo-root .composer-bottom:has(.composer-steer) { flex-wrap:wrap; }
+}

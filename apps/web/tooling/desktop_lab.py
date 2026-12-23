@@ -116,6 +116,85 @@ def start(tmp: Path, model_url: str) -> tuple[list[subprocess.Popen], Api]:
     return [backend, web], api
 
 
+def project_place(page) -> list[int]:
+    """Where the project starts, from the left and from the bottom of the message box."""
+    return page.evaluate("""() => { const c = document.querySelector('.composer-card').getBoundingClientRect(), p = document.querySelector('.composer-project-pick').getBoundingClientRect();
+      return [Math.round(p.left - c.left), Math.round(c.bottom - p.bottom)]; }""")
+
+
+def one_tool_row(page) -> list[str]:
+    """What is wrong with the message box's tool row: a control on another line, outside the box, or over another one."""
+    return page.evaluate("""() => {
+      const card = document.querySelector('.composer-card').getBoundingClientRect(), bad = [];
+      const all = [...document.querySelectorAll('.composer-bottom button')].map(el => [el.getAttribute('aria-label') || el.innerText, el.getBoundingClientRect()]).filter(([, b]) => b.width);
+      const mid = b => (b.top + b.bottom) / 2, line = mid(document.querySelector('.composer-permissions').getBoundingClientRect());
+      for (const [name, b] of all) {
+        if (b.left < card.left || b.right > card.right || b.bottom > card.bottom) bad.push(name + ' is outside the box');
+        if (Math.abs(mid(b) - line) > 8) bad.push(name + ' is on another line');
+      }
+      all.forEach(([n, a], i) => all.slice(i + 1).forEach(([m, b]) => { if (a.right > b.left + 1 && b.right > a.left + 1 && a.bottom > b.top + 1 && b.bottom > a.top + 1) bad.push(n + ' is over ' + m); }));
+      const project = document.querySelector('.composer-project-pick').getBoundingClientRect();
+      const steer = document.querySelector('.send-button').getBoundingClientRect();
+      if (project.right > steer.left) bad.push('the project runs into Send');
+      if (project.width < 24) bad.push('the project is squeezed away');
+      return bad; }""")
+
+
+def project_row(page, api: Api, tmp: Path, checks: dict, notes: dict, out: Path) -> None:
+    """The project sits beside effort and permissions, whatever its name and the window's width."""
+    folder = tmp / "cwd" / "a-project-folder-with-a-very-long-name-that-cannot-fit"
+    folder.mkdir()
+    chat = api.call("POST", "/threads", {"title": "Long folder name", "source": "web"})["thread_id"]
+    api.call("POST", "/projects/attach-folder", {"path": str(folder), "trust_state": "trusted", "session_id": chat})
+    api.say(chat, "hello")
+    page.reload()
+    page.wait_for_selector("#es-sec-chats .cl-open", timeout=60000)
+    wrong: list[str] = []
+    for width in (1440, 1100, 900, 700, 560, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        if width == 1440:
+            page.locator("#es-sec-chats .cl-open", has_text="Long folder name").first.click()
+            page.wait_for_selector(".composer-project-clear", timeout=20000)
+            notes["box height, open chat"] = str(page.evaluate("() => document.querySelector('.composer-card').offsetHeight"))
+        page.wait_for_timeout(500)
+        wrong += [f"{width}: {problem}" for problem in one_tool_row(page)]
+        page.screenshot(path=str(out / f"12-long-name-{width}.png"))
+    notes["tool row"] = "; ".join(wrong) or "nothing wrong at any width"
+    checks["one tool row at every width, with a long project name"] = not wrong
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.locator(".composer-project-clear").click()
+    page.wait_for_function("() => document.querySelector('.composer-project-pick')?.innerText.trim() === 'No project'", timeout=10000)
+    row = next(r for r in api.call("GET", "/sessions/overview?limit=100")["items"] if r["thread_id"] == chat)
+    checks["the cross takes the chat out of its project"] = not row.get("project")
+
+
+FACES = """() => {
+  const rgb = c => (c.match(/\\d+(\\.\\d+)?/g) || []).slice(0, 3).map(Number), lum = c => { const [r, g, b] = rgb(c).map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+  const bad = [];
+  let blue = 0, white = 0;
+  for (const face of document.querySelectorAll('.lm-face')) {
+    const style = getComputedStyle(face), box = face.getBoundingClientRect();
+    if (!box.width) continue;
+    if (face.dataset.tone === 'light') { white++; if (style.backgroundImage !== 'none') bad.push('Echo is not white'); continue; }
+    const colours = style.backgroundImage.match(/rgb\\([^)]*\\)/g) || [];
+    if (!colours.length || !colours.every(c => { const [r, g, b] = rgb(c); return b > 200 && b > r + 80; })) { bad.push('an agent is not blue: ' + (face.closest('[class]').parentElement.className || '')); continue; }
+    blue++;
+    let around = face.parentElement;
+    while (around && /rgba\\(.*, 0\\)|transparent/.test(getComputedStyle(around).backgroundColor)) around = around.parentElement;
+    const behind = around ? lum(getComputedStyle(around).backgroundColor) : 0, darkest = Math.min(...colours.map(lum));
+    if ((darkest + .05) / (behind + .05) < 3) bad.push('an agent is hard to see on its background');
+  }
+  return [blue, white, bad]; }"""
+
+
+def dark_faces(page, where: str, seen: dict) -> None:
+    """In dark mode every agent is blue and at least 3 to 1 against what is behind it; Echo stays white."""
+    theme = page.evaluate("() => { const old = document.documentElement.getAttribute('data-es-theme'); document.documentElement.setAttribute('data-es-theme', 'dark'); return old; }")
+    page.wait_for_timeout(150)
+    seen[where] = page.evaluate(FACES)
+    page.evaluate("t => t === null ? document.documentElement.removeAttribute('data-es-theme') : document.documentElement.setAttribute('data-es-theme', t)", theme)
+
+
 def step_one(page, api: Api, agents: dict[str, str], contact: dict, checks: dict, notes: dict, out: Path) -> None:
     """Every chat has someone who answers: a new chat with Jarvis beside the one he already has, and the Agents page."""
     old_title = api.call("GET", f"/threads/{contact['thread_id']}")["title"]
@@ -123,7 +202,8 @@ def step_one(page, api: Api, agents: dict[str, str], contact: dict, checks: dict
     page.locator(".es-side-start .es-nav-new").click()
     page.wait_for_selector(".nc-bar", timeout=20000)
     page.wait_for_function("() => document.querySelector('.welcome-title')?.innerText.trim() === 'What should Echo do?'", timeout=20000)
-    checks["new chat: To Echo, in no project"] = page.locator(".nc-pick").all_inner_texts() == ["Echo", "No project"]
+    checks["new chat: To Echo, in no project"] = [page.locator(".nc-pick").inner_text(), page.locator(".composer-project-pick").inner_text()] == ["Echo", "No project"]
+    place = project_place(page)
     page.screenshot(path=str(out / "6-new-chat.png"))
 
     def clear_of_everything() -> list[str]:
@@ -142,17 +222,21 @@ def step_one(page, api: Api, agents: dict[str, str], contact: dict, checks: dict
     notes["Echo covered"] = ", ".join(covered) or "nothing"
     checks["the 8-bit Echo covers no text and no button"] = not covered
 
+    uncut = "() => { const s = document.querySelector('.composer-project-pick>span'); return s.scrollWidth <= s.clientWidth; }"
+    checks["'No project' is not cut off"] = page.evaluate(uncut)
     composer = page.locator("textarea").first
     composer.fill("Plan a weekend in Lisbon")
     page.locator(".nc-pick").first.click()
     page.wait_for_selector(".nc-menu", timeout=5000)
     page.screenshot(path=str(out / "7-who-should-answer.png"))
+    faces: dict[str, list] = {}
+    dark_faces(page, "left bar and picker", faces)
     page.locator(".nc-menu button", has_text="Jarvis").first.click()
     page.wait_for_function("() => document.querySelector('.welcome-title')?.innerText.trim() === 'What should Jarvis do?'", timeout=20000)
     checks["choosing Jarvis keeps what was typed"] = composer.input_value() == "Plan a weekend in Lisbon"
-    page.locator(".nc-pick").nth(1).click()
+    page.locator(".composer-project-pick").click()
     page.locator(".nc-menu button", has_text="work").first.click()
-    page.wait_for_function("() => document.querySelectorAll('.nc-pick')[1]?.innerText.trim() === 'work'", timeout=10000)
+    page.wait_for_function("() => document.querySelector('.composer-project-pick')?.innerText.trim() === 'work'", timeout=10000)
     composer.press("Enter")
 
     def jarvis_rows() -> list[dict]:
@@ -173,16 +257,25 @@ def step_one(page, api: Api, agents: dict[str, str], contact: dict, checks: dict
     checks["Jarvis answered, not Echo"] = page.locator(".lm-head .lm-name").all_inner_texts() == ["Jarvis"]
     checks["once it has started, who answers is fixed"] = page.locator(".nc-bar").count() == 0 and page.locator(".composer-echo").count() == 0
     page.screenshot(path=str(out / "8-jarvis-new-chat.png"))
+    dark_faces(page, "a chat with Jarvis", faces)
+    now = project_place(page)
+    checks["a short project name is not cut off"] = page.evaluate(uncut)
+    notes["project's place, new chat and started chat"] = f"{place} {now}"  # the names before it are cut to fit, so it may shift a little
+    checks["the project stays in the same row and place once the chat has started"] = now[1] == place[1] and abs(now[0] - place[0]) <= 40
 
     page.locator(".es-nav-item", has_text="Agents").click()
     page.wait_for_selector(".ap-card", timeout=10000)
     checks["Agents page: a card per agent"] = page.locator(".ap-card h2").all_inner_texts()[:1] == ["Echo"] and page.locator("article.ap-card").count() == len(agents)
     page.wait_for_timeout(500)
     page.screenshot(path=str(out / "9-agents.png"))
+    dark_faces(page, "Agents page", faces)
     page.get_by_role("button", name="Open Jarvis").click()
     page.wait_for_selector(".ap-two", timeout=10000)
     checks["Jarvis's page lists both chats"] = page.locator('section[aria-label="Chats with Jarvis"] .ap-line').count() == 2
     page.screenshot(path=str(out / "10-jarvis.png"))
+    dark_faces(page, "Jarvis's page", faces)
+    notes["dark faces, blue and white"] = "; ".join(f"{k}: {v[0]} and {v[1]} {', '.join(v[2])}".strip() for k, v in faces.items())
+    checks["dark mode: agents are blue and easy to see, Echo is white"] = all(v[0] and not v[2] for v in faces.values())
     page.locator('section[aria-label="Chats with Jarvis"] .ap-line', has_text="Main chat with Jarvis").click()
     page.wait_for_function("() => document.body.innerText.includes('who is on the team?')", timeout=20000)
     checks["the old chat opens from there"] = True
@@ -297,7 +390,8 @@ def main() -> int:
                 # trust question and the attach request are the app's own.
                 page.route("**/projects/pick-folder", lambda route: route.fulfill(
                     status=200, content_type="application/json", body=json.dumps({"path": str(second)})))
-                button = page.locator('.session-folder-strip button[title*="Choose or drop a local folder"]').first
+                page.locator(".composer-project-pick").click()
+                button = page.locator(".nc-menu .nc-last")
                 dropped = button.count() > 0
                 if dropped:
                     button.click()
@@ -309,6 +403,7 @@ def main() -> int:
                 notes["drop"] = f"dispatched={dropped} dialog={asked[:1]} stored={stored and stored.get('trust_state')}"
                 checks["Cancel stores it read-only (untrusted)"] = bool(stored) and stored.get("trust_state") != "trusted"
 
+                project_row(page, api, tmp, checks, notes, out)
                 step_one(page, api, agents, room, checks, notes, out)
 
                 page.set_viewport_size({"width": 390, "height": 844})

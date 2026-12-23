@@ -79,6 +79,7 @@ import { WelcomeTypewriter } from "./dashboard/WelcomeTypewriter";
 import { WelcomeTitle } from "./dashboard/WelcomeTitle";
 import { ComposerEcho } from "./dashboard/ComposerEcho";
 import { NewChatBar } from "./dashboard/NewChatBar";
+import { ProjectChip } from "./dashboard/ProjectChip";
 import { AgentsPage } from "./lean/AgentsPage";
 import { chatDetail, chatTitle, failedRoutines, type RoutineRow } from "./app/chatList";
 import { ChatThread } from "./dashboard/ChatThread";
@@ -2410,20 +2411,12 @@ export const Dashboard: React.FC<{
                     <LiveStatusPill live={streaming ? lean.live : null} onStop={stopActiveTurn} />
                     {/* One card: session strip, the text box, then tools · context · send */}
                     <ComposerInput
-                      start={newChat ? <NewChatBar agents={agents} room={activeRoom} projects={projects} projectId={activeProjectId}
-                        onAgent={(id) => chooseAgent(activeThreadId, id)} onSeveral={() => setRoomDialog({ open: true, room: null })}
-                        onProject={chooseProject} onFolder={() => attachFolder()} /> : undefined}
+                      start={newChat ? <NewChatBar agents={agents} room={activeRoom}
+                        onAgent={(id) => chooseAgent(activeThreadId, id)} onSeveral={() => setRoomDialog({ open: true, room: null })} /> : undefined}
                       mascot={newChat && !followUps.items.length && !followUps.unsent.length && !followUps.notice ? <ComposerEcho text={input} /> : undefined}
                       coding={mainPage === "code"}
-                      threads={threads} projects={projects} activeThreadId={activeThreadId}
-                      activeProjectId={activeProjectId} threadState={threadState} providerError={providerError || settingError}
-                      folderPathFromDrop={folderPathFromDrop} attachFolder={attachFolder} onRemoveFolder={async () => {
-                        const response = await fetch(`${apiBase}/projects/deactivate?thread_id=${encodeURIComponent(activeThreadId)}`, { method: "POST" });
-                        if (!response.ok) return;
-                        const data = await response.json();
-                        setActiveProjectId(""); setThreadState(data.thread_state || null);
-                        setThreads(items => items.map(item => item.id === activeThreadId ? { ...item, projectId: "" } : item));
-                      }}
+                      activeThreadId={activeThreadId} providerError={providerError || settingError}
+                      folderPathFromDrop={folderPathFromDrop} attachFolder={attachFolder}
                       textareaRef={textareaRef} input={input} onInput={updateComposerInput}
                       onSend={() => void (streaming ? queueFromComposer() : sendText())}
                       busy={streaming} onSteer={() => void steerFromComposer()}
@@ -2437,6 +2430,9 @@ export const Dashboard: React.FC<{
                       toolbar={
                         <ComposerToolbar apiBase={apiBase}
                           onPermissions={() => openSettingsAt("permissions")}
+                          project={<ProjectChip projects={projects} projectId={activeProjectId} disabled={!activeThreadId}
+                            folder={String(threadState?.workspace_root || threadState?.project_path || "")}
+                            onProject={chooseProject} onFolder={() => attachFolder()} />}
                           onProviderSettings={() => openSettingsAt("models")}
                           listening={listening} voicePhase={voicePhase} voiceNotice={voiceNotice}
                           voiceInputLevel={voiceInputLevel} startMic={() => void start()} stopMic={() => void stop()}
