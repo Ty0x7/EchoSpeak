@@ -328,7 +328,9 @@ def test_a_grant_to_copy_or_move_does_not_cover_replacing_something(monkeypatch,
     for args in ({"src": "a.md", "dst": "taken.md", "overwrite": True}, {"source": "a.md", "to": "taken.md", "overwrite": "true"},
                  {"src": "a.md", "dst": "folder", "overwrite": True}):
         ran, cards = play([], **args)
-        assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False and cards[0]["reason"] == NOTE, args
+        replaced = "folder/a.md" if args.get("dst") == "folder" else "taken.md"
+        assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False, args
+        assert cards[0]["reason"] == f"{NOTE}; it replaces the existing file {replaced}", args
 
 
 def test_replacing_a_file_has_no_new_card_in_the_default_mode(monkeypatch, tmp_path):
