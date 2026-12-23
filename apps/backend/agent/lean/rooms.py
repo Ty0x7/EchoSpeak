@@ -191,9 +191,20 @@ def get_room_store() -> RoomStore:
 
 
 _MENTION = re.compile(r"(?<![\w@])@([A-Za-z][\w-]{0,39})")
-# Plain-language ways of addressing the whole group, treated like @all.
+# Plain-language ways of addressing the whole group, treated like @all. "Everyone" only when it speaks to the
+# group: "write an email to everyone on the list" is a job for one agent, not a call to all of them.
+_ALL = r"(?:everyone|everybody)"
+_REPLY = r"(?:answer|reply|respond|say|give|share|introduce|vote|pick|tell|weigh\s+in|chime\s+in)"
 _EVERYONE = re.compile(
-    r"\b(each of you|all of you|every one of you|you all|y'?all|everyone|everybody|both of you|all three of you)\b",
+    r"\b(?:each of you|all of you|every one of you|you all|y'?all|both of you|all three of you)\b"
+    # "Everyone, quick vote", "Hi everyone!", "Everyone please answer"
+    rf"|(?:^|[.!?\n]\s*|\b(?:hi|hey|hello|ok|okay|thanks|thank you|good morning|good evening)\s+){_ALL}"
+    rf"(?=\s*(?:[,:;!?.\u2013\u2014-]|$)|\s+(?:please\s+)?{_REPLY}\b)"
+    # "What do you think, everyone?"
+    rf"|,\s*{_ALL}\s*[.!?]*\s*$"
+    # "What does everyone think?", "I want everyone to weigh in"
+    rf"|\b(?:does|do|would|did)\s+{_ALL}(?:\s+here)?\s+(?:think|say|suggest|recommend|prefer)\b"
+    rf"|\b(?:want|need|like)\s+{_ALL}(?:\s+here)?\s+to\s+{_REPLY}\b",
     re.IGNORECASE,
 )
 
