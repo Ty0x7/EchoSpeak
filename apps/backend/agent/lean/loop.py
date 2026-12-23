@@ -3807,7 +3807,8 @@ class LeanTurn:
         if not keys or name not in getattr(self.toolbox, "entries", {}):
             return ""
         try:
-            from agent.tools import _file_change_refusal, _safe_file_path, _tool_execution_context
+            from agent.tools import (_file_change_refusal, _kept_folder_refusal, _safe_file_path, _safe_item_path,
+                                     _tool_execution_context)
         except Exception:
             return ""
         # Under this conversation's own tool context (its attached project and folders), exactly as the tool runs.
@@ -3815,8 +3816,12 @@ class LeanTurn:
         try:
             for key in keys:
                 raw = str(args.get(key) or "")
-                if raw and _safe_file_path(raw) is None:
+                own = (name, key) in {("file_delete", "path"), ("file_move", "src")}  # these act on a link itself
+                item = (_safe_item_path if own else _safe_file_path)(raw) if raw else None
+                if raw and item is None:
                     return _file_change_refusal(raw, verb)
+                if own and item is not None and (kept := _kept_folder_refusal(item, "delete" if key == "path" else "move")):
+                    return kept
         except Exception:
             return ""
         finally:

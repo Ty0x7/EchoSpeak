@@ -92,6 +92,7 @@ class Side:
     binary: bool = False
     too_large: bool = False
     folder: bool = False
+    link: bool = False      # a symlink being moved or deleted itself; what it leads to stays
     sha256: str = ""
 
 
@@ -123,6 +124,13 @@ def read_side(path: Optional[Path]) -> Side:
         except UnicodeDecodeError:
             continue
     return Side(exists=True, binary=True, sha256=digest)
+
+
+def _item_side(path: Optional[Path]) -> Side:
+    """What moving or deleting ``path`` acts on: for a symlink the link, not the file it leads to."""
+    if path is not None and path.is_symlink():
+        return Side(exists=True, link=True)
+    return read_side(path)
 
 
 def file_digest(path: Path) -> str:
@@ -232,7 +240,9 @@ def build(*, path: Path, op: str, before: Side, after: Side, root: str = "", sta
     if move_from is not None:
         record["move_from"] = display_path(move_from, root)
     reason = withheld_reason
-    if before.folder or after.folder:
+    if before.link:
+        reason = reason or "a link; what it leads to is not touched"
+    elif before.folder or after.folder:
         reason = reason or "a folder"
     elif record["binary"]:
         reason = reason or "a binary file"
@@ -291,16 +301,43 @@ def _resolve(raw: Any) -> Optional[Path]:
         return None
 
 
+def _resolve_item(raw: Any) -> Optional[Path]:
+    """The item file_delete or file_move acts on (agent.tools._safe_item_path): a symlink stays the link."""
+    value = str(raw or "").strip()
+    try:
+        from agent.tools import _safe_item_path
+
+        return _safe_item_path(value)
+    except Exception:
+        return None
+
+
+def _move_ends(args: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
+    """(source, where file_move puts it: inside the destination when that is a folder)."""
+    src = _resolve_item(args.get("src") or args.get("source"))
+    raw = str(args.get("dst") or args.get("destination") or "").strip()
+    if src is None:
+        return None, _resolve(raw)
+    try:
+        from agent.tools import _landing_path
+
+        return src, _landing_path(src.name, raw)
+    except Exception:
+        return src, None
+
+
 def snapshot(name: str, args: dict[str, Any]) -> Optional[Snapshot]:
     """The file(s) a tracked call touches, read before it runs. Call inside the tool context."""
     if name not in TRACKED or not isinstance(args, dict):
         return None
     if name == "file_move":
-        src = _resolve(args.get("src") or args.get("source"))
-        dst = _resolve(args.get("dst") or args.get("destination"))
+        src, dst = _move_ends(args)
         if dst is None:
             return None
-        return Snapshot(name, dst, read_side(dst), src, read_side(src))
+        return Snapshot(name, dst, read_side(dst), src, _item_side(src))
+    if name == "file_delete":
+        path = _resolve_item(args.get("path") or args.get("file_path"))
+        return Snapshot(name, path, _item_side(path)) if path is not None else None
     path = _resolve(args.get("path") or args.get("file_path"))
     if path is None:
         return None
@@ -392,16 +429,15 @@ def proposed(name: str, args: dict[str, Any], root: str = "") -> Optional[dict[s
         return None
     try:
         if name == "file_move":
-            src = _resolve(args.get("src") or args.get("source"))
-            dst = _resolve(args.get("dst") or args.get("destination"))
+            src, dst = _move_ends(args)
             if dst is None:
                 return None
-            side = read_side(src)
+            side = _item_side(src)
             return build(path=dst, op="move", before=side, after=side, root=root, status="proposed", move_from=src)
-        path = _resolve(args.get("path") or args.get("file_path"))
+        path = (_resolve_item if name == "file_delete" else _resolve)(args.get("path") or args.get("file_path"))
         if path is None:
             return None
-        before = read_side(path)
+        before = _item_side(path) if name == "file_delete" else read_side(path)
         if name == "file_delete":
             return build(path=path, op="delete", before=before, after=Side(), root=root, status="proposed")
         if name == "file_write":

@@ -214,6 +214,7 @@ _FAILURE_PREFIXES = (
     # The rest of agent/tools.py (review R5: 93 failure messages in 36 tools counted as success,
     # among them "Email send failed: …"). Exact starts, never a keyword anywhere: file and page
     # content returned by a tool can begin with any word.
+    "destination already exists", "path is a directory. set recursive",  # file_move, file_copy, file_delete
     "file not found", "path not found", "source path not found", "workspace path not found",
     "cwd not found", "original email", "email send failed", "email reply failed", "email read failed",
     "email search failed", "email get_thread failed", "discord bot client not available",
