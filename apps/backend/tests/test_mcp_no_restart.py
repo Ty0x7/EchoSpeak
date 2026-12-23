@@ -1,0 +1,141 @@
+"""Opening a chat must not restart the MCP servers other chats are using."""
+
+import json
+import sys
+import textwrap
+import threading
+import time
+
+import pytest
+
+from agent import mcp_client, mcp_trust
+from agent.mcp_client import get_mcp_manager, reset_mcp_manager
+from agent.tool_registry import ToolRegistry
+from api import deps
+from config import config
+
+SERVER = textwrap.dedent("""
+    import json, os, sys, time
+    for line in sys.stdin:
+        message = json.loads(line)
+        if "id" not in message:
+            continue
+        method, params = message.get("method"), message.get("params") or {}
+        if method == "initialize":
+            result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "t", "version": "1"}}
+        elif method == "tools/list":
+            result = {"tools": [{"name": n, "description": n, "inputSchema": {"type": "object", "properties": {}}}
+                                for n in ("slow", "die")]}
+        elif method == "tools/call":
+            if params["name"] == "die":
+                os._exit(1)
+            open(sys.argv[1], "w").close()
+            time.sleep(1.5)
+            result = {"content": [{"type": "text", "text": "FINISHED"}]}
+        else:
+            result = {}
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+""")
+
+
+@pytest.fixture(autouse=True)
+def clean_manager(monkeypatch):
+    monkeypatch.setattr(mcp_trust, "check", lambda name, raw: "trusted")
+    monkeypatch.setattr(mcp_trust, "tools_ok", lambda name, tools: True)
+    reset_mcp_manager()
+    yield
+    reset_mcp_manager()
+
+
+@pytest.fixture
+def servers(tmp_path):
+    script = tmp_path / "server.py"
+    script.write_text(SERVER)
+    return {name: {"command": sys.executable, "args": [str(script), str(tmp_path / f"{name}-called")],
+                   "transport": "stdio", "enabled": True, "timeout_s": 10} for name in ("one", "two")}
+
+
+def _open_chat(servers):
+    """What a new chat's agent does (agent/core.py)."""
+    return get_mcp_manager().initialize_servers(json.loads(json.dumps(servers)), force=False)
+
+
+def test_opening_a_second_chat_keeps_the_servers_and_a_running_call(monkeypatch, servers, tmp_path):
+    monkeypatch.setattr(config, "mcp_servers", servers)
+    with deps._agent_pool_lock:
+        deps._agent_pool.clear()
+    try:
+        deps.get_agent("mcp-chat-a")
+        manager = get_mcp_manager()
+        first = dict(manager.sessions)
+        assert sorted(first) == ["one", "two"] and all(s.state.running for s in first.values())
+        answer = []
+        call = threading.Thread(target=lambda: answer.append(manager.call("mcp__one__slow", {})))
+        call.start()
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "one-called").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        deps.get_agent("mcp-chat-b")
+
+        call.join(10)
+        assert "FINISHED" in answer[0]
+        assert manager.sessions == first
+        assert ToolRegistry.get("mcp__one__slow") is not None and manager.loaded_tool_count == 4
+    finally:
+        with deps._agent_pool_lock:
+            deps._agent_pool.clear()
+
+
+def test_only_the_server_that_changed_restarts(servers):
+    _open_chat(servers)
+    manager = get_mcp_manager()
+    one, two = manager.sessions["one"], manager.sessions["two"]
+
+    servers["two"]["timeout_s"] = 20
+    _open_chat(servers)
+    assert manager.sessions["one"] is one and one.state.running
+    assert manager.sessions["two"] is not two and not two.state.running
+    assert manager.sessions["two"].state.running and manager.loaded_tool_count == 4
+
+    del servers["two"]
+    status = _open_chat(servers)
+    assert [row["name"] for row in status["servers"]] == ["one"] and manager.sessions["one"] is one
+    assert ToolRegistry.get("mcp__two__slow") is None and manager.loaded_tool_count == 2
+
+
+def test_approving_and_signing_in_still_restart(servers):
+    _open_chat(servers)
+    manager = get_mcp_manager()
+    one = manager.sessions["one"]
+    status = manager.initialize_servers(servers)   # what those routes and a privacy change call
+    assert manager.sessions["one"] is not one and not one.state.running
+    assert status["running_count"] == 2
+
+
+def test_a_server_that_died_comes_back_with_the_next_chat(servers):
+    _open_chat(servers)
+    manager = get_mcp_manager()
+    one, two = manager.sessions["one"], manager.sessions["two"]
+    assert json.loads(manager.call("mcp__one__die", {}))["isError"] is True
+    _open_chat(servers)
+    assert manager.sessions["one"].state.running and not one.state.running
+    assert manager.sessions["two"] is two and two.state.running   # and only that one
+    assert "FINISHED" in manager.call("mcp__one__slow", {})
+
+
+def test_a_server_that_cannot_start_does_not_hold_up_every_new_chat(monkeypatch, servers):
+    starts = []
+    real = mcp_client.MCPSession.start
+    monkeypatch.setattr(mcp_client.MCPSession, "start",
+                        lambda self: starts.append(self.state.name) or (self.state.name == "one" and real(self)))
+    servers["off"] = {**servers["two"], "enabled": False}
+    _open_chat(servers)
+    _open_chat(servers)
+    assert starts == ["one", "two"]
+
+    manager = get_mcp_manager()
+    manager._tried["two"] -= mcp_client.RETRY_SECONDS   # later, the next new chat tries it again
+    _open_chat(servers)
+    assert starts == ["one", "two", "two"]
