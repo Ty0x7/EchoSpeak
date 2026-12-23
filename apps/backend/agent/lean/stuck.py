@@ -14,7 +14,7 @@ least one of its calls did one of these:
 
 Waiting on a running process is neither progress nor a lack of it: it never stops a turn, and the agent is told after
 every WAIT_NOTE checks in a row that showed nothing new. A server never ends, so checking on one does not excuse
-another call of the same step that brought nothing. A call that was not run (the same one again, arguments nobody
+another call of the same step that brought nothing, and neither does a sleep. A call that was not run (the same one again, arguments nobody
 can read) or that only updates the checklist is a step without progress. A call the owner stopped, or a question they
 left unanswered, says nothing about the agent and is not counted. A turn is stuck after STOP_AT steps in a row without
 progress (LOOKUP_STOP while it only looks things up: that ends in an answer), or when a window of WINDOW steps held
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 import threading
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -56,12 +57,73 @@ _PROSE = (".md", ".txt", ".rst", ".adoc", ".tex", ".csv", ".json", ".yaml", ".ym
 _FAILED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:failed|failures?|failing|errors?)\b|\b(?:failed|failures|errors)\s*[=:]\s*(\d+)")
 _PASSED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:passed|passing)\b|\bpassed\s*[=:]\s*(\d+)")
 _ONLY_SAYS = re.compile(r"(?i)^\s*(?:(?:echo|printf|true|:|sleep|date)\b[^|;&<>]*(?:&&|;|$)\s*)+$")
-_SLEEPS = re.compile(r"\s*sleep\s+[\d.]+[smh]?\s*(?:$|[;&\n])")
+_SECONDS = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
+_NO_FILE = re.compile(r"\s(?:[12]?>>?|&>)\s*/dev/null(?=\s|$|[;&|])|\s2>&1(?=\s|$|[;&|])")   # output thrown away or joined
+_LOOKS = frozenset("cat cd cut du echo egrep fgrep file grep head jq ls nl pgrep printf ps pwd sleep stat tail test tr true wc [".split())
+_CURL_FLAGS = re.compile(r"-[sSfLIikv]+|--(?:silent|show-error|fail|location|head|include|insecure|verbose)")
 
 
-def sleeps(command: str) -> bool:
-    """A command that waits first: `sleep 60`, `sleep 30 && tail build.log`."""
-    return bool(_SLEEPS.match(command))
+def _only_looks(words: list[str]) -> bool:
+    """One simple command that shows something and can't write a file, send anything or start another program."""
+    name, rest = words[0], words[1:]
+    if name == "date":
+        return all(word.startswith("+") for word in rest)
+    if name == "sed":
+        return (len(rest) > 1 and rest[0] == "-n" and bool(re.fullmatch(r"[\d$]+(?:,[\d$]+)?p", rest[1]))
+                and not any(word.startswith("-") for word in rest[2:]))
+    if name == "tail" and any(re.match(r"-[a-z]*f|--(?:follow|retry)", word, re.I) for word in rest):
+        return False                                # it never ends, so each one would stay behind in the background
+    if name != "curl":
+        return name in _LOOKS and not (name == "file" and any(word.startswith(("-C", "--compile")) for word in rest))
+    words, urls = iter(rest), 0
+    for word in words:                              # a plain GET: every option is one of these, or it isn't one
+        if word in {"-m", "--max-time", "--connect-timeout"}:
+            if not _SECONDS.fullmatch(next(words, "")):
+                return False
+        elif word in {"-o", "--output"}:
+            if next(words, "") != "/dev/null":
+                return False
+        elif word in {"-w", "--write-out"}:
+            if "%output" in next(words, "%output"):
+                return False
+        elif re.match(r"(?i)https?://|(?:localhost|127\.0\.0\.1)\b", word):
+            urls += 1
+        elif not _CURL_FLAGS.fullmatch(word):
+            return False
+    return urls > 0
+
+
+def sleeps_then_looks(command: str) -> bool:
+    """A command that waits a second or more and then at most looks: `sleep 60`, `sleep 30 && tail build.log`. It may run
+    as often as the agent likes, so anything not known to be harmless is not one of these."""
+    text = str(command or "")
+    if any(mark in text for mark in ("`", "$(", "${")):
+        return False
+    lexer = shlex.shlex(_NO_FILE.sub(" ", text).replace("\n", " ; "), posix=True, punctuation_chars=";&|<>()")
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:                              # an unclosed quote
+        return False
+    parts: list[list[str]] = [[]]
+    joins: list[str] = []
+    for word in words:
+        if word and set(word) <= set(";&|<>()"):
+            if word not in {";", "&&", "||", "|"}:
+                return False
+            joins.append(word)
+            parts.append([])
+        else:
+            parts[-1].append(word)
+    if parts and not parts[-1] and joins and joins[-1] == ";":
+        parts.pop()
+    if not all(parts):
+        return False
+    first = next((at for at, part in enumerate(parts) if part[0] != "cd"), 0)
+    wait = _SECONDS.fullmatch(parts[first][1]) if parts[first][0] == "sleep" and len(parts[first]) == 2 else None
+    if wait is None or float(wait[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[wait[2]] < 1:
+        return False
+    return not set(joins[:first + 1]) - {";", "&&"} and all(_only_looks(part) for part in parts)
 
 
 def _count(pattern: re.Pattern, text: str) -> Optional[int]:

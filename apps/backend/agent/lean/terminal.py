@@ -1606,11 +1606,16 @@ def process_state(process_id: str, session_id: str) -> Optional[tuple[bool, str]
         return None
 
 
-def job_running(session_id: str, process_id: str = "") -> str:
-    """The command of a background job of this session (or this one) that still runs and will end; '' without one."""
+def job_running(session_id: str, process_id: str = "", servers: bool = False) -> str:
+    """The command of a background job of this session (or this one) that still runs and will end; '' without one.
+    `servers`: one that never ends will do too. A sleep that moved to the background is no job: it would wait for
+    itself."""
+    from agent.lean import stuck
+
     try:
         return next((p.command for p in session_processes(session_id)
-                     if not p.server and p.id == (process_id or p.id) and _process_alive(p)), "")
+                     if (servers or not p.server) and p.id == (process_id or p.id)
+                     and not stuck.sleeps_then_looks(p.command) and _process_alive(p)), "")
     except Exception:
         logger.debug("Looking for a running job failed", exc_info=True)
         return ""

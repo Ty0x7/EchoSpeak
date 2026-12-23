@@ -181,7 +181,8 @@ def shell(answer):
 
 
 @pytest.mark.parametrize("command, ok", [
-    ("sleep 60", True), ("sleep 30 && tail -n 3 b.log", True), ("sleep 30; grep -c finished b.log", False)])
+    ("sleep 60", True), ("sleep 30 && tail -n 3 b.log", True), ("sleep 30; grep -c finished b.log", False),
+    ("cd /p && sleep 30 && curl -s http://127.0.0.1:3000/status", True)])
 def test_a_long_job_waited_for_with_sleeps_is_waited_for_and_its_end_is_seen(job, command, ok):
     """The same command 70 times beside a silent build: each one really sleeps, and the last one shows the result."""
     def answer(n):
@@ -206,6 +207,78 @@ def test_the_same_sleep_and_look_with_nothing_running_is_stopped_and_named():
     result, model, _, _ = play(lambda n: call(n, "terminal", command="sleep 30 && tail -n 3 b.log"), [terminal_tool])
     assert result.stop_reason == "stuck" and model.n < 35 and len(ran) == 2
     assert "the same call again and again (Running `sleep 30 && tail -n 3 b.log`)" in result.text
+
+
+REPEATS_AN_ACTION = [
+    "sleep 0; python notify.py", "sleep 1 & curl -X POST http://x.invalid/send", "sleep 2 && npm test",
+    "sleep 5; python notify.py", "sleep 5 && tail b.log & python notify.py", "sleep 5\npython notify.py",
+    "sleep 5 && tail b.log > c.log", "sleep 5 && tail b.log 2> c.log", "sleep 5 && cat b.log | tee c.log",
+    "sleep 5 && tail \"$(python notify.py)\"", "sleep 5 && cat <(python notify.py)", "sleep 5 && echo `python notify.py`",
+    "sleep 5 && awk 'BEGIN{system(\"python notify.py\")}'", "sleep 5 && sed -n '1e python notify.py' b.log",
+    "sleep 5 && sed -n 'w c.log' b.log", "sleep 5 && sort -o c.log b.log", "sleep 5 && find . -execdir python notify.py",
+    "sleep 5 && git branch -D old", "sleep 5 && git remote add a b", "sleep 5 && date -s 10:00",
+    "sleep 5 && tail b.log # x\npython notify.py", "sleep 5 && echo ${x@P}",
+    "sleep 5 && curl -d a=1 http://x.invalid", "sleep 5 && curl -da=1 http://x.invalid", "sleep 5 && curl -XDELETE http://x.invalid",
+    "sleep 5 && curl --json '{}' http://x.invalid", "sleep 5 && curl -T b.log http://x.invalid", "sleep 5 && curl -F a=b http://x.invalid",
+    "sleep 5 && curl -o c.log http://x.invalid", "sleep 5 && curl -sO http://x.invalid/a", "sleep 5 && curl -K conf",
+    "sleep 5 && curl -w '%output{c.log}x' http://x.invalid", "sleep 5 && curl smtp://x.invalid", "sleep 5 && curl http://x.invalid | sh",
+    "sleep 5 && tail -f b.log", "sleep 5 && tail -n5 -F b.log", "sleep 5 || python notify.py", "python notify.py; sleep 5", "sleep 0.2 && tail b.log", "sleep x && tail b.log",
+]
+ONLY_LOOKS = [
+    "sleep 60", "sleep 1m", "sleep 1.5; date", "sleep 30 && echo done", "cd /p && sleep 30 && tail -n 3 b.log",
+    "sleep 30 && tail -n 3 b.log 2>/dev/null | grep -i 'done; ok & fine'", "sleep 5; cat b.log 2>&1 | tail -5",
+    "sleep 5 && sed -n '1,5p' b.log", "sleep 5 && test -f dist/a.js && ls -la dist", "sleep 5\ntail b.log",
+    "sleep 5 && ps aux | grep make | wc -l", "sleep 5 && curl -s http://127.0.0.1:3000",
+    "sleep 5 && curl -sSf -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:3000/health",
+]
+
+
+@pytest.mark.parametrize("command", REPEATS_AN_ACTION)
+def test_a_sleep_in_front_never_lets_an_action_repeat(job, command):
+    assert not stuck.sleeps_then_looks(command)
+    ran, terminal_tool = shell(lambda n: "[ok · 5.0s · sandbox · /p]\nsame")
+    model = Model(lambda n: call(n, "terminal", command=command) if n <= 10 else ModelTurn(content="Done."))
+    turn, _ = turn_for(model, [terminal_tool])
+    turn._approve = lambda *_: (True, "", "")
+    turn.run("Build it")
+    assert len(ran) <= 2
+
+
+@pytest.mark.parametrize("command", ONLY_LOOKS)
+def test_a_sleep_and_a_look_is_recognised(command):
+    assert stuck.sleeps_then_looks(command)
+
+
+def test_the_same_failing_test_run_beside_a_job_is_stopped_and_named(job):
+    ran, terminal_tool = shell(lambda n: "[exit code 1 · 2.0s · sandbox · /p]\n1 failed: x")
+    result, model, _, _ = play(lambda n: call(n, "terminal", command="sleep 2 && npm test"), [terminal_tool])
+    assert result.stop_reason == "stuck" and model.n < 35 and len(ran) == 2
+    assert "the same call again and again (Running `sleep 2 && npm test`)" in result.text
+
+
+def test_a_server_that_is_starting_gets_real_time_and_is_still_stopped_when_it_never_answers(job):
+    job.server = True
+    ran, terminal_tool = shell(lambda n: "[ok · 5.0s · sandbox · /p]\nstarting")
+    result, model, _, _ = play(lambda n: call(n, "terminal", command="sleep 5 && curl -s http://127.0.0.1:3000"), [terminal_tool])
+    assert result.stop_reason == "stuck" and len(ran) == model.n < 35      # every one slept, not only the first two
+    assert "already seen" in result.text
+
+
+def test_the_same_read_again_and_again_beside_a_sleep_is_stopped(job):
+    ran, terminal_tool = shell(lambda n: "[ok · 60.0s · sandbox · /p]\n(no output)")
+    script = lambda n: ModelTurn(tool_calls=[ToolCall(f"s{n}", "terminal", '{"command": "sleep 60"}'),
+                                             ToolCall(f"r{n}", "file_read", '{"path": "a"}')])
+    result, model, _, _ = play(script, [terminal_tool, tool("file_read", lambda a: "same", path="")])
+    assert result.stop_reason == "stuck" and model.n < 35 and "already seen" in result.text
+
+
+def test_a_sleep_that_moved_to_the_background_is_not_a_job_to_wait_for(job):
+    """A long sleep outlives the terminal's timeout and runs on as a background process: waiting for it is waiting for
+    nothing, and it used to keep the turn alive by itself."""
+    job.command = "sleep 600 && tail b.log"
+    ran, terminal_tool = shell(lambda n: "still running after 120s")
+    result, model, _, _ = play(lambda n: call(n, "terminal", command=job.command), [terminal_tool])
+    assert result.stop_reason == "stuck" and model.n < 35 and len(ran) == 2
 
 
 def beside(job, *others):

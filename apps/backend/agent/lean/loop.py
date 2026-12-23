@@ -2145,7 +2145,7 @@ class LeanTurn:
                 call_counts[signature] = 0   # its contents changed, however it was changed: not a repeat
             if name == "process_output" and self._process_moved(signature, args):
                 call_counts[signature] = 0   # it ended or printed something: refusing the check would hide that
-            if name in TERMINAL_READERS and self._job_slept_for(args):
+            if name in TERMINAL_READERS and self._job_slept_for(args, servers=True):
                 call_counts[signature] = 0   # refused, it would not sleep: the wait became a spin, and its end was hidden
             call_counts[signature] = call_counts.get(signature, 0) + 1
             self._calls_total[signature] = self._calls_total.get(signature, 0) + 1
@@ -3772,16 +3772,20 @@ class LeanTurn:
             self.drift.call(args, ok, output, files, new=new, check=name in CHECK_TOOLS and not _shell_read(command),
                             created=[path for path in files if made is not None and made.created(Path(path))])
 
-    def _job_slept_for(self, args: dict[str, Any]) -> str:
-        """The background job of this chat that a command starting with a sleep waits for; '' when it isn't one, or
-        nothing is running. A server never ends, so sleeping beside one waits for nothing."""
+    def _job_slept_for(self, args: dict[str, Any], servers: bool = False) -> str:
+        """The background job of this chat that a command waits for by sleeping and then looking; '' when it does
+        anything else, or nothing is running. A server never ends: sleeping beside one (`servers`) really sleeps each
+        time, so that one still starting gets the time, but it isn't waiting."""
         from agent.lean import terminal
 
-        return terminal.job_running(self.session_id) if stuck.sleeps(str(args.get("command") or args.get("cmd") or "")) else ""
+        if not stuck.sleeps_then_looks(str(args.get("command") or args.get("cmd") or "")):
+            return ""
+        return terminal.job_running(self.session_id, servers=servers)
 
     def _waits(self, name: str, args: dict[str, Any], output: str) -> tuple[bool, bool]:
-        """(whether a call only waits for something still running, whether that is a job that will end): a check on a
-        process that is alive, or a command that sleeps first while a background job of this chat runs."""
+        """(whether a call only waits for something still running, whether that also covers a useless call beside it):
+        a check on a process that is alive, or a command that sleeps and looks while a background job of this chat runs.
+        Only a check on a job that will end covers another call."""
         from agent.lean import terminal
 
         if name == "process_output":
@@ -3794,7 +3798,7 @@ class LeanTurn:
                 self.session_id, str(args.get("process_id") or args.get("id"))))
         if name in TERMINAL_READERS and (job := self._job_slept_for(args)):
             self._waiting_for = f"`{' '.join(job.split())[:160]}`"
-            return True, True
+            return True, False
         return False, False
 
     def _paid_stop(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
