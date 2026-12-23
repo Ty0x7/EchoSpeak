@@ -453,6 +453,24 @@ def _safe_item_path(path: str) -> Optional[Path]:
     return item if _safe_file_path(f"{item.parent}/") is not None else None
 
 
+def _kept_folder_refusal(item: Path, verb: str) -> str:
+    """The refusal for deleting or moving away a folder everything else is in, or "": the project, an allowed folder, the
+    home folder, EchoSpeak's own data, and every folder above one of them. ``item`` is what the call really names, so no
+    spelling gets around it; a link to such a folder is only a link, unless the folder is known by the link's own path."""
+    context = _tool_execution_context.get() or {}
+    raw = [context.get("project_root"), context.get("workspace_root"), getattr(config, "file_tool_root", "")]
+    bases = [Path(str(place)).expanduser().absolute() for place in raw if str(place or "").strip()]
+    bases += [Path.home(), _file_tool_root(), _desktop_root(), Path(DATA_DIR).absolute(), *_file_tool_extra_roots(),
+              *_file_tool_roots()]
+    for base in bases:
+        for place in {base, *base.parents, base.resolve(), *base.resolve().parents}:
+            if item == place or (not item.is_symlink() and item.exists() and place.exists() and os.path.samefile(item, place)):
+                return (f"Failed to {verb}: {item} is the project folder, an allowed folder, the home folder or a folder "
+                        "that contains one of them. File tools never delete or move those. Nothing was changed. Tell the "
+                        "user, who can do it themselves.")
+    return ""
+
+
 def _landing_path(name: str, dst: str) -> Optional[Path]:
     """Where moving or copying an item called ``name`` to ``dst`` puts it: inside ``dst`` when that is a folder, as mv and cp do and as
     the overwrite guard (agent/lean/overwrite_scope.py) checks. None when that place isn't allowed."""
@@ -1249,7 +1267,7 @@ def file_move(src: str, dst: str, overwrite: bool = False) -> str:
     if denial := _mutation_precondition_denial("file_move"):
         return denial
     try:
-        if refused := _landing_refusal(src_p, final, overwrite, "move"):
+        if refused := _kept_folder_refusal(src_p, "move") or _landing_refusal(src_p, final, overwrite, "move"):
             return refused
         final.parent.mkdir(parents=True, exist_ok=True)
         # Parent preparation may be slow or externally observable. Revalidate
@@ -1338,6 +1356,8 @@ def file_delete(path: str, recursive: bool = False) -> str:
     try:
         if denial := _mutation_precondition_denial("file_delete"):
             return denial
+        if refused := _kept_folder_refusal(target, "delete"):
+            return refused
         if target.is_symlink():
             # The link itself, never what it leads to. No checkpoint: undo would write over that file.
             led_to = target.resolve()

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from agent import checkpoints
-from agent.lean import evidence, file_changes, overwrite_scope
+from agent.lean import evidence, file_changes, overwrite_scope, removal_scope
 from agent.lean.toolbox import looks_failed
 from agent.tools import _tool_execution_context, file_copy, file_delete, file_move
 from config import config
@@ -176,6 +176,87 @@ def test_undo_brings_an_overwritten_file_back_without_losing_the_new_one(root, t
     assert _tree(root)["new.jpg"] == "new" and _tree(root)["old.jpg"] == "old"
 
 
+@pytest.mark.parametrize("tool", MOVERS, ids=IDS)
+def test_undo_after_replacing_a_binary_file_gives_both_back_byte_for_byte(root, tool):
+    new, old = b"\xff\xd8\xff\xe0NEW\x00\x81\x82\r\n", b"\x89PNG\r\n\x1a\nOLD\x00\x90"
+    (root / "a.bin").write_bytes(new)
+    (root / "b.bin").write_bytes(old)
+    tool.func("a.bin", "b.bin", overwrite=True)
+    assert (root / "b.bin").read_bytes() == new
+    for _ in range(2 if tool is file_move else 1):  # a copy's source never changed
+        assert "Successfully" in checkpoints.undo_last_change("legacy", str(root))
+    assert (root / "a.bin").read_bytes() == new and (root / "b.bin").read_bytes() == old
+
+
+# ── the folders everything else is in ───────────────────────────────────────────────────────────────────────────────
+def _spellings(folder: Path, root: Path) -> list[str]:
+    """Ways to write ``folder`` from the project ``root``, through a link, "..", and a closing slash or dot."""
+    up = os.path.relpath(folder, root / "Photos")
+    return [str(folder), f"{folder}/", f"way/{up}", f"way/{up}/.", f"Photos/{up}", f"{root}/way/{up}/", f"way/../way/{up}"]
+
+
+@pytest.mark.parametrize("which", ["project", "home", "above home", "above project", "extra root"])
+def test_no_tool_removes_the_project_an_allowed_folder_or_the_home_folder(root, tmp_path, monkeypatch, which):
+    home, extra = tmp_path / "home", tmp_path / "home" / "extra" / "allowed"
+    extra.mkdir(parents=True)
+    (extra / "f.txt").write_text("f")
+    (root / "way").symlink_to("Photos")
+    monkeypatch.setattr(config, "file_tool_root", str(tmp_path), raising=False)
+    monkeypatch.setattr(config, "file_tool_extra_roots", [str(extra)], raising=False)
+    monkeypatch.setitem(_tool_execution_context.get(), "strict_scope", which == "project")
+    folder = {"project": root, "home": home, "above home": tmp_path, "above project": home,
+              "extra root": extra.parent}[which]
+    for path in _spellings(folder, root) + ([str(extra)] if which == "extra root" else []):
+        _refused(tmp_path, file_delete, path, recursive=True)
+        for dst in (str(tmp_path / "gone"), "Photos", "new.jpg", "way/deeper"):
+            _refused(tmp_path, file_move, path, dst, overwrite=True)
+        for dst in ("Photos", "new.jpg", "way/deeper"):  # into itself, or in place of a file
+            _refused(tmp_path, file_copy, str(root) if which == "extra root" else path, dst, overwrite=True)
+
+
+@pytest.mark.parametrize("tool", MOVERS, ids=IDS)
+def test_nothing_is_put_in_place_of_the_project(root, tool, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "file_tool_root", str(tmp_path), raising=False)
+    monkeypatch.setitem(_tool_execution_context.get(), "strict_scope", False)
+    (root / "way").symlink_to("Photos")
+    (tmp_path / "proj").write_text("a file called like the project")
+    _refused(tmp_path, tool, str(tmp_path / "proj"), str(tmp_path / "home"), overwrite=True)
+    tool.func(str(tmp_path / "proj"), "way/..", overwrite=True)  # onto the project: inside it
+    assert (root / "proj").read_text() == "a file called like the project" and (root / "Photos" / "one.jpg").exists()
+
+
+def test_a_link_to_the_project_can_be_deleted_and_the_project_stays(root):
+    before = _tree(root)
+    (root / "self").symlink_to(root)
+    file_delete.func("self", recursive=True)
+    assert _tree(root) == before
+
+
+def test_a_home_folder_that_is_itself_a_link_is_kept(root, tmp_path, monkeypatch):
+    (tmp_path / "me").symlink_to(tmp_path / "home")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "me"))
+    monkeypatch.setattr(config, "file_tool_root", str(tmp_path), raising=False)
+    monkeypatch.setitem(_tool_execution_context.get(), "strict_scope", False)
+    _refused(tmp_path, file_delete, str(tmp_path / "me"), recursive=True)
+    _refused(tmp_path, file_move, str(tmp_path / "me"), str(tmp_path / "you"))
+
+
+def test_dot_dot_after_a_link_is_judged_where_it_really_leads(root):
+    """way -> deep/inner, so way/../x is deep/x. The guards read it as x in the project, which isn't there."""
+    (root / "deep" / "inner").mkdir(parents=True)
+    (root / "deep" / "x.txt").write_text("the user's own")
+    (root / "way").symlink_to("deep/inner")
+    removing = removal_scope.removal("file_delete", {"path": "way/../x.txt"}, root)
+    assert removing.targets == [root / "deep" / "x.txt"]
+    for command in ("rm way/../x.txt", "rm way/../x.*"):
+        assert removal_scope.removal("terminal", {"command": command}, root).targets == [root / "deep" / "x.txt"]
+    args = {"src": "new.jpg", "dst": "way/../x.txt", "overwrite": True}
+    assert overwrite_scope.overwrite("file_move", args, root).replaced == [root / "deep" / "x.txt"]
+    # The shell's own cd drops the link's name instead: `cd way/..` stays in the project.
+    (root / "x.txt").write_text("another")
+    assert overwrite_scope.overwrite("terminal", {"command": "cd way/.. && echo hi > x.txt"}, root).replaced == [root / "x.txt"]
+
+
 # ── links ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("leads_to", ["new.jpg", "Photos", "gone"])
 def test_deleting_a_link_removes_the_link_only(root, leads_to):
@@ -288,6 +369,8 @@ def test_a_link_outside_the_project_is_refused_before_the_card(root):
     assert "outside the folders" in ask("file_delete", {"path": link})
     assert "outside the folders" in ask("file_move", {"src": link, "dst": "x"})
     assert ask("file_copy", {"src": link, "dst": "x"}) == ask("file_delete", {"path": "alias"}) == ""
+    for name, args in (("file_delete", {"path": "Photos/.."}), ("file_move", {"src": ".", "dst": "x"})):
+        assert "never" in ask(name, args)
 
 
 # ── what already worked ─────────────────────────────────────────────────────────────────────────────────────────────
