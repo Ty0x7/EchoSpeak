@@ -2043,15 +2043,21 @@ class LeanTurn:
             if answer_only and tools:
                 options["tool_choice"] = "none"
             self._restore_slot(endpoint, step)
-            turn = self.client.stream_turn(
-                sent_messages,
-                tools=tools or None,
-                on_reasoning=on_reasoning,
-                on_content=on_content,
-                cancel=self.cancel,
-                temperature=self.temperature,
-                **options,
-            )
+            try:
+                turn = self.client.stream_turn(
+                    sent_messages,
+                    tools=tools or None,
+                    on_reasoning=on_reasoning,
+                    on_content=on_content,
+                    cancel=self.cancel,
+                    temperature=self.temperature,
+                    **options,
+                )
+            except Exception as exc:
+                self._count_lost_call(sent_messages, tools, exc=exc)
+                raise
+            if not turn.usage:
+                self._count_lost_call(sent_messages, tools, turn=turn)
             if unjoined and start:
                 unjoined = ""
                 on_content(carry_on(self._cut_answer, start))
@@ -3801,10 +3807,39 @@ class LeanTurn:
         return self.cloud.stop_before(int(_estimate_tokens(messages, tools) * getattr(self, "_token_scale", 1.0)),
                                       self._paid_as)
 
-    def _count_paid(self, prompt: int, completion: int) -> None:
+    def _count_lost_call(self, messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]], *,
+                         exc: Optional[BaseException] = None, turn: Optional[ModelTurn] = None) -> None:
+        """Count a call that raised, or came back without its usage: the provider was paid for it all the same.
+
+        What the provider reported counts. For a paid model the rest is estimated: the conversation as
+        sent, and what arrived, or the whole output limit for a call cut off there. A request that was refused, or never
+        got through, costs nothing. Only the totals: it isn't charged to a work budget or judged as waste, so nothing
+        new can stop a local model, or a turn with no limit set."""
+        endpoint = getattr(self.client, "endpoint", None)
+        cut = isinstance(exc, ToolCallCutOff)
+        seen = getattr(self.client, "partial", None)
+        if seen is None and not cut and not (turn is not None and (turn.content or turn.reasoning or turn.tool_calls)):
+            return
+        seen = seen or {}
+        prompt, completion = int(seen.get("prompt") or 0), int(seen.get("completion") or 0)
+        estimated = cloud_spend.paid(endpoint) and not (prompt and completion)
+        if estimated:
+            text = f"{turn.content}{turn.reasoning}{''.join(c.arguments or '' for c in turn.tool_calls)}" if turn else ""
+            chars = max(int(seen.get("chars") or 0), len(text))
+            prompt = prompt or int(_estimate_tokens(messages, tools or []) * getattr(self, "_token_scale", 1.0))
+            completion = completion or (settings.max_output_tokens(endpoint) if cut else int(chars / 3.4))
+        if not prompt and not completion:
+            return
+        for key, tokens in (("prompt", prompt), ("completion", completion), ("total", prompt + completion)):
+            self.usage[key] += tokens
+        self._count_paid(prompt, completion, judged=False)
+        self.emit({"type": "side_usage", "kind": "cut_off" if cut else "failed" if exc is not None else "unreported",
+                   "prompt": prompt, "completion": completion, "estimated": bool(estimated)})
+
+    def _count_paid(self, prompt: int, completion: int, *, judged: bool = True) -> None:
         if getattr(self, "cloud", None) is None or not cloud_spend.paid(getattr(self.client, "endpoint", None)):
             return
-        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", ""))
+        near = self.cloud.add(prompt, completion, getattr(self, "_paid_as", "") if judged else "")
         self.emit({"type": "cloud_usage", "sent": self.cloud.sent, "received": self.cloud.received,
                    "limit": self.cloud.limit, "near_limit": near})
 
@@ -4844,7 +4879,10 @@ class LeanTurn:
             with work_scope(self.work_context), self._span("context.compact", steps=len(steps) - keep_steps, input_chars=len(body)):
                 turn = self.client.stream_turn([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=700, cancel=self.cancel)
             summary = str(turn.content or "").strip()
-        except Exception:
+            if not turn.usage:
+                self._count_lost_call([{"role": "user", "content": prompt}], [], turn=turn)
+        except Exception as exc:
+            self._count_lost_call([{"role": "user", "content": prompt}], [], exc=exc)
             logger.debug("Lean turn compaction failed", exc_info=True)
             self._compact_failures += 1
             return False

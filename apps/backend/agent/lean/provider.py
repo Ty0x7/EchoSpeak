@@ -659,6 +659,9 @@ class ChatClient:
         # low/medium/high set its depth. Dropped automatically if rejected.
         self.reasoning_effort = reasoning_effort
         self._live = None
+        # What the current call has cost so far ("prompt" and "completion" as the provider reports them, "chars" that
+        # arrived), for a call that ends without a reply. None until the provider accepts it: a refusal costs nothing.
+        self.partial: Optional[dict[str, int]] = None
         self.on_audio = None
         timeout = settings.request_timeout_seconds()
         self._http = httpx.Client(
@@ -705,6 +708,7 @@ class ChatClient:
         tool_choice: Optional[str] = None,
     ) -> ModelTurn:
         from agent.lean.observations import hydrate
+        self.partial = None
         has_visual = any(message.get("observations") for message in messages)
         profile = capability_profile(self.endpoint.provider, self.endpoint.model)
         # A text-only model never gets pixels: the turn goes on with a note that says so, so the
@@ -835,6 +839,7 @@ class ChatClient:
             if response.status_code >= 400:
                 detail = response.read().decode("utf-8", errors="ignore")[:800]
                 raise ProviderError(response.status_code, detail.replace(self.endpoint.api_key, "[redacted]") if self.endpoint.api_key else detail, self.endpoint.provider)
+            seen = self.partial = {"prompt": 0, "completion": 0, "chars": 0}
             for line in response.iter_lines():
                 if cancel is not None and cancel.is_set():
                     turn.finish_reason = "cancelled"
@@ -861,6 +866,7 @@ class ChatClient:
                         "completion": int(usage.get("completion_tokens") or 0),
                         "total": int(usage.get("total_tokens") or 0),
                     }
+                    seen.update(prompt=turn.usage["prompt"], completion=turn.usage["completion"])
                 stalled = False
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
@@ -868,6 +874,7 @@ class ChatClient:
                         protocol_reasoning.append(delta["reasoning_content"])
                     emit_reasoning(str(delta.get("reasoning_content") or delta.get("reasoning") or ""))
                     text = delta.get("content")
+                    seen["chars"] += len(str(delta.get("reasoning_content") or delta.get("reasoning") or "")) + len(str(text or ""))
                     if isinstance(text, str) and text:
                         visible, hidden = scrubber.feed(text)
                         emit_reasoning(hidden)
@@ -909,6 +916,7 @@ class ChatClient:
                                 slot["name"] += name
                         if function.get("arguments"):
                             slot["arguments"] += str(function["arguments"])
+                            seen["chars"] += len(str(function["arguments"]))
                     if choice.get("finish_reason"):
                         turn.finish_reason = str(choice["finish_reason"])
                 if stalled and not partial_calls and not turn.finish_reason:
