@@ -77,7 +77,9 @@ use its own model (**Settings › Agents**), so a small local model can chat whi
 
 ## 3. Chat
 
-- **New chat** in the sidebar starts a Session. Every Session keeps its own history,
+- **New chat** in the sidebar (Ctrl+N in the desktop app) starts a Session with Echo. Before the first message, the line
+  above the text box chooses who answers and in which project; after it, who answers stays the same. **Agents** shows each
+  agent, what it is doing and all its chats: an agent can have many, and its check-ins arrive in the main one. Every Session keeps its own history,
   summary and model.
 - Echo keeps working (calling tools) until the task is done. If a long task reaches the step
   limit it says what it finished and shows **Continue**.

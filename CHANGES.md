@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Desktop: every chat has someone who answers.** A new chat says who it is to and in which project, with Echo chosen; pick another agent before the first message and the chat is theirs. An agent can have many chats, each named after its topic, and the long chat you already have with an agent stays as it is ("Main chat with Jarvis"), where its check-ins keep arriving. The left bar has one list: what needs you first, then today, the past 7 days and earlier. Agents moved from that list to their own page, with what each one is doing, its chats, its routines and its groups. The 8-bit Echo stands on the message box of a new chat, and stands still when the system asks for reduced motion.
+
 Deletes now ask first however they are spelled. `/bin/rm`, `\rm`, `"rm"`, an alias, `sh -c 'rm …'`, `python -c "shutil.rmtree(…)"`, `npx rimraf`, `git -C dir clean` and `rsync --delete` could run with no approval card, both in the sandbox and with commands set to run on this PC. A plain `rm` given by its full path is now also held to what you asked to remove (#452). A script file that deletes (`python cleanup.py`) is still not seen.
 
 ## v11.18.15 — Safer actions after outside content, one place to see where commands run, a Tasks checklist, and backup and restore

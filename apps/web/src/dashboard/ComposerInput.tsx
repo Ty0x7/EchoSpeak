@@ -35,27 +35,37 @@ type ComposerInputProps = {
   onSteer?(): void;
   /** Shown above the text box: queued follow-ups. */
   queue?: React.ReactNode;
+  /** A new chat: who answers and the project (NewChatBar), above the text. It replaces the folder line below. */
+  start?: React.ReactNode;
+  /** Stands on the top edge of the box (ComposerEcho). */
+  mascot?: React.ReactNode;
 };
 
 export function ComposerInput({ threads, projects, activeThreadId, activeProjectId, threadState,
   providerError, folderPathFromDrop, attachFolder, onRemoveFolder, textareaRef, input, onInput, onSend,
-  activeRoom, roomMembers, mention, setMention, messages, providerInfo, toolbar, busy, onSteer, queue, coding }: ComposerInputProps) {
+  activeRoom, roomMembers, mention, setMention, messages, providerInfo, toolbar, busy, onSteer, queue, coding, start, mascot }: ComposerInputProps) {
   const [folderDropActive, setFolderDropActive] = useState(false);
   // Chat is model-first: outside a room (and outside Code, where Echo works) the model is who's working.
   const agentName = activeRoom?.kind === "group" ? "The team" : roomMembers[0]?.name || (coding ? "Echo" : modelDisplayName(providerInfo?.model || ""));
+  // A folder can be dropped on the line that shows the project, wherever that line is.
+  const dropTarget = {
+    onDragEnter: (event: React.DragEvent) => { event.preventDefault(); setFolderDropActive(true); },
+    onDragOver: (event: React.DragEvent) => { event.preventDefault(); event.dataTransfer.dropEffect = "link"; setFolderDropActive(true); },
+    onDragLeave: (event: React.DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setFolderDropActive(false); },
+    onDrop: (event: React.DragEvent) => { event.preventDefault(); setFolderDropActive(false); void attachFolder(folderPathFromDrop(event) || undefined); },
+  };
   return (
                     <>
                     {/* Above the row, never inside it: .input-row is a no-wrap flex row and would squeeze the card. */}
                     {queue}
                     <div className="input-row">
-                      <div className="composer-input-stack composer-card">
-                        <div
+                      <div className={`composer-input-stack composer-card${start ? " is-new" : ""}`}>
+                        {mascot}
+                        {start ? <div className={folderDropActive ? "nc-drop is-drop-active" : "nc-drop"} {...dropTarget}>{start}
+                          {providerError ? <span role="status" className="nc-error nc-provider">{providerError}</span> : null}</div> : <div
                           className={"session-folder-strip" + (folderDropActive ? " is-drop-active" : "")}
                           aria-label="Session and Project folder attachment. Drop a local folder here to create or select its Project."
-                          onDragEnter={(event) => { event.preventDefault(); setFolderDropActive(true); }}
-                          onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "link"; setFolderDropActive(true); }}
-                          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setFolderDropActive(false); }}
-                          onDrop={(event) => { event.preventDefault(); setFolderDropActive(false); const path = folderPathFromDrop(event); if (path) void attachFolder(path); else void attachFolder(); }}
+                          {...dropTarget}
                         >
                           <span className="composer-session-name" style={{ whiteSpace: "nowrap" }}>
                             Session: <b style={{ color: "rgba(var(--es-ink-rgb), 0.8)" }}>{threads.find(t => t.id === activeThreadId)?.name || activeThreadId}</b>
@@ -113,7 +123,7 @@ export function ComposerInput({ threads, projects, activeThreadId, activeProject
                               {providerError}
                             </span>
                           ) : null}
-                        </div>
+                        </div>}
                         <textarea
                           ref={textareaRef}
                           className="input-field"

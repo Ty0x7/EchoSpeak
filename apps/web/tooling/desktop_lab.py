@@ -2,8 +2,12 @@
 
 Checks the unified desktop experience end to end (docs/research/agent-first.md):
 
-- one conversation list (no Chat / Agents / Code switch), each row with who answers, project and state;
-- the terminal's filters (All / Echo / Agents / This project);
+- one list of chats (no Chat / Agents / Code switch), each row with who answers, project and state;
+- the terminal's filters (Everyone / Only Echo / Other agents / This project);
+- a new chat: who answers and which project are chosen in the message box, an agent gets a second chat of its own
+  with its own title, and its first chat stays as it was;
+- the 8-bit Echo on the message box: beside the text, over no button, still with reduced motion;
+- the Agents page: a card per agent, and one agent's chats;
 - the header: agent · model · project · approval mode, for Echo and for a named agent;
 - a message sent from the desktop lands in the conversation that is open (read back from the backend);
 - a conversation started elsewhere (the terminal's API path) appears in the desktop list;
@@ -112,6 +116,89 @@ def start(tmp: Path, model_url: str) -> tuple[list[subprocess.Popen], Api]:
     return [backend, web], api
 
 
+def step_one(page, api: Api, agents: dict[str, str], contact: dict, checks: dict, notes: dict, out: Path) -> None:
+    """Every chat has someone who answers: a new chat with Jarvis beside the one he already has, and the Agents page."""
+    old_title = api.call("GET", f"/threads/{contact['thread_id']}")["title"]
+    old_said = len(api.history(contact["thread_id"]))
+    page.locator(".es-side-start .es-nav-new").click()
+    page.wait_for_selector(".nc-bar", timeout=20000)
+    page.wait_for_function("() => document.querySelector('.welcome-title')?.innerText.trim() === 'What should Echo do?'", timeout=20000)
+    checks["new chat: To Echo, in no project"] = page.locator(".nc-pick").all_inner_texts() == ["Echo", "No project"]
+    page.screenshot(path=str(out / "6-new-chat.png"))
+
+    def clear_of_everything() -> list[str]:
+        return page.evaluate("""() => {
+          const echo = document.querySelector('.composer-echo').getBoundingClientRect(), hit = [];
+          for (const el of document.querySelectorAll('.welcome-title>span, .welcome-typewriter>span:last-child, .input-bar button, .input-bar textarea, .panel-header button')) {
+            const box = el.getBoundingClientRect();
+            if (box.width && box.right > echo.left && box.left < echo.right && box.bottom > echo.top + 1 && box.top < echo.bottom - 1) hit.push(el.className || el.innerText || el.tagName);
+          }
+          return hit; }""")
+
+    covered: set[str] = set()
+    for _ in range(24):  # through his steps, bounces and hops, while the text types itself
+        covered.update(clear_of_everything())
+        page.wait_for_timeout(250)
+    notes["Echo covered"] = ", ".join(covered) or "nothing"
+    checks["the 8-bit Echo covers no text and no button"] = not covered
+
+    composer = page.locator("textarea").first
+    composer.fill("Plan a weekend in Lisbon")
+    page.locator(".nc-pick").first.click()
+    page.wait_for_selector(".nc-menu", timeout=5000)
+    page.screenshot(path=str(out / "7-who-should-answer.png"))
+    page.locator(".nc-menu button", has_text="Jarvis").first.click()
+    page.wait_for_function("() => document.querySelector('.welcome-title')?.innerText.trim() === 'What should Jarvis do?'", timeout=20000)
+    checks["choosing Jarvis keeps what was typed"] = composer.input_value() == "Plan a weekend in Lisbon"
+    page.locator(".nc-pick").nth(1).click()
+    page.locator(".nc-menu button", has_text="work").first.click()
+    page.wait_for_function("() => document.querySelectorAll('.nc-pick')[1]?.innerText.trim() === 'work'", timeout=10000)
+    composer.press("Enter")
+
+    def jarvis_rows() -> list[dict]:
+        rows = (api.call("GET", "/sessions/overview?limit=100") or {}).get("items") or []
+        return [r for r in rows if r["agents"][0]["id"] == agents["jarvis"] and r["kind"] == "agent" and r["message_count"] > 0]
+
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and not (len(jarvis_rows()) == 2 and all(r["status"] == "idle" for r in jarvis_rows())):
+        time.sleep(0.5)
+    rows = jarvis_rows()
+    fresh = next((r for r in rows if r["thread_id"] != contact["thread_id"]), {})
+    notes["Jarvis chats"] = " | ".join(f"{r['title']} [{(r['project'] or {}).get('name', '-')}]" for r in rows)
+    checks["Jarvis has two chats"] = len(rows) == 2
+    checks["the new one is named after its topic, in its project"] = bool(fresh) and fresh["title"] not in ("", "Jarvis", "New Session") and (fresh["project"] or {}).get("name") == "work"
+    checks["Jarvis answered in it"] = any("weekend in Lisbon" in h for h in api.history(fresh["thread_id"])) if fresh else False
+    checks["his first chat is as it was"] = (api.call("GET", f"/threads/{contact['thread_id']}")["title"], len(api.history(contact["thread_id"]))) == (old_title, old_said)
+    page.wait_for_timeout(1500)
+    checks["once it has started, who answers is fixed"] = page.locator(".nc-bar").count() == 0 and page.locator(".composer-echo").count() == 0
+    page.screenshot(path=str(out / "8-jarvis-new-chat.png"))
+
+    page.locator(".es-nav-item", has_text="Agents").click()
+    page.wait_for_selector(".ap-card", timeout=10000)
+    checks["Agents page: a card per agent"] = page.locator(".ap-card h2").all_inner_texts()[:1] == ["Echo"] and page.locator("article.ap-card").count() == len(agents)
+    page.wait_for_timeout(500)
+    page.screenshot(path=str(out / "9-agents.png"))
+    page.get_by_role("button", name="Open Jarvis").click()
+    page.wait_for_selector(".ap-two", timeout=10000)
+    checks["Jarvis's page lists both chats"] = page.locator('section[aria-label="Chats with Jarvis"] .ap-line').count() == 2
+    page.screenshot(path=str(out / "10-jarvis.png"))
+    page.locator('section[aria-label="Chats with Jarvis"] .ap-line', has_text="Main chat with Jarvis").click()
+    page.wait_for_function("() => document.body.innerText.includes('who is on the team?')", timeout=20000)
+    checks["the old chat opens from there"] = True
+
+    page.emulate_media(reduced_motion="reduce")
+    page.locator(".es-side-start .es-nav-new").click()
+    page.wait_for_selector(".composer-echo", timeout=20000)
+    page.wait_for_timeout(600)
+    place = "() => { const e = document.querySelector('.composer-echo .px-jump').getBoundingClientRect(); return [e.x, e.y, e.width, e.height].join() }"
+    seen = set()
+    for _ in range(10):
+        seen.add(page.evaluate(place))
+        page.wait_for_timeout(300)
+    checks["reduced motion: Echo stands still, the text is there at once"] = len(seen) == 1 and page.locator(".welcome-title").inner_text().strip() == "What should Echo do?"
+    page.emulate_media(reduced_motion="no-preference")
+
+
 def main() -> int:
     from playwright.sync_api import sync_playwright
 
@@ -143,7 +230,7 @@ def main() -> int:
                 page.on("pageerror", lambda exc: errors.append(str(exc)))
                 page.goto(f"http://127.0.0.1:{APP_PORT}/app", wait_until="domcontentloaded")
                 try:
-                    page.wait_for_selector(".es-scope-chips", timeout=60000)
+                    page.wait_for_selector(".cl-row", timeout=60000)
                 except Exception:
                     page.screenshot(path=str(out / "0-failed-to-load.png"))
                     (out / "0-failed-to-load.txt").write_text(page.inner_text("body")[:4000] + "\n\nERRORS:\n" + "\n".join(errors))
@@ -155,18 +242,18 @@ def main() -> int:
                 checks["no Chat / Agents / Code switch"] = page.locator('[role="tablist"][aria-label="Environment"]').count() == 0
                 checks["one list: Echo, project and Jarvis conversations"] = all(t in body for t in ("Week 53 parser", "Release notes for 11.14", "Jarvis"))
                 checks["rows say who answers and the project"] = "Echo · work" in body
-                checks["filters shown"] = all(page.locator(".es-scope-chips button", has_text=t).count() == 1 for t in ("All", "Echo", "Agents"))
-                checks["Workbench entry"] = page.locator(".es-nav-item", has_text="Workbench").count() == 1
+                checks["filters shown"] = page.locator(".cl-head option").all_inner_texts()[:3] == ["Everyone", "Only Echo", "Other agents"]
+                checks["Agents is a page, not a second list"] = page.locator(".es-nav-item", has_text="Agents").count() == 1 and page.locator("#es-sec-agents").count() == 0
 
-                page.locator(".es-scope-chips button", has_text="Agents").click()
+                page.locator(".cl-head select").select_option("agents")
                 page.wait_for_timeout(400)
                 listed = page.locator("#es-sec-chats").inner_text()
                 checks["Agents filter shows only agent conversations"] = "Jarvis" in listed and "Week 53 parser" not in listed
                 page.screenshot(path=str(out / "2-agents-filter.png"))
-                page.locator(".es-scope-chips button", has_text="All").click()
+                page.locator(".cl-head select").select_option("all")
                 page.wait_for_timeout(400)
 
-                page.locator("#es-sec-chats button.echo-side-button", has_text="Week 53 parser").first.click()
+                page.locator("#es-sec-chats .cl-open", has_text="Week 53 parser").first.click()
                 page.wait_for_selector(".es-identity", timeout=20000)
                 page.wait_for_timeout(1200)
                 identity = page.locator(".es-identity").inner_text()
@@ -185,7 +272,7 @@ def main() -> int:
                 checks["a desktop message lands in the open conversation"] = any("does the fix cover 2032?" in h for h in api.history(week))
                 checks["and in no other"] = not any("does the fix cover 2032?" in h for h in api.history(notes_thread))
 
-                page.locator("#es-sec-chats button.echo-side-button", has_text="Jarvis").first.click()
+                page.locator("#es-sec-chats .cl-open", has_text="Jarvis").first.click()
                 page.wait_for_timeout(1500)
                 identity = page.locator(".es-identity").inner_text() if page.locator(".es-identity").count() else ""
                 notes["jarvis header"] = identity
@@ -199,7 +286,7 @@ def main() -> int:
                 checks["a terminal conversation appears in the desktop list"] = True
 
                 # Attaching a folder asks about trust; Cancel attaches it read-only.
-                page.locator("#es-sec-chats button.echo-side-button", has_text="Release notes").first.click()
+                page.locator("#es-sec-chats .cl-open", has_text="Release notes").first.click()
                 page.wait_for_timeout(1000)
                 second = tmp / "cwd" / "notes-folder"
                 second.mkdir()
@@ -221,9 +308,15 @@ def main() -> int:
                 notes["drop"] = f"dispatched={dropped} dialog={asked[:1]} stored={stored and stored.get('trust_state')}"
                 checks["Cancel stores it read-only (untrusted)"] = bool(stored) and stored.get("trust_state") != "trusted"
 
+                step_one(page, api, agents, room, checks, notes, out)
+
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(800)
                 page.screenshot(path=str(out / "5-narrow.png"))
+                if page.locator(".composer-echo").count():
+                    checks["narrow: Echo is on the screen and beside the text"] = page.evaluate("""() => {
+                      const e = document.querySelector('.composer-echo').getBoundingClientRect(), t = document.querySelector('.welcome-typewriter').getBoundingClientRect();
+                      return e.right <= innerWidth && e.top >= t.bottom - 1 }""")
                 checks["no page errors"] = not errors
                 notes["page errors"] = " | ".join(errors[:3])
                 browser.close()

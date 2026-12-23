@@ -1063,6 +1063,38 @@ def create_room(payload: RoomPayload) -> dict[str, Any]:
     return room.model_dump()
 
 
+class ThreadAgentPayload(BaseModel):
+    agent_id: str = Field(default="", description="The agent that answers here; empty or 'echo' for Echo")
+
+
+@router.put("/threads/{thread_id}/agent")
+def set_thread_agent(thread_id: str, payload: ThreadAgentPayload) -> dict[str, Any]:
+    """Choose who answers in a new conversation. Once something was said there, it stays with who said it."""
+    from agent.environments import OWNER_SOURCES
+    from agent.threads import get_thread_manager
+
+    thread = get_thread_manager().get_thread(thread_id)
+    if thread is None or thread.archived:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    made_as_room = thread.source == "room"
+    if thread.surface != "chat" or not (made_as_room or thread.source in OWNER_SOURCES):
+        raise HTTPException(status_code=409, detail="Who answers can't be changed in this conversation")
+    if thread.message_count > 0:
+        raise HTTPException(status_code=409, detail="This conversation has started. Start a new one to talk to someone else.")
+    agent_id = payload.agent_id.strip()
+    agent = None
+    # The owner's own chat is Echo's without a room. A conversation made as a room keeps one, also for Echo.
+    if made_as_room or agent_id not in {"", "echo"}:
+        agent = next((item for item in get_persona_store().list() if item.id == (agent_id or "echo")), None)
+        if agent is None:
+            raise HTTPException(status_code=400, detail="Unknown agent")
+    try:
+        room = get_room_store().answer_with(thread_id, agent.id if agent else "", agent.name if agent else "")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"thread_id": thread_id, "agent_id": agent.id if agent else "echo", "room": room.model_dump() if room else None}
+
+
 @router.patch("/rooms/{room_id}")
 def update_room(room_id: str, payload: RoomUpdatePayload) -> dict[str, Any]:
     try:

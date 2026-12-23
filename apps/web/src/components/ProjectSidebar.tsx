@@ -15,11 +15,12 @@ import { SplitHandle, type SplitGeometry } from "./SplitHandle";
 import { useDesktopUpdate } from "../dashboard/useDesktopUpdate";
 import "./sidebar.css";
 import { ENVIRONMENTS, ENVIRONMENT_PAGES, NEW_LABEL, type Environment } from "../app/environments";
-import { SCOPE_LABEL, STATUS_LABEL, scopes as scopeList, type Scope } from "../app/sessionOverview";
+import type { Scope } from "../app/sessionOverview";
+import { ChatFaces, ChatList } from "./ChatList";
 
 type Project = { id: string; name: string; workspace_root?: string; archived?: boolean; git_metadata?: Record<string, any> };
 /** A conversation row. The overview's extra facts (who answers, state) are shown when present. */
-type Session = { id: string; name: string; at: number; projectId?: string; who?: string; status?: string; projectName?: string; projectTrusted?: boolean };
+type Session = { id: string; name: string; at: number; projectId?: string; status?: string; detail?: string; agents?: { id: string; name: string }[] };
 export type ChatSearchHit = { session_id: string; title: string; snippet: string; role: string; agent: string; created_at: number; matches: number };
 
 type SidebarProps = {
@@ -51,6 +52,8 @@ type SidebarProps = {
   page?: SidebarPage;
   onPage?(page: SidebarPage): void;
   pageCounts?: Partial<Record<SidebarPage, number>>;
+  /** Something on a page that needs attention, in words ("1 failed"). Shown in place of its count. */
+  pageWarnings?: Partial<Record<SidebarPage, string>>;
   /** Full-text search over past chats. */
   onSearchChats?(query: string): Promise<ChatSearchHit[]>;
   /** Chat, Agents or Code: the same sidebar, with that environment's content. */
@@ -64,7 +67,7 @@ type SidebarProps = {
   onCodeQuery?(query: string): void;
   /**
    * One assistant (unified mode, app/sessionOverview.ts): no Chat / Agents / Code switch. Every
-   * conversation is in one list, filtered like the terminal's session manager.
+   * chat is in one list (ChatList.tsx), filtered like the terminal's session manager. Agents are a page.
    */
   unified?: { scope: Scope; onScope(scope: Scope): void; projectId: string };
 };
@@ -77,14 +80,16 @@ const SECTION_TITLES: Record<SectionKey, string> = { agents: "Agents", chats: "C
 const sectionTitle = (key: SectionKey, environment: Environment) =>
   key === "chats" && environment === "agents" ? "Conversations" : SECTION_TITLES[key];
 
-type NavPage = Exclude<SidebarPage, "chat" | "code" | "agents">;
+type NavPage = Exclude<SidebarPage, "chat" | "code">;
 type NavId = NavPage | "new";
 const NAV_ITEMS: { id: NavPage; label: string; hint: string }[] = [
+  // One assistant only: in the older layout Agents is a place of its own, not a page.
+  { id: "agents", label: "Agents", hint: "Your team: what each agent does and its chats" },
   { id: "groups", label: "Group chats", hint: "Chats with several agents" },
   { id: "projects", label: "Projects", hint: "Your project folders" },
   { id: "artifacts", label: "Artifacts", hint: "Apps, documents and diagrams your agents made" },
-  { id: "routines", label: "Routines", hint: "Tasks that run on a schedule" },
   { id: "creations", label: "Creations", hint: "Your generated images and videos" },
+  { id: "routines", label: "Routines", hint: "Tasks that run on a schedule" },
 ];
 
 const NAV_ORDER: NavId[] = ["new", ...NAV_ITEMS.map(item => item.id)];
@@ -96,7 +101,9 @@ function loadNavigation(): { order: NavId[]; collapsed: boolean } {
     const order = Array.isArray(saved?.order)
       ? NAV_ORDER.filter(id => saved.order.includes(id)).sort((a, b) => saved.order.indexOf(a) - saved.order.indexOf(b))
       : [];
-    return { order: [...order, ...NAV_ORDER.filter(id => !order.includes(id))], collapsed: saved?.collapsed === true };
+    // Agents became a page later: in an order saved before that, it goes first instead of last.
+    const added = NAV_ORDER.filter(id => !order.includes(id));
+    return { order: [...added.filter(id => id === "agents"), ...order, ...added.filter(id => id !== "agents")], collapsed: saved?.collapsed === true };
   } catch {
     return { order: NAV_ORDER, collapsed: false };
   }
@@ -114,9 +121,8 @@ function NavIcon({ name }: { name: Exclude<SidebarPage, "chat"> }) {
     case "groups":
       return (
         <svg {...common}>
-          <circle cx="9" cy="9" r="3" />
-          <path d="M3.5 18.5c.6-2.8 2.8-4.5 5.5-4.5s4.9 1.7 5.5 4.5" />
-          <path d="M15.5 6.3a3 3 0 0 1 0 5.4M17.5 14.3c1.6.6 2.7 2 3 4.2" />
+          <path d="M4 5h11v8H8l-4 3z" />
+          <path d="M18 9h2v10l-3-2.5h-7V16" />
         </svg>
       );
     case "projects":
@@ -340,8 +346,8 @@ export function ProjectSidebar(props: SidebarProps) {
   const environment: Environment = unified ? "chat" : props.environment || "chat";
   // Each environment lists its own pages; the shell stays the same. One assistant lists them all.
   const availableNav = navigation.order.filter(id => id === "new"
-    ? !(environment === "code" && props.codeTree)
-    : unified || ENVIRONMENT_PAGES[environment].includes(id));
+    ? !unified && !(environment === "code" && props.codeTree)
+    : unified || (ENVIRONMENT_PAGES[environment] as string[]).includes(id));
   const canFoldNav = availableNav.length > 3;
   const foldedNav = availableNav.slice(0, 3);
   if (availableNav.includes("projects") && !foldedNav.includes("projects")) foldedNav[2] = "projects";
@@ -358,6 +364,13 @@ export function ProjectSidebar(props: SidebarProps) {
       ))}
     </div>
   ) : null;
+
+  const collapseButton = (
+    <button type="button" className="es-side-collapse" onClick={props.onToggleCollapsed} aria-label="Collapse sidebar" title="Collapse sidebar">
+      <Icon name="collapse" size={14} />
+    </button>
+  );
+  const startChat = () => { props.onView("chat"); props.onNewSession(); };
 
   const railButton = (active = false): React.CSSProperties => ({
     // Do not force width:100% here — row items share space with fixed action buttons.
@@ -438,13 +451,10 @@ export function ProjectSidebar(props: SidebarProps) {
         aria-label={`Session: ${session.name}`}
       >
         <span style={iconSlot(props.activeSessionId === session.id)}>
-          <Icon name="session" size={iconOnly ? 16 : 15} active={props.activeSessionId === session.id} />
+          {iconOnly && session.agents ? <ChatFaces agents={session.agents} size={22} />
+            : <Icon name="session" size={iconOnly ? 16 : 15} active={props.activeSessionId === session.id} />}
         </span>
-        {!iconOnly && <span className="es-session-copy"><span className="es-session-title">{session.name}</span><small>{session.who
-          // One assistant: who answers there and the project, as the terminal's session manager shows them.
-          ? <>{session.who}{session.projectName ? ` · ${session.projectName}${session.projectTrusted === false ? " (read-only)" : ""}` : ""}</>
-          : props.projects.find(p => p.id === session.projectId)?.name || (environment === "agents" ? "Agent conversation" : "Conversation")}<time>{new Date(session.at).toLocaleDateString(undefined, {month:"short",day:"numeric"})}</time></small>
-          {session.status && STATUS_LABEL[session.status] && !props.workingSessionIds?.has(session.id) ? <span className={`es-session-state is-${session.status}`}>{STATUS_LABEL[session.status]}</span> : null}</span>}
+        {!iconOnly && <span className="es-session-copy"><span className="es-session-title">{session.name}</span><small>{props.projects.find(p => p.id === session.projectId)?.name || (environment === "agents" ? "Agent conversation" : "Conversation")}<time>{new Date(session.at).toLocaleDateString(undefined, {month:"short",day:"numeric"})}</time></small></span>}
         {props.workingSessionIds?.has(session.id) ? <span className="echo-side-working" role="status" aria-label="Working">
           <span className="echo-side-working-dot" aria-hidden />{!iconOnly ? <span className="echo-side-working-text">Working</span> : null}</span> : null}
       </button>
@@ -480,17 +490,13 @@ export function ProjectSidebar(props: SidebarProps) {
   // space by flex-grow, so the browser sizes them and changes animate; only a
   // drag needs to measure.
   const SECTION_HEAD_PX = 30;
-  const present: SectionKey[] = (environment === "agents" || unified) && props.agents ? (unified ? ["chats", "agents"] : ["agents", "chats"]) : ["chats"];
+  const present: SectionKey[] = environment === "agents" && props.agents ? ["agents", "chats"] : ["chats"];
   const listArea = Math.max(0, splitHeight - SECTION_HEAD_PX * present.length - 9 * (present.length - 1));
   const effective = fitLayout(layout, props.agents?.count || 0, listArea);
   const fractions = sectionFractions(effective, present);
   const sectionFlex = (key: SectionKey): React.CSSProperties => {
     if (!effective.open[key]) return { flex: `0 0 ${SECTION_HEAD_PX}px` };
-    const fitConversations = unified && key === "chats" && present.length > 1 && !layout.custom;
-    return {
-      flex: `${fractions[key] ?? 1} 1 0px`,
-      maxHeight: fitConversations ? SECTION_HEAD_PX + 30 + Math.max(1, sessions.length) * 68 : undefined,
-    };
+    return { flex: `${fractions[key] ?? 1} 1 0px` };
   };
   /** Where the upper list starts and how tall both lists are, for pointer/keyboard resizing. */
   const measurePair = (a: SectionKey, b: SectionKey): SplitGeometry => {
@@ -513,7 +519,7 @@ export function ProjectSidebar(props: SidebarProps) {
         onClick={() => setLayout((value) => toggleSection(value, key))}
       >
         <span className="es-sec-chev" aria-hidden><Icon name="chevron" size={12} /></span>
-        <span className="es-sec-title">{unified && key === "chats" ? "Conversations" : sectionTitle(key, environment)}</span>
+        <span className="es-sec-title">{sectionTitle(key, environment)}</span>
         <span className="es-sec-count">{count}</span>
       </button>
       {actions}
@@ -555,24 +561,13 @@ export function ProjectSidebar(props: SidebarProps) {
 
             </>
           ))}
-          {unified && layout.open.chats ? (
-            <div className="es-scope-chips" role="radiogroup" aria-label="Show conversations">
-              {scopeList(unified.projectId).map((scope) => (
-                <button key={scope} type="button" role="radio" aria-checked={unified.scope === scope}
-                  className={unified.scope === scope ? "is-active" : ""} onClick={() => unified.onScope(scope)}>
-                  {SCOPE_LABEL[scope]}
-                </button>
-              ))}
-            </div>
-          ) : null}
           <div className="es-sec-list" id="es-sec-chats" hidden={!layout.open.chats}>
             {props.hydrating ? (
               <div role="status" className="es-sec-empty">Restoring chats…</div>
             ) : sessions.length ? (
               sessions.map((session) => sessionRow(session))
             ) : (
-              <div className="es-sec-empty">{unified ? (unified.scope === "all" ? "No conversations yet. Start one with +." : "Nothing here with this filter.")
-                : environment === "agents" ? "Group chats and conversations your agents start appear here." : "No chats yet. Start one with +."}</div>
+              <div className="es-sec-empty">{environment === "agents" ? "Group chats and conversations your agents start appear here." : "No chats yet. Start one with +."}</div>
             )}
           </div>
         </section>
@@ -725,6 +720,12 @@ export function ProjectSidebar(props: SidebarProps) {
       {!iconOnly ? (
         <div className="es-side-body">
           <div className="es-side-top">
+            {unified ? <div className="es-side-start">
+              <button type="button" className="es-nav-item es-nav-new" onClick={startChat} title="Start a new chat">
+                <Icon name="plus" size={15} /><span>New chat</span>{props.desktop ? <kbd>Ctrl N</kbd> : null}
+              </button>
+              {collapseButton}
+            </div> : null}
             <div className="es-side-search-row">
             {props.onSearchChats || environment === "code" ? (
               <label className="es-chat-search">
@@ -744,9 +745,7 @@ export function ProjectSidebar(props: SidebarProps) {
                 />
               </label>
             ) : null}
-            <button type="button" className="es-side-collapse" onClick={props.onToggleCollapsed} aria-label="Collapse sidebar" title="Collapse sidebar">
-              <Icon name="collapse" size={14} />
-            </button>
+            {unified ? null : collapseButton}
             </div>
             {switcher}
             {props.onPage ? (
@@ -756,7 +755,8 @@ export function ProjectSidebar(props: SidebarProps) {
                     const item = NAV_ITEMS.find(page => page.id === id);
                     const active = props.page === id;
                     const count = item && props.pageCounts?.[item.id];
-                    const label = item?.label || (unified ? "New conversation" : NEW_LABEL[environment]);
+                    const warning = item && props.pageWarnings?.[item.id];
+                    const label = item?.label || NEW_LABEL[environment];
                     const dropAt = (event: React.PointerEvent<HTMLButtonElement>) => {
                       const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-nav-id]");
                       if (!target || target.parentElement?.id !== navListId) return null;
@@ -814,7 +814,7 @@ export function ProjectSidebar(props: SidebarProps) {
                       }}>
                       {item ? <NavIcon name={item.id} /> : <Icon name="plus" size={15} />}
                       <span>{label}</span>
-                      {count ? <small>{count}</small> : null}
+                      {warning ? <small className="is-warn">{warning}</small> : count ? <small>{count}</small> : null}
                     </button>;
                   })}
                 </div>
@@ -857,7 +857,10 @@ export function ProjectSidebar(props: SidebarProps) {
             </section>
           ) : null}
           {environment === "code" && props.codeTree ? <div className="es-code-tree-host" hidden={searching}>{props.codeTree}</div> : null}
-          <div className="es-split" ref={splitRef} data-dragging={dragging ? "true" : "false"} hidden={searching || (environment === "code" && Boolean(props.codeTree))}>
+          {unified ? <ChatList rows={sessions} activeId={props.page && props.page !== "chat" ? "" : props.activeSessionId} workingIds={props.workingSessionIds}
+            hydrating={props.hydrating} hidden={searching} scope={unified.scope} projectId={unified.projectId} onScope={unified.onScope}
+            onSelect={props.onSelectSession} onRename={props.onRenameSession} onDelete={props.onDeleteSession} /> : null}
+          {unified ? null : <div className="es-split" ref={splitRef} data-dragging={dragging ? "true" : "false"} hidden={searching || (environment === "code" && Boolean(props.codeTree))}>
             {present.map((key, index) => {
               const next = present[index + 1];
               const handle = next && layout.open[key] && layout.open[next] ? (
@@ -878,7 +881,7 @@ export function ProjectSidebar(props: SidebarProps) {
                 </React.Fragment>
               );
             })}
-          </div>
+          </div>}
         </div>
       ) : (
       <div className="echo-sidebar-scroll">
@@ -910,6 +913,17 @@ export function ProjectSidebar(props: SidebarProps) {
             {!iconOnly && <span style={titleEllipsis}>{NEW_LABEL[environment]}</span>}
           </button>
           {switcher}
+          {unified && props.onPage ? availableNav.map(id => {
+            const item = NAV_ITEMS.find(page => page.id === id);
+            if (!item) return null;
+            const active = props.page === item.id;
+            const warning = props.pageWarnings?.[item.id];
+            return <button key={item.id} type="button" className={`echo-side-button${active ? " is-active" : ""}`} style={railButton(active)}
+              title={warning ? `${item.label}: ${warning}` : item.label} aria-label={warning ? `${item.label}, ${warning}` : item.label}
+              aria-current={active ? "page" : undefined} onClick={() => props.onPage?.(active ? "chat" : item.id)}>
+              <span style={iconSlot(active)}><NavIcon name={item.id} /></span>
+            </button>;
+          }) : null}
         </nav>
 
         <div className="echo-rail-divider" />
