@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import codecs
 import io
+import itertools
 import re
 import time
+import unicodedata
 import zipfile
 from xml.parsers import expat
 
@@ -26,7 +28,9 @@ _NOTE_PARTS = ("word/footnotes.xml", "word/endnotes.xml")
 # paragraph settings, whose <w:tab> is a tab stop.
 _SKIPPED = {"Fallback", "moveFrom", "pPr"}
 _MARKS = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "-"}
-_NON_ASCII = bytes(range(128, 256))
+# Windows-1252 bytes that are punctuation or signs, not letters.
+_WESTERN_SIGNS = bytes(set(range(0x80, 0xC0)) - {0x8A, 0x8C, 0x8E, 0x9A, 0x9C, 0x9E}) + b"\xd7\xf7"
+_NORDIC_GERMAN = set("æøåäöüßÆØÅÄÖÜ".encode("cp1252"))
 
 
 class UnreadableUpload(ValueError):
@@ -114,6 +118,10 @@ def _part_text(archive: zipfile.ZipFile, name: str, budget: int, deadline: float
         raise _damaged_word()
 
     parser = expat.ParserCreate()
+    if hasattr(parser, "SetReparseDeferralEnabled"):
+        # Expat 2.6 can hold back complete tags too, more of them the longer the file. Without that, what it holds
+        # back is one unfinished tag, which is what the limit below measures.
+        parser.SetReparseDeferralEnabled(False)
     parser.buffer_text = True
     parser.StartElementHandler = start
     parser.EndElementHandler = end
@@ -136,6 +144,30 @@ def _part_text(archive: zipfile.ZipFile, name: str, budget: int, deadline: float
     return re.sub(r"\n{3,}", "\n\n", out.getvalue()).strip(), budget - fed
 
 
+def _not_western(data: bytes) -> bool:
+    """Whether bytes that aren't UTF-8 are Cyrillic, Greek, Chinese, Japanese or Korean text, not Windows-1252.
+
+    In Western text accented letters stand alone or in pairs. Longer rows are words in another script, unless they
+    are the few real ones (æøå) or a list of one letter's accents (éèêë). In doubt the text counts as Western.
+    """
+    # Shift-JIS katakana puts an ASCII byte in every letter, so it makes no rows; two kana together settle it.
+    if re.search("[\u3040-\u30ff]{2}", data.decode("cp932", errors="ignore")):
+        return True
+    rows = list(itertools.islice(re.finditer(rb"[\x80-\xff]{3,}", data), 20_000))
+    if len(rows) == 20_000:
+        data = data[:rows[-1].end()]  # plenty to judge by
+    letters = len(data) - len(data.translate(None, bytes(set(range(128, 256)) - set(_WESTERN_SIGNS))))
+    foreign = 0
+    for match in rows:
+        row = match[0].strip(_WESTERN_SIGNS)
+        if len(row) < 3 or set(row) <= _NORDIC_GERMAN:
+            continue
+        plain = [unicodedata.normalize("NFD", char)[0] for char in row.decode("cp1252", errors="replace")]
+        if sum(one == other for one, other in zip(plain, plain[1:])) * 2 < len(plain) - 1:
+            foreign += len(row.translate(None, _WESTERN_SIGNS))
+    return foreign * 2 > letters
+
+
 def _plain_text(data: bytes) -> str:
     not_text = UnreadableUpload("This file doesn't look like text. Upload a PDF, a Word document (.docx) or a text file.")
     # UTF-32 first: its little-endian mark starts with UTF-16's.
@@ -155,11 +187,7 @@ def _plain_text(data: bytes) -> str:
             text = data.decode("utf-8", errors="ignore")
             bad_bytes = len(data.decode("utf-8", errors="surrogateescape")) - len(text)
             if bad_bytes > len(text) - len(text.encode("ascii", errors="ignore")):  # an older encoding, not damaged UTF-8
-                # Three or more different non-ASCII bytes side by side are a Cyrillic, Greek, Chinese, Japanese or
-                # Korean word. In Western Windows text they stand alone or in pairs, or repeat as a drawn line.
-                runs = (match[0] for match in re.finditer(rb"[\x80-\xff]{3,}", data))
-                foreign = sum(len(run) for run in runs if len(set(run)) > 1)
-                if foreign * 2 > len(data) - len(data.translate(None, _NON_ASCII)):
+                if _not_western(data):
                     raise UnreadableUpload("This file isn't text, or uses an old text encoding. "
                                            "If it is text, save it as UTF-8 and upload that.")
                 text = data.decode("cp1252", errors="ignore")

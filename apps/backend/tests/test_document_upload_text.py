@@ -259,3 +259,48 @@ def test_windows_text_keeps_accents_dashes_and_signs(upload, text):
 def test_utf8_text_with_one_damaged_byte_keeps_its_letters(upload):
     text = "\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440"
     assert upload("notes.txt", text.encode() + b"\xff")[1] == text
+
+
+@pytest.mark.parametrize("before, attribute", [(5_000_000, 130_000), (12_000_000, 600_000), (100, 3_000_000)])
+def test_a_drawing_late_in_a_long_document_is_read(upload, before, attribute):
+    text = paragraph("word " * 200)
+    drawing = f'<w:p><w:r><w:pict gfxdata="{"QUJD" * (attribute // 4)}"/></w:r></w:p>'
+    response, stored = upload("a.docx", docx(text * (before // len(text)) + drawing + paragraph("The end.")))
+    assert response.status_code == 200, response.json()
+    assert stored.endswith("The end.")
+
+
+def test_one_enormous_tag_is_refused(upload):
+    drawing = f'<w:p><w:r><w:pict gfxdata="{"QUJD" * 1_300_000}"/></w:r></w:p>'
+    refused(upload("a.docx", docx(paragraph("Before.") + drawing)), 400, "Word")
+
+
+@pytest.mark.parametrize("text", [
+    "Il a dit \u00ab\u00a0\u00c9t\u00e9\u00a0\u00bb hier.",
+    "\u2018Wait\u2026\u2019\u201d",
+    "\u00e6\u00f8\u00e5 \u00c6\u00d8\u00c5",
+    "s.replace(/[\u00e9\u00e8\u00ea\u00eb]/g, 'e').replace(/[\u00e0\u00e2\u00e4]/g, 'a')",
+    "ACCENTS = '\u00e0\u00e2\u00e4\u00e9\u00e8\u00ea\u00eb\u00ee\u00ef\u00f4\u00f6\u00f9\u00fb\u00fc\u00ff\u00e7'",
+    "Informa\u00e7\u00f5es e na\u00e7\u00e3o",
+    "\u201aZitat\u2018 \u2026 \u0192(x)",
+])
+def test_short_western_windows_texts_are_read(upload, text):
+    assert upload("notes.txt", text.encode("cp1252"))[1] == text
+
+
+@pytest.mark.parametrize("encoding, words", [
+    ("shift_jis", "\u30c6\u30b9\u30c8\u30c7\u30fc\u30bf"),
+    ("shift_jis", "\u3053\u308c\u306f\u30c6\u30b9\u30c8\u3067\u3059"),
+    ("euc-jp", "\u30c6\u30b9\u30c8\u30c7\u30fc\u30bf"),
+    ("big5", "\u9019\u662f\u4e00\u500b\u6e2c\u8a66\u6587\u4ef6"),
+    ("cp1253", "\u039a\u03b1\u03bb\u03b7\u03bc\u03ad\u03c1\u03b1 \u03ba\u03cc\u03c3\u03bc\u03b5"),
+    ("koi8-r", "\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440"),
+])
+@pytest.mark.parametrize("before", ["", CODE])
+def test_words_in_other_old_encodings_are_refused(upload, encoding, words, before):
+    refused(upload("notes.txt", (before + words).encode(encoding)), 415, "UTF-8")
+
+
+def test_old_cyrillic_text_is_refused_beside_a_drawn_line(upload):
+    text = "\u2014" * 60 + "\n\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440"
+    refused(upload("notes.txt", text.encode("cp1251")), 415, "UTF-8")
