@@ -2,8 +2,8 @@
 :root { --px-line: #10286e; --px-eye: #0a1020; }
 :root[data-es-theme="dark"] { --px-line: #7ea4ff; }
 .px-sprite { display: block; width: 48px; height: 48px; }
-.px-w { fill: #fff; } .px-o { fill: var(--px-line); } .px-eyes, .px-shut { fill: var(--px-eye); }
-.px-shut { visibility: hidden; }
+.px-w { fill: #fff; } .px-o { fill: var(--px-line); } .px-eyes, .px-shut, .px-happy { fill: var(--px-eye); }
+.px-shut, .px-happy { visibility: hidden; }
 
 .px { width: 48px; height: 48px; }
 .px-echo { position: fixed; left: 0; bottom: 8px; z-index: 90; pointer-events: none; will-change: transform; }
