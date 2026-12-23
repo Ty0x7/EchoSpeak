@@ -214,6 +214,55 @@ def test_errors_are_clean_and_partial_folder_is_marked(data, tmp_path, monkeypat
         backup.restore_backup(left[0], tmp_path / "r", live_data_dir=data)
 
 
+def _unreadable(monkeypatch, folder):
+    """Listing that folder is refused (a mode of 000 would not stop a test run as root)."""
+    real = os.scandir
+
+    def scandir(path):
+        if str(path) == str(folder):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+def test_a_folder_that_cannot_be_read_stops_the_backup_and_is_named(data, tmp_path, monkeypatch, capsys):
+    (data / "chats" / "old").mkdir(parents=True)
+    (data / "chats" / "old" / "one.json").write_text("precious")
+    monkeypatch.setenv("ECHOSPEAK_DATA_DIR", str(data))
+    with monkeypatch.context() as refused:
+        _unreadable(refused, data / "chats" / "old")
+        with pytest.raises(backup.BackupError, match=r"cannot read the folder chats/old: Permission denied.*INCOMPLETE"):
+            backup.create_backup(data, tmp_path / "bk", "1")
+        assert cli.main(["backup", "--to", str(tmp_path / "bk2")]) == 1
+    said = capsys.readouterr()
+    assert "chats/old" in said.err and "written and verified" not in said.out
+    folder = next((tmp_path / "bk").iterdir())
+    assert (folder / backup.INCOMPLETE_NAME).exists()           # it can't be mistaken for a good one
+    folder = backup.create_backup(data, tmp_path / "bk3", "1")  # readable again: complete
+    assert (folder / "data" / "chats" / "old" / "one.json").read_text() == "precious"
+
+
+def test_a_data_folder_that_cannot_be_read_at_all_is_an_error(data, tmp_path, monkeypatch):
+    _unreadable(monkeypatch, data)
+    with pytest.raises(backup.BackupError, match="cannot read the folder"):
+        backup.create_backup(data, tmp_path / "bk", "1")
+
+
+def test_a_folder_deleted_while_listing_is_skipped_with_a_note(data, tmp_path, monkeypatch):
+    (data / "zz-temp").mkdir()
+    real = os.scandir
+
+    def scandir(path):
+        if str(path).endswith("zz-temp") and "live" in str(path):
+            (data / "zz-temp").rmdir()
+        return real(path)
+    monkeypatch.setattr(os, "scandir", scandir)
+    lines = []
+    folder = backup.create_backup(data, tmp_path / "bk", "1", log=lines.append)
+    assert any("vanished while listing: zz-temp" in line for line in lines)
+    assert backup.verify_backup(folder) == []
+
+
 def test_vanished_files_are_skipped_with_a_note(data, tmp_path, monkeypatch):
     (data / "tmp.json.tmp.123").write_text("x")
     real = backup.shutil.copy2
@@ -503,5 +552,24 @@ def test_relative_targets_are_normalised(data, tmp_path, monkeypatch, capsys):
     assert "current folder" in capsys.readouterr().err and os.listdir(work) == []
     assert cli.main(["restore", str(folder), "--to", "new"]) == 0
     assert (work / "new" / "a.txt").read_text() == "alpha"
-    assert cli.main(["backup", "--to", "bk2/../bk3"]) == 0
-    assert (work / "bk3").is_dir() and not (work / "bk2").exists()
+    # A target with '..' is refused (a symlink before it would send it somewhere else; see the test below).
+    capsys.readouterr()
+    assert cli.main(["backup", "--to", "bk2/../bk3"]) == 1
+    assert "'..'" in capsys.readouterr().err
+    assert not (work / "bk3").exists() and not (work / "bk2").exists()
+
+
+def test_a_target_with_dotdot_is_refused_not_silently_moved(data, tmp_path, monkeypatch):
+    # `ln/../new` where ln is a symlink: the shell means <ln's real parent>/new, a text-only resolve gives <cwd>/new.
+    # Either way the user named a place EchoSpeak can't be sure of, so it refuses and asks for a plain path.
+    folder = backup.create_backup(data, tmp_path / "bk", "1")
+    elsewhere = tmp_path / "elsewhere" / "sub"
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ln").symlink_to(elsewhere)
+    for target in ("ln/../new", str(tmp_path / "ln" / ".." / "new"), "x/../new"):
+        with pytest.raises(backup.BackupError, match=r"\.\."):
+            backup.restore_backup(folder, Path(target), live_data_dir=data)
+        with pytest.raises(backup.BackupError, match=r"\.\."):
+            backup.create_backup(data, Path(target), "1")
+    assert not (tmp_path / "new").exists() and not (tmp_path / "elsewhere" / "new").exists()

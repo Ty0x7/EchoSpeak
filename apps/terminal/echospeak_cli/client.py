@@ -169,8 +169,9 @@ class Client:
     def cancel(self, request_id: str, thread_id: str) -> dict:
         return self.post("/query/cancel", {"request_id": request_id, "thread_id": thread_id})
 
-    def steer(self, thread_id: str, message: str) -> dict:
-        return self.post("/query/steer", {"thread_id": thread_id, "message": message, "client_request_id": new_request_id()})
+    def steer(self, thread_id: str, message: str, request_id: str = "") -> dict:
+        return self.post("/query/steer", {"thread_id": thread_id, "message": message, "client_request_id": new_request_id(),
+                                          "request_id": request_id or None})
 
     def queue(self, thread_id: str, message: str) -> dict:
         return self.post("/query/queue", {"thread_id": thread_id, "message": message, "client_request_id": new_request_id()})

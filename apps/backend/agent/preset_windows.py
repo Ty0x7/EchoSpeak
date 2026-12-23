@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from agent import host_exec
 
 PRESETS: dict[str, dict[str, str]] = {
     "Qwen4-35B-A3B": {"file": "~/.config/echospeak/qwen4-preset.ini", "unit": "echospeak-qwen4.service"},
@@ -89,7 +90,7 @@ def choices(model: str) -> list[dict[str, Any]]:
             for t, label, note in CHOICES if t in fits]
 
 
-def apply(model: str, tokens: int, *, run: Callable[..., Any] = subprocess.run,
+def apply(model: str, tokens: int, *, run: Callable[..., Any] = host_exec.run,
           now: Callable[[], float] = time.time) -> dict[str, Any]:
     """Set `model`'s preset window to `tokens` and restart its service. Raises ValueError for a size that isn't
     offered and LookupError when this machine has no preset for the model."""

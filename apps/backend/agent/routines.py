@@ -4,6 +4,7 @@ Provides scheduled and webhook-triggered automation routines.
 """
 
 from agent.atomic_replace import replace as atomic_replace
+from agent.local_time import LOCAL
 import os
 import json
 import uuid
@@ -34,6 +35,21 @@ def _default_routines_dir() -> Path:
     return ROUTINES_DIR
 
 
+def next_time(schedule: str, after: Optional[datetime] = None, *, back: bool = False) -> str:
+    """The next time a cron schedule comes round on the local clock, with that day's UTC offset (ISO 8601).
+
+    ``back``: the last time it came round before then, instead."""
+    times = croniter(schedule, (after or datetime.now(timezone.utc)).astimezone(LOCAL))
+    step = times.get_prev if back else times.get_next
+    at = step(datetime)
+    every_hour = croniter.expand(schedule)[0][1] == ["*"]  # "*", "*/1" and "0-23" alike
+    while at.fold and at.utcoffset() != at.replace(fold=0).utcoffset() and not every_hour:
+        # The clocks went back and this hour comes a second time: a routine for a set hour already had its turn.
+        # (croniter sets fold on every time it finds going back, so the offsets decide.)
+        at = step(datetime)
+    return at.isoformat()
+
+
 class Routine(BaseModel):
     """Routine schema for scheduled/webhook actions."""
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -60,6 +76,12 @@ class Routine(BaseModel):
     last_task_id: str = ""
     last_result_status: str = ""
     last_error: str = ""
+    # Occurrences that started and now wait for the owner (interrupted, an approval, a question): the time each
+    # was due -> its work ID. The schedule goes on without them.
+    open_runs: Dict[str, str] = Field(default_factory=dict)
+    # Its times carry the UTC offset of their own day. Versions that didn't write this used the offset of the day
+    # they were saved (RoutineManager._correct_offset).
+    exact_offsets: bool = False
 
 
 class RoutineManager:
@@ -85,12 +107,36 @@ class RoutineManager:
                     data = json.loads(file.read_text(encoding="utf-8"))
                     routine = Routine(**data)
                     self._cache[routine.id] = routine
+                    if not routine.exact_offsets:
+                        self._correct_offset(routine)
                 except Exception as e:
                     self._fail_corrupt_routine(file, e)
         except Exception as e:
             if isinstance(e, RuntimeError):
                 raise
             raise RuntimeError(f"Failed to load Routines from {self.routines_dir}: {e}") from e
+
+    def _correct_offset(self, routine: Routine) -> None:
+        """Once, for a routine an older version saved: a time across a clock change had the wrong UTC offset, an hour off.
+
+        The clock time saved is the one the owner chose, so it stays and gets its own day's offset. If that moment
+        has passed, it runs at the next check. Left alone: a run that is already due (it may have started, and its
+        time is its identity), and a time saved in another time zone."""
+        routine.exact_offsets = True
+        try:
+            due = datetime.fromisoformat(str(routine.next_run or "").replace("Z", "+00:00"))
+            saved = routine.created_at if routine.trigger_type == "once" else routine.updated_at  # when due was worked out
+            then = datetime.fromisoformat(saved.replace("Z", "+00:00")).astimezone()
+            if due > datetime.now(timezone.utc) and due.utcoffset() == then.utcoffset() != due.astimezone().utcoffset():
+                routine.next_run = due.replace(tzinfo=None).astimezone().isoformat()
+                if routine.trigger_type == "once":
+                    routine.run_at = routine.next_run
+        except Exception as e:
+            logger.debug(f"Left the next run of routine {routine.id} as it was: {e}")
+        try:
+            self._save_routine(routine)  # with the mark, also when nothing changed: after a move it would look wrong
+        except OSError:
+            pass  # logged there; it is looked at again on the next start
 
     def _fail_corrupt_routine(self, path: Path, error: Exception) -> None:
         quarantine = self.routines_dir / "corrupt-state" / f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
@@ -169,13 +215,13 @@ class RoutineManager:
             project_id=str(project_id or ""),
             session_id=str(session_id or ""),
             missed_run_policy=str(missed_run_policy or "run_next"),
+            exact_offsets=True,
         )
         
         # Calculate next run time for scheduled routines
         if routine.trigger_type == "schedule" and routine.schedule and croniter:
             try:
-                cron = croniter(routine.schedule, datetime.now().astimezone())
-                routine.next_run = cron.get_next(datetime).isoformat()
+                routine.next_run = next_time(routine.schedule)
             except Exception as e:
                 logger.warning(f"Invalid cron expression for routine {name}: {e}")
         elif routine.trigger_type == "once" and routine.run_at:
@@ -208,6 +254,10 @@ class RoutineManager:
         routine = self._cache.get(routine_id)
         if not routine:
             return None
+        # The Routines page sends the whole form, so a value that is passed is not always a change.
+        rescheduled = not routine.next_run or any(
+            new is not None and new != old for new, old in
+            ((schedule, routine.schedule), (trigger_type, routine.trigger_type), (enabled, routine.enabled)))
         if run_at is not None:
             routine.run_at = run_at
 
@@ -240,11 +290,11 @@ class RoutineManager:
         
         routine.updated_at = datetime.now(timezone.utc).isoformat()
         
-        # Recalculate next run time
-        if routine.trigger_type == "schedule" and routine.schedule and croniter:
+        # Recalculate next run time, only when the schedule changed or was switched on: a routine that is due
+        # stays due when its name or chat changes.
+        if rescheduled and routine.trigger_type == "schedule" and routine.schedule and croniter:
             try:
-                cron = croniter(routine.schedule, datetime.now().astimezone())
-                routine.next_run = cron.get_next(datetime).isoformat()
+                routine.next_run = next_time(routine.schedule)
             except Exception as e:
                 logger.warning(f"Invalid cron expression: {e}")
         elif routine.trigger_type == "once" and run_at is not None:
@@ -271,24 +321,33 @@ class RoutineManager:
             logger.error(f"Failed to delete routine {routine_id}: {e}")
             return False
     
-    def mark_run(self, routine_id: str, *, success: bool, task_id: str = "", error: str = "") -> None:
-        """Mark a routine as run, updating last_run and next_run."""
+    def mark_run(self, routine_id: str, *, success: bool, task_id: str = "", error: str = "", open_run: str = "") -> None:
+        """Mark a routine as run, updating last_run and next_run.
+
+        ``open_run`` is an occurrence that waited for the owner (Routine.open_runs) and is now over. The
+        schedule moved on when it began to wait, and the result of a later run stays the routine's last one."""
         routine = self._cache.get(routine_id)
         if not routine:
             return
         
         now = datetime.now(timezone.utc)
-        routine.last_run = now.isoformat()
         routine.run_count += 1
+        if open_run:
+            routine.open_runs.pop(open_run, None)
+            if routine.last_run and datetime.fromisoformat(routine.last_run) > datetime.fromisoformat(open_run):
+                self._save_routine(routine)
+                return
+        routine.last_run = now.isoformat()
         routine.last_task_id = str(task_id or "")
         routine.last_result_status = "complete" if success else "failed"
         routine.last_error = str(error or "")[:1000]
         routine.updated_at = now.isoformat()
         
-        if routine.trigger_type == "schedule" and routine.schedule and croniter:
+        if open_run:
+            pass  # next_run already belongs to a later occurrence
+        elif routine.trigger_type == "schedule" and routine.schedule and croniter:
             try:
-                cron = croniter(routine.schedule, now.astimezone())
-                routine.next_run = cron.get_next(datetime).isoformat()
+                routine.next_run = next_time(routine.schedule, now)
             except Exception:
                 pass
         elif routine.trigger_type == "once":
@@ -298,6 +357,38 @@ class RoutineManager:
 
         self._save_routine(routine)
     
+    def _leave_open(self, routine: Routine, due: str, result: Dict[str, Any], checked_at: datetime) -> None:
+        """An occurrence started and now waits for the owner: keep it for them and move the schedule on.
+
+        It is not started again by itself, because some of its actions may already have happened."""
+        routine.open_runs[due] = str(result["work_id"])
+        try:
+            routine.next_run = next_time(routine.schedule)
+            if result.get("started_earlier"):
+                # EchoSpeak was closed since, so a later time may have been missed: run the last one, once.
+                missed = next_time(routine.schedule, checked_at, back=True)
+                if datetime.fromisoformat(missed) > datetime.fromisoformat(due):
+                    routine.next_run = missed
+        except Exception as e:
+            logger.warning(f"Could not schedule the next run of routine {routine.name}: {e}")
+        self._save_routine(routine)
+
+    def _finish_open_runs(self, routine: Routine) -> None:
+        """Go on with the waiting occurrences the owner has dealt with: run what they approved, deliver what finished."""
+        from agent.coordination_service import coordinator
+
+        states = {work["id"]: work["status"] for work in coordinator().view("works")}
+        for due, work_id in list(routine.open_runs.items()):
+            if work_id not in states:
+                # The record is gone, so running this occurrence would start it from the beginning.
+                del routine.open_runs[due]
+                self._save_routine(routine)
+            elif states[work_id] in {"ready", "completed", "failed", "cancelled"}:
+                result = self._on_run(routine.model_copy(deep=True, update={"next_run": due}))
+                if isinstance(result, dict) and not result.get("deferred"):
+                    self.mark_run(routine.id, success=bool(result.get("success", False)), task_id=str(result.get("task_id") or ""),
+                                  error=str(result.get("error") or ""), open_run=due)
+
     def _save_routine(self, routine: Routine) -> None:
         """Save routine to disk."""
         file_path = self._routine_path(routine.id)
@@ -361,6 +452,11 @@ class RoutineManager:
         for routine in self.list_routines(enabled_only=True):
             if routine.trigger_type not in {"schedule", "once"}:
                 continue
+            if routine.open_runs:
+                try:
+                    self._finish_open_runs(routine)
+                except Exception as e:
+                    logger.error(f"Could not finish the waiting runs of routine {routine.id}: {e}")
             if not routine.next_run:
                 continue
 
@@ -368,8 +464,12 @@ class RoutineManager:
                 next_run = datetime.fromisoformat(routine.next_run.replace("Z", "+00:00"))
                 if next_run <= now:
                     logger.info(f"Running scheduled routine: {routine.name}")
+                    due = routine.next_run
                     result = self._on_run(routine)
                     if isinstance(result, dict) and result.get("deferred"):
+                        if result.get("work_id") and routine.trigger_type == "schedule" and croniter:
+                            self._leave_open(routine, due, result, now)
+                            continue
                         # Not now (the chat is mid-reply, or Stop everything is on): still due, retried next check.
                         continue
                     success = isinstance(result, dict) and bool(result.get("success", False))

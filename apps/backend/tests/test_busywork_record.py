@@ -205,8 +205,23 @@ def test_a_turn_is_the_same_with_and_without_the_record(tmp_path, monkeypatch, r
 def test_the_record_holds_counts_and_names_but_not_what_was_said(tmp_path, record):
     a_turn(tmp_path)
     line = json.loads(next(record.glob("*.jsonl")).read_text())
-    assert line["steps"] == 60 and line["ended"] == "answered" and line["named"] == ["player.py"]
+    assert line["steps"] == 60 and line["ended"] == "answered"
+    assert line["names_in_request"] == 1 and line["named"] == []        # player.py was named, but never changed
     assert "Do the work" not in json.dumps(line) and "built" not in json.dumps(line)
+
+
+def test_words_from_the_message_that_only_look_like_names_are_never_written_down(record):
+    """Part of a password, an address or "yes/no" has the shape of a file or folder name."""
+    recorder = drift.Recorder("My login is Rosebud7/Maple.Tree, mail it to jane.doe@example.com, yes/no? Then fix src/player.py")
+    write(recorder, "/p/src/player.py")
+    write(recorder, "/p/src/extra.py")
+    recorder.end_step()
+    drift.save(recorder, session_id="chat")
+    raw = next(record.glob("*.jsonl")).read_text()
+    assert not [word for word in ("rosebud", "maple", "jane", "doe", "example.com", "yes", "no") if f'"{word}' in raw.lower()]
+    line = json.loads(raw)
+    assert line["named"] == ["player.py", "src"] and line["names_in_request"] > 2
+    assert line["closer"] == {"a file the request names changed": 2}    # what it judges by is unchanged
 
 
 def test_a_helper_is_not_recorded(tmp_path, record):

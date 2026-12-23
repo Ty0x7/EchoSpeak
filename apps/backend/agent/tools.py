@@ -4,6 +4,7 @@ Provides custom tools for web search, screen analysis, and other utilities.
 """
 
 from agent.atomic_replace import replace as atomic_replace
+import errno
 import os
 import sys
 import base64
@@ -433,6 +434,109 @@ def _safe_file_path(path: str, *, read: bool = False) -> Optional[Path]:
     return None
 
 
+def _safe_item_path(path: str) -> Optional[Path]:
+    """The item a path names, for a tool that moves or deletes the item itself: a symlink stays the link.
+
+    ``_safe_file_path`` follows a link to what it leads to, so deleting a link deleted the real file and left the link.
+    Both ends must be allowed: what the link leads to, and the folder the link itself is in. None otherwise.
+    """
+    resolved = _safe_file_path(path)
+    if resolved is None:
+        return None
+    named = _candidate_file_path(path, _file_tool_root()).expanduser()
+    if named.name in {"", ".."}:
+        return resolved
+    item = named.parent.resolve() / named.name
+    if not item.is_symlink():
+        return resolved
+    # The closing slash keeps a folder name that ends in a space or a quote whole (_candidate_file_path strips those).
+    return item if _safe_file_path(f"{item.parent}/") is not None else None
+
+
+def _kept_folder_refusal(item: Path, verb: str) -> str:
+    """The refusal for deleting or moving away a folder everything else is in, or "": the project, an allowed folder, the
+    home folder, EchoSpeak's own data, and every folder above one of them. ``item`` is what the call really names, so no
+    spelling gets around it; a link to such a folder is only a link, unless the folder is known by the link's own path."""
+    context = _tool_execution_context.get() or {}
+    raw = [context.get("project_root"), context.get("workspace_root"), getattr(config, "file_tool_root", "")]
+    bases = [Path(str(place)).expanduser().absolute() for place in raw if str(place or "").strip()]
+    bases += [Path.home(), _file_tool_root(), _desktop_root(), Path(DATA_DIR).absolute(), *_file_tool_extra_roots(),
+              *_file_tool_roots()]
+    for base in bases:
+        for place in {base, *base.parents, base.resolve(), *base.resolve().parents}:
+            if item == place or (not item.is_symlink() and item.exists() and place.exists() and os.path.samefile(item, place)):
+                return (f"Failed to {verb}: {item} is the project folder, an allowed folder, the home folder or a folder "
+                        "that contains one of them. File tools never delete or move those. Nothing was changed. Tell the "
+                        "user, who can do it themselves.")
+    return ""
+
+
+def _landing_path(name: str, dst: str, *, move: bool = False) -> Optional[Path]:
+    """Where moving or copying an item called ``name`` to ``dst`` puts it: inside ``dst`` when that is a folder, as mv and cp do and as
+    the overwrite guard (agent/lean/overwrite_scope.py) checks. None when that place isn't allowed.
+
+    If that place is a link to a file, a move replaces the link and a copy the file it leads to, also as mv and cp do."""
+    place = _safe_item_path if move else _safe_file_path
+    target = _safe_file_path(dst)
+    if target is not None and target.is_dir():
+        return place(f"{target / name}/")
+    return place(dst)
+
+
+def _landing_refusal(item: Path, final: Path, overwrite: bool, verb: str) -> str:
+    """Why putting ``item`` at ``final`` would lose something, or "". Checked before anything is touched."""
+    unchanged = "Nothing was changed."
+    if final == item.resolve() or (item.exists() and final.exists() and os.path.samefile(item, final)):
+        return f"Failed to {verb}: {item} and {final} are the same file or folder. {unchanged}"
+    if item.is_dir() and any(place.exists() and os.path.samefile(item, place) for place in final.parents):
+        return f"Failed to {verb}: a folder can't go inside itself ({item} -> {final}). {unchanged}"
+    if final.is_dir():
+        return (f"Failed to {verb}: {final} is already there and is a folder, and a folder is never replaced or merged. "
+                f"{unchanged} Use another name, or {verb} the items one by one.")
+    if os.path.lexists(final):
+        if item.is_symlink() or item.is_dir():
+            return (f"Failed to {verb}: {final} is already there and is a file, which only another file can replace. "
+                    f"{unchanged} Use another name.")
+        if not overwrite:
+            return f"Destination already exists: {final}. Set overwrite=true to replace it."
+    return ""
+
+
+def _discard(temp: Path) -> None:
+    try:
+        if temp.is_dir() and not temp.is_symlink():
+            shutil.rmtree(temp)
+        else:
+            temp.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _move_item(item: Path, final: Path) -> None:
+    """Rename ``item`` to ``final``. On another drive, copy it next to ``final`` first and remove the original last, so
+    a failure at any point leaves both the original and the file being replaced."""
+    try:
+        atomic_replace(item, final)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    folder = item.is_dir() and not item.is_symlink()
+    temp = final.with_name(f".{final.name}.echospeak-move-{uuid.uuid4().hex}.tmp")
+    try:
+        if folder:
+            shutil.copytree(item, temp, symlinks=True)
+        else:
+            shutil.copy2(item, temp, follow_symlinks=False)
+        atomic_replace(temp, final)
+    finally:
+        _discard(temp)
+    try:
+        shutil.rmtree(item) if folder else item.unlink()
+    except OSError as exc:
+        raise OSError(f"{final} is complete, but the original {item} couldn't be removed ({exc})") from exc
+
+
 def _mutation_path_version(target: Path, argument: str) -> Dict[str, Any]:
     """Bounded, deterministic identity used at the actual mutation boundary."""
     target = target.expanduser().resolve(strict=False)
@@ -552,6 +656,10 @@ def _file_change_refusal(path: str, verb: str) -> str:
     stay "Path not allowed." so nothing that already reads them changes."""
     from agent.lean.file_access import explain_change
 
+    if _safe_file_path(path) is not None:
+        # What it leads to is allowed, so it is the link's own folder that isn't (_safe_item_path).
+        link = _candidate_file_path(path, _file_tool_root()).expanduser()
+        path = f"{link.parent.resolve()}/"
     return "Path not allowed. " + explain_change(str(path or "."), _file_tool_roots(), verb)
 
 
@@ -1095,11 +1203,8 @@ def file_write(path: str, content: str, append: bool = False) -> str:
         # Create checkpoint backup before modifying existing file
         if denial := _mutation_precondition_denial("file_write"):
             return denial
-        try:
-            from agent.checkpoints import create_checkpoint
-            create_checkpoint(str(target), reason="file_write")
-        except Exception as exc:
-            logger.warning("Checkpoint creation failed: {}", exc)
+        from agent.checkpoints import back_up
+        back_up([target], "file_write")
 
         final_body = body
         new_line = False
@@ -1142,29 +1247,38 @@ def file_move(src: str, dst: str, overwrite: bool = False) -> str:
         return denied
     if not getattr(config, "enable_system_actions", False) or not getattr(config, "allow_file_write", False):
         return "File operations are disabled. To enable: set ENABLE_SYSTEM_ACTIONS=true and ALLOW_FILE_WRITE=true, then restart the API."
-    src_p = _safe_file_path(src)
+    src_p = _safe_item_path(src)
     dst_p = _safe_file_path(dst)
     if src_p is None or dst_p is None:
         return _file_change_refusal(src if src_p is None else dst, "moved")
-    if not src_p.exists():
+    if not os.path.lexists(src_p):
         return "Source path not found."
+    final = _landing_path(src_p.name, dst, move=True)
+    if final is None:
+        return _file_change_refusal(f"{dst_p / src_p.name}/", "moved")
     if denial := _mutation_precondition_denial("file_move"):
         return denial
     try:
-        dst_p.parent.mkdir(parents=True, exist_ok=True)
+        if refused := _kept_folder_refusal(src_p, "move") or _landing_refusal(src_p, final, overwrite, "move"):
+            return refused
+        final.parent.mkdir(parents=True, exist_ok=True)
         # Parent preparation may be slow or externally observable. Revalidate
         # the approved source and destination immediately before replacement.
         if denial := _mutation_precondition_denial("file_move"):
             return denial
-        if dst_p.exists():
-            if not overwrite:
-                return "Destination already exists. Set overwrite=true to replace."
-            if dst_p.is_dir():
-                shutil.rmtree(dst_p)
-            else:
-                dst_p.unlink()
-        shutil.move(str(src_p), str(dst_p))
-        return f"Moved {src_p} -> {dst_p}"
+        replaced_link = final.resolve() if final.is_symlink() else None
+        if replaced_link is None and final.exists():
+            # Undo takes the newest first: the moved file goes back to its own place, then the replaced one returns.
+            from agent.checkpoints import back_up
+            back_up([final, src_p], "file_move")
+        led_to = src_p.resolve() if src_p.is_symlink() else None
+        _move_item(src_p, final)
+        note = (f" (replaced the link that was there; {replaced_link}, where it led, was not touched, and undo doesn't "
+                "bring the link back)" if replaced_link is not None else "")
+        if led_to is not None:
+            note = (f" (a link; {led_to} itself didn't move)" if final.resolve() == led_to
+                    else f" (a relative link: from its new place it no longer leads to {led_to})")
+        return f"Moved {src_p} -> {final}{note}"
     except Exception as e:
         return f"Failed to move: {str(e)}"
 
@@ -1181,42 +1295,41 @@ def file_copy(src: str, dst: str, overwrite: bool = False) -> str:
         return _file_change_refusal(src if src_p is None else dst, "copied")
     if not src_p.exists():
         return "Source path not found."
+    # A link's contents are copied, under the link's own name (the one the overwrite guard checks).
+    name = _candidate_file_path(src, _file_tool_root()).name
+    name = src_p.name if name in {"", ".."} else name
+    final = _landing_path(name, dst)
+    if final is None:
+        return _file_change_refusal(f"{dst_p / name}/", "copied")
     if denial := _mutation_precondition_denial("file_copy"):
         return denial
     try:
-        dst_p.parent.mkdir(parents=True, exist_ok=True)
+        if refused := _landing_refusal(src_p, final, overwrite, "copy"):
+            return refused
+        final.parent.mkdir(parents=True, exist_ok=True)
         # Copying can overwrite a destination and traverse a large source.
         # Revalidate after preparation and before the first destructive step.
         if denial := _mutation_precondition_denial("file_copy"):
             return denial
-        if dst_p.exists():
-            if not overwrite:
-                return "Destination already exists. Set overwrite=true to replace."
-        temp_dst = dst_p.with_name(f".{dst_p.name}.echospeak-copy-{uuid.uuid4().hex}.tmp")
+        temp_dst = final.with_name(f".{final.name}.echospeak-copy-{uuid.uuid4().hex}.tmp")
         try:
             if src_p.is_dir():
-                shutil.copytree(src_p, temp_dst)
+                # Links in the folder stay links: following them would copy in files from outside the allowed folders.
+                shutil.copytree(src_p, temp_dst, symlinks=True)
             else:
                 shutil.copy2(src_p, temp_dst)
             # A large source may change while it is copied. Validate the exact
             # approved source/destination again before publishing the temp copy.
             if denial := _mutation_precondition_denial("file_copy"):
                 return denial
-            if dst_p.exists():
-                if dst_p.is_dir():
-                    shutil.rmtree(dst_p)
-                else:
-                    dst_p.unlink()
-            atomic_replace(temp_dst, dst_p)
+            if refused := _landing_refusal(src_p, final, overwrite, "copy"):
+                return refused
+            from agent.checkpoints import back_up
+            back_up([final], "file_copy")
+            atomic_replace(temp_dst, final)
         finally:
-            try:
-                if temp_dst.is_dir():
-                    shutil.rmtree(temp_dst)
-                else:
-                    temp_dst.unlink(missing_ok=True)
-            except Exception:
-                pass
-        return f"Copied {src_p} -> {dst_p}"
+            _discard(temp_dst)
+        return f"Copied {src_p} -> {final}"
     except Exception as e:
         return f"Failed to copy: {str(e)}"
 
@@ -1227,27 +1340,31 @@ def file_delete(path: str, recursive: bool = False) -> str:
         return denied
     if not getattr(config, "enable_system_actions", False) or not getattr(config, "allow_file_write", False):
         return "File operations are disabled. To enable: set ENABLE_SYSTEM_ACTIONS=true and ALLOW_FILE_WRITE=true, then restart the API."
-    target = _safe_file_path(path)
+    target = _safe_item_path(path)
     if target is None:
         return _file_change_refusal(path, "deleted")
-    if not target.exists():
+    if not os.path.lexists(target):
         return "Path not found."
     if denial := _mutation_precondition_denial("file_delete"):
         return denial
     try:
         if denial := _mutation_precondition_denial("file_delete"):
             return denial
+        if refused := _kept_folder_refusal(target, "delete"):
+            return refused
+        if target.is_symlink():
+            # The link itself, never what it leads to. No checkpoint: undo would write over that file.
+            led_to = target.resolve()
+            target.unlink()
+            return f"Deleted the link {target} (what it leads to, {led_to}, was not touched)"
         if target.is_dir():
             if not recursive:
                 return "Path is a directory. Set recursive=true to delete folders."
             shutil.rmtree(target)
         else:
             # Create checkpoint backup before deleting existing file
-            try:
-                from agent.checkpoints import create_checkpoint
-                create_checkpoint(str(target), reason="file_delete")
-            except Exception as exc:
-                logger.warning("Checkpoint creation failed: {}", exc)
+            from agent.checkpoints import back_up
+            back_up([target], "file_delete")
             if denial := _mutation_precondition_denial("file_delete"):
                 return denial
             target.unlink()
@@ -2635,7 +2752,9 @@ def analyze_screen(context: str = "") -> str:
 
         screen_image = capture_screen()
         if screen_image is None:
-            return "Failed to capture screen."
+            from io_module.vision import last_capture_error
+
+            return "Failed to capture screen: " + last_capture_error() if last_capture_error() else "Failed to capture screen."
 
         # Desktop screenshots can be very large; downscale to improve VLM reliability.
         screen_image = _resize_for_vision(screen_image, max_dim=1024)
@@ -4198,6 +4317,25 @@ class EmailReplyArgs(BaseModel):
     body: str = Field(..., description="Reply body text")
 
 
+# Seconds a mail server may stay silent before the call gives up; without it a dead connection held the turn for good.
+_EMAIL_TIMEOUT_S = 20
+
+
+class _EmailMayBeSent(RuntimeError):
+    """The connection was lost while a message was going out. Raised past the tool, so the call counts as uncertain
+    (agent/lean/toolbox.py uncertain_after) and isn't repeated by itself: it could arrive twice."""
+
+
+def _smtp_send(server, msg) -> None:
+    import smtplib
+
+    try:
+        server.send_message(msg)
+    except (smtplib.SMTPServerDisconnected, TimeoutError) as exc:  # smtplib turns a timeout into "disconnected"
+        raise _EmailMayBeSent(f"The mail server stopped answering while the email was going out, so it may have been "
+                              f"sent ({exc}). Check the Sent folder before sending it again.") from exc
+
+
 def _retry_email(max_retries: int = 3, base_delay: float = 1.0):
     """Decorator that retries email operations with exponential backoff."""
     import functools
@@ -4242,11 +4380,16 @@ def _get_imap_connection():
         raise ValueError("EMAIL_USERNAME and EMAIL_PASSWORD must be set")
     use_tls = getattr(config, "email_use_tls", True)
     if use_tls:
-        conn = imaplib.IMAP4_SSL(host, port)
+        conn = imaplib.IMAP4_SSL(host, port, timeout=_EMAIL_TIMEOUT_S)
     else:
-        conn = imaplib.IMAP4(host, port)
+        conn = imaplib.IMAP4(host, port, timeout=_EMAIL_TIMEOUT_S)
     conn.login(username, password)
     return conn
+
+
+def _message_bytes(fetched):
+    """The message in an IMAP FETCH answer. The server may send other lines first, such as a flag change."""
+    return next((part[1] for part in fetched or [] if isinstance(part, tuple)), None)
 
 
 def _parse_email_message(raw_msg_bytes):
@@ -4306,7 +4449,7 @@ def email_read_inbox(count: int = 10, unread_only: bool = False) -> str:
         return "Email integration is not enabled. Set ALLOW_EMAIL=true and configure EMAIL_* settings."
     try:
         conn = _get_imap_connection()
-        conn.select("INBOX")
+        conn.select("INBOX", readonly=True)  # looking at mail must not mark it read
         search_criteria = "UNSEEN" if unread_only else "ALL"
         _, data = conn.search(None, search_criteria)
         msg_ids = data[0].split()
@@ -4317,9 +4460,10 @@ def email_read_inbox(count: int = 10, unread_only: bool = False) -> str:
         recent_ids.reverse()
         results = []
         for mid in recent_ids:
-            _, raw = conn.fetch(mid, "(RFC822)")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            _, raw = conn.fetch(mid, "(BODY.PEEK[])")
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4346,7 +4490,7 @@ def email_search(query: str, folder: str = "INBOX", count: int = 10) -> str:
         return "Email integration is not enabled. Set ALLOW_EMAIL=true."
     try:
         conn = _get_imap_connection()
-        conn.select(folder)
+        conn.select(folder, readonly=True)
         # IMAP search — OR across subject, from, body
         _, data = conn.search(None, f'(OR OR SUBJECT "{query}" FROM "{query}" BODY "{query}")')
         msg_ids = data[0].split()
@@ -4358,9 +4502,10 @@ def email_search(query: str, folder: str = "INBOX", count: int = 10) -> str:
         recent_ids.reverse()
         results = []
         for mid in recent_ids:
-            _, raw = conn.fetch(mid, "(RFC822)")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            _, raw = conn.fetch(mid, "(BODY.PEEK[])")
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4380,7 +4525,7 @@ def email_get_thread(message_id: str) -> str:
         return "Email integration is not enabled."
     try:
         conn = _get_imap_connection()
-        conn.select("INBOX")
+        conn.select("INBOX", readonly=True)
         # Search for the specific message and any replies
         _, data = conn.search(None, f'(OR HEADER Message-ID "{message_id}" HEADER In-Reply-To "{message_id}")')
         msg_ids = data[0].split()
@@ -4390,9 +4535,10 @@ def email_get_thread(message_id: str) -> str:
             return f"No emails found for thread {message_id}"
         results = []
         for mid in msg_ids:
-            _, raw = conn.fetch(mid, "(RFC822)")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            _, raw = conn.fetch(mid, "(BODY.PEEK[])")
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4427,14 +4573,16 @@ def email_send(to: str, subject: str, body: str) -> str:
         msg["Subject"] = subject
         msg.attach(MIMEText(body, "plain"))
 
-        with smtplib.SMTP(host, port) as server:
+        with smtplib.SMTP(host, port, timeout=_EMAIL_TIMEOUT_S) as server:
             server.ehlo()
             if getattr(config, "email_use_tls", True):
                 server.starttls()
             server.login(username, password)
-            server.send_message(msg)
+            _smtp_send(server, msg)
 
         return f"Email sent to {to}: '{subject}'"
+    except _EmailMayBeSent:
+        raise
     except Exception as exc:
         return f"Email send failed: {exc}"
 
@@ -4447,15 +4595,18 @@ def email_reply(message_id: str, body: str) -> str:
     try:
         # First, fetch the original message to get sender and subject
         conn = _get_imap_connection()
-        conn.select("INBOX")
+        conn.select("INBOX", readonly=True)
         _, data = conn.search(None, f'(HEADER Message-ID "{message_id}")')
         msg_ids = data[0].split()
         if not msg_ids:
             conn.close()
             conn.logout()
             return f"Original email {message_id} not found."
-        _, raw = conn.fetch(msg_ids[0], "(RFC822)")
-        original = _parse_email_message(raw[0][1])
+        _, raw = conn.fetch(msg_ids[0], "(BODY.PEEK[])")
+        message = _message_bytes(raw)
+        if not message:
+            raise ValueError("the original email couldn't be read")
+        original = _parse_email_message(message)
         conn.close()
         conn.logout()
 
@@ -4482,14 +4633,16 @@ def email_reply(message_id: str, body: str) -> str:
         msg["References"] = message_id
         msg.attach(MIMEText(body, "plain"))
 
-        with smtplib.SMTP(host, port) as server:
+        with smtplib.SMTP(host, port, timeout=_EMAIL_TIMEOUT_S) as server:
             server.ehlo()
             if getattr(config, "email_use_tls", True):
                 server.starttls()
             server.login(username, password)
-            server.send_message(msg)
+            _smtp_send(server, msg)
 
         return f"Reply sent to {reply_to}: '{subject}'"
+    except _EmailMayBeSent:
+        raise
     except Exception as exc:
         return f"Email reply failed: {exc}"
 
