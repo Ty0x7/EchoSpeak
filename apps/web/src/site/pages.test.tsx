@@ -2,6 +2,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { EchoBench, Results } from "./bench/EchoBench";
+import { RESULTS } from "./bench/results";
 import { Docs } from "./Docs";
 import { Home } from "./Home";
 import Launch12 from "./launch/drafts/Launch12";
@@ -116,6 +118,48 @@ describe("Research page", () => {
 
   it("doesn't link the project note on hardware, which is not research", () => {
     expect(html).not.toContain("accessible-hardware");
+  });
+});
+
+describe("EchoBench page", () => {
+  const html = render(<EchoBench />);
+  const main = html.slice(position(html, "<main"), position(html, "</main>"));
+
+  it("puts every number inside a link", () => {
+    expect(outsideLinks(main).match(/\S*\d\S*/g) ?? []).toEqual([]);
+  });
+
+  it("says the example is invented, and tells it in words for a screen reader", () => {
+    expect(main).toContain("An invented job, to show the idea.");
+    expect(main).toMatch(/role="img" aria-label="An invented example\./);
+  });
+
+  it("shows no score while there is none", () => {
+    if (RESULTS.length) return;
+    const results = section(html, 'id="results-title"');
+    expect(main.slice(0, main.indexOf("</header>"))).toContain("No model has been ranked yet.");
+    expect(results).toContain("No model has taken these tasks");
+    expect(results.match(/class="b-empty"/g)).toHaveLength(12);
+    expect(results).not.toContain("b-share");
+    expect(main).not.toMatch(/\d+(\.\d+)?\s?%/);
+  });
+
+  // An invented line, only to check the drawing. It is nobody's result.
+  it("draws a result from the scorer's line, each count linked to its report", () => {
+    const line = "| made-up | 2 (provisional) | 3 of 4 (per run 1, 2 of 2) | – | – | – |";
+    const drawn = render(<Results results={[{ model: "bonsai", report: "docs/research/made-up.md", line }]} />);
+    expect(drawn).not.toContain("No model has taken these tasks");
+    expect(drawn).toMatch(new RegExp(`<a href="${REPO_BLOB}docs/research/made-up.md"[^>]*><strong>3 of 4</strong>`));
+    expect(drawn).toContain("Per run: 1, 2");
+    expect(drawn).toContain("too few runs to rely on");
+    expect(outsideLinks(drawn).match(/\S*\d\S*/g) ?? []).toEqual([]);
+  });
+
+  it("is reached from the Research page and the footer, and leaves the menu as it was", () => {
+    const research = render(<ResearchIndex />);
+    expect(section(research, 'id="bench-title"')).toContain('href="/echobench"');
+    expect(html.slice(html.indexOf("<footer"))).toContain('href="/echobench"');
+    expect(html.slice(html.indexOf('aria-label="Main"'), html.indexOf("<main"))).not.toContain('href="/echobench"');
   });
 });
 

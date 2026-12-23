@@ -71,7 +71,8 @@
 .h-download p { max-width: 40ch; margin: 20px 0 26px; font-size: 1.0625rem; text-wrap: pretty; }
 
 @media (max-width: 760px) {
-  .h-hero { --hero-f: clamp(108px, min(34vw, 20svh), 170px); align-items: flex-end; min-height: min(96svh, 760px); padding-top: calc(var(--header-h) + 52px + var(--hero-f) + 26px); }
+  /* The words come first; Echo looks up at them from the bottom right corner (echo/echo.css). */
+  .h-hero { --hero-f: clamp(124px, min(37vw, 22svh), 190px); align-items: flex-start; min-height: min(92svh, 740px); padding-top: calc(var(--header-h) + clamp(28px, 6svh, 56px)); padding-bottom: calc(var(--hero-f) * .7 + 44px); }
   .site .h-hero h1 { font-size: clamp(2.9rem, 14vw, 4.9rem); }
   .h-hero p:not(.ef-line) { margin: 18px 0 22px; }
   .h-controls, .h-research { grid-template-columns: minmax(0, 1fr); }
