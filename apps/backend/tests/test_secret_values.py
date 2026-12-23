@@ -105,6 +105,15 @@ def test_linked_credentials_are_hidden_at_their_real_place(home):
     assert args.index(str(home / "dotfiles/ssh")) > args.index("--bind")  # over the writable folder, not under it
 
 
+def test_nothing_is_mounted_through_a_link(home):
+    """Some bubblewrap versions can't mount below a linked folder, and then no command starts at all."""
+    (home / ".config" / "git").mkdir()
+    (home / ".config" / "git" / "credentials").write_text("https://x:y@example.com", encoding="utf-8")
+    args = sb.wrap(["true"], cwd=home, writable=[home], home=home)
+    targets = _targets(args, "--tmpfs") + _targets(args, "--ro-bind")
+    assert [path for path in targets if path.startswith(str(home / ".config"))] == []
+
+
 def test_a_link_to_the_home_folder_or_above_hides_nothing_else(home):
     (home / ".aws").symlink_to(home)
     (home / ".azure").symlink_to("/")
@@ -129,3 +138,61 @@ def test_live_linked_credentials_cannot_be_read(home):
     done = subprocess.run(sb.wrap(["sh", "-c", script], cwd=home, writable=[home], home=home),
                           capture_output=True, text=True, timeout=20)
     assert done.stdout == "set nu", done.stderr
+
+
+def _config_absolute(home, outside):
+    (home / ".config").symlink_to(home / "dotfiles")
+
+
+def _config_relative(home, outside):
+    (home / ".config").symlink_to("dotfiles")
+
+
+def _config_outside(home, outside):
+    (home / ".config").symlink_to(outside)
+
+
+def _config_through_two_links(home, outside):
+    (home / "second").symlink_to(outside)
+    (home / ".config").symlink_to(home / "second")
+
+
+def _config_dangling(home, outside):
+    (home / ".config").symlink_to(home / "gone")
+    (home / ".ssh").symlink_to("gone/ssh")
+
+
+def _no_config(home, outside):
+    pass
+
+
+def _config_in_a_masked_folder(home, outside):
+    (home / ".gnupg" / "gh").mkdir(parents=True)
+    (home / ".gnupg" / "gh" / "hosts.yml").write_text("SECRET", encoding="utf-8")
+    (home / ".config").symlink_to(home / ".gnupg")
+
+
+def _unreadable(home, outside):
+    (home / ".ssh").symlink_to(outside / "locked" / "ssh")
+
+
+@pytest.mark.skipif(not sb.available()[0], reason="bubblewrap can't create a sandbox on this machine")
+@pytest.mark.parametrize("layout", [
+    _config_absolute, _config_relative, _config_outside, _config_through_two_links, _config_dangling, _no_config,
+    _config_in_a_masked_folder, _unreadable])
+def test_live_the_sandbox_starts_and_hides_credentials_however_they_are_linked(tmp_path, layout):
+    home, outside = tmp_path / "home", tmp_path / "outside"
+    for folder in (home / "dotfiles", outside):
+        (folder / "gh").mkdir(parents=True)
+        (folder / "gh" / "hosts.yml").write_text("SECRET", encoding="utf-8")
+    (outside / "locked" / "ssh").mkdir(parents=True)
+    layout(home, outside)
+    (outside / "locked").chmod(0)
+    linked = (home / ".config").resolve()
+    try:
+        script = f"cat .config/gh/hosts.yml .ssh/* {linked}/gh/hosts.yml; echo started"
+        done = subprocess.run(sb.wrap(["sh", "-c", script], cwd=home, writable=[home], home=home),
+                              capture_output=True, text=True, timeout=20)
+    finally:
+        (outside / "locked").chmod(0o700)
+    assert done.stdout == "started\n", done.stderr
