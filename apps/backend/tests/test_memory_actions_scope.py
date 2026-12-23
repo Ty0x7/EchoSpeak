@@ -129,3 +129,32 @@ def test_the_store_refuses_to_clear_without_a_chat(env):
         with pytest.raises(ValueError):
             env.memory.clear_scope(project_id=project, thread_id="  ")
     assert env.alive() == EVERYTHING
+
+
+def test_clear_skips_another_owners_record_in_the_same_chat(env):
+    other = env.memory.add_memory_item("Someone else's note.", scope="session", thread_id="plain", owner_id="someone-else")
+    before = dict(env.memory._records[other])
+    response = env.clear("plain")
+    assert response.status_code == 200 and response.json()["deleted"] == 1
+    assert env.memory._records[other] == before
+    assert env.alive() == EVERYTHING - {"chat"}
+
+
+def test_a_bulk_delete_with_an_already_deleted_id_deletes_nothing(env):
+    assert env.delete("plain", "chat").status_code == 200
+    assert env.delete("plain", "chat", "shared").status_code == 409
+    assert env.alive() == EVERYTHING - {"chat"}
+
+
+def test_a_memory_missing_from_the_search_index_is_deleted_and_counted(env):
+    from agent.vector_store import VectorStore
+
+    embeddings = SimpleNamespace(embed_documents=lambda texts: [[1.0, 0.0] for _ in texts], embed_query=lambda _t: [1.0, 0.0])
+    env.memory.embeddings = embeddings
+    env.memory.vector_store = VectorStore.from_texts(["bootstrap"], embeddings, metadatas=[{"bootstrap": True}])
+    env.memory.partition_enabled = False
+    env.memory.use_faiss = True
+    response = env.delete("plain", "shared")
+    assert response.status_code == 200 and response.json()["deleted"] == 1
+    assert env.clear("plain").json()["deleted"] == 1
+    assert env.alive() == EVERYTHING - {"shared", "chat"}

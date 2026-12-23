@@ -1881,8 +1881,10 @@ class AgentMemory:
                 include_global=include_global,
             )
         }
-        if (project_id or thread_id) and id_set != requested_ids:
-            raise PermissionError("One or more memory ids are outside the requested scope")
+        if (project_id or thread_id) and requested_ids != {
+            iid for iid in id_set if bool(self._records[iid].get("active", True))
+        }:
+            raise PermissionError("One or more memory ids are outside the requested scope or already deleted")
         if not id_set:
             return 0
         deleted_at = datetime.now().isoformat()
@@ -2000,7 +2002,7 @@ class AgentMemory:
                 kept_metas.append(meta if isinstance(meta, dict) else {})
 
         if deleted <= 0:
-            return 0
+            return canonical_deleted
 
         self.vector_store = VectorStore.from_texts(["bootstrap"], self.embeddings, metadatas=[{"bootstrap": True}])
         if kept_texts:
@@ -2444,10 +2446,12 @@ class AgentMemory:
         """Forget only records visible in one explicit Session scope, plus its Project's if one is given."""
         if not str(thread_id or "").strip():
             raise ValueError("Session scope is required")
+        owner = self._owner_id()
         ids = [
             str(record.get("id") or "")
             for record in self._records.values()
             if bool(record.get("active", True))
+            and str(record.get("owner_id") or "") == owner
             and self._record_matches_scope(
                 record,
                 project_id=project_id,
