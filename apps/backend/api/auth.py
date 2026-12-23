@@ -135,9 +135,9 @@ def _get_client_ip(request: Request) -> str:
 
     Each proxy adds the address it saw at the end of X-Forwarded-For, so the entries are counted from there. A
     forwarded address is never this computer: it keeps a mark, so the localhost bypass doesn't apply to it."""
-    forwarded = ",".join(request.headers.getlist("X-Forwarded-For"))
+    forwarded = request.headers.getlist("X-Forwarded-For")
     if forwarded and bool(getattr(config, "api_trust_proxy_headers", False)):
-        entries = [entry.strip() for entry in forwarded.split(",")]
+        entries = [entry.strip() for entry in ",".join(forwarded).split(",")]
         address = entries[-min(config.api_trusted_proxy_hops, len(entries))]
         if port := re.fullmatch(r"\[(.+)\](?::\d+)?|([^:]+):\d+", address):
             address = port[1] or port[2]  # some proxies add the port, which changes with every connection

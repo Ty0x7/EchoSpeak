@@ -57,8 +57,9 @@ def test_a_forwarded_address_is_never_this_computer(claimed):
 
 
 @pytest.mark.parametrize("claimed", ["", " ", ",", "unknown", "198.51.100.1,", "\xe9"])
-def test_an_empty_or_odd_header_needs_the_key(claimed):
-    assert auth._api_auth_required_for_host(_address(claimed))
+@pytest.mark.parametrize("proxy", [PROXY, "127.0.0.1", "::1"])
+def test_an_empty_or_odd_header_needs_the_key(claimed, proxy):
+    assert auth._api_auth_required_for_host(_address(claimed, client=proxy))
 
 
 def test_a_direct_request_on_this_computer_keeps_the_bypass():
@@ -80,6 +81,59 @@ def test_the_settings_are_off_by_default(monkeypatch):
     monkeypatch.delenv("API_TRUSTED_PROXY_HOPS", raising=False)
     fresh = Config()
     assert fresh.api_trust_proxy_headers is False and fresh.api_trusted_proxy_hops == 1
+
+
+@pytest.mark.parametrize("raw,hops,warns", [
+    ("abc", 1, True), ("1.5", 1, True), ("0", 1, True), ("-2", 1, True), ("", 1, False), (" 2 ", 2, False)])
+def test_a_wrong_number_of_proxies_does_not_stop_the_start(monkeypatch, raw, hops, warns):
+    from loguru import logger
+
+    from config import Config
+
+    monkeypatch.setenv("API_TRUSTED_PROXY_HOPS", raw)
+    said: list[str] = []
+    sink = logger.add(said.append, level="WARNING", format="{message}")
+    try:
+        assert Config().api_trusted_proxy_hops == hops
+    finally:
+        logger.remove(sink)
+    assert any("API_TRUSTED_PROXY_HOPS" in line for line in said) is warns
+
+
+def _served(monkeypatch):
+    """The app as start_server hands it to uvicorn, with uvicorn's own proxy handling around it."""
+    import uvicorn
+
+    from api import server, stream_shutdown
+
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: seen.update(kwargs, app=app))
+    monkeypatch.setattr(server, "_SERVE_ADDRESS", None)
+    monkeypatch.setattr(stream_shutdown, "install", lambda: None)
+    server.start_server("127.0.0.1", 1)
+    served = uvicorn.Config(**seen, log_config=None)
+    served.load()
+    return served.loaded_app
+
+
+def _asks(app, peer, **headers):
+    client = TestClient(app, base_url="http://127.0.0.1", client=(peer, 5000))
+    return client.get("/startup/readiness", headers=headers).status_code
+
+
+@pytest.mark.parametrize("wider", [None, "*", "198.51.100.0/24"])
+def test_only_this_computer_may_report_an_address_to_the_server(monkeypatch, wider):
+    monkeypatch.setattr(config, "api_trust_proxy_headers", False)
+    if wider:
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", wider)
+    else:
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    app = _served(monkeypatch)
+    assert _asks(app, "198.51.100.1", **{"X-Forwarded-For": "127.0.0.1"}) == 401
+    # A proxy on this computer reports who is asking, so the request needs the key; a direct one doesn't.
+    for here in ("127.0.0.1", "::1"):
+        assert _asks(app, here, **{"X-Forwarded-For": "203.0.113.9"}) == 401
+        assert _asks(app, here) != 401
 
 
 def test_a_forwarded_request_needs_the_key_on_a_real_route():

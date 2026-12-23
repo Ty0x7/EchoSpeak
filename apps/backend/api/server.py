@@ -769,7 +769,8 @@ def start_server(host: str = None, port: int = None):
     from api.stream_shutdown import install as install_stream_shutdown
 
     install_stream_shutdown()  # endless event streams must not keep a stopping server alive
-    uvicorn.run(app, host=host, port=port)
+    # Only a proxy on this computer may report an address to uvicorn, whatever its FORWARDED_ALLOW_IPS says.
+    uvicorn.run(app, host=host, port=port, forwarded_allow_ips="127.0.0.1,::1")
 
 
 if __name__ == "__main__":

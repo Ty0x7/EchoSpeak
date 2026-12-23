@@ -783,6 +783,17 @@ class CompensatoryPatchesConfig(BaseModel):
     ensure_no_regreet_after_partials: bool = True
 
 
+def _proxy_hops(raw: str) -> int:
+    """How many proxies a request passes: a whole number from 1. Anything else counts as 1, with a warning."""
+    value = raw.strip() or "1"
+    if value.isdecimal() and int(value) >= 1:
+        return int(value)
+    from loguru import logger
+
+    logger.warning("API_TRUSTED_PROXY_HOPS must be a whole number of 1 or more, not {!r}. Using 1.", value)
+    return 1
+
+
 class Config:
     """Main configuration class for Echo Speak."""
 
@@ -1114,7 +1125,7 @@ class Config:
         # Forwarded client-IP headers are attacker-controlled unless a trusted
         # reverse proxy strips and rewrites them.
         self.api_trust_proxy_headers = os.getenv("API_TRUST_PROXY_HEADERS", "false").lower() == "true"
-        self.api_trusted_proxy_hops = max(1, int(os.getenv("API_TRUSTED_PROXY_HOPS", "1") or 1))
+        self.api_trusted_proxy_hops = _proxy_hops(os.getenv("API_TRUSTED_PROXY_HOPS", ""))
 
         self.skills_dir = os.getenv("SKILLS_DIR", str(SKILLS_DIR)).strip() or str(SKILLS_DIR)
         self.workspaces_dir = os.getenv("WORKSPACES_DIR", str(WORKSPACES_DIR)).strip() or str(WORKSPACES_DIR)

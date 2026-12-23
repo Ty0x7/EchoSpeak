@@ -280,7 +280,9 @@ The default bind is loopback-only (`127.0.0.1`); network-facing binds must be
 chosen explicitly and should always enable shared-key authentication.
 `X-Forwarded-For` is ignored by default. Set `API_TRUST_PROXY_HEADERS=true`
 only behind a trusted reverse proxy that removes client-supplied forwarding
-headers and writes its own.
+headers and writes its own. With more than one proxy, set
+`API_TRUSTED_PROXY_HOPS` to how many a request passes. Behind a proxy, turn off
+the localhost bypass (`API_AUTH_LOCALHOST_BYPASS=false`).
 
 Admin restart uses its own `ADMIN_API_KEY`.
 
