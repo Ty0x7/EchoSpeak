@@ -310,7 +310,7 @@ def _banner(b: Banner, width: int, caps: Caps) -> str:
     notes = [x for x in (b.resumed, b.last) if x]
     if notes:
         # Aligned with the banner's text column, so it reads as part of the header.
-        indent = " " * (width_of(lines[0].plain.split("  ", 1)[0]) + 2)
+        indent = " " * width_of(lines[0].plain.split("EchoSpeak", 1)[0])
         out += "\n" + "".join(_render(Text(indent + sanitize(x), style="dim"), width, caps) for x in notes)
     return out + "\n"
 
@@ -318,14 +318,14 @@ def _banner(b: Banner, width: int, caps: Caps) -> str:
 def banner_rows(b: Banner, width: int, caps: Caps) -> list[Text]:
     """The three banner rows: Echo's face, then name and version, agent and model, folder and mode.
 
-    The face is a fixed 8-cell canvas (tui/avatar.py) in every frame, so the text beside it never moves
-    while it animates. ASCII terminals get the ASCII face.
+    The face is a fixed 7-cell canvas (tui/avatar.py) in every frame, so the text beside it never moves
+    while it animates. ASCII terminals get the ASCII face. ``avatar.BANNER_FACE = False`` leaves only the text.
     """
     from . import avatar
 
     g = caps.glyphs
-    face = b.face or avatar.terminal_face(caps)
-    pad = "  "
+    face = (b.face or avatar.terminal_face(caps)) if avatar.BANNER_FACE else ("", "", "")
+    pad = "  " if avatar.BANNER_FACE else ""
     l1 = Text()
     l1.append(face[0], style="bold")
     l1.append(pad + "EchoSpeak", style="bold")

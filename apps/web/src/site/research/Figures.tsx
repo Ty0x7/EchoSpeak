@@ -1,9 +1,18 @@
-import React from "react";
+import React, { useRef } from "react";
+import { usePlay } from "../scenes/usePlay";
 
 /**
  * Research figures drawn from the published numbers (sources in each post's evidence list).
  * Colours come from the site tokens, so they follow light and dark themes.
  */
+
+/** The frame of a figure. It draws itself the first time it is on screen. */
+function Fig({ children }: { children: React.ReactNode }) {
+  const box = useRef<HTMLElement>(null);
+  usePlay(box);
+  return <figure className="r-fig" ref={box}>{children}</figure>;
+}
+const order = (i: number) => ({ ["--i" as string]: i });
 
 type Row = { label: string; a: number; b: number };
 
@@ -11,15 +20,15 @@ function Pair({ rows, max, aName, bName, caption }: {
   rows: Row[]; max: number; aName: string; bName: string; caption: string;
 }) {
   return (
-    <figure className="r-fig">
+    <Fig>
       <div className="r-chart-key" aria-hidden="true"><span>{aName}</span><span>{bName}</span></div>
       <dl className="r-pair-chart">
-        {rows.map(({ label, a, b }) => (
+        {rows.map(({ label, a, b }, row) => (
           <div key={label}>
             <dt>{label}</dt>
-            {([[aName, a], [bName, b]] as const).map(([name, value]) => (
+            {([[aName, a], [bName, b]] as const).map(([name, value], i) => (
               <dd key={name}>
-                <span aria-hidden="true"><i style={{ width: `${(value / max) * 100}%` }} /></span>
+                <span aria-hidden="true"><i style={{ width: `${(value / max) * 100}%`, ...order(row * 2 + i) }} /></span>
                 <b><span className="r-chart-series">{name}: </span>{value}</b>
               </dd>
             ))}
@@ -27,7 +36,7 @@ function Pair({ rows, max, aName, bName, caption }: {
         ))}
       </dl>
       <figcaption>{caption}</figcaption>
-    </figure>
+    </Fig>
   );
 }
 
@@ -43,15 +52,15 @@ function VramBudget() {
   const used = parts.reduce((sum, part) => sum + part.mib, 0);
   const budget = [...parts, { label: "Headroom", mib: total - used, cls: "r-seg-free" }];
   return (
-    <figure className="r-fig">
+    <Fig>
       <div className="r-stacked-chart" aria-hidden="true">
-        {budget.map(({ label, mib, cls }) => <span key={label} className={cls} style={{ width: `${mib / total * 100}%` }} />)}
+        {budget.map(({ label, mib, cls }, i) => <span key={label} className={cls} style={{ width: `${mib / total * 100}%`, ...order(i * 3) }} />)}
       </div>
       <ul className="r-chart-budget">
         {budget.map(({ label, mib, cls }) => <li key={label}><i className={cls} aria-hidden="true" />{label} · {mib.toLocaleString()} MiB</li>)}
       </ul>
       <figcaption>8,192 MiB card, Bonsai 2.5 27B at 32K. Headroom also holds the CUDA context (not shown) and varies with desktop memory use.</figcaption>
-    </figure>
+    </Fig>
   );
 }
 
@@ -64,38 +73,38 @@ function Ladder() {
     ["V4", "Confirmed", "The owner accepted it"],
   ];
   return (
-    <figure className="r-fig">
+    <Fig>
       <ol className="r-ladder">
-        {steps.map(([level, name, note]) => <li key={level}><b>{level}</b><strong>{name}</strong><span>{note}</span></li>)}
+        {steps.map(([level, name, note], i) => <li key={level} style={order(i * 1.6)}><b>{level}</b><strong>{name}</strong><span>{note}</span></li>)}
       </ol>
       <figcaption>The verification ladder records the evidence behind a result.</figcaption>
-    </figure>
+    </Fig>
   );
 }
 
 function Pipeline() {
   return (
-    <figure className="r-fig">
+    <Fig>
       <ol className="r-pipeline">
-        <li><strong>Task fixture</strong><span>Disposable project and synthetic data</span></li>
-        <li><strong>Isolated agent</strong><span>Private model server and recorded calls</span></li>
-        <li><strong>Independent judge</strong><span>Tests, file hashes and server logs</span></li>
-        <li><strong>Scorecard</strong><span>Outcomes, resource use and security findings</span></li>
+        <li style={order(0)}><strong>Task fixture</strong><span>Disposable project and synthetic data</span></li>
+        <li style={order(2)}><strong>Isolated agent</strong><span>Private model server and recorded calls</span></li>
+        <li style={order(4)}><strong>Independent judge</strong><span>Tests, file hashes and server logs</span></li>
+        <li style={order(6)}><strong>Scorecard</strong><span>Outcomes, resource use and security findings</span></li>
       </ol>
       <figcaption>The judge checks the agent's claims against the project, recorded calls and server logs.</figcaption>
-    </figure>
+    </Fig>
   );
 }
 
 function Platform() {
   return (
-    <figure className="r-fig">
+    <Fig>
       <dl className="r-platform">
         <div><dt>Research platform</dt><dd>8 GB graphics memory and 16 GB system memory, with the desktop running alongside the model.</dd></div>
         <div><dt>Supported setups</dt><dd>Local models sized for your machine and optional cloud providers.</dd></div>
       </dl>
       <figcaption>The test platform focuses these experiments on accessible hardware.</figcaption>
-    </figure>
+    </Fig>
   );
 }
 
@@ -114,6 +123,15 @@ export function Figure({ name }: { name: string }) {
       return <Pair aName="Qwen 3.5 9B" bName="Bonsai 2.5 27B" max={30}
         caption="Useful work per unit of compute (same 59 tasks): successful tasks per million tokens and per hour of task time."
         rows={[{ label: "Per 1M tokens", a: 6.5, b: 12.4 }, { label: "Per hour", a: 20.5, b: 26.2 }]} />;
+    case "five-models":
+      return <Pair aName="Before" bName="After the fixes" max={100}
+        caption="Tasks done right, of 100. The same 15 tasks and the same judge, three runs per task (DeepSeek: one)."
+        rows={[{ label: "Qwen 3.5 9B", a: 78, b: 91 }, { label: "Gemma 4 E4B", a: 71, b: 82 }, { label: "DeepSeek R1 8B", a: 13, b: 27 },
+               { label: "Ministral 3 8B", a: 62, b: 60 }, { label: "Granite 4.2 8B", a: 82, b: 80 }]} />;
+    case "memory-recall":
+      return <Pair aName="Before" bName="After" max={20}
+        caption="Changed facts where the newest version came first, of 20, and facts from another project that came back, of 20 (none is best)."
+        rows={[{ label: "Newest first", a: 3, b: 20 }, { label: "Leaked", a: 0, b: 0 }]} />;
     case "vram-budget": return <VramBudget />;
     case "verification-ladder": return <Ladder />;
     case "eval-pipeline": return <Pipeline />;

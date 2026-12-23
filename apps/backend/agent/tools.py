@@ -2646,7 +2646,9 @@ def analyze_screen(context: str = "") -> str:
 
         screen_image = capture_screen()
         if screen_image is None:
-            return "Failed to capture screen."
+            from io_module.vision import last_capture_error
+
+            return "Failed to capture screen: " + last_capture_error() if last_capture_error() else "Failed to capture screen."
 
         # Desktop screenshots can be very large; downscale to improve VLM reliability.
         screen_image = _resize_for_vision(screen_image, max_dim=1024)
@@ -4209,6 +4211,25 @@ class EmailReplyArgs(BaseModel):
     body: str = Field(..., description="Reply body text")
 
 
+# Seconds a mail server may stay silent before the call gives up; without it a dead connection held the turn for good.
+_EMAIL_TIMEOUT_S = 20
+
+
+class _EmailMayBeSent(RuntimeError):
+    """The connection was lost while a message was going out. Raised past the tool, so the call counts as uncertain
+    (agent/lean/toolbox.py uncertain_after) and isn't repeated by itself: it could arrive twice."""
+
+
+def _smtp_send(server, msg) -> None:
+    import smtplib
+
+    try:
+        server.send_message(msg)
+    except (smtplib.SMTPServerDisconnected, TimeoutError) as exc:  # smtplib turns a timeout into "disconnected"
+        raise _EmailMayBeSent(f"The mail server stopped answering while the email was going out, so it may have been "
+                              f"sent ({exc}). Check the Sent folder before sending it again.") from exc
+
+
 def _retry_email(max_retries: int = 3, base_delay: float = 1.0):
     """Decorator that retries email operations with exponential backoff."""
     import functools
@@ -4253,11 +4274,16 @@ def _get_imap_connection():
         raise ValueError("EMAIL_USERNAME and EMAIL_PASSWORD must be set")
     use_tls = getattr(config, "email_use_tls", True)
     if use_tls:
-        conn = imaplib.IMAP4_SSL(host, port)
+        conn = imaplib.IMAP4_SSL(host, port, timeout=_EMAIL_TIMEOUT_S)
     else:
-        conn = imaplib.IMAP4(host, port)
+        conn = imaplib.IMAP4(host, port, timeout=_EMAIL_TIMEOUT_S)
     conn.login(username, password)
     return conn
+
+
+def _message_bytes(fetched):
+    """The message in an IMAP FETCH answer. The server may send other lines first, such as a flag change."""
+    return next((part[1] for part in fetched or [] if isinstance(part, tuple)), None)
 
 
 def _parse_email_message(raw_msg_bytes):
@@ -4317,7 +4343,7 @@ def email_read_inbox(count: int = 10, unread_only: bool = False) -> str:
         return "Email integration is not enabled. Set ALLOW_EMAIL=true and configure EMAIL_* settings."
     try:
         conn = _get_imap_connection()
-        conn.select("INBOX")
+        conn.select("INBOX", readonly=True)  # looking at mail must not mark it read
         search_criteria = "UNSEEN" if unread_only else "ALL"
         _, data = conn.search(None, search_criteria)
         msg_ids = data[0].split()
@@ -4328,9 +4354,10 @@ def email_read_inbox(count: int = 10, unread_only: bool = False) -> str:
         recent_ids.reverse()
         results = []
         for mid in recent_ids:
-            _, raw = conn.fetch(mid, "(RFC822)")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            _, raw = conn.fetch(mid, "(BODY.PEEK[])")
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4357,7 +4384,7 @@ def email_search(query: str, folder: str = "INBOX", count: int = 10) -> str:
         return "Email integration is not enabled. Set ALLOW_EMAIL=true."
     try:
         conn = _get_imap_connection()
-        conn.select(folder)
+        conn.select(folder, readonly=True)
         # IMAP search — OR across subject, from, body
         _, data = conn.search(None, f'(OR OR SUBJECT "{query}" FROM "{query}" BODY "{query}")')
         msg_ids = data[0].split()
@@ -4369,9 +4396,10 @@ def email_search(query: str, folder: str = "INBOX", count: int = 10) -> str:
         recent_ids.reverse()
         results = []
         for mid in recent_ids:
-            _, raw = conn.fetch(mid, "(RFC822)")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            _, raw = conn.fetch(mid, "(BODY.PEEK[])")
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4391,7 +4419,7 @@ def email_get_thread(message_id: str) -> str:
         return "Email integration is not enabled."
     try:
         conn = _get_imap_connection()
-        conn.select("INBOX")
+        conn.select("INBOX", readonly=True)
         # Search for the specific message and any replies
         _, data = conn.search(None, f'(OR HEADER Message-ID "{message_id}" HEADER In-Reply-To "{message_id}")')
         msg_ids = data[0].split()
@@ -4401,9 +4429,10 @@ def email_get_thread(message_id: str) -> str:
             return f"No emails found for thread {message_id}"
         results = []
         for mid in msg_ids:
-            _, raw = conn.fetch(mid, "(RFC822)")
-            if raw and raw[0] and isinstance(raw[0], tuple):
-                parsed = _parse_email_message(raw[0][1])
+            _, raw = conn.fetch(mid, "(BODY.PEEK[])")
+            message = _message_bytes(raw)
+            if message:
+                parsed = _parse_email_message(message)
                 results.append(parsed)
         conn.close()
         conn.logout()
@@ -4438,14 +4467,16 @@ def email_send(to: str, subject: str, body: str) -> str:
         msg["Subject"] = subject
         msg.attach(MIMEText(body, "plain"))
 
-        with smtplib.SMTP(host, port) as server:
+        with smtplib.SMTP(host, port, timeout=_EMAIL_TIMEOUT_S) as server:
             server.ehlo()
             if getattr(config, "email_use_tls", True):
                 server.starttls()
             server.login(username, password)
-            server.send_message(msg)
+            _smtp_send(server, msg)
 
         return f"Email sent to {to}: '{subject}'"
+    except _EmailMayBeSent:
+        raise
     except Exception as exc:
         return f"Email send failed: {exc}"
 
@@ -4458,15 +4489,18 @@ def email_reply(message_id: str, body: str) -> str:
     try:
         # First, fetch the original message to get sender and subject
         conn = _get_imap_connection()
-        conn.select("INBOX")
+        conn.select("INBOX", readonly=True)
         _, data = conn.search(None, f'(HEADER Message-ID "{message_id}")')
         msg_ids = data[0].split()
         if not msg_ids:
             conn.close()
             conn.logout()
             return f"Original email {message_id} not found."
-        _, raw = conn.fetch(msg_ids[0], "(RFC822)")
-        original = _parse_email_message(raw[0][1])
+        _, raw = conn.fetch(msg_ids[0], "(BODY.PEEK[])")
+        message = _message_bytes(raw)
+        if not message:
+            raise ValueError("the original email couldn't be read")
+        original = _parse_email_message(message)
         conn.close()
         conn.logout()
 
@@ -4493,14 +4527,16 @@ def email_reply(message_id: str, body: str) -> str:
         msg["References"] = message_id
         msg.attach(MIMEText(body, "plain"))
 
-        with smtplib.SMTP(host, port) as server:
+        with smtplib.SMTP(host, port, timeout=_EMAIL_TIMEOUT_S) as server:
             server.ehlo()
             if getattr(config, "email_use_tls", True):
                 server.starttls()
             server.login(username, password)
-            server.send_message(msg)
+            _smtp_send(server, msg)
 
         return f"Reply sent to {reply_to}: '{subject}'"
+    except _EmailMayBeSent:
+        raise
     except Exception as exc:
         return f"Email reply failed: {exc}"
 
