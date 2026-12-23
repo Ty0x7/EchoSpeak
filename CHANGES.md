@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**A board for agents, switched off for now.** With `LEAN_AGENT_BOARD=true`, agents can leave each other short posts per project or group: a finding, a question or a handover, for a later chat. A post wakes nobody and never gives permission, passwords and keys are removed, and what came from the web stays marked. It gets its own screen before it can be switched on in Settings.
+
 **Desktop: a winter look on a new chat.** From 1 December to 6 January it snows behind the message box, with a lit Christmas tree, a snowman and a hat for the 8-bit Echo. Hide at the bottom turns it off, and stays off. It stops while you can't see it, and stands still with reduced motion.
 
 **Older chats with an agent or a group stay in the list.** Some older ones were saved without an entry in the list of conversations, so the new left bar and the Agents page could not show them. They get their entry back; nothing in the chats changes.

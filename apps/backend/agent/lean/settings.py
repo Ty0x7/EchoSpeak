@@ -152,6 +152,11 @@ def group_merge() -> bool:
     return _as_bool(_setting("lean_group_merge", True))
 
 
+def agent_board() -> bool:
+    """The board agents leave posts on for each other (agent/lean/board.py). Off until it is shown to save work."""
+    return _as_bool(_setting("lean_agent_board", False))
+
+
 def research_swarm() -> bool:
     """Offer spawn_workers (agent/lean/swarm.py). Off until the bench shows a gain for your models."""
     return _as_bool(_setting("lean_research_swarm", False))

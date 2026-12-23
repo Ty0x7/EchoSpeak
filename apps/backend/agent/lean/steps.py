@@ -39,6 +39,10 @@ _PAST = (
     ("Starting", "Started"),
     ("Checking", "Checked"),
     ("Stopping", "Stopped"),
+    ("Posting on", "Posted on"),
+    ("Answering", "Answered"),
+    ("Closing", "Closed"),
+    ("Looking at", "Looked at"),
 )
 
 
