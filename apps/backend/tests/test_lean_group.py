@@ -205,6 +205,22 @@ def test_agents_on_different_models_take_turns_and_converge(monkeypatch):
     assert "Option A." in forge_context and "If you agree" in forge_context
 
 
+@pytest.mark.parametrize("mode", ["reply", "discussion"])
+def test_agents_know_they_are_in_a_group_when_they_cannot_hand_work_over(monkeypatch, mode):
+    """Answering at the same time and Work together offer no hand-offs. They still read "[Name]: …" lines."""
+    session_id = f"told-{uuid.uuid4().hex[:6]}"
+    room = _room(session_id, ["echo", "scout", "forge"]).model_copy(update={"mode": mode})
+    scripts = {a: ScriptedClient([ModelTurn(content=f"{a} view {i}.") for i in range(4)]) for a in ("echo", "scout", "forge")}
+    session, _ = _session(monkeypatch, scripts, room=room, session_id=session_id)
+    session.run("@Scout @Forge which option should I use?")
+
+    for client in scripts.values():
+        for call in client.calls:
+            system = str(call[0]["content"])
+            assert 'group chat "Team"' in system and "Reply only as yourself" in system
+            assert "delegate_to_agent" not in system
+
+
 def test_parallel_agents_are_told_to_answer_only_for_themselves(monkeypatch):
     session_id = f"self-only-{uuid.uuid4().hex[:6]}"
     room = _room(session_id, ["echo", "scout", "forge"])
