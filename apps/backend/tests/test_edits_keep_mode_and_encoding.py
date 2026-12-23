@@ -85,7 +85,7 @@ def test_a_private_files_new_text_is_never_readable_by_others(root, how, monkeyp
 
     def watch(name, flags, mode=0o777, **more):
         handle = real_open(name, flags, mode, **more)
-        if ".tmp" in str(name):
+        if ".private.cfg." in str(name):
             opened.append(stat.S_IMODE(os.fstat(handle).st_mode))
         return handle
 
