@@ -411,10 +411,17 @@ class ModelTurn:
     # Set by the chat-completions stream when it ended with neither a finish reason nor a cancel: the reply
     # broke off or the server couldn't produce it (e.g. a tool call its parser rejected). Other adapters leave it False.
     incomplete: bool = False
+    # The stream just ended, on a server that marks the end of its replies (_MARKS_THE_END): the reply was cut there.
+    broke_off: bool = False
     provider_blocks: list[dict[str, Any]] = field(default_factory=list)
     provider_state: dict[str, Any] = field(default_factory=dict)
     audio: list[dict[str, Any]] = field(default_factory=list)
 
+
+# Servers (address and model) that have marked the end of a reply since EchoSpeak started, with a finish reason or
+# [DONE]. Some never do, and their whole replies look like broken ones; so a stream that just ends, with no error,
+# counts as cut only on a server that is known to mark the end.
+_MARKS_THE_END: set[tuple[str, str]] = set()
 
 _TEXT_TOOL_PATTERNS = (
     # <tool_call>, and the near-misses deepseek-r1:8b writes in prompted mode (<toolcall>, <tool-call>, <function_call>).
@@ -810,6 +817,7 @@ class ChatClient:
         # The interactive loop handles retraction and recovery. Side calls such
         # as compaction have no transcript to retract and use their own limits.
         repetition = _RepeatedProse() if self.endpoint.local and on_content and detect_repetition else None
+        done = False
 
         def emit_reasoning(text: str) -> None:
             if text:
@@ -835,6 +843,7 @@ class ChatClient:
                     continue
                 payload = line[5:].strip()
                 if payload == "[DONE]":
+                    done = True
                     break
                 try:
                     chunk = json.loads(payload)
@@ -912,6 +921,11 @@ class ChatClient:
         turn.content = "".join(content_parts)
         turn.reasoning = "".join(reasoning_parts)
         turn.incomplete = bool(turn.stream_error) or not turn.finish_reason
+        server = (str(self.endpoint.base_url), str(self.endpoint.wire_model))
+        if done or turn.finish_reason not in {"", "cancelled", "repeated_prose"}:
+            _MARKS_THE_END.add(server)
+        elif not turn.finish_reason:
+            turn.broke_off = server in _MARKS_THE_END
         if partial_calls and turn.finish_reason == "length":
             # The model reached its output limit inside a tool call. The server is fine and the stream ended normally;
             # reporting it as an outage (HTTP 502, "overloaded") sent the owner to wait for a provider that was never

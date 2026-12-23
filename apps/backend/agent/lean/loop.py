@@ -73,6 +73,12 @@ def _accepts(method: Callable[..., Any], name: str) -> bool:
 
 NUDGE_CONTINUE = ("Your answer was cut off by the output limit. Continue it exactly where it stopped, without repeating "
                   "anything already written and without starting over.")
+# The server's stream broke, or just ended, partway through an answer (ModelTurn.stream_error, broke_off): asked to go
+# on once. If the rest doesn't come, the text stays and CUT_OFF_NOTE says so, as after the last of CONTINUATIONS.
+NUDGE_BROKE_OFF = ("Your last reply broke off partway: the model server stopped sending it. Continue it exactly where it "
+                   "stopped, without repeating anything already written and without starting over. If you were about to "
+                   "call a tool, that call did not run: make it now.")
+CUT_OFF_NOTE = "This reply was cut off before its end. Say “continue” for the rest."
 # All of the output went to reasoning: answer from it instead of reasoning again from scratch.
 NUDGE_REASONING_SPENT = ("Your reasoning used the whole output budget before you wrote the answer. Write the answer now, "
                          "directly and concisely, from what you already worked out. Don't deliberate again.")
@@ -107,6 +113,30 @@ _TRANSIENT_ERRORS = ("ConnectError", "ConnectTimeout", "ReadError", "RemoteProto
 
 # Narration beside tool calls shorter than this is progress, not part of the answer (LeanTurn._answer_text).
 INTERIM_KEEP_CHARS = 600
+
+
+def _last_word(text: str) -> str:
+    """The unbroken run of characters `text` ends with (at most 60), or '' when it ends with a space or a new line."""
+    found = re.search(r"\S{1,60}\Z", text)
+    return found.group() if found else ""
+
+
+def carry_on(before: str, after: str) -> str:
+    """The start of `after`, fitted to `before`, the cut-off text it goes on from.
+
+    They join as they are: a cut can fall inside a word or a line of code. Models also begin again with the last word
+    ("Run the" + "the migration"), which is dropped, or leave out the space before a new word ("the" + "migration"),
+    which is added only after a word known to be whole: a common one, or one the text already used."""
+    last = _last_word(before)
+    if not last or not after or after[0].isspace():
+        return after
+    if after.startswith(last) and any(c.isalnum() for c in last):
+        return after[len(last):]
+    if last.isalpha() and after[0].isalpha():
+        from agent.stopwords import STOPWORDS
+        if last.lower() in STOPWORDS or re.search(rf"(?i)\b{re.escape(last)}\b", before[:-len(last)]):
+            return " " + after
+    return after
 
 
 def empty_cause(turn: Any, window: int) -> str:
@@ -655,6 +685,7 @@ class LeanTurn:
         self.claim_nudge_limit = 1
         # Chat (claim_nudge_limit 0): an unbacked "I've saved that" still gets one step to call memory_save.
         self.memory_repair = False
+        self._cut_answer = ""   # an answer cut off partway, while the model is asked for the rest (same step)
         self._no_think_next = False
         # Calls to run before the model's first turn, through the normal tool path ([(name, args)]):
         # Chat reads addresses the user gave without waiting for a small model to notice them.
@@ -857,6 +888,14 @@ class LeanTurn:
         """Take back everything a step streamed (its reply was made from a prompt the server cut)."""
         self._retract_text(step)
         self.timeline = [item for item in self.timeline if not (item.get("kind") == "thinking" and item.get("step") == step)]
+        if self._cut_answer:
+            # The reply was to go on from a cut-off answer: that part is the user's already, and stays.
+            self._append_text("text", step, self._cut_answer)
+            self.emit({"type": "agent_token", "step": step, "data": self._cut_answer})
+
+    def _after_cut(self, text: str) -> str:
+        """EchoSpeak's own words after an answer that was cut off: below it, not joined to its last word."""
+        return f"\n\n{text}" if self._cut_answer else text
 
     def _close_thinking(self) -> None:
         for item in reversed(self.timeline):
@@ -868,6 +907,8 @@ class LeanTurn:
         if not text:
             return
         last = self.timeline[-1] if self.timeline else None
+        if kind == "text" and self._cut_answer:   # the rest of an answer joins it, also past a thought or a note
+            last = next((item for item in reversed(self.timeline) if item.get("kind") == "text" and item.get("step") == step), last)
         if last and last.get("kind") == kind and last.get("step") == step:
             last["text"] += text
         else:
@@ -1087,6 +1128,9 @@ class LeanTurn:
         overflow_retries = 0
         transient_retries = 0
         continuations = 0
+        broken_continues = 0
+        ends_early = False      # the answer so far was cut off
+        self._cut_answer = ""
         repetition_retried = False
         step = 0
         too_small = self._window_too_small(messages, tools)
@@ -1124,8 +1168,8 @@ class LeanTurn:
             if self.cloud is not None and (paid_stop := self._paid_stop(messages, tools)):
                 stop_reason, success = "cloud_limit", False
                 note = f"{paid_stop} The work so far is saved. Say “continue” to give it the same allowance again."
-                self._append_text("text", step, note)
-                self.emit({"type": "agent_token", "step": step, "data": note})
+                self._append_text("text", step, self._after_cut(note))
+                self.emit({"type": "agent_token", "step": step, "data": self._after_cut(note)})
                 break
             if not (self.open_ended or step < self._steps_allowed(max_steps + self._extended + self._free_steps)
                     or self._continue_past(messages, step - self._free_steps, max_steps, call_counts)):
@@ -1173,8 +1217,8 @@ class LeanTurn:
                          "never ran. The model server is working; the call was too long to finish.")
                 final_text = (f"I couldn’t finish this turn: my `{cut}` call kept running past the output limit before it "
                               "was complete, so it never ran. Nothing from it was saved.")
-                self._append_text("text", step, final_text)
-                self.emit({"type": "agent_token", "step": step, "data": final_text})
+                self._append_text("text", step, self._after_cut(final_text))
+                self.emit({"type": "agent_token", "step": step, "data": self._after_cut(final_text)})
                 break
             except ProviderError as exc:
                 if exc.context_overflow and overflow_retries < 2:
@@ -1234,12 +1278,13 @@ class LeanTurn:
                     add_note(messages, "Your last draft stalled. Continue from the existing tool results. "
                              "Take the next necessary action, or give a concise answer grounded in what already ran.")
                     self._no_think_next = True
+                    step -= bool(self._cut_answer)
                     continue
                 stop_reason = "model_repetition"
                 success = False
                 final_text = "The model got stuck repeating itself. I stopped this attempt."
-                self._append_text("text", step, final_text)
-                self.emit({"type": "agent_token", "step": step, "data": final_text})
+                self._append_text("text", step, self._after_cut(final_text))
+                self.emit({"type": "agent_token", "step": step, "data": self._after_cut(final_text)})
                 break
 
             calls = list(turn.tool_calls)
@@ -1262,7 +1307,14 @@ class LeanTurn:
                 ]
             messages.append(assistant)
 
+            carried, self._cut_answer = self._cut_answer, ""
             if not calls:
+                broken = turn.finish_reason in {"", "error"} and bool(turn.stream_error or turn.broke_off or turn.finish_reason)
+                if content.strip():
+                    ends_early = broken or turn.finish_reason == "length"
+                    content = carried + carry_on(carried, content)
+                elif carried and (broken_continues or empty_retries >= 2 or empty_retries_total >= 6):
+                    content = carried   # the rest never came: what there is stands, and the note below says so
                 if denied_file := self._declined_file_reply(content):
                     final_text = f"The requested change to `{denied_file}` was declined and remains blocked for this turn."
                     self._retract_text(step)
@@ -1271,13 +1323,18 @@ class LeanTurn:
                     self.emit({"type": "claim_unverified", "step": step, "note": final_text, "check": "owner_denial"})
                     stop_reason = "deterministic_reply"
                     break
-                if content.strip() and turn.finish_reason == "length" and continuations < CONTINUATIONS and has_next_step:
-                    # Cut off by the output limit mid-answer: carry on with the same answer, thinking off,
-                    # instead of accepting half an answer or starting a new one.
-                    continuations += 1
-                    add_note(messages, NUDGE_CONTINUE)
+                limited = turn.finish_reason == "length" and continuations < CONTINUATIONS
+                if content.strip() and (limited or (broken and not broken_continues)) and has_next_step:
+                    # Cut off mid-answer, by the output limit or a stream that broke: carry on with the same answer,
+                    # thinking off, instead of accepting half an answer or starting a new one. The rest belongs to the
+                    # same step, so it joins the same text everywhere it is shown and saved.
+                    continuations, broken_continues = continuations + limited, broken_continues + broken
+                    self._cut_answer = content
+                    add_note(messages, NUDGE_CONTINUE if limited else NUDGE_BROKE_OFF)
                     self._no_think_next = True
-                    self.emit({"type": "answer_continue", "step": step, "count": continuations})
+                    self.emit({"type": "answer_continue", "step": step, "count": continuations + broken_continues,
+                               "cause": "output_limit" if limited else "stream", "stream_error": turn.stream_error})
+                    step -= 1
                     continue
                 if (content.strip() and self.build_offer and not build_nudged and has_next_step
                         and not any(row.get("kind") == "tool" and row.get("name") in {"use_project_folder", ask.ASK_USER}
@@ -1591,6 +1648,8 @@ class LeanTurn:
                                "stream_error": getattr(turn, "stream_error", ""), "usage": dict(turn.usage or {}),
                                "reasoning_chars": len(turn.reasoning or ""),
                                "retry": "thinking_off" if self._no_think_next else "as_is"})
+                    self._cut_answer = carried
+                    step -= bool(carried)
                     continue
                 final_text = ""
                 # No answer after the bounded retries: say so in the outcome instead of an empty "success".
@@ -1598,6 +1657,7 @@ class LeanTurn:
                 success = False
                 break
 
+            ends_early, broken_continues = False, 0
             self._mark_interim(step)
             outcomes_before = len(self._outcomes)
             offers_folder = any(call.name == "use_project_folder" for call in calls)
@@ -1726,6 +1786,11 @@ class LeanTurn:
                 self._append_text("text", step, note)
                 self.emit({"type": "agent_token", "step": step, "data": note})
 
+        self._cut_answer = ""
+        if ends_early and (success or error) and error != "cancelled":
+            stop_reason = stop_reason or ("" if error else "cut_off")
+            self.timeline.append({"kind": "note", "step": step, "text": CUT_OFF_NOTE, "at": time.time()})
+            self.emit({"type": "answer_note", "step": step, "note": CUT_OFF_NOTE, "check": "cut_off"})
         if self.answer_review is not None and success and not error and self._visible_text():
             self._review_answer(step)
         if success and not error and "```" in self._answer_text():
@@ -1765,7 +1830,7 @@ class LeanTurn:
             # Text from an earlier step would otherwise stand as the answer, and the reason the turn stopped would
             # reach only the error field, which the chat doesn't show (PR #346 review r2).
             visible = f"{visible.rstrip()}\n\n{error}"
-            self._append_text("text", step, error)
+            self._append_text("text", step, "\n\n" + error)
             self.emit({"type": "agent_token", "step": step, "data": "\n\n" + error})
         empty = bool(self._handed_off and not visible and error in {"", "cancelled"})
         if not visible and not empty:
@@ -1947,8 +2012,17 @@ class LeanTurn:
 
         self._answer_streamed = False
 
+        unjoined, start = _last_word(self._cut_answer), ""
+
         def on_content(text: str) -> None:
+            nonlocal unjoined, start
             self._answer_streamed = True  # visible answer text: a retry would repeat it, so none is made
+            if unjoined:
+                # Going on from a cut-off answer: held until it shows whether it begins with that answer's last word.
+                start += text
+                if len(start) < len(unjoined) and unjoined.startswith(start):
+                    return
+                text, unjoined = carry_on(self._cut_answer, start), ""
             self._append_text("text", step, text)
             self.emit({"type": "agent_token", "step": step, "data": text})
 
@@ -1978,6 +2052,9 @@ class LeanTurn:
                 temperature=self.temperature,
                 **options,
             )
+            if unjoined and start:
+                unjoined = ""
+                on_content(carry_on(self._cut_answer, start))
             span.set(tool_calls=len(turn.tool_calls), finish=str(turn.finish_reason or ""),
                      prompt_tokens=int((turn.usage or {}).get("prompt") or 0),
                      completion_tokens=int((turn.usage or {}).get("completion") or 0))
@@ -2024,13 +2101,15 @@ class LeanTurn:
             turn.content = turn.content[own_prefix.end():]
             for item in reversed(self.timeline):
                 if item.get("kind") == "text" and item.get("step") == step:
-                    item["text"] = re.sub(rf"^\s*\[{re.escape(self.persona.name)}\]:\s*", "", item["text"])
+                    item["text"] = (self._cut_answer + carry_on(self._cut_answer, turn.content) if self._cut_answer
+                                    else re.sub(rf"^\s*\[{re.escape(self.persona.name)}\]:\s*", "", item["text"]))
                     self.emit({"type": "text_replace", "step": step, "text": item["text"]})
                     break
         # Text that turned out to be a text-encoded tool call should not stay visible.
         if not turn.tool_calls and turn.content:
             recovered, cleaned = extract_text_tool_calls(turn.content, set(self.toolbox.names))
             if recovered:
+                cleaned = self._cut_answer + carry_on(self._cut_answer, cleaned)
                 for item in reversed(self.timeline):
                     if item.get("kind") == "text" and item.get("step") == step:
                         item["text"] = cleaned
