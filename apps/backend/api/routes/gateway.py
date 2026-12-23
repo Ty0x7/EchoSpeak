@@ -283,21 +283,21 @@ async def gateway_ws(websocket: WebSocket):
         q: queue.Queue = queue.Queue()
         cancel_event = threading.Event()
         _register_query_cancellation(request_id, thread_id or "default", cancel_event)
-        _metric_inc("requests", 1)
-        _start_agent_thread(
-            agent=agent,
-            message=message,
-            include_memory=include_memory,
-            thread_id=thread_id,
-            workspace=payload.get("workspace"),
-            request_id=request_id,
-            q=q,
-            cancel_event=cancel_event,
-            thinking_enabled=thinking_enabled,
-            reasoning_effort=reasoning_effort,
-        )
-
         try:
+            _metric_inc("requests", 1)
+            _start_agent_thread(
+                agent=agent,
+                message=message,
+                include_memory=include_memory,
+                thread_id=thread_id,
+                workspace=payload.get("workspace"),
+                request_id=request_id,
+                q=q,
+                cancel_event=cancel_event,
+                thinking_enabled=thinking_enabled,
+                reasoning_effort=reasoning_effort,
+            )
+
             first = True
             startup_timeout = max(
                 1.0,
