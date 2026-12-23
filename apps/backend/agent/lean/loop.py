@@ -3764,6 +3764,8 @@ class LeanTurn:
         """Wait and say so when ``exc`` is a passing failure worth one more try (see TRANSIENT_RETRIES)."""
         status = int(getattr(exc, "status", 0) or 0)
         passing = status in _TRANSIENT_STATUS or type(exc).__name__ in _TRANSIENT_ERRORS
+        if _LOAD_FAILED.search(str(exc)):
+            return False  # the server already tried: loading it again takes as long and ends the same way
         if not passing or getattr(self, "_answer_streamed", False) or self.cancel.is_set():
             return False
         pause = TRANSIENT_PAUSES[min(attempt, len(TRANSIENT_PAUSES) - 1)]
@@ -4844,13 +4846,29 @@ def trimmed_line(before: int, after: int, window: int, *, summarized: bool = Fal
     return f"Context {pct(before)}% → {pct(after)}%: {', '.join(parts) or 'trimmed'} to fit"
 
 
+# A model server saying it could not load the model: llama-server's router ("model name=X failed to load"), LM Studio
+# ("Failed to load model") and Ollama ("model requires more system memory (…) than is available"). Not "Loading model"
+# (still loading), which passes.
+_LOAD_FAILED = re.compile(r"failed to load (?:the )?model\b|\bmodel\b[^\n]{0,300}?\bfailed to load\b"
+                          r"|\bmodel requires more (?:system |gpu )?memory\b", re.I)
+_NO_MEMORY = re.compile(r"out[ _]of[ _](?:device[ _]|host[ _])?memory|\boom\b|(?:unable|failed) to allocate|(?:insufficient|not enough)"
+                        r" [^\n]{0,30}memory|requires more (?:system |gpu )?memory", re.I)
+_GPU = re.compile(r"cuda|vulkan|rocm|\bmetal\b|\bgpu\b|vram", re.I)
+
+
 def _friendly_error(error: str) -> str:
     low = error.lower()
     if "work budget" in low or error.startswith(WINDOW_TOO_SMALL_PREFIX):
         return error  # already written for the owner (the budget stop above; a window too small, #336)
+    if _LOAD_FAILED.search(error):
+        if not _NO_MEMORY.search(error):
+            return ("The model server couldn't load the selected model. Its log may say why. Try again, or choose "
+                    "another model.")
+        return (f"The model server couldn't load the selected model: there isn't enough {'GPU ' if _GPU.search(error) else ''}"
+                "memory for it. Close other programs that use it, or choose a smaller model or context size.")
     if "connect" in low or "connection" in low:
         return "I couldn't reach the model server. Is it running (Ollama, LM Studio or your provider) with a model available?"
-    if "failed to load model" in low or "model unloaded" in low or "no models loaded" in low:
+    if "model unloaded" in low or "no models loaded" in low:
         return "The model server couldn't load the selected model. Check that it's installed and fits in memory, then try again."
     if "context" in low and ("length" in low or "window" in low or "n_ctx" in low):
         return "This conversation is larger than the model's context window. Start a new chat or raise the context length."
