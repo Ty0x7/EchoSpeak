@@ -1,6 +1,8 @@
 """A card that opens while you type: the sentence is not an answer, and nothing you approve is out of sight."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 pytest.importorskip("prompt_toolkit")
@@ -196,3 +198,132 @@ def test_a_short_terminal_still_says_that_lines_are_missing(width, height):
     steps = sum(f"echo step {i}" in shown for i in range(1, 7))
     assert "rm -rf ~/Documents" not in shown
     assert "ctrl+g" in shown and (f"{8 - steps} more line" in shown or f"+{8 - steps} lines" in shown), shown
+
+
+# ── keys that edit a message ────────────────────────────────────────
+EDITING = [Keys.Left, Keys.Right, Keys.Home, Keys.End, Keys.Delete, Keys.Backspace, Keys.Tab, Keys.BackTab, Keys.ControlW,
+           Keys.ControlU, Keys.ControlK, Keys.ControlA, Keys.ControlE, Keys.ControlJ, Keys.ControlLeft, Keys.ControlY,
+           Keys.F5, Keys.Insert]
+
+
+@pytest.mark.parametrize("key", EDITING)
+@pytest.mark.parametrize("letter", ["a", "y"])
+def test_editing_the_message_is_typing_too(key, letter):
+    async def go(tui):
+        desk = Desk(tui)
+        await desk.type("fix it")
+        desk.card()
+        for _ in range(5):
+            await desk.key(key, after=0.2)
+        await desk.key(letter, after=0.05)
+        assert desk.sent == [] and tui.dialog is not None
+        await desk.key(key, after=3)                        # the same after a pause
+        await desk.key(letter, after=0.15)
+        assert desk.sent == []
+        await desk.key("y", after=1)
+        assert desk.sent == [("apr1", "allow")]
+    session(go)
+
+
+def test_backspace_after_a_pause_still_corrects_the_message():
+    async def go(tui):
+        desk = Desk(tui)
+        await desk.type("chez")
+        desk.card()
+        await desk.key(Keys.Backspace, after=1.0)
+        await desk.type("ck")
+        assert tui.buffer.text == "check" and desk.sent == []
+    session(go)
+
+
+def test_reading_and_choosing_do_not_start_the_wait_again():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        await desk.key(Keys.PageDown, after=1)              # reading: then an answer at once
+        await desk.key(Keys.Down, after=0.05)
+        tui.app.key_processor.feed(KeyPress(Keys.Vt100MouseEvent, "\x1b[<35;10;10M"))      # the mouse moved
+        tui.app.key_processor.process_keys()
+        await desk.key(Keys.Enter, after=0.05)
+        assert desk.sent == [("apr1", "allow")]
+    session(go)
+
+
+def test_the_model_question_at_start_up_waits_like_a_card(monkeypatch):
+    models = [SimpleNamespace(name=n, hint="", fits=True) for n in ("one", "two")]
+    saved = []
+    for name, value in {"ollama_base": "http://x", "ollama_models": models, "confirmed_model": "", "model_saved": (False, 0),
+                        "model_setup_reason": "chosen automatically", "gpu_vram_mib": 0, "with_hints": None,
+                        "confirm_model": None}.items():
+        monkeypatch.setattr(A.control, name, lambda *a, _value=value, **k: _value)
+    monkeypatch.setattr(A.control, "save_default_model", lambda _client, name, *a: saved.append(name))
+
+    async def go(tui):
+        desk = Desk(tui)
+        tui.settings = {"use_local_models": True, "local": {"provider": "ollama", "model_name": "one"}}
+        tui.core.session = None
+        await desk.type("hello")
+        asking = A.asyncio.ensure_future(tui._model_setup())
+        for _ in range(20):
+            await A.asyncio.sleep(0)
+        assert tui.dialog.title == "Choose Echo's model"
+        for key in (Keys.Enter, "2", Keys.Down, Keys.Enter):
+            press(tui, key)
+            desk.clock += 0.35
+        assert tui.dialog is not None and saved == [] and tui.buffer.text == "hello2"
+        desk.clock += 1
+        press(tui, "2")
+        await A.asyncio.wait([asking], timeout=2)
+        assert saved == ["two"]
+    session(go)
+
+
+# ── a card in a very small window ───────────────────────────────────
+SMALL = [(80, 8), (80, 7), (80, 6), (60, 8), (40, 8), (120, 8)]
+
+
+@pytest.mark.parametrize("width,height", SMALL)
+@pytest.mark.parametrize("args", [{"command": "rm -rf build"}, {"code": "import os\nos.remove('x')"}])
+def test_a_card_that_cannot_show_the_action_says_so_and_only_allows_once(width, height, args):
+    async def go(tui):
+        desk = Desk(tui)
+        tui.width, tui.height = (lambda: width), (lambda: height)
+        desk.card(args=args, summary="Run a program", tool="terminal" if "command" in args else "python")
+        tui._forget_plan()
+        footer = "".join(t for _s, t in tui._dialog_footer())
+        assert "not shown" in footer and "ctrl+g" in footer
+        for key in ("c", "a", "2", "3"):
+            await desk.key(key, after=1)
+            assert desk.sent == [] and tui.dialog is not None, key
+        tui.dialog.selected = -1
+        await desk.key(Keys.Down, Keys.Down, after=1)       # to "for this chat", then Enter
+        await desk.key(Keys.Enter, after=1)
+        assert desk.sent == []
+        await desk.key("y", after=1)
+        assert desk.sent == [("apr1", "allow")]
+    session(go)
+
+
+@pytest.mark.parametrize("width,height", [(80, 9), (80, 10), (40, 10), (20, 12), (24, 14), (60, 14), (100, 30)])
+def test_from_nine_rows_the_command_itself_is_on_the_card(width, height):
+    shown, _full = _screen("rm -rf build", width, height, summary="A long summary of what this is about to do " * 4)
+    if width > 40:
+        assert "$ rm -rf build" in shown, shown
+    else:
+        assert "$ rm" in shown, shown
+
+
+def test_with_one_row_a_card_with_plain_arguments_keeps_its_title():
+    shown, _full = _screen("", 80, 8, args={"code": "import os"}, grantable=False, persistable=False, summary="Run some code")
+    assert "Run some code" in shown and "not shown" in shown
+
+
+def test_a_card_with_room_accepts_the_wider_answers():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        await desk.key("c", after=1)
+        desk.card(id="apr2")
+        await desk.key("a", after=1)
+        assert desk.sent == [("apr1", "always"), ("apr2", "persist")]
+    session(go)

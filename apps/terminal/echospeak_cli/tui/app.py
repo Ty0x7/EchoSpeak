@@ -119,6 +119,7 @@ def _more_lines(n: int) -> str:
     return f"… {n} more line{'s' * (n != 1)} · ctrl+g"
 
 
+_MOUSE = {Keys.Vt100MouseEvent, Keys.WindowsMouseEvent, Keys.ScrollUp, Keys.ScrollDown}
 _WORDS = re.compile(r"(\s+)")
 
 
@@ -546,6 +547,8 @@ class EchoTUI:
                           erase_when_done=True, color_depth=color_depth, include_default_pygments_style=False)
         app.ttimeoutlen = 0.05
         app.timeoutlen = 0.08
+        app.key_processor.before_key_press += self._before_key
+        app.key_processor.after_key_press += self._after_key
         app.before_render += lambda _a: self._forget_plan()
         app.after_render += lambda _a: self._forget_plan()
         return app
@@ -1077,29 +1080,20 @@ class EchoTUI:
 
         if rows is None:
             return [rule] + body(None) + options
+        self._body_shown = 0
         left = rows - len(options)
         out = [rule] if left >= 1 and rows >= 3 else []
         left -= len(out)
         if left > 0 and d.body:
             full = body(None)
+            whole = len(full) - 1 <= left
             if len(full) > left:
                 text_only = len(body(0))
                 diff_room = left - text_only
                 full = body(diff_room if diff_room >= 3 else 0)
                 if len(full) > left:
-                    # What a command card leaves out here, with the lines already left out of its body.
-                    keep = min(left, 2) if left <= 2 else left - 1
-                    counted = any(row and row[0][0] == "class:attention" for row in full[:keep])
-                    missing = len(full) - 1 - keep + (d.hidden - 1 if d.hidden and not counted else 0)
-                    if d.kind == "approval" and d.change is None and missing > 0:
-                        full = full[:keep]
-                        if left > 2:
-                            full.append([("class:attention", M.truncate(" " + _more_lines(missing), w))])
-                        else:
-                            st, text = full[-1][0]
-                            more = f" … +{missing} line{'s' * (missing != 1)} · ctrl+g" if w >= 40 else f" +{missing} ctrl+g"
-                            more = M.truncate(more, max(1, w - 1))
-                            full[-1] = [(st, M.truncate(text, max(1, w - M.width_of(more)))), ("class:attention", more)]
+                    if d.kind == "approval" and d.change is None and len(d.body) > 1:
+                        full = self._cut_card(d, full, left, w)
                     elif left == 1:
                         # The title line (the question, "Edit a file") whole on one line beats a hint.
                         st, text = d.body[0]
@@ -1109,7 +1103,41 @@ class EchoTUI:
                     else:
                         full = full[:left - 1] + [[("class:dim", M.truncate(" … ctrl+g for everything", w))]]
             out += full
+            self._body_shown = 99 if whole else len(full)
         return out + options[:max(0, rows - len(out))] if len(out) + len(options) > rows else out + options
+
+    def _cut_card(self, d: Dialog, full: list[StyleAndTextTuples], left: int, w: int) -> list[StyleAndTextTuples]:
+        """A command (or arguments) card in ``left`` rows, fewer than it needs: its title on one line, then what
+        it would run, then how much is missing. With one row left, a command goes before the title."""
+        st, title = d.body[0]
+        rows = full[len(_wrap(title, max(1, w - 2))):-1]
+        head = [[(st, M.truncate(" " + title, w))]]
+        if left == 1:
+            # Plain arguments start with "{", which says less than the title.
+            rows, head = rows if d.body[1][1].startswith("$ ") else head + rows, []
+        room = left - len(head)
+        counted = d.hidden and any(row and row[0][0] == "class:attention" for row in rows[:max(1, room - 1)])
+        missing = d.hidden - 1 if d.hidden and not counted else 0
+        if len(rows) <= room:
+            return head + rows
+        if room > 1:
+            return head + rows[:room - 1] + [[("class:attention", M.truncate(" " + _more_lines(len(rows) - room + 1 + missing), w))]]
+        missing += len(rows) - 1
+        more = f" … +{missing} line{'s' * (missing != 1)} · ctrl+g" if w >= 40 else f" +{missing} ctrl+g"
+        more = M.truncate(more, max(1, w // 2))
+        st, text = rows[0][0]
+        return head + [[(st, M.truncate(text, max(1, w - M.width_of(more)))), ("class:attention", more)]]
+
+    def _action_unseen(self) -> bool:
+        """The window is too small to show what an approval would allow (its command, arguments or file)."""
+        d = self.dialog
+        if d is None or d.kind != "approval" or self._two_col():
+            return False
+        self._dialog_lines(self._dialog_rows())        # fits the card to the window, and counts what is on it
+        command = len(d.body) > 1 and d.body[1][1].startswith("$ ")
+        # A command is on the card from one row; a file change needs its title and the file; the first line of
+        # plain arguments is only "{".
+        return self._body_shown < (1 if command else 2 if d.change is not None else 3)
 
     # ── approval diff (two columns or stacked) ─────────────────────
     def _two_col(self) -> bool:
@@ -1206,6 +1234,9 @@ class EchoTUI:
             return []
         if d.text_mode:
             text = "enter to send · esc " + ("to deny without a note" if d.kind == "approval" else "to go back")
+        elif self._action_unseen():
+            what = "change" if d.change is not None else "command" if d.body[1:] and d.body[1][1].startswith("$ ") else "action"
+            text = f"{what} not shown · ctrl+g shows it · only once or no in a window this small"
         elif d.footer:
             text = d.footer
         else:
@@ -1424,8 +1455,6 @@ class EchoTUI:
 
         @kb.add(Keys.BracketedPaste, filter=composer | card_open)
         def _paste(event) -> None:
-            if self.dialog is not None:
-                self.dialog.ignore("", self.now())   # a paste is never an answer: it goes to the message
             data = event.data.replace("\r\n", "\n").replace("\r", "\n")
             lines = data.rstrip("\n").count("\n") + 1
             if len(data) > PASTE_CHARS or lines > PASTE_LINES:
@@ -1441,6 +1470,7 @@ class EchoTUI:
         @kb.add("enter", filter=nav)
         @kb.add("escape", filter=nav, eager=True)
         def _dialog_keys(event) -> None:
+            self._card_key = self.dialog is not None and not self.dialog.guarded(self.now())
             key = {"up": "up", "down": "down", "c-m": "enter", "escape": "escape"}.get(event.key_sequence[0].key,
                                                                                       event.key_sequence[0].key)
             self._dialog_key(key)
@@ -1449,6 +1479,7 @@ class EchoTUI:
         @kb.add("pagedown", filter=nav)
         def _dialog_scroll(event) -> None:
             d = self.dialog
+            self._card_key = d is not None and not d.guarded(self.now())
             if d is None or d.change is None:
                 return
             page, width, indent = self._scroll_page()
@@ -1462,9 +1493,8 @@ class EchoTUI:
             if self.dialog and self.dialog.filterable and self.dialog.filter_text:
                 self.dialog.filter_text = self.dialog.filter_text[:-1]
                 self._refilter()
-            elif self.dialog and self.dialog.is_card and self.dialog.guarded(self.now()):
-                self.dialog.ignore("", self.now())   # still typing the message: correct it
-                self.buffer.delete_before_cursor()
+            elif self.dialog and self.dialog.is_card:
+                self.buffer.delete_before_cursor()   # a card has no use for it: it corrects the message
 
         @kb.add(Keys.Any, filter=nav)
         def _dialog_char(event) -> None:
@@ -1497,6 +1527,23 @@ class EchoTUI:
 
         return kb
 
+    def _before_key(self, keys) -> None:
+        self._card_key = False
+        self._keyed = (self.dialog, getattr(keys, "_previous_key_sequence", None))
+
+    def _after_key(self, keys) -> None:
+        """Any key that did not move over or answer the open card is typing: its quiet moment starts again.
+
+        A rule over every key, so a new shortcut or an editing key can't be forgotten. The mouse is not typing.
+        """
+        d, before = self._keyed
+        if self._card_key or d is None or d is not self.dialog or not d.is_card or d.text_mode:
+            return
+        last = getattr(keys, "_previous_key_sequence", None)
+        if last and last is not before and last[-1].key in _MOUSE:
+            return
+        d.ignore("", self.now())
+
     def _refilter(self) -> None:
         d = self.dialog
         if d is None:
@@ -1510,6 +1557,9 @@ class EchoTUI:
         if d is None:
             return
         action = d.key(key, self.now())
+        if action.kind == "choose" and action.value in {"always", "persist"} and self._action_unseen():
+            self.say_notice("only once: the card can't show what it would allow here")
+            return
         if d.text_mode:
             self.dialog_buffer.reset()
             self.app.layout.focus(self.dialog_text_window)
@@ -3548,7 +3598,7 @@ class EchoTUI:
         ctx = int(saved_ctx or self.env.get("ECHOSPEAK_CONTEXT_LENGTH") or control.DEFAULT_CONTEXT)
         body = [("", reason), ("class:dim", f"Saved for EchoSpeak (the app too) with a {ctx:,}-token context window. "
                                            "Change it later with /model.")]
-        action = await self.ask("Choose Echo's model", opts, body=body, selected=sel, attention=True, kind="picker",
+        action = await self.ask("Choose Echo's model", opts, body=body, selected=sel, attention=True, kind="confirm",
                                 footer=f"{self.caps.glyphs.arrow_up_down} choose · enter use it · esc decide later")
         if action.kind != "choose":
             self.note("No model confirmed yet · /model when you're ready", "bold", "!")
