@@ -237,8 +237,8 @@ def test_a_turn_left_running_by_a_kill_is_closed_at_the_next_start(tmp_path, mon
     turn = after.session_timeline("killed")["turns"][0]
     assert turn["status"] == "canceled" and turn["execution"]["phase"] == "interrupted"
     assert turn["success"] is False
-    assert "EchoSpeak closed" in turn["error"] and "you stopped" not in turn["error"]
-    assert turn["execution"]["metadata"]["outcome"]["reason"] == stop.CLOSED_REASON
+    assert "EchoSpeak restarted" in turn["error"] and "you stopped" not in turn["error"]
+    assert turn["execution"]["metadata"]["outcome"]["reason"] == stop.RESTARTED_REASON
     assert turn["progress"]["open_tool_runs"] == 0
     thread = after.get_thread_state("killed")
     assert (thread.execution_status, thread.current_execution_id, thread.active_turn_id) == ("cancelled", "", "")
@@ -254,4 +254,4 @@ def test_the_next_turn_is_told_that_the_last_one_was_cut_off(tmp_path):
     store = state.StateStore(tmp_path / "state")
     _execution(store, "killed")
     store.interrupt_running_executions()
-    assert "EchoSpeak closed" in work_record.unfinished(store.session_timeline("killed")["turns"][0])
+    assert "EchoSpeak restarted" in work_record.unfinished(store.session_timeline("killed")["turns"][0])

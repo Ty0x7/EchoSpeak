@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 CLOSED_REASON = "EchoSpeak closed before this was finished"
+# A turn found unfinished at the next start, in the words of the replay log and the terminal (query_journal.py).
+RESTARTED_REASON = "EchoSpeak restarted during this run"
 PAUSED_REPLY = "All agents are paused right now: the owner pressed Stop everything. Nothing was run."
 
 _lock = threading.Lock()

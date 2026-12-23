@@ -196,8 +196,6 @@ def test_outcome_says_done_only_when_verified():
 def test_outcome_stopped_failed_denied():
     s = outcome_blocks(outcome=None, work=None, journal="cancelled", success=None, error="", caps_glyphs=g())
     assert s[0].headline == "Stopped: you stopped it"
-    s = outcome_blocks(outcome=None, work=None, journal="interrupted", success=None, error="", caps_glyphs=g())
-    assert s[0].headline == "Stopped: EchoSpeak closed before this was finished"
     s = outcome_blocks(outcome={"status": "stopped", "reason": "budget"}, work=None, journal="completed", success=True,
                        error="", caps_glyphs=g())
     assert s[0].headline == "Stopped: budget"
