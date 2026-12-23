@@ -167,9 +167,10 @@ def step_one(page, api: Api, agents: dict[str, str], contact: dict, checks: dict
     notes["Jarvis chats"] = " | ".join(f"{r['title']} [{(r['project'] or {}).get('name', '-')}]" for r in rows)
     checks["Jarvis has two chats"] = len(rows) == 2
     checks["the new one is named after its topic, in its project"] = bool(fresh) and fresh["title"] not in ("", "Jarvis", "New Session") and (fresh["project"] or {}).get("name") == "work"
-    checks["Jarvis answered in it"] = any("weekend in Lisbon" in h for h in api.history(fresh["thread_id"])) if fresh else False
+    checks["the message is in it"] = any("weekend in Lisbon" in h for h in api.history(fresh["thread_id"])) if fresh else False
     checks["his first chat is as it was"] = (api.call("GET", f"/threads/{contact['thread_id']}")["title"], len(api.history(contact["thread_id"]))) == (old_title, old_said)
     page.wait_for_timeout(1500)
+    checks["Jarvis answered, not Echo"] = page.locator(".lm-head .lm-name").all_inner_texts() == ["Jarvis"]
     checks["once it has started, who answers is fixed"] = page.locator(".nc-bar").count() == 0 and page.locator(".composer-echo").count() == 0
     page.screenshot(path=str(out / "8-jarvis-new-chat.png"))
 
