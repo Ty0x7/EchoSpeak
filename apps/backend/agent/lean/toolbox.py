@@ -1028,19 +1028,6 @@ class Toolbox:
         if change:
             result.meta = {**(result.meta or {}), "file_change": change}
 
-    def file_change_preview(self, name: str, args: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """The change a file tool call would make, for its approval card. A dry run: nothing is written."""
-        from agent.lean import file_changes
-
-        name = self.resolve_name(name)
-        if name not in file_changes.TRACKED:
-            return None
-        try:
-            return self._in_tool_context(lambda: file_changes.proposed(name, args, str(self.project_root or "")))
-        except Exception:
-            logger.debug("Proposed file_change for {} failed", name, exc_info=True)
-            return None
-
     def replaces_existing(self, name: str, args: dict[str, Any]) -> bool:
         """A copy or move with overwrite, onto something that is there: it would be replaced."""
         if self.resolve_name(name) not in {"file_copy", "file_move"} or not isinstance(args, dict):
@@ -1053,6 +1040,19 @@ class Toolbox:
             return target is not None and target.exists()
         except Exception:
             return bool(args.get("overwrite"))
+
+    def file_change_preview(self, name: str, args: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """The change a file tool call would make, for its approval card. A dry run: nothing is written."""
+        from agent.lean import file_changes
+
+        name = self.resolve_name(name)
+        if name not in file_changes.TRACKED:
+            return None
+        try:
+            return self._in_tool_context(lambda: file_changes.proposed(name, args, str(self.project_root or "")))
+        except Exception:
+            logger.debug("Proposed file_change for {} failed", name, exc_info=True)
+            return None
 
     def _unavailable(self, name: str) -> ToolResult:
         """A call to a tool this turn doesn't have: the owner's setting (refused) or a name that doesn't exist (skipped)."""

@@ -3962,12 +3962,12 @@ class LeanTurn:
             needs, reason = True, policy_reason
         elif not needs or (grantable and broker.granted(self.session_id, policy.grant_name(name))):
             return True, "", ""
-        scope = (approvals.Scope(grant, file_access.describe_grant(folder)) if folder is not None
-                 else approvals.scope_for(name, args, reason, rule, device_change=approvals.changes_a_device(entry, args)))
         if discards and not policy_reason and "always asks" not in reason and broker.granted(self.session_id, grant):
             # Otherwise the card looks as if the earlier answer was forgotten. "action tool" says nothing to the owner.
             note = 'it can delete, discard or publish work, which your earlier "for this chat" answer doesn\'t cover'
             reason = note if reason == "action tool" else f"{reason}; {note}"
+        scope = (approvals.Scope(grant, file_access.describe_grant(folder)) if folder is not None
+                 else approvals.scope_for(name, args, reason, rule, device_change=approvals.changes_a_device(entry, args)))
         # Grants were made on an approval card in the app and cover chats there. Channels
         # (Discord, Telegram) and unattended routines keep refusing below: a grant must not
         # widen what a channel message, or a routine nobody watches, can do on this PC.
