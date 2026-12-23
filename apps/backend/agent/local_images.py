@@ -314,6 +314,16 @@ def start_install(model_id: str, *, accept_license: bool = False) -> dict[str, A
     return _install_state()
 
 
+def first_start_row() -> Optional[dict[str, Any]]:
+    """The first-start setup's row, or None. While this is a preview, only someone who turned it on is offered it."""
+    if not enabled() or unsupported():
+        return None
+    on, state = installed(), status()["install"]
+    return {"id": "pictures", "name": "Making pictures", "text": "Echo makes pictures on this PC, for free.",
+            "size_mb": 0 if on else round(_remaining(MODELS[RECOMMENDED]) / 1e6), "on": on, "busy": state["running"],
+            "error": state["error"], "start": {"path": "/creations/pictures/install", "body": {"model": RECOMMENDED}}}
+
+
 def _own_files(model: Model) -> list[PinnedFile]:
     """This model's files that no other installed model needs."""
     shared = {key for m in MODELS.values() if m.id != model.id and installed(m.id) for key in m.files.values()}

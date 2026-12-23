@@ -220,6 +220,17 @@ def test_models_share_files_and_licences_are_confirmed_first(pc, monkeypatch):
     assert json.loads(pc.ask().output)["status"] == "completed" and pc.jobs.list()[0].model == "flux-2-klein-4b"
 
 
+def test_the_first_start_setup_offers_it_only_when_it_was_turned_on(pc, monkeypatch):
+    row = pictures.first_start_row()
+    assert set(row) == {"id", "name", "text", "size_mb", "on", "busy", "error", "start"}
+    assert row["id"] == "pictures" and not row["on"] and row["size_mb"] > 0
+    assert row["start"] == {"path": "/creations/pictures/install", "body": {"model": "z-image-turbo"}}
+    install()
+    assert pictures.first_start_row()["on"] and pictures.first_start_row()["size_mb"] == 0
+    monkeypatch.setattr(service.config, "local_pictures_enabled", False)
+    assert pictures.first_start_row() is None
+
+
 def test_every_pinned_file_is_complete():
     for item in (pictures.ENGINE, *pictures.FILES.values()):
         assert item.size > 0 and len(item.sha256) == 64
