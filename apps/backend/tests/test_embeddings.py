@@ -98,6 +98,7 @@ def test_memory_uses_the_local_model_and_rebuilds_the_index_when_the_size_change
     small = _stand_in_model(tmp_path / "small", dim=8)
     monkeypatch.setattr(emb, "local_model_dir", lambda: small)
     second = memory_mod.AgentMemory(str(store_dir))
+    second._reindex_thread.join(20)  # indexed again in the background
     assert second.vector_store.dim == 8
     hits = second.retrieve_relevant("my name", k=3)
     assert any("my name is ty" in doc.page_content for doc in hits)

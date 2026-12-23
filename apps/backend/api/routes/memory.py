@@ -477,7 +477,7 @@ async def delete_documents(request: DocumentDeleteRequest):
 
 
 @router.post("/memory/rebuild-index")
-async def memory_rebuild_index():
+def memory_rebuild_index():  # not async: it embeds, and must not hold up other requests
     """Rebuild FAISS from active canonical records only (forgotten stay out)."""
     agent = get_agent(None)
     if not hasattr(agent, "memory") or agent.memory is None:

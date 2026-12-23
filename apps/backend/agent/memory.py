@@ -56,6 +56,10 @@ def _synchronized_records(*, refresh: bool = True):
 class AgentMemory:
     """Manages conversation memory using FAISS vector store."""
 
+    # Indexing the memories again after a model change: texts per request, and the pause after a failed attempt.
+    REINDEX_BATCH = 16
+    REINDEX_RETRY_SECONDS = 60.0
+
     # Pinned memories that reach the prompt even when they don't match the request.
     PINNED_ALWAYS = 8
 
@@ -164,23 +168,25 @@ class AgentMemory:
             self.use_faiss = False
             self.simple_memory = []
 
-    @_synchronized_records()
     def switch_embeddings(self) -> Dict[str, Any]:
         """Apply a new search-by-meaning choice now: pick the embedder again and rebuild the index.
 
         records.json is the source of truth, so the index is rebuilt from it in the new model's vectors
-        (Settings › Memory & documents › Search by meaning). No restart needed.
+        (Settings › Memory & documents › Search by meaning). No restart needed. Chats keep keyword recall
+        while the memories are embedded.
         """
-        previous = dict(self.embedding_health)
-        self._select_embeddings()
-        self._vector_stores = {}
-        self.vector_store = None
-        if not self.use_faiss or self.embeddings is None:
-            self._save_records()
+        with self._records_lock:
+            self._load_records()
+            previous = dict(self.embedding_health)
+            self._select_embeddings()
+            self._vector_stores = {}
+            self.vector_store = None
+            self._reindex_cache = {}
+            self._unchecked = set()
+            available = self.use_faiss and self.embeddings is not None
+            self._stale = {str(path): None for path in self._index_paths()} if available else {}
+        if not available:
             return {"ok": True, "indexed": 0, "faiss": False, "embedding": dict(self.embedding_health), "previous": previous}
-        if self.partition_enabled:
-            # Partitioned indexes are created per scope on first use, in the new model's vectors.
-            return {"ok": True, "indexed": 0, "faiss": True, "embedding": dict(self.embedding_health), "previous": previous}
         result = self.rebuild_faiss_from_canonical()
         return {**result, "embedding": dict(self.embedding_health), "previous": previous}
 
@@ -204,7 +210,16 @@ class AgentMemory:
 
         self.embeddings = None
         self._embedding_dim = 0
-        self._index_needs_rebuild = False
+        # Saved indexes the current model can't search, by folder. They stay on disk untouched, and memory uses
+        # keyword recall, until a complete new index replaces them. The value is the old index, kept only until
+        # texts that exist nowhere else have been copied into records.json.
+        self._stale: Dict[str, Optional[VectorStore]] = {}
+        # Loaded indexes with the right vector size that may still come from another model.
+        self._unchecked: set[str] = set()
+        self._reindex_cache: Dict[str, Tuple[str, Optional[List[float]]]] = {}
+        self._reindex_lock = threading.Lock()  # one re-index at a time; taken before _records_lock, never after
+        self._reindex_thread: Optional[threading.Thread] = None
+        self._reindex_retry_at = 0.0
         self._select_embeddings()
 
         if self.use_faiss and self.embeddings is not None:
@@ -225,11 +240,8 @@ class AgentMemory:
         with self._records_lock:
             self._load_records()
             self._migrate_legacy_memory_records()
-        if self._index_needs_rebuild:
-            try:
-                self.rebuild_faiss_from_canonical()
-            except Exception as exc:
-                logger.warning("Memory index rebuild failed: {}", exc)
+            self._stale = dict.fromkeys(self._stale)
+            self._start_reindex()
 
     def capability_status(self) -> Dict[str, Any]:
         """Safe structural readiness; canonical typed records remain available without FAISS."""
@@ -237,6 +249,7 @@ class AgentMemory:
             "typed_memory_ready": True,
             "semantic_retrieval_ready": bool(self.use_faiss and self.embeddings is not None),
             "embedding": dict(self.embedding_health),
+            "reindexing": bool(self._stale),
             "canonical_record_count": len(self._records),
             "index_rebuildable": True,
             "root": str(self.memory_root.resolve(strict=False)),
@@ -318,8 +331,10 @@ class AgentMemory:
         try:
             legacy_items: List[Dict[str, Any]] = []
             if self.use_faiss:
-                stores = list(self._iter_vector_stores(None, None))
-                for _path, store in stores:
+                stores = [store for _path, store in self._iter_vector_stores(None, None)]
+                # An old index may be the only copy of its texts: read them before it is replaced.
+                stores.extend(store for store in self._stale.values() if store is not None)
+                for store in stores:
                     for doc_id, text, meta in self._iter_store_records(store):
                         legacy_items.append({"id": doc_id, "text": text, "metadata": meta})
             else:
@@ -965,19 +980,24 @@ class AgentMemory:
                         stored_dim,
                         self._embedding_dim,
                     )
-                    self._index_needs_rebuild = True
-                else:
-                    logger.info("Loaded existing memory from disk")
-                    return vector_store
+                    self._stale[str(path)] = vector_store
+                    return None
+                logger.info("Loaded existing memory from disk")
+                self._unchecked.add(str(path))
+                return vector_store
             except Exception as e:
                 from agent.index_integrity import TamperedIndex
 
                 if isinstance(e, TamperedIndex):
                     # records.json is the source of truth: rebuild the index from it.
-                    self._index_needs_rebuild = True
                     logger.warning("{}. Rebuilding the memory index from records.", e)
-                else:
-                    logger.warning(f"Failed to load existing memory: {e}. Creating new memory.")
+                    self._stale[str(path)] = None
+                    return None
+                if (self.memory_root / "records.json").exists():
+                    logger.warning("Failed to load the memory index: {}. Rebuilding it from records.", e)
+                    self._stale[str(path)] = None
+                    return None
+                logger.warning(f"Failed to load existing memory: {e}. Creating new memory.")
         if not create_if_missing:
             return None
         path.mkdir(parents=True, exist_ok=True)
@@ -990,6 +1010,8 @@ class AgentMemory:
             return self.vector_store
         path = self._namespace_dir(mode, thread_id)
         cache_key = str(path)
+        if cache_key in self._stale:
+            return None
         cached = self._vector_stores.get(cache_key)
         if cached is not None:
             return cached
@@ -1036,6 +1058,8 @@ class AgentMemory:
             return
         for path, mode_val, thread_val in self._iter_namespace_paths(mode, thread_id):
             cache_key = str(path)
+            if cache_key in self._stale:
+                continue
             cached = self._vector_stores.get(cache_key)
             if cached is not None:
                 yield path, cached
@@ -1339,18 +1363,18 @@ class AgentMemory:
 
         store = self._get_vector_store(mode_value, thread_value, create_if_missing=True)
         if store is None:
-            self._records[doc_id]["index_state"] = "failed"
+            # The index is waiting for the new model's vectors; the re-index picks this record up ("pending").
+            self._start_reindex()
+        else:
+            try:
+                store.add_texts([cleaned], metadatas=[metadata], ids=[doc_id])
+                path = self._namespace_dir(mode_value, thread_value) if self.partition_enabled else self.memory_root
+                saved = self._save_vector_store(store, path)
+                self._records[doc_id]["index_state"] = "indexed" if saved else "failed"
+            except Exception as exc:
+                logger.warning("Memory {} persisted but index synchronization failed: {}", doc_id, exc)
+                self._records[doc_id]["index_state"] = "failed"
             self._save_records()
-            return doc_id
-        try:
-            store.add_texts([cleaned], metadatas=[metadata], ids=[doc_id])
-            path = self._namespace_dir(mode_value, thread_value) if self.partition_enabled else self.memory_root
-            saved = self._save_vector_store(store, path)
-            self._records[doc_id]["index_state"] = "indexed" if saved else "failed"
-        except Exception as exc:
-            logger.warning("Memory {} persisted but index synchronization failed: {}", doc_id, exc)
-            self._records[doc_id]["index_state"] = "failed"
-        self._save_records()
         if (
             self.file_memory_enabled
             and str(source or "auto") in {"curated", "curator", "explicit_user"}
@@ -2163,17 +2187,20 @@ class AgentMemory:
         )
         if not self.use_faiss:
             return self._newer_versions_first(lexical_docs, self._stored_order())[:k]
-        if self.partition_enabled:
-            scored: List[Tuple[Document, Optional[float]]] = []
-            for _path, store in self._iter_vector_stores(mode, thread_id):
-                scored.extend(self._search_store(store, query, k=max(k * 6, 24)))
-            if any(score is not None for _doc, score in scored):
-                scored.sort(key=lambda item: float(item[1] if item[1] is not None else 0.0))
-            docs = [doc for doc, _score in scored]
-        elif self.vector_store is not None:
-            docs = self.vector_store.similarity_search(query, k=max(k * 6, 24))
-        else:
-            docs = []
+        self._start_reindex()
+        docs: List[Document] = []
+        try:
+            if self.partition_enabled:
+                scored: List[Tuple[Document, Optional[float]]] = []
+                for _path, store in self._iter_vector_stores(mode, thread_id):
+                    scored.extend(self._search_store(store, query, k=max(k * 6, 24)))
+                if any(score is not None for _doc, score in scored):
+                    scored.sort(key=lambda item: float(item[1] if item[1] is not None else 0.0))
+                docs = [doc for doc, _score in scored]
+            elif self.vector_store is not None:
+                docs = self.vector_store.similarity_search(query, k=max(k * 6, 24))
+        except Exception as exc:
+            logger.warning("Search by meaning failed ({}); using keyword recall", exc)
         owner = self._owner_id()
         visible_docs = [doc for doc in docs if self._vector_doc_visible(
             doc, owner=owner, thread_id=thread_id, project_id=project_id, project_path=project_path,
@@ -2206,59 +2233,191 @@ class AgentMemory:
         return any(self._record_visible(record, owner=owner, thread_id=thread_id,
                                         project_id=project_id, project_path=project_path) for record in records)
 
-    @_synchronized_records()
-    def rebuild_faiss_from_canonical(self) -> Dict[str, Any]:
-        """Rebuild FAISS from active records only — forgotten/superseded stay out."""
+    # ── indexing the memories again ─────────────────────────────────────
+    #
+    # The new index is built beside the old one: texts are embedded without holding the records lock, so a chat
+    # never waits for it, and the finished index replaces the old one in a single step. Until then nothing on
+    # disk changes, so a crash or a missing embedding server costs only the work done so far.
+
+    def _index_rows(self, path: Path) -> Dict[str, Tuple[str, Dict[str, Any]]]:
+        """The active memories that belong in one index: id to (text, metadata). Forgotten ones stay out."""
         owner = self._owner_id()
-        active = [
-            r for r in self._records.values()
-            if bool(r.get("active", True))
-            and str(r.get("owner_id") or "") == owner
-            and str(r.get("scope") or "account") != "temporary"
-        ]
-        texts: List[str] = []
-        metas: List[Dict[str, Any]] = []
-        ids: List[str] = []
-        for r in active:
-            text = str(r.get("text") or "").strip()
-            if contains_credential(text):
-                r["index_state"] = "unavailable"
+        rows: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+        for record in self._records.values():
+            rid = str(record.get("id") or "").strip()
+            text = str(record.get("text") or "").strip()
+            if (not rid or not text or not bool(record.get("active", True))
+                    or str(record.get("owner_id") or "") != owner
+                    or str(record.get("scope") or "account") == "temporary"
+                    or contains_credential(text)):
                 continue
-            if not text:
+            metadata = dict(record.get("metadata") or {})
+            if self.partition_enabled and path != self._record_partition(metadata):
                 continue
-            rid = str(r.get("id") or "").strip()
-            if not rid:
-                continue
-            texts.append(text)
-            ids.append(rid)
-            metas.append({
+            rows[rid] = (text, {
+                **metadata,
                 "id": rid,
                 "memory_id": rid,
-                "type": str(r.get("type") or r.get("memory_type") or "fact"),
+                "type": str(record.get("type") or record.get("memory_type") or "fact"),
                 "owner_id": owner,
-                "scope": str(r.get("scope") or "account"),
+                "scope": str(record.get("scope") or "account"),
                 "active": True,
             })
-            r["index_state"] = "pending"
-        if not self.use_faiss or self.embeddings is None:
-            self._save_records()
-            return {"ok": True, "indexed": 0, "active_records": len(active), "faiss": False}
+        return rows
+
+    def _record_partition(self, metadata: Dict[str, Any]) -> Path:
+        return self._namespace_dir(self._normalize_mode_value(metadata.get("mode")),
+                                   self._normalize_thread_id(metadata.get("thread_id")))
+
+    def _index_paths(self) -> List[Path]:
+        """Every index folder in the current layout: those on disk and those the memories need."""
+        if not self.partition_enabled:
+            return [self.memory_root]
+        saved = {path for path, _mode, _thread in self._iter_namespace_paths(None, None) if self._has_index_files(path)}
+        return sorted(saved | {self._record_partition(dict(record.get("metadata") or {}))
+                               for record in self._records.values() if bool(record.get("active", True))})
+
+    def _start_reindex(self) -> None:
+        """Bring the index in line with the current model in the background, if it needs it. Never waits.
+
+        Call with the records lock held. After a failed attempt the next use of memory tries again.
+        """
+        if (not (self._stale or self._unchecked) or self.embeddings is None
+                or time.monotonic() < self._reindex_retry_at
+                or (self._reindex_thread is not None and self._reindex_thread.is_alive())):
+            return
+        self._reindex_thread = threading.Thread(target=self._reindex_worker, name="memory-reindex", daemon=True)
+        self._reindex_thread.start()
+
+    def _reindex_worker(self) -> None:
         try:
-            self.vector_store = VectorStore.from_texts(["bootstrap"], self.embeddings, metadatas=[{"bootstrap": True}])
-            if texts:
-                try:
-                    self.vector_store.add_texts(texts, metadatas=metas, ids=ids)
-                except Exception:
-                    self.vector_store.add_texts(texts, metadatas=metas)
-            self._save_to_disk()
-            for rid in ids:
-                if rid in self._records:
-                    self._records[rid]["index_state"] = "indexed"
+            with self._reindex_lock:
+                self._check_index_models()
+                for key in list(self._stale):
+                    count = self._reindex(Path(key))
+                    logger.info("Indexed {} memories again for the current search model", count)
+        except Exception as exc:
+            self._reindex_retry_at = time.monotonic() + self.REINDEX_RETRY_SECONDS
+            logger.warning("Memory index not updated yet ({}); keyword recall stays on and it is tried again later", exc)
+
+    def _check_index_models(self) -> None:
+        """Find indexes with the right vector size that another model made.
+
+        Two models can share a size without sharing a meaning. A stored text embedded again shows which it is,
+        with nothing extra to save, so indexes from older versions and backups are recognised too.
+        """
+        for key in list(self._unchecked):
+            with self._records_lock:
+                embedder = self.embeddings
+                store = self._vector_stores.get(key) if self.partition_enabled else self.vector_store
+                sample = store.sample(skip=contains_credential) if store is not None else []
+            fresh = self._embed_batch(embedder, [text for text, _vector in sample]) if sample else []
+            same = all(VectorStore.same_vector(old, new) for (_text, old), new in zip(sample, fresh) if new is not None)
+            with self._records_lock:
+                if self.embeddings is not embedder:
+                    return  # switched meanwhile; the switch rebuilds everything
+                self._unchecked.discard(key)
+                if same:
+                    continue
+                logger.warning("The memory index was made by another embedding model; rebuilding from records")
+                self._stale[key] = None
+                if self.partition_enabled:
+                    self._vector_stores.pop(key, None)
+                else:
+                    self.vector_store = None
+
+    def _embed_batch(self, embedder: Any, texts: List[str]) -> List[Optional[List[float]]]:
+        """Vectors for the texts; None for one the model refuses. Raises when the model itself is gone."""
+        try:
+            vectors = embedder.embed_documents(texts)
+            if len(vectors) != len(texts):
+                raise ValueError("the embedder returned the wrong number of vectors")
+            return list(vectors)
+        except Exception as exc:
+            embedder.embed_documents(["healthcheck"])
+            if len(texts) == 1:
+                logger.warning("The search model refused one memory ({}); keyword recall still finds it", exc)
+                return [None]
+            return [self._embed_batch(embedder, [text])[0] for text in texts]
+
+    def _reindex(self, path: Path) -> int:
+        """Build one index from the records and put it in place. Call with _reindex_lock held."""
+        with self._records_lock:
+            embedder, cache = self.embeddings, self._reindex_cache
+        while True:
+            with self._records_lock:
+                if self.embeddings is not embedder:
+                    raise RuntimeError("the search model changed again")
+                self._load_records()
+                rows = self._index_rows(path)
+                # "" is the placeholder that gives an empty index its vector size.
+                wanted = {"": "bootstrap", **{rid: text for rid, (text, _meta) in rows.items()}}
+                missing = [rid for rid, text in wanted.items() if cache.get(rid, ("", None))[0] != text]
+                if not missing:
+                    return self._install_index(path, embedder, rows, cache)
+            batch = missing[:self.REINDEX_BATCH]
+            for rid, vector in zip(batch, self._embed_batch(embedder, [wanted[rid] for rid in batch])):
+                cache[rid] = (wanted[rid], vector)
+
+    def _install_index(self, path: Path, embedder: Any, rows: Dict[str, Tuple[str, Dict[str, Any]]],
+                       cache: Dict[str, Tuple[str, Optional[List[float]]]]) -> int:
+        ids = [rid for rid in rows if cache[rid][1] is not None]
+        try:
+            store = VectorStore.from_vectors(
+                embedder, [uuid.uuid4().hex, *ids], ["bootstrap", *(rows[rid][0] for rid in ids)],
+                [{"bootstrap": True}, *(rows[rid][1] for rid in ids)], [cache[rid][1] for rid in ("", *ids)])
+        except Exception:
+            cache.clear()  # vectors of different sizes: the server changed its model part-way
+            raise
+        saved = self._save_vector_store(store, path)
+        if self.partition_enabled:
+            self._vector_stores[str(path)] = store
+        else:
+            self.vector_store = store
+        self._stale.pop(str(path), None)
+        self._unchecked.discard(str(path))
+        for rid in ("", *rows):
+            cache.pop(rid, None)
+        embedded, changed = set(ids), False
+        for record in self._records.values():
+            rid = str(record.get("id") or "")
+            if rid in rows:
+                state = "indexed" if saved and rid in embedded else "failed"
+            elif bool(record.get("active", True)) and contains_credential(record.get("text")):
+                state = "unavailable"
+            else:
+                continue
+            if record.get("index_state") != state:
+                record["index_state"] = state
+                changed = True
+        if changed:
             self._save_records()
-            return {"ok": True, "indexed": len(ids), "active_records": len(active), "faiss": True}
+        return len(ids)
+
+    def rebuild_faiss_from_canonical(self) -> Dict[str, Any]:
+        """Rebuild every index from active records only — forgotten/superseded stay out.
+
+        Waits for the result. The index in use keeps answering until the new one is complete.
+        """
+        with self._records_lock:
+            self._load_records()
+            owner = self._owner_id()
+            active = sum(
+                1 for r in self._records.values()
+                if bool(r.get("active", True))
+                and str(r.get("owner_id") or "") == owner
+                and str(r.get("scope") or "account") != "temporary"
+            )
+            if not self.use_faiss or self.embeddings is None:
+                return {"ok": True, "indexed": 0, "active_records": active, "faiss": False}
+            paths = self._index_paths()
+        try:
+            with self._reindex_lock:
+                indexed = sum(self._reindex(path) for path in paths)
+            return {"ok": True, "indexed": indexed, "active_records": active, "faiss": True}
         except Exception as exc:
             logger.warning("FAISS rebuild failed: {}", exc)
-            return {"ok": False, "error": str(exc), "indexed": 0, "active_records": len(active)}
+            return {"ok": False, "error": str(exc), "indexed": 0, "active_records": active}
 
     @_synchronized_records()
     def get_conversation_context(
