@@ -8,11 +8,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import stat
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from loguru import logger
+
+from agent.atomic_replace import replace as atomic_replace
 
 # Use the same configurable durable root as approvals, executions, active work,
 # and memory. Tests set this before imports and therefore cannot touch live data.
@@ -21,6 +27,11 @@ try:
 except Exception:  # pragma: no cover - import-safe fallback
     DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CHECKPOINTS_DIR = Path(DATA_DIR) / "checkpoints"
+_KEPT = 50
+# Names this module gives its backups; older versions left out the random part.
+_BACKUP_NAME = re.compile(r"(\d{13})_.+\.bak", re.DOTALL)
+# Held from reading the index to writing it back, so agents working in parallel don't drop each other's entries.
+_LOCK = threading.RLock()
 
 
 def _safe_init() -> None:
@@ -31,35 +42,115 @@ def _safe_init() -> None:
 
 
 def _load_index() -> List[Dict[str, Any]]:
+    """The undo history, oldest first. Raises ValueError if the file is damaged, OSError if it can't be read."""
     _safe_init()
     index_path = CHECKPOINTS_DIR / "checkpoints_index.json"
     if not index_path.exists():
         return []
-    try:
-        data = json.loads(index_path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return data
-    except Exception:
-        pass
-    return []
+    data = json.loads(index_path.read_text(encoding="utf-8"))
+    if not isinstance(data, list) or not all(isinstance(entry, dict) for entry in data):
+        raise ValueError("the checkpoints index is not a list of entries")
+    return data
 
 
-def _save_index(index: List[Dict[str, Any]]) -> None:
+def _set_damaged_index_aside() -> None:
+    aside = CHECKPOINTS_DIR / f"checkpoints_index.damaged-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}.json"
+    atomic_replace(CHECKPOINTS_DIR / "checkpoints_index.json", aside)
+    logger.warning("[Checkpoints] The undo history was damaged and starts again; the old file is kept as {}", aside)
+
+
+def _save_index(index: List[Dict[str, Any]]) -> bool:
     _safe_init()
     index_path = CHECKPOINTS_DIR / "checkpoints_index.json"
+    temp = index_path.with_name(f".{index_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    # Keep index capped to latest entries
+    trimmed = index[-_KEPT:]
     try:
-        # Keep index capped to latest 50 entries
-        trimmed = index[-50:]
-        index_path.write_text(json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with open(temp, "x", encoding="utf-8") as handle:
+            handle.write(json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        atomic_replace(temp, index_path)
     except Exception as exc:
         logger.warning("Failed to save checkpoints index: {}", exc)
+        _remove_quietly(temp)
+        return False
+    _prune_backups(trimmed)
+    return True
+
+
+def _prune_backups(index: List[Dict[str, Any]]) -> None:
+    """Remove backups that a full index no longer lists. Undo only goes through the index, so they can't be used.
+
+    Goes by the files in the checkpoint folder, never by a path in the index: only regular files (no links) with a
+    backup's name, not listed, and no newer than the oldest of the listed ones.
+    """
+    if len(index) < _KEPT:
+        return
+    try:
+        oldest = min(int(entry["timestamp"]) for entry in index)
+        listed = {Path(str(entry.get("backup_path") or "")).name for entry in index}
+        with os.scandir(CHECKPOINTS_DIR) as files:
+            for item in files:
+                name = _BACKUP_NAME.fullmatch(item.name)
+                if (name and int(name.group(1)) <= oldest and item.name not in listed
+                        and item.is_file(follow_symlinks=False)):
+                    _remove_quietly(Path(item.path))
+    except Exception as exc:
+        logger.warning("[Checkpoints] Failed to clean up old backups: {}", exc)
+
+
+def _remove_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _own_backup(backup_path: str) -> Optional[Path]:
+    """The backup an entry names, if it is a regular file (no link) in the checkpoint folder."""
+    named = Path(backup_path)
+    try:
+        if named.parent.resolve() == CHECKPOINTS_DIR.resolve():
+            path = CHECKPOINTS_DIR / named.name
+            if _BACKUP_NAME.fullmatch(path.name) and stat.S_ISREG(path.lstat().st_mode):
+                return path
+    except OSError:
+        pass
+    return None
+
+
+def _restore(backup: Path, target: Path, mode: Any) -> None:
+    """Put the backup's exact bytes in place of the target, which stays as it is if that fails."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not isinstance(mode, int):  # entries from older versions: the file's present mode, if it is there
+        mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
+    temp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(backup, "rb") as source, open(temp, "xb") as handle:
+            if mode is not None:
+                try:
+                    os.chmod(temp, mode & 0o777)
+                except OSError:
+                    pass
+            shutil.copyfileobj(source, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        atomic_replace(temp, target)
+    except BaseException:
+        _remove_quietly(temp)
+        raise
 
 
 def get_last_checkpoint(thread_id: str = "default", project_root: str = "") -> Optional[Dict[str, Any]]:
     """Return a copy of the checkpoint undo would consume, without mutating it."""
     wanted_thread = str(thread_id or "default")
     wanted_root = str(project_root or "").strip()
-    for candidate in reversed(_load_index()):
+    try:
+        index = _load_index()
+    except (OSError, ValueError):
+        return None
+    for candidate in reversed(index):
         if str(candidate.get("thread_id") or "legacy") != wanted_thread:
             continue
         if wanted_root and str(candidate.get("project_root") or "").strip() != wanted_root:
@@ -75,47 +166,62 @@ def create_checkpoint(file_path: str, reason: str = "before_write") -> Optional[
     """
     _safe_init()
     try:
-        p = Path(file_path).resolve()
-        if not p.is_file():
-            return None
-
-        # Read original content
-        content = p.read_text(encoding="utf-8", errors="replace")
-
-        # Generate backup filename
-        timestamp = int(time.time() * 1000)
-        # Unique even for two same-named files saved in the same millisecond
-        # (agents working in parallel): a shared name let one backup overwrite the other.
-        filename = f"{timestamp}_{uuid.uuid4().hex[:8]}_{p.name}.bak"
-        backup_path = CHECKPOINTS_DIR / filename
-
-        # Save backup content
-        backup_path.write_text(content, encoding="utf-8")
-
-        # Log in index
-        index = _load_index()
-        try:
-            from agent.tools import get_tool_execution_context
-            context = get_tool_execution_context()
-        except Exception:
-            context = {}
-        index.append({
-            "timestamp": timestamp,
-            "original_path": str(p),
-            "backup_path": str(backup_path),
-            "reason": reason,
-            "filename": p.name,
-            "thread_id": str(context.get("thread_id") or "legacy"),
-            "project_root": str(context.get("project_root") or ""),
-            "execution_id": str(context.get("execution_id") or ""),
-        })
-        _save_index(index)
-
-        logger.info("[Checkpoints] Created checkpoint for {} -> {}", p.name, filename)
-        return str(backup_path)
+        with _LOCK:
+            return _create_checkpoint(file_path, reason)
     except Exception as exc:
         logger.warning("[Checkpoints] Failed to create checkpoint: {}", exc)
         return None
+
+
+def _create_checkpoint(file_path: str, reason: str) -> Optional[str]:
+    p = Path(file_path).resolve()
+    if not p.is_file():
+        return None
+    try:
+        index = _load_index()
+    except ValueError:
+        _set_damaged_index_aside()
+        index = []
+
+    # Generate backup filename
+    timestamp = int(time.time() * 1000)
+    # Unique even for two same-named files saved in the same millisecond
+    # (agents working in parallel): a shared name let one backup overwrite the other.
+    filename = f"{timestamp}_{uuid.uuid4().hex[:8]}_{p.name}.bak"
+    backup_path = CHECKPOINTS_DIR / filename
+
+    # Save the exact bytes: the file may be an image, or text in another encoding or with other line endings
+    mode = stat.S_IMODE(p.stat().st_mode)
+    try:
+        shutil.copyfile(p, backup_path)
+    except BaseException:
+        _remove_quietly(backup_path)
+        raise
+
+    # Log in index
+    try:
+        from agent.tools import get_tool_execution_context
+        context = get_tool_execution_context()
+    except Exception:
+        context = {}
+    index.append({
+        "timestamp": timestamp,
+        "original_path": str(p),
+        "backup_path": str(backup_path),
+        "mode": mode,
+        "reason": reason,
+        "filename": p.name,
+        "thread_id": str(context.get("thread_id") or "legacy"),
+        "project_root": str(context.get("project_root") or ""),
+        "execution_id": str(context.get("execution_id") or ""),
+    })
+    if not _save_index(index):
+        # Undo can't reach it, but it may be the only copy left once the change goes ahead.
+        logger.warning("[Checkpoints] {} can't be undone from the app; its backup is {}", p.name, backup_path)
+        return None
+
+    logger.info("[Checkpoints] Created checkpoint for {} -> {}", p.name, filename)
+    return str(backup_path)
 
 
 def undo_last_change(thread_id: str = "default", project_root: str = "") -> str:
@@ -124,7 +230,15 @@ def undo_last_change(thread_id: str = "default", project_root: str = "") -> str:
     Returns status description message.
     """
     _safe_init()
-    index = _load_index()
+    with _LOCK:
+        return _undo_last_change(thread_id, project_root)
+
+
+def _undo_last_change(thread_id: str, project_root: str) -> str:
+    try:
+        index = _load_index()
+    except (OSError, ValueError) as exc:
+        return f"The undo history can't be read ({exc}). Nothing was undone."
     if not index:
         return "No checkpoints found. Nothing to undo."
 
@@ -150,7 +264,7 @@ def undo_last_change(thread_id: str = "default", project_root: str = "") -> str:
         return "Invalid checkpoint entry. Undo failed."
 
     orig_p = Path(orig_path_str)
-    backup_p = Path(backup_path_str)
+    backup_p = _own_backup(backup_path_str)
     if wanted_root:
         try:
             if os.path.commonpath([str(Path(wanted_root).resolve()), str(orig_p.resolve())]) != str(Path(wanted_root).resolve()):
@@ -158,27 +272,17 @@ def undo_last_change(thread_id: str = "default", project_root: str = "") -> str:
         except Exception:
             return "Checkpoint scope could not be verified. Undo blocked."
 
-    if not backup_p.is_file():
+    if backup_p is None:
         # Clean up stale index and try again
         _save_index(index)
-        return f"Backup file {backup_p.name} not found. Re-run undo if older checkpoints exist."
+        return f"Backup file {Path(backup_path_str).name} not found. Re-run undo if older checkpoints exist."
 
     try:
-        # Read backup content
-        content = backup_p.read_text(encoding="utf-8")
+        _restore(backup_p, orig_p, entry.get("mode"))
 
-        # Re-write original file
-        orig_p.parent.mkdir(parents=True, exist_ok=True)
-        orig_p.write_text(content, encoding="utf-8")
-
-        # Remove the backup file from disk
-        try:
-            backup_p.unlink()
-        except Exception:
-            pass
-
-        # Save updated index
-        _save_index(index)
+        # Save updated index, then remove the backup file from disk: an entry never names a missing backup
+        if _save_index(index):
+            _remove_quietly(backup_p)
 
         logger.info("[Checkpoints] Undid change to {}", orig_p.name)
         return f"Successfully reverted {orig_p.name} to last checkpoint."
