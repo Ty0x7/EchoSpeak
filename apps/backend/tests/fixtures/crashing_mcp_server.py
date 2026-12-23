@@ -1,10 +1,11 @@
 """A small MCP stdio server that dies on request. usage: crashing_mcp_server.py <folder>
 
 It logs each start and each call in <folder>, and reads there how to behave: `broken` (die at start), `extra`
-(offer one more tool).
+(offer one more tool), `children` (start two processes and leave them: one in the server's group, one in its own).
 """
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +31,10 @@ def tools() -> list:
 
 
 log("starts", str(os.getpid()))
+if (HOME / "children").exists():
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    log("kept", str(subprocess.Popen(["sleep", "60"], **quiet).pid))
+    log("moved", str(subprocess.Popen(["sleep", "60"], start_new_session=True, **quiet).pid))
 if (HOME / "broken").exists():
     sys.exit(3)
 for line in sys.stdin:

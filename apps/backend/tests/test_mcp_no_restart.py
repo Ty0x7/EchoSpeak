@@ -114,13 +114,19 @@ def test_approving_and_signing_in_still_restart(servers):
     assert status["running_count"] == 2
 
 
-def test_a_server_that_died_comes_back_with_the_next_chat(servers):
+def test_a_server_that_died_comes_back_and_the_next_chat_leaves_that_alone(monkeypatch, servers):
+    monkeypatch.setattr(config, "mcp_servers", servers)
+    monkeypatch.setattr(mcp_client, "RECONNECT_WAITS", (0.1,))
     _open_chat(servers)
     manager = get_mcp_manager()
     one, two = manager.sessions["one"], manager.sessions["two"]
     assert json.loads(manager.call("mcp__one__die", {}))["isError"] is True
     _open_chat(servers)
-    assert manager.sessions["one"].state.running and not one.state.running
+    deadline = time.monotonic() + 10
+    while not ToolRegistry.get("mcp__one__slow").available or not one.state.running:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert manager.sessions["one"] is one
     assert manager.sessions["two"] is two and two.state.running   # and only that one
     assert "FINISHED" in manager.call("mcp__one__slow", {})
 

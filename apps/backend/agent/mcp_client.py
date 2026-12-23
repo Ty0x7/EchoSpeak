@@ -13,9 +13,12 @@ import concurrent.futures
 import copy
 import hashlib
 import json
+import os
 import re
+import signal
 import threading
 import time
+import uuid
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -294,6 +297,27 @@ RECONNECT_WAITS: tuple[float, ...] = (2.0, 10.0, 60.0)
 RECONNECT_STEADY_S = 600.0
 
 
+# In the environment of each server EchoSpeak starts, with a value of its own: how the processes it left are recognised.
+RUN_MARK = "ECHOSPEAK_MCP_RUN"
+
+
+def _marked_groups(run: str, *, child_only: bool = False) -> set[int]:
+    """The process groups with a live process that carries this run's mark; with child_only, only EchoSpeak's own
+    child that leads its group: the server itself. Linux only (/proc); empty elsewhere."""
+    groups, mark = set(), f"{RUN_MARK}={run}".encode()
+    for folder in Path("/proc").glob("[0-9]*"):
+        try:
+            if mark not in (folder / "environ").read_bytes().split(b"\0"):
+                continue
+            pid, group = int(folder.name), os.getpgid(int(folder.name))
+            parent = int((folder / "stat").read_text().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue  # it ended, or it isn't ours to read
+        if not child_only or (pid == group and parent == os.getpid()):
+            groups.add(group)
+    return groups
+
+
 class _WatchedStream:
     """The SDK's read stream, telling the session when the server's side of it has closed (the SDK itself only fails
     the calls that follow)."""
@@ -336,6 +360,9 @@ class MCPSession:
         self._lost = False  # the server closed the connection; nobody here asked for it
         self.restarts = 0
         self.recovering = False
+        self.gave_up = False
+        self._run_mark = ""
+        self._group = 0  # the server's own process group
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._session: Any = None
@@ -354,6 +381,11 @@ class MCPSession:
 
     def _task_status(self, text: str) -> None:
         self.state.last_progress = {"message": str(text)[:300], "at": time.time()}
+
+    @property
+    def stopped_itself(self) -> bool:
+        """It is being started again, or was too often: a new chat leaves it alone either way."""
+        return self._lost or self.recovering or self.gave_up
 
     @property
     def runs_tasks(self) -> bool:
@@ -427,6 +459,7 @@ class MCPSession:
         finally:
             self.state.running = False
             self._session = None
+            self._stop_leftovers()
             try:
                 loop.run_until_complete(loop.shutdown_asyncgens())
             except Exception:
@@ -434,6 +467,22 @@ class MCPSession:
             loop.close()
             if self._lost and self.on_lost is not None:
                 self.on_lost(self)
+
+    def _stop_leftovers(self) -> None:
+        """Stop what a server that is gone left running in its own process group. The SDK does this only for a server
+        it had to kill. A group is signalled only while a process in it still carries this run's mark, so a reused
+        number can't hit anything else; a process that moved to a group of its own is left alone."""
+        for sig, wait in ((signal.SIGTERM, 2.0), (getattr(signal, "SIGKILL", signal.SIGTERM), 0.5)):
+            if not self._group or self._group not in _marked_groups(self._run_mark):
+                break
+            try:
+                os.killpg(self._group, sig)
+            except OSError:
+                break
+            until = time.monotonic() + wait
+            while time.monotonic() < until and self._group in _marked_groups(self._run_mark):
+                time.sleep(0.05)
+        self._group = 0
 
     async def _message_handler(self, message: Any) -> None:
         representation = repr(message).casefold()
@@ -461,7 +510,8 @@ class MCPSession:
                 # those don't run; a server that truly needs them sets npm_config_ignore_scripts
                 # to false in its own environment settings.
                 guard = {"npm_config_ignore_scripts": "true"} if _is_npx(self.state.command) else {}
-                environment = child_env({**guard, **dict(self.state.env or {})})
+                self._run_mark = uuid.uuid4().hex
+                environment = {**child_env({**guard, **dict(self.state.env or {})}), RUN_MARK: self._run_mark}
                 parameters = StdioServerParameters(
                     command=self.state.command,
                     args=list(self.state.args),
@@ -469,6 +519,7 @@ class MCPSession:
                     cwd=self.state.cwd or None,
                 )
                 read_stream, write_stream = await stack.enter_async_context(stdio_client(parameters))
+                self._group = next(iter(_marked_groups(self._run_mark, child_only=True)), 0)
             else:
                 from agent import mcp_oauth
 
@@ -546,7 +597,7 @@ class MCPSession:
 
     def _connection_closed(self) -> None:
         if self.state.running and not self._closed:
-            self.state.running = False
+            self.state.running, self._lost = False, True
             self.state.last_error = "It stopped unexpectedly."
         if self._stop_event is not None:
             self._stop_event.set()
@@ -703,6 +754,12 @@ class MCPSession:
 RETRY_SECONDS = 60.0  # a server that didn't start is tried again by a new chat at most this often
 
 
+_APPROVE_FIRST = {
+    "new": "New server: waiting for your approval in Settings › Advanced › Connections & skills.",
+    "changed": "How it starts changed: approve it again in Settings › Advanced › Connections & skills.",
+}
+
+
 class MCPManager:
     """Manage SDK sessions and project capability-level policy into ToolRegistry."""
 
@@ -752,6 +809,8 @@ class MCPManager:
                 "inventory_changed": state.inventory_changed,
                 "last_progress": dict(state.last_progress),
                 "approval": state.approval,
+                # It stopped by itself and is not started again until the owner says so (reconnect).
+                "gave_up": bool(getattr(self.sessions.get(name), "gave_up", False)),
                 # Hosted servers that use sign-in: "", needed, signing_in, signed_in or failed.
                 "auth": _auth_status(state),
             }
@@ -805,12 +864,13 @@ class MCPManager:
         )
 
     def _settled(self, servers: dict[str, Any]) -> set[str]:
-        """The servers a new chat must leave alone: configured as before, and connected, turned off or not started
-        when it was tried just now."""
+        """The servers a new chat must leave alone: configured as before, and connected, turned off, not started
+        when it was tried just now, or stopped by themselves (_recover starts those, and only so often)."""
         return {
             name for name, state in self.servers.items()
             if name in servers and self._configs.get(name) == servers[name]
             and (not state.enabled or (name in self.sessions and self.sessions[name].connected)
+                 or (name in self.sessions and self.sessions[name].stopped_itself)
                  or (not state.running and time.monotonic() - self._tried.get(name, 0.0) < RETRY_SECONDS))
         }
 
@@ -874,9 +934,7 @@ class MCPManager:
                 if verdict != "trusted":
                     # A new or edited server waits for the owner instead of starting.
                     state.approval = verdict
-                    state.last_error = ("New server: waiting for your approval in Settings › Advanced › Connections & skills."
-                                        if verdict == "new" else
-                                        "How it starts changed: approve it again in Settings › Advanced › Connections & skills.")
+                    state.last_error = _APPROVE_FIRST[verdict]
                     self._sync_connection(state, raw)
                     continue
                 self.sessions[state.name] = session
@@ -903,6 +961,13 @@ class MCPManager:
                 self._sync_connection(state, raw)
             self.initialized = bool(self.servers)
             return self.status()
+
+    def reconnect(self, name: str, servers: dict[str, Any]) -> Dict[str, Any]:
+        """The owner asks for one server to be started again: with the current settings, the same approval check and
+        all its tries back. The others go on."""
+        with self._lock:
+            self._drop_server(name)
+            return self.initialize_servers(servers, force=False)
 
     def _inventory_changed(self, session: MCPSession) -> None:
         """Atomically reconcile one server's changed capability list."""
@@ -952,8 +1017,15 @@ class MCPManager:
         under way is not sent again; its result already says the connection was lost."""
         from agent import mcp_trust
         from agent.tool_registry import ToolRegistry
+        from config import config
 
         state, owner = session.state, f"mcp:{session.state.name}"
+
+        def show_stopped(why: str) -> None:
+            state.last_error = why
+            ToolRegistry.set_owner_availability(owner, available=False, health="unhealthy", reason=why)
+            self._sync_connection(state, {"display_name": state.name})
+
         with self._lock:
             if session.recovering or self.sessions.get(state.name) is not session:
                 return  # the loop below is already on it, or the server was removed or set up anew
@@ -966,18 +1038,30 @@ class MCPManager:
             with self._lock:
                 if self.sessions.get(state.name) is not session:
                     return
-                state.last_error = "It stopped unexpectedly. " + (
-                    "Starting it again." if tries < len(RECONNECT_WAITS)
-                    else f"It didn't keep running after {tries} tries. Restart EchoSpeak to try again.")
-                ToolRegistry.set_owner_availability(owner, available=False, health="unhealthy", reason=state.last_error)
-                self._sync_connection(state, {"display_name": state.name})
                 if tries >= len(RECONNECT_WAITS):
-                    session.recovering = False
+                    session.recovering, session.gave_up = False, True
+                    show_stopped(f"It stopped unexpectedly and didn't keep running after {tries} tries. Start it again in "
+                                 "Settings › Advanced › Connections & skills.")
                     return
+                show_stopped("It stopped unexpectedly. Starting it again.")
             session.restarts += 1
             time.sleep(RECONNECT_WAITS[tries])
-            if self.sessions.get(state.name) is not session:
-                return
+            with self._lock:
+                if self.sessions.get(state.name) is not session:
+                    return
+                # As the settings are now, not as they were when it was started.
+                raw = dict(getattr(config, "mcp_servers", None) or {}).get(state.name)
+                verdict = mcp_trust.check(state.name, raw) if isinstance(raw, dict) else ""
+                if raw != self._configs.get(state.name) or verdict != "trusted":
+                    session.recovering = session._lost = False
+                    if raw is None:
+                        show_stopped("It stopped, and it is no longer in your settings.")
+                    elif verdict in _APPROVE_FIRST:
+                        state.approval = verdict
+                        show_stopped(_APPROVE_FIRST[verdict])
+                    else:
+                        show_stopped("It stopped, and its settings have changed since. The next new chat starts it with the new ones.")
+                    return
             session.start()
             with self._lock:
                 if self.sessions.get(state.name) is not session:

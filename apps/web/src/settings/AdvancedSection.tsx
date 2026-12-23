@@ -473,7 +473,8 @@ function MemoryText({ memory, onSave }: { memory: Memory; onSave(text: string): 
 
 type McpApproval = { name: string; approval: string; detail: string; message: string };
 
-/** MCP servers waiting for review (backend: agent/mcp_trust.py): new, launch settings changed, or tools changed. */
+/** MCP servers waiting for the owner (backend: agent/mcp_trust.py): new, launch settings changed, tools changed, or
+ *  stopped by themselves too often to be started again without asking. */
 function McpApprovals({ apiBase }: { apiBase: string }) {
   const [items, setItems] = useState<McpApproval[]>([]);
   const [busy, setBusy] = useState("");
@@ -488,13 +489,13 @@ function McpApprovals({ apiBase }: { apiBase: string }) {
     }
   }, [apiBase]);
   useEffect(() => { void load(); }, [load]);
-  const approve = async (name: string) => {
+  const act = async (name: string, verb: "approve" | "reconnect") => {
     setBusy(name);
     setError("");
     try {
-      const res = await fetch(`${apiBase}/lean/mcp/${encodeURIComponent(name)}/approve`, { method: "POST" });
+      const res = await fetch(`${apiBase}/lean/mcp/${encodeURIComponent(name)}/${verb}`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(String(data?.detail || `Approval failed (${res.status})`));
+      if (!res.ok) throw new Error(String(data?.detail || `${verb === "approve" ? "Approval" : "Starting it"} failed (${res.status})`));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -503,16 +504,22 @@ function McpApprovals({ apiBase }: { apiBase: string }) {
     }
   };
   if (!items.length && !error) return null;
-  const why: Record<string, string> = { new: "New server", changed: "How it starts changed", tools_changed: "Its tools changed" };
+  const why: Record<string, string> = { new: "New server", changed: "How it starts changed", tools_changed: "Its tools changed", stopped: "Stopped by itself" };
   return (
     <>
       {items.map((item) => (
         <Row key={item.name}
           label={<span><b>{item.name}</b> · {why[item.approval] || "Needs review"}</span>}
-          help={item.detail}>
-          <button type="button" className="es-btn es-btn-sm es-btn-primary" disabled={busy === item.name} onClick={() => void approve(item.name)}>
-            {busy === item.name ? "Approving…" : "Approve"}
-          </button>
+          help={item.approval === "stopped" ? item.message : item.detail}>
+          {item.approval === "stopped" ? (
+            <button type="button" className="es-btn es-btn-sm es-btn-primary" disabled={busy === item.name} onClick={() => void act(item.name, "reconnect")}>
+              {busy === item.name ? "Starting…" : "Start again"}
+            </button>
+          ) : (
+            <button type="button" className="es-btn es-btn-sm es-btn-primary" disabled={busy === item.name} onClick={() => void act(item.name, "approve")}>
+              {busy === item.name ? "Approving…" : "Approve"}
+            </button>
+          )}
         </Row>
       ))}
       {error ? <Row label={<span className="st-muted">{error}</span>} /> : null}
