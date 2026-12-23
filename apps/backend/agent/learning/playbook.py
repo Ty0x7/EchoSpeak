@@ -40,6 +40,7 @@ Scope and transfer (one learning system across Chat, Agents and Code):
 from __future__ import annotations
 
 import random
+import re
 import time
 from typing import Optional
 
@@ -375,11 +376,24 @@ def fit(lessons: list[Lesson], budget: int) -> list[Lesson]:
     return kept
 
 
+def merged_into(lesson: Lesson) -> list[str]:
+    """The lesson this one was merged into, and what that one was merged into since, if so."""
+    ids: list[str] = []
+    current: Optional[Lesson] = lesson
+    while current is not None and current.status == "retired" and (found := re.match(r"merged into (\w+),", current.note)):
+        if found[1] in ids:
+            break
+        ids.append(found[1])
+        current = get_experience_store().get_lesson(found[1])
+    return ids
+
+
 def consolidate(agent_id: str = "") -> int:
     """Merge active lessons that say the same thing (deterministic; no model call). Returns how many merged.
 
     The curator already merges a new proposal into its twin; this catches twins that were admitted apart
-    (different wording at different times). The better-proven one keeps the evidence of both.
+    (different wording at different times). The better-proven one keeps the evidence of both. A pair the owner has
+    separated, by bringing a merged lesson back, stays two lessons.
     """
     from agent.learning.curator import same_lesson
 
@@ -390,6 +404,7 @@ def consolidate(agent_id: str = "") -> int:
     kept: list[Lesson] = []
     for lesson in lessons:
         twin = next((k for k in kept if k.agent_id == lesson.agent_id and k.project_id == lesson.project_id
+                     and k.id not in lesson.kept_apart and lesson.id not in k.kept_apart
                      and same_lesson(f"{k.title} {k.text}", f"{lesson.title} {lesson.text}")), None)
         if twin is None:
             kept.append(lesson)

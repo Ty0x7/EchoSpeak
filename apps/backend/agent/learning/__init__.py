@@ -321,6 +321,15 @@ _ACTIONS = {
 }
 
 
+def _put_back(lesson: Lesson, was: Optional[Lesson]) -> None:
+    """The owner brought it back: the next upkeep must not retire it as long unused, or merge it away again."""
+    from agent.learning.playbook import merged_into
+
+    lesson.restored_at = time.time()
+    if was is not None:
+        lesson.kept_apart = list(dict.fromkeys(was.kept_apart + merged_into(was)))
+
+
 def lesson_action(lesson_id: str, action: str) -> Lesson:
     store = get_experience_store()
     lesson = store.get_lesson(lesson_id)
@@ -334,7 +343,7 @@ def lesson_action(lesson_id: str, action: str) -> Lesson:
     if action in {"approve", "promote"}:
         lesson.trusted = True  # the owner vouched for it
     if action == "restore":
-        lesson.restored_at = time.time()  # or the next upkeep retires it again as long unused
+        _put_back(lesson, before)
     return store.update_lesson(lesson, actor="owner", action=action, reason=note, before=before)
 
 
@@ -373,7 +382,7 @@ def rollback_lesson(lesson_id: str, event_id: int) -> Optional[Lesson]:
                                    before=before)
     restored = Lesson.from_dict(snapshot)
     restored.note = f"rolled back to before: {event['action']}"
-    restored.restored_at = time.time()
+    _put_back(restored, current)
     if current is None:
         return store.add_lesson(restored, actor="owner", reason=f"restored from event {event_id}")
     return store.update_lesson(restored, actor="owner", action="rollback", reason=f"to before event {event_id}",
