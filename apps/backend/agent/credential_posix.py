@@ -134,7 +134,9 @@ def wrapping_key(root: Path, backend: str = "", *, create: bool) -> tuple[bytes,
                     "keep the key in a file only you can read."
                 ) from exc
         if key is None:
-            raise WrappingKeyUnavailable("The key that protects this credential is missing; it can't be read.")
+            # secret-tool gives the same answer for a locked keyring and for a key that isn't there.
+            raise WrappingKeyUnavailable("the key file is missing" if used == KEYFILE_BACKEND else
+                                         "your desktop keyring is locked, or it no longer has EchoSpeak's key")
         _KEYS[cache_id] = _KEYS[f"{root}|{used}"] = (key, used)
         return key, used
 

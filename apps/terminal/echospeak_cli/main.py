@@ -456,6 +456,7 @@ def cmd_serve(args) -> int:
     env = discovery.serve_env(port, key)
     log_path = os.path.join(env["ECHOSPEAK_LOGS_DIR"], "terminal-serve.log")
     print(f"starting backend on 127.0.0.1:{port}  data {env['ECHOSPEAK_DATA_DIR']}  log {log_path}", flush=True)
+    backend.rotate_log(Path(log_path))
     with open(log_path, "ab") as log:
         os.chmod(log_path, 0o600)
         # The key travels in the child's environment only, never argv.
