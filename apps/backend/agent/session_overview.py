@@ -65,9 +65,11 @@ def _waiting() -> dict[str, list[str]]:
     """session id -> kinds of cards waiting on the owner there ("question" or "approval")."""
     out: dict[str, list[str]] = {}
     try:
-        from agent.lean.approvals import get_approval_broker
+        from agent.lean.approvals import waiting_cards
 
-        for row in get_approval_broker().pending_for(""):
+        for row in waiting_cards():
+            if row.get("recovered") and (row["expired"] or not row["open"]):
+                continue  # an answer would no longer do anything
             kind = "question" if row.get("kind") == "question" or row.get("tool") == "ask_user" else "approval"
             out.setdefault(str(row.get("session_id") or ""), []).append(kind)
     except Exception:
@@ -110,7 +112,8 @@ def describe(thread: Any, *, room: Optional[Any], state: Any, projects: dict[str
         "title": _one_line(data.get("title"), 120),
         "created_at": float(data.get("created_at") or 0),
         "last_active_at": float(data.get("last_active_at") or 0),
-        "message_count": int(data.get("message_count") or 0),
+        # Only the owner's messages are counted. A chat where just an agent wrote (a check-in) is not an empty one.
+        "message_count": int(data.get("message_count") or 0) or int(last is not None),
         "pinned": bool(data.get("pinned")),
         "archived": bool(data.get("archived")),
         "source": str(data.get("source") or ""),
@@ -127,6 +130,24 @@ def describe(thread: Any, *, room: Optional[Any], state: Any, projects: dict[str
     }
 
 
+def _list_older_rooms(store: Any, rooms: dict[str, Any], manager: Any) -> None:
+    """Older chats with an agent or a group can be saved without an entry in the list of conversations. Every place
+    that shows chats is built from that list, so they get their entry back. Deleted chats and empty ones don't."""
+    missing = {tid: room for tid, room in rooms.items() if manager.get_thread(tid) is None and not store.session_deleted(tid)}
+    if not missing:
+        return
+    from agent.threads import ThreadInfo
+
+    found = []
+    for tid, room in missing.items():
+        turns = store.list_executions(tid, limit=100_000)  # newest first
+        if turns:
+            found.append(ThreadInfo(thread_id=tid, title=room.name, created_at=min(room.created_at, turns[-1].created_at),
+                                    last_active_at=max(room.last_message_at, turns[0].created_at),
+                                    message_count=len(turns), source="room"))
+    manager.add_missing(found)
+
+
 def overview(*, limit: int = 100, include_archived: bool = False) -> list[dict[str, Any]]:
     """The owner's conversations, most recently active first."""
     from agent.lean.rooms import get_room_store
@@ -135,9 +156,11 @@ def overview(*, limit: int = 100, include_archived: bool = False) -> list[dict[s
 
     store = get_state_store()
     rooms = {room.thread_id: room for room in get_room_store().list()}
+    manager = get_thread_manager()
+    _list_older_rooms(store, rooms, manager)
     projects, names, latest, waiting = _projects(), _agent_names(), _last_turns(store), _waiting()
     rows = []
-    for thread in get_thread_manager().list_threads(include_archived=include_archived, source=None, limit=limit):
+    for thread in manager.list_threads(include_archived=include_archived, source=None, limit=limit):
         rows.append(describe(thread, room=rooms.get(thread.thread_id), state=store.get_thread_state(thread.thread_id),
                              projects=projects, names=names, last=latest.get(thread.thread_id),
                              waiting=waiting.get(thread.thread_id, [])))

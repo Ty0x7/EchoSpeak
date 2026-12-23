@@ -125,7 +125,7 @@ def session(coro_fn, client=None):
 
 
 def _ready(tui):
-    """Let the open dialog take keys now (its 300 ms typed-ahead guard has passed)."""
+    """Let the open dialog take keys now (its typed-ahead guard has passed)."""
     if tui.dialog is not None:
         tui.dialog.opened_at = -10.0
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 
 import pytest
 from starlette.testclient import TestClient
@@ -46,6 +46,8 @@ def server(monkeypatch):
         await JSONResponse({"ok": True})(scope, receive, send)
 
     monkeypatch.setattr(mod, "_rate_limits", defaultdict(list))
+    monkeypatch.setattr(mod, "_wrong_keys", OrderedDict())
+    monkeypatch.setattr(mod, "_signed_in", OrderedDict())
     monkeypatch.setattr(mod, "RATE_LIMIT_REQUESTS", 5)
     monkeypatch.setattr(mod.app.router, "middleware_stack", answer)
     monkeypatch.setattr(mod.app, "middleware_stack", None)

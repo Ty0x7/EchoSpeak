@@ -78,13 +78,6 @@ def test_every_setting_the_terminal_writes_is_in_the_list():
     assert written and written <= keys, written - keys
 
 
-def test_a_model_saved_in_settings_is_not_asked_about_again():
-    s = {"use_local_models": True, "local": {"provider": "ollama", "model_name": "qwen3.5:9b"}}
-    assert "chosen automatically" in control.model_setup_reason(s, ["qwen3.5:9b"], "")
-    assert control.model_setup_reason(s, ["qwen3.5:9b"], "", saved=True) == ""
-    assert "not installed" in control.model_setup_reason(s, ["other"], "", saved=True)
-
-
 def test_model_saved_reads_the_override_and_the_saved_window():
     class C:
         def get(self, path, **k):

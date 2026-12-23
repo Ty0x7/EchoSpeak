@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**Desktop: a winter look on a new chat.** From 1 December to 6 January it snows behind the message box, with a lit Christmas tree, a snowman and a hat for the 8-bit Echo. Hide at the bottom turns it off, and stays off. It stops while you can't see it, and stands still with reduced motion.
+
+**Older chats with an agent or a group stay in the list.** Some older ones were saved without an entry in the list of conversations, so the new left bar and the Agents page could not show them. They get their entry back; nothing in the chats changes.
+
+**Desktop: every chat has someone who answers.** A new chat says who it is to, with Echo chosen, and its project sits beside effort and permissions in every chat, so the message box is one row slimmer; pick another agent before the first message and the chat is theirs. An agent can have many chats, each named after its topic, and the long chat you already have with an agent stays as it is ("Main chat with Jarvis"), where its check-ins keep arriving. Jarvis, Glados and the other agents are blue in dark mode too. The left bar has one list: what needs you first, then today, the past 7 days and earlier. Agents moved from that list to their own page, with what each one is doing, its chats, its routines and its groups. The 8-bit Echo stands on the message box of a new chat, and stands still when the system asks for reduced motion.
+
+**The side panel has three fixed tabs: Activity, Sources and Results.** The Activity button goes straight to what is happening in the chat, without a list to choose from first. Your own tools (browser, terminal, files, changes, pull requests) are behind the +, and all tabs stay on one row. The panel remembers the tab per chat. Linked pull requests is now a switch inside Pull requests, Usage stays at the bottom left, and Device is gone because Workspace details already shows it.
+
+**"Connecting to the model" no longer stays on screen after a restart.** The bar could stay for good, in every chat, although nothing was running.
+
+**An approval or question no longer gets lost when EchoSpeak restarts.** If one was still waiting, the chat shows it again and stays under Needs you in the left bar; before, only Activity had it. Your answer lets the work go on. Allow also works now: after a restart it could be refused as "stale" although nothing had changed, or be accepted without the action being done. After a day it can't be allowed any more, and the chat says so.
+
 Deletes now ask first however they are spelled. `/bin/rm`, `\rm`, `"rm"`, an alias, `sh -c 'rm …'`, `python -c "shutil.rmtree(…)"`, `npx rimraf`, `git -C dir clean` and `rsync --delete` could run with no approval card, both in the sandbox and with commands set to run on this PC. A plain `rm` given by its full path is now also held to what you asked to remove (#452). A script file that deletes (`python cleanup.py`) is still not seen.
 
 ## v11.18.15 — Safer actions after outside content, one place to see where commands run, a Tasks checklist, and backup and restore

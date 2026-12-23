@@ -24,6 +24,8 @@ from config import (
     _CREDENTIAL_REFS_KEY,
     _strip_mcp_secret_overrides,
     write_runtime_override_payload,
+    DAMAGED_COPY_KEY,
+    SettingsNotInUse,
 )
 from agent.credential_broker import CredentialBrokerError
 from agent.state import get_state_store
@@ -38,7 +40,9 @@ from api.deps import (
     _ensure_session_model_binding,
     _is_lmstudio_only_enabled,
     _normalize_thread_id,
+    _look_up_keys,
     _read_runtime_settings,
+    settings_to_change,
     _reconcile_discord_bot_runtime,
     _reconcile_heartbeat_runtime,
     _reconcile_privacy_runtime,
@@ -152,6 +156,13 @@ def _check_provider_readiness(
 
     if p in (ModelProvider.OLLAMA, ModelProvider.LM_STUDIO, ModelProvider.LOCALAI, ModelProvider.VLLM):
         base_url = _provider_configured_base_url(p)
+        if p != ModelProvider.OLLAMA:
+            # A model on another known local server (Qwen4 beside Bonsai) is ready when that server lists it.
+            from agent.lean.provider import profile_base_url
+            from agent.model_runtime import model_server_url
+            wanted = str(model_id or getattr(getattr(config, "local", None), "model_name", "") or "").strip()
+            if wanted and wanted != "default":
+                base_url = profile_base_url(p.value, wanted) or model_server_url(p.value, wanted, base_url) or base_url
         url = _local_provider_models_url(p, base_url)
         try:
             req = UrlRequest(url, headers={"Accept": "application/json"})
@@ -514,13 +525,17 @@ def _settings_response() -> "SettingsResponse":
     overrides = _redact_settings_payload(_sanitize_incoming_settings(_read_runtime_settings()))
     from settings_events import current
 
-    return SettingsResponse(settings=s, overrides=overrides, issues=_validate_settings_effective(s),
+    issues = _validate_settings_effective(s)
+    if config.settings_notice:
+        issues.insert(0, {"key": "settings_file", "message": config.settings_notice, "severity": "warning"})
+    return SettingsResponse(settings=s, overrides=overrides, issues=issues,
                             revision=current()["revision"])
 
 
 @router.get("/settings", response_model=SettingsResponse)
 async def get_settings():
     """Return the effective settings (redacted) and the current override patch."""
+    await _look_up_keys()
     return _settings_response()
 
 
@@ -634,7 +649,10 @@ def _apply_settings_patch_inner(patch: dict) -> None:
     """Persist a settings patch and keep provider, port and open chats consistent."""
     from agent.model_runtime import is_known_local_default_url, local_provider_default_url
 
-    existing = _sanitize_incoming_settings(_read_runtime_settings())
+    saved = settings_to_change()
+    existing = _sanitize_incoming_settings(saved)
+    if DAMAGED_COPY_KEY in saved and "privacy_mode" not in patch:   # still to be told: they haven't chosen a mode yet
+        existing[DAMAGED_COPY_KEY] = saved[DAMAGED_COPY_KEY]
     local_patch = patch.get("local") if isinstance(patch.get("local"), dict) else None
     if local_patch and "provider" in local_patch and "base_url" not in local_patch:
         # Picking another app moves the address with it, unless a custom address was typed.
@@ -645,13 +663,7 @@ def _apply_settings_patch_inner(patch: dict) -> None:
     old_default = _current_default_binding()
     merged = _deep_merge(existing, patch)
     write_runtime_override_payload(merged)
-    try:
-        config.reload()
-    except Exception:
-        if "privacy_mode" in patch:
-            raise
-        # Config reload failure shouldn't brick the API; keep serving.
-        pass
+    config.reload()   # SettingsNotInUse is answered with its reason (api/server.py)
     new_default = _current_default_binding()
     from agent.lean.policy import _SECRET_CACHE
     _SECRET_CACHE.update(at=0, values=[])
@@ -680,7 +692,10 @@ _AUTOCONFIG_LAST = 0.0
 
 def _local_setup_chosen() -> bool:
     """The user (or a previous auto-setup) already picked where models run."""
-    overrides = _read_runtime_settings() or {}
+    try:
+        overrides = settings_to_change()
+    except Exception:
+        return True   # what they chose can't be read now: nothing is chosen for them
     if "use_local_models" in overrides or _CREDENTIAL_REFS_KEY in overrides:   # saved keys that can't be read now
         return True
     local = overrides.get("local") if isinstance(overrides.get("local"), dict) else {}
@@ -721,7 +736,7 @@ def _autoconfigure_local_provider(force: bool = False) -> Optional[dict]:
                     "model_name": found["models"][0],
                 },
             })
-        except (CredentialBrokerError, OSError) as exc:
+        except (CredentialBrokerError, OSError, SettingsNotInUse) as exc:
             if force:   # asked for by hand: say why
                 raise
             logger.warning("Local models were found but could not be saved: {}", exc)
@@ -803,6 +818,7 @@ async def settings_events_route(req: Request, after: int = Query(default=-1)):
     The first message is the current state, so a client that just connected learns the revision it missed.
     """
     from fastapi.responses import StreamingResponse
+    from api.stream_shutdown import SHUTTING_DOWN
     from settings_events import current, events_after
 
     async def body():
@@ -811,7 +827,7 @@ async def settings_events_route(req: Request, after: int = Query(default=-1)):
         yield f"data: {json.dumps(first)}\n\n"
         seen = first["revision"]
         idle = 0
-        while not await req.is_disconnected():
+        while not SHUTTING_DOWN.is_set() and not await req.is_disconnected():
             await asyncio.sleep(0.5)
             fresh = events_after(seen)
             if not fresh and current()["revision"] != seen:   # restarted counter, or a gap
@@ -843,6 +859,7 @@ async def put_settings(req: Request):
     if rejected:
         raise HTTPException(status_code=422, detail="Not settings EchoSpeak knows: " + ", ".join(rejected))
     patch = _sanitize_incoming_settings(patch if isinstance(patch, dict) else {})
+    await _look_up_keys(patch)
     privacy_before = privacy_snapshot()
     try:
         _apply_settings_patch(patch)
@@ -1031,6 +1048,7 @@ async def get_provider_info(session_id: Optional[str] = Query(default=None)):
     """
     from agent.model_runtime import list_available_providers, resolve_model_profile
 
+    await _look_up_keys()
     if not _local_setup_chosen():
         await asyncio.to_thread(_autoconfigure_local_provider)
     providers = list_available_providers()
@@ -1315,12 +1333,71 @@ async def set_preset_context_window(req: Request):
         raise HTTPException(status_code=404, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+    await _look_up_keys()
     try:
         _apply_settings_patch({"local": {"context_length": tokens}})
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"The preset changed, but saving the setting failed: {exc}")
     context_windows.forget()
     return {"success": True, **result}
+
+
+@router.get("/provider/connected")
+async def connected_models():
+    """Every model that can be used right now, in one list, whichever server runs it: local servers that answer,
+    then cloud providers with a saved key. Nothing is loaded and no model is asked anything."""
+    from agent import context_windows
+    from agent.model_runtime import _endpoint_key, list_available_providers, local_model_rows
+
+    if not _local_setup_chosen():
+        await asyncio.to_thread(_autoconfigure_local_provider)
+    names = {str(row["id"]): str(row["name"]) for row in list_available_providers()}
+    http_local = [ModelProvider.LM_STUDIO, ModelProvider.LOCALAI, ModelProvider.OLLAMA, ModelProvider.VLLM]
+    if _is_lmstudio_only_enabled():
+        http_local = [ModelProvider.LM_STUDIO]
+    http_local.sort(key=lambda p: p != config.local.provider)
+    # With a custom address every provider resolves to it: ask it once, as the provider the owner chose.
+    targets, seen = [], set()
+    for p in http_local:
+        base = _provider_configured_base_url(p)
+        if base and _endpoint_key(base) not in seen:
+            seen.add(_endpoint_key(base))
+            targets.append((p, base))
+
+    def _local(p: ModelProvider, base: str) -> list[dict[str, Any]]:
+        found = local_model_rows(p, base, 4.0)
+        shown = list(found)
+        if p == ModelProvider.OLLAMA:
+            shown = context_windows.visible_models(shown)
+            saved = str(config.local.model_name or "")
+            if config.local.provider == p and saved in found and saved not in shown:
+                shown.append(saved)
+        return [{"provider": p.value, "provider_name": names.get(p.value, p.value), "model": name, "local": True,
+                 **found[name]} for name in shown]
+
+    def _cloud(provider_id: str) -> list[dict[str, Any]]:
+        if not str(cloud_config(provider_id).api_key or "").strip():
+            return []
+        result = list_cloud_models(provider_id)
+        return [{"provider": provider_id, "provider_name": names.get(provider_id, provider_id), "model": str(name),
+                 "local": False, "size": 0, "loaded": False} for name in result.get("models") or []]
+
+    async def _ask(work, *args) -> list[dict[str, Any]]:
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(work, *args), 6.0)
+        except Exception:
+            return []          # one slow or failing server never hides the others
+
+    jobs = [_ask(_local, p, base) for p, base in targets]
+    if not _is_lmstudio_only_enabled():
+        jobs += [_ask(_cloud, provider_id) for provider_id in CLOUD_PROVIDERS]
+    rows = [row for part in await asyncio.gather(*jobs) for row in part]
+    rows.sort(key=lambda row: (not row["local"], not row["loaded"], row["model"].casefold()))
+    default = {"provider": "", "model": ""}
+    if config.use_local_models:
+        default = {"provider": str(getattr(config.local.provider, "value", config.local.provider)),
+                   "model": str(config.local.model_name or "")}
+    return {"models": rows, "default": default}
 
 
 @router.get("/provider/models")

@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.lean.secret_files import mask_content, mask_diff, names_secrets
 from agent.lean.toolbox import NativeTool
 from agent.lean.tool_outputs import RESULT_LIMIT
 
@@ -68,13 +69,9 @@ def _read_text(path: Path) -> tuple[Optional[str], str]:
 
 
 def _atomic_write(path: Path, text: str, reason: str) -> None:
-    try:
-        from agent.checkpoints import create_checkpoint
+    from agent.checkpoints import back_up
 
-        if path.exists():
-            create_checkpoint(str(path), reason=reason)
-    except Exception:
-        pass
+    back_up([path], reason)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     with open(temp, "w", encoding="utf-8", newline="") as handle:
@@ -82,13 +79,13 @@ def _atomic_write(path: Path, text: str, reason: str) -> None:
     atomic_replace(temp, path)
 
 
-def _diff(before: str, after: str, name: str, limit: int = 60) -> str:
+def _diff(before: str, after: str, name: str, limit: int = 60, secret: bool = False) -> str:
     lines = list(difflib.unified_diff(
         before.splitlines(), after.splitlines(), fromfile=f"a/{name}", tofile=f"b/{name}", lineterm="", n=2,
     ))
     if len(lines) > limit:
         lines = lines[:limit] + [f"… ({len(lines) - limit} more diff lines)"]
-    return "\n".join(lines)
+    return mask_diff("\n".join(lines)) if secret else "\n".join(lines)
 
 
 # ── file_read ───────────────────────────────────────────────────────────
@@ -285,8 +282,9 @@ def _visible(line: str) -> str:
     return lead.replace(" ", "·").replace("\t", "→") + core + trail.replace(" ", "·").replace("\t", "→")
 
 
-def _miss_hint(text: str, old: str) -> str:
-    """Where old_text comes closest, its first differing line next to the file's, and how to retry."""
+def _miss_hint(text: str, old: str, secret: bool = False) -> str:
+    """Where old_text comes closest, its first differing line next to the file's, and how to retry. A secrets file's
+    line is shown as file_read shows it."""
     pattern = old.splitlines()
     while pattern and not pattern[0].strip():
         pattern.pop(0)
@@ -317,9 +315,12 @@ def _miss_hint(text: str, old: str) -> str:
     elif best_start + k >= len(lines):
         detail = f"; your text runs past the end of the file at its line {k + 1}."
     else:
+        line = mask_content(lines[best_start + k]) if secret else lines[best_start + k]
         detail = (f"; the first difference is at line {best_start + k + 1}:\n"
-                  f"  file: {_visible(lines[best_start + k])[:200]}\n"
+                  f"  file: {_visible(line)[:200]}\n"
                   f"  yours: {_visible(pattern[k])[:200]}")
+        if line != lines[best_start + k]:
+            detail += "\nThat line's value is hidden from you, so it can't be part of old_text."
     span_start = max(1, best_start + 1 - 3)
     span = len(pattern) + 6
     return (f"{head}{detail}\nRe-read lines {span_start}–{span_start + span - 1} (file_read offset={span_start}, "
@@ -338,6 +339,7 @@ def file_edit(args: dict[str, Any]) -> str:
     text, error = _read_text(target)
     if error:
         return error
+    secret = names_secrets(args)  # its lines are shown as file_read shows them
     if not old:
         return "Error: old_text is empty. Copy the exact lines you want to change from file_read (without the line-number prefix)."
     if old == new:
@@ -365,14 +367,17 @@ def file_edit(args: dict[str, Any]) -> str:
             _MISSES.pop(key, None)
             _atomic_write(target, updated, "file_edit")
             return (f"Edited {target} (1 replacement). old_text wasn't exact; it matched one place {how}, and your "
-                    f"new text was fitted to the file's indentation. Check the diff:\n{_diff(text, updated, target.name)}")
+                    f"new text was fitted to the file's indentation. Check the diff:\n{_diff(text, updated, target.name, secret=secret)}")
         if places > 1:
             return (f"Error: old_text matches {places} places in {target.name} {how}. Include more surrounding lines "
                     "so it is unique.")
         _MISSES[key] = _MISSES.get(key, 0) + 1
-        hint = _miss_hint(text, old)
+        hint = _miss_hint(text, old, secret)
         line_count = len(text.splitlines())
-        if _MISSES[key] >= 2 and line_count <= SHORT_FILE_LINES:
+        if _MISSES[key] >= 2 and secret:  # rewriting it whole would replace the values that are hidden
+            hint += (f"\nThis edit has missed {_MISSES[key]} times. Its values are hidden from you, so don't rewrite the "
+                     "file: change one line at a time, leaving out every line with a hidden value.")
+        elif _MISSES[key] >= 2 and line_count <= SHORT_FILE_LINES:
             hint += (f"\nThis edit has missed {_MISSES[key]} times and {target.name} is short ({line_count} lines): "
                      "file_read it whole, then rewrite it with file_write, keeping everything you aren't changing.")
         return f"Error: old_text was not found in {target.name}.{hint}"
@@ -384,7 +389,7 @@ def file_edit(args: dict[str, Any]) -> str:
     _MISSES.pop(key, None)
     _atomic_write(target, updated, "file_edit")
     changed = count if replace_all else 1
-    return f"Edited {target} ({changed} replacement{'s' if changed != 1 else ''}).\n{_diff(text, updated, target.name)}"
+    return f"Edited {target} ({changed} replacement{'s' if changed != 1 else ''}).\n{_diff(text, updated, target.name, secret=secret)}"
 
 
 # ── file_search ─────────────────────────────────────────────────────────

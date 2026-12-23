@@ -3,6 +3,7 @@ import type { LeanMessageData, LeanSegment } from "../lean/types";
 import { ArtifactPanel, type OpenArtifact } from "./ArtifactPanel";
 import { ResearchPanel } from "./ResearchPanel";
 import { WorkPanel } from "./WorkPanel";
+import { ResultsPanel } from "../workbench/Results";
 import { ObservationView } from "./ObservationCard";
 import { TraceView } from "./TraceView";
 import type { ObservationRef } from "./types";
@@ -136,7 +137,7 @@ export function clampPanelWidth(width: number, room: number): number {
   return Math.round(Math.min(max, Math.max(RIGHT_PANEL_MIN, width)));
 }
 
-export type RightTab = "artifact" | "activity" | "research" | "screen";
+export type RightTab = "artifact" | "activity" | "research" | "results" | "screen";
 
 /**
  * One right sidebar for artifacts, research and activity. Its views share
@@ -152,6 +153,7 @@ export function RightPanel({
   activity,
   replyId = "",
   onEditArtifact,
+  onOpenArtifact = () => {},
   width,
   onWidth,
   measureRoom,
@@ -170,6 +172,8 @@ export function RightPanel({
   /** Newest finished reply, for the Timing view. */
   replyId?: string;
   onEditArtifact?(id: string, version: number, passage?: string): void;
+  /** Open a result from the Results list. */
+  onOpenArtifact?(id: string): void;
   width: number;
   onWidth(width: number): void;
   /** Layout px available to chat + panel together, and screen px per layout px (the desktop shell can be zoomed). */
@@ -185,7 +189,7 @@ export function RightPanel({
   const [visitedArtifactId, setVisitedArtifactId] = useState("");
   const panelId = useId();
   const startRef = useRef({ x: 0, width });
-  const active: RightTab = resourceOnly && artifact ? "artifact" : (tab === "artifact" && !artifact) || (tab === "screen" && !observation) ? "activity" : tab;
+  const active: RightTab = resourceOnly && artifact ? "artifact" : (tab === "artifact" && !artifact) || (tab === "screen" && !observation) ? (workbench ? "results" : "activity") : tab;
   const running = activity.filter((a) => a.status === "running").length;
   useEffect(() => {
     if (active === "artifact" && artifact) setVisitedArtifactId(artifact.id);
@@ -280,16 +284,21 @@ export function RightPanel({
       </div>
       <div className="rp-body">
         {workbench && !workbench.native ? workbench.content : <>
-        {observation && !resourceOnly && <div className="rp-tab-panel rp-observation" role="tabpanel" id={`${panelId}-screen`} aria-labelledby={`${panelId}-screen-tab`} hidden={active !== "screen"}>
+        {workbench && !resourceOnly && (active === "artifact" || active === "screen") ? <button type="button" className="rs-back" onClick={() => onTab("results")}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m15 5-7 7 7 7" /></svg>All results</button> : null}
+        {workbench && !resourceOnly ? <div className="rp-tab-panel" role="tabpanel" aria-label="Results" hidden={active !== "results"}>
+          <ResultsPanel apiBase={apiBase} sessionId={sessionId} active={active === "results"} saved={artifact} observation={observation} onArtifact={onOpenArtifact} />
+        </div> : null}
+        {observation && !resourceOnly && <div className="rp-tab-panel rp-observation" role="tabpanel" id={`${panelId}-screen`} {...(workbench ? { "aria-label": "Picture of your screen" } : { "aria-labelledby": `${panelId}-screen-tab` })} hidden={active !== "screen"}>
           {active === "screen" && <ObservationView key={observation.id} data={observation} apiBase={apiBase} expanded />}
         </div>}
-        {artifact && <div className="rp-tab-panel" role="tabpanel" id={`${panelId}-artifact`} aria-labelledby={`${panelId}-artifact-tab`} hidden={active !== "artifact"}>
+        {artifact && <div className="rp-tab-panel" role="tabpanel" id={`${panelId}-artifact`} {...(workbench ? { "aria-label": "Result" } : { "aria-labelledby": `${panelId}-artifact-tab` })} hidden={active !== "artifact"}>
           {(active === "artifact" || visitedArtifactId === artifact.id) && <ArtifactPanel key={artifact.id} embedded apiBase={apiBase} artifactId={artifact.id} version={artifact.version} latest={artifact.latest} onClose={onClose} onEdit={onEditArtifact} />}
         </div>}
-        {!resourceOnly && <><div className="rp-tab-panel" role="tabpanel" id={`${panelId}-research`} aria-labelledby={`${panelId}-research-tab`} hidden={active !== "research"}>
+        {!resourceOnly && <><div className="rp-tab-panel" role="tabpanel" id={`${panelId}-research`} {...(workbench ? { "aria-label": "Sources" } : { "aria-labelledby": `${panelId}-research-tab` })} hidden={active !== "research"}>
           <ResearchPanel key={sessionId} apiBase={apiBase} sessionId={sessionId} active={active === "research"} />
         </div>
-        <div className="rp-tab-panel" role="tabpanel" id={`${panelId}-activity`} aria-labelledby={`${panelId}-activity-tab`} hidden={active !== "activity"}>
+        <div className="rp-tab-panel" role="tabpanel" id={`${panelId}-activity`} {...(workbench ? { "aria-label": "Activity" } : { "aria-labelledby": `${panelId}-activity-tab` })} hidden={active !== "activity"}>
           <WorkPanel apiBase={apiBase} sessionId={sessionId} active={active === "activity"} />
           <ActivityView key={sessionId} items={activity} active={active === "activity"} apiBase={apiBase} sessionId={sessionId} replyId={replyId} />
         </div></>}

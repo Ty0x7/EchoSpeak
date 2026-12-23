@@ -76,7 +76,7 @@ def operation_snapshot(tool: str, args: dict, base_path: str = "") -> dict:
         value = args.get(key)
         if not isinstance(value, str) or not value or "://" in value:
             continue
-        path = Path(value).expanduser()
+        path = Path(os.path.expanduser(value))
         if not path.is_absolute() and base_path:
             path = Path(base_path) / path
         path = path.resolve()
@@ -97,6 +97,18 @@ def policy_snapshot() -> dict:
     for entry in ToolRegistry.get_all().values():
         flags.update(getattr(entry, "policy_flags", ()) or ())
     return {"privacy": privacy.mode(), "flags": {flag: bool(getattr(config, flag.lower(), False)) for flag in sorted(flags)}}
+
+
+def policy_changed(saved: dict) -> bool:
+    """Has a safety setting changed since ``saved``? Tools register when the first agent starts, so right after a
+    restart the snapshot lists fewer switches. One that is only not listed yet is read from the settings; a switch
+    with another value, or one that did not exist when the approval was saved, still counts as a change."""
+    from config import config
+    now, before = policy_snapshot(), saved.get("flags") or {}
+    flags = dict(now.get("flags") or {})
+    for flag in before:
+        flags.setdefault(flag, bool(getattr(config, flag.lower(), False)))
+    return now.get("privacy") != saved.get("privacy") or flags != before
 
 
 def _resource(tool: str, work: dict) -> str:
@@ -440,12 +452,17 @@ class Coordinator:
             raise PermissionError("Work is outside the caller's authority")
         return row
 
+    @staticmethod
+    def work_id_for(key: str, principal: str = "owner") -> str:
+        """The work that ``key`` names: creating it again gives back the same record."""
+        return "work_" + digest([principal, key])[:24]
+
     def create(self, *, objective: str, agent_id: str, principal: str = "owner", session_id: str = "", project_id: str = "",
                key: str = "", parent_id: str = "", tools: Optional[list[str]] = None, acceptance: str = "", dependencies=(),
                budget: Optional[dict] = None, open_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
         if not objective.strip() or not agent_id or not principal:
             raise ValueError("Work requires an objective, agent and principal")
-        work_id = "work_" + (digest([principal, key])[:24] if key else uuid.uuid4().hex[:24])
+        work_id = self.work_id_for(key, principal) if key else "work_" + uuid.uuid4().hex[:24]
         def change(data):
             if work_id in data["works"]:
                 return self._work(data, work_id, principal)
@@ -916,14 +933,16 @@ class Coordinator:
             return record
         return self._tx(change)
 
-    def decide(self, approval_id, decision, *, principal="owner"):
+    def decide(self, approval_id, decision, *, principal="owner", rechecked=False):
+        """``rechecked``: the file's content was compared, or the turn waiting on this card compares it before it writes
+        and reports a change itself. The save time then doesn't count (the owner can still press Allow)."""
         if decision not in {"allow", "deny"}:
             raise ValueError("Recovered approvals permit exact-action allow or deny only")
         def change(data):
             record = data["approvals"].get(approval_id)
             if not record or record["principal"] != principal or record["status"] != "pending":
                 raise KeyError("Approval is unavailable")
-            if decision == "allow" and (time.time() > record["expires_at"] or record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", "")) or record["policy"] != policy_snapshot()):
+            if decision == "allow" and (time.time() > record["expires_at"] or (not rechecked and record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", ""))) or policy_changed(record["policy"])):
                 raise PermissionError("Approval is stale; inspect and request a fresh action")
             record["status"] = "approved" if decision == "allow" else "denied"
             row = data["works"][record["work_id"]]
@@ -944,16 +963,32 @@ class Coordinator:
     def consume_approval(self, context, tool, args) -> bool:
         base_path = self.get(context.work_id, principal=context.principal)["provenance"].get("project_root", "")
         snapshot = operation_snapshot(tool, args, base_path)
-        policy = policy_snapshot()
         def change(data):
             for record in data["approvals"].values():
                 if record["work_id"] == context.work_id and record["status"] == "approved" and record["tool"] == tool and record["snapshot"] == snapshot:
-                    if time.time() > record["expires_at"] or record["policy"] != policy:
+                    if time.time() > record["expires_at"] or policy_changed(record["policy"]):
                         raise PermissionError("Approved action became stale")
                     record["status"] = "consumed"
                     return True
             return False
         return self._tx(change)
+
+    def allowed_action(self, work_id, *, principal="owner") -> dict:
+        """The action the owner allowed after its turn had ended (a restart). The turn that carries the work on does it."""
+        with self.store._lock:
+            data = self._read()
+        self._work(data, work_id, principal)
+        found = [r for r in data["approvals"].values() if r["work_id"] == work_id and r["status"] == "approved"
+                 and time.time() <= r["expires_at"]]
+        return copy.deepcopy(max(found, key=lambda r: r["created_at"])) if found else {}
+
+    def retire_approval(self, approval_id) -> None:
+        """An Allow whose call is over, used or not: it must not cover the same call again."""
+        def change(data):
+            record = data["approvals"].get(approval_id)
+            if record and record["status"] == "approved":
+                record["status"] = "consumed"
+        self._tx(change)
 
     def question(self, context, identity, args):
         record = self.approval(context, approval_id=identity, tool="ask_user", args=args,

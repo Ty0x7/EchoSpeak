@@ -1,0 +1,36 @@
+/* The Agents page (AgentsPage.tsx): the team, and one agent. Colours come from theme/tokens.css. */
+.ap-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:14px; }
+.ap-card { display:flex; flex-direction:column; gap:12px; min-width:0; padding:18px; border:1px solid var(--es-border); border-radius:16px; background:var(--es-surface-1); color:var(--es-text); font-family:var(--es-font); }
+:root[data-es-theme="light"] :is(.ap-card:not(.ap-add),.ap-panel) { background:#fff; box-shadow:0 0 22px -10px rgba(64,145,255,.45); }
+.ap-card header { display:flex; align-items:flex-start; gap:14px; }
+.ap-card header>div { flex:1; min-width:0; }
+.ap-card h2 { margin:0; font:650 16px/1.3 var(--es-font); letter-spacing:-.01em; color:var(--es-text-strong); }
+.ap-card header p { margin:3px 0 0; color:var(--es-text-3); font-size:12.5px; line-height:1.45; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.ap-now { flex:1; margin:0; font-size:13px; line-height:1.5; color:var(--es-text-2); overflow-wrap:anywhere; } .ap-now b { font-weight:600; color:var(--es-text); }
+.ap-card footer { display:flex; align-items:center; gap:8px; padding-top:12px; border-top:1px solid var(--es-border-soft); color:var(--es-text-3); font-size:12.5px; }
+.ap-card footer>span { margin-right:auto; }
+.ap-add { align-items:center; justify-content:center; min-height:150px; border-style:dashed; background:transparent; text-align:center; gap:5px; cursor:pointer; }
+.ap-add strong { font-size:14.5px; font-weight:600; } .ap-add span { color:var(--es-text-3); font-size:12.5px; }
+.ap-add:hover { border-color:var(--es-border-strong); background:var(--es-surface-1); }
+.ap-tag { flex:none; padding:3px 9px; border-radius:999px; background:var(--es-surface-3); color:var(--es-text-2); font:600 11.5px/1.4 var(--es-font); white-space:nowrap; max-width:150px; overflow:hidden; text-overflow:ellipsis; }
+.ap-tag.is-working { background:var(--es-accent-soft); color:var(--es-text); }
+.ap-tag.is-needs { background:rgba(214,130,20,.16); color:#ffc876; } .ap-tag.is-failed { background:rgba(229,72,77,.12); color:var(--es-err-text); }
+:root[data-es-theme="light"] .ap-tag.is-needs { background:#fff3df; color:#8f4f00; }
+.ap-section { margin-top:28px; } .ap-section h2,.ap-panel h2 { margin:0 0 8px; font:650 14px/1.4 var(--es-font); color:var(--es-text-strong); }
+.ap-panel,.ap-list { min-width:0; padding:16px; border:1px solid var(--es-border); border-radius:16px; background:var(--es-surface-1); } .ap-list { padding:6px; }
+.ap-two { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr); gap:14px; align-items:start; } .ap-side { display:grid; gap:14px; min-width:0; }
+.ap-line { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:9px 10px; border:0; border-radius:10px; background:none; color:var(--es-text); font-family:var(--es-font); text-align:left; cursor:pointer; }
+.ap-line:hover { background:var(--es-surface-3); }
+.ap-line>span:not(.ap-tag,.es-stack) { flex:1; min-width:0; display:grid; gap:2px; }
+.ap-line :is(strong,small) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .ap-line strong { font-size:13.5px; font-weight:600; } .ap-line small { color:var(--es-text-3); font-size:12.5px; }
+.ap-line time { flex:none; color:var(--es-text-3); font-size:12px; }
+.ap-none { margin:0; padding:6px 0; color:var(--es-text-3); font-size:13px; }
+.ap-back { margin:0 0 12px; padding:4px 8px 4px 0; border:0; background:none; color:var(--es-text-3); font:500 13px/1.4 var(--es-font); cursor:pointer; } .ap-back:hover { color:var(--es-text); }
+.es-page-backline { max-width:920px; margin:0 auto; }
+.es-page-head .es-page-face { flex:none; align-self:center; } .es-page-head .es-page-face + div { flex:1; min-width:0; }
+.es-page-head .es-page-note { font-size:12px; color:var(--es-text-3); }
+:is(.ap-line,.ap-add,.ap-back):focus-visible { outline:2px solid var(--es-focus); outline-offset:2px; }
+@media (max-width:900px) { .ap-two { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:640px) { .ap-line time { display:none; } .es-page-head .es-page-face { align-self:flex-start; } }
+/* A row's highlight reaches past its text, so the text lines up with the heading above it. */
+.ap-panel>.ap-line { width:calc(100% + 20px); margin-inline:-10px; }

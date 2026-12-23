@@ -87,7 +87,7 @@ def test_binary_and_large_files_are_withheld(tmp_path):
 
 def test_secrets_are_redacted_from_the_diff():
     secret = "sk-test-0123456789abcdef"
-    record = fc.build(path=fc.Path("/tmp/.env"), op="write", before=fc.Side(True, "A=1\n"),
+    record = fc.build(path=fc.Path("/tmp/notes.txt"), op="write", before=fc.Side(True, "A=1\n"),
                       after=fc.Side(True, f"A=1\nKEY={secret}\n"))
     from agent.lean import policy
 
@@ -99,7 +99,7 @@ def test_secrets_are_redacted_from_the_diff():
     old = p._SECRET_CACHE.copy()
     p._SECRET_CACHE.update(at=10**12, values=[secret])
     try:
-        record = fc.build(path=fc.Path("/tmp/.env"), op="write", before=fc.Side(True, "A=1\n"),
+        record = fc.build(path=fc.Path("/tmp/notes.txt"), op="write", before=fc.Side(True, "A=1\n"),
                           after=fc.Side(True, f"A=1\nKEY={secret}\n"))
     finally:
         p._SECRET_CACHE.update(old)

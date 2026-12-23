@@ -1,6 +1,8 @@
 import React from "react";
 import { Link, useParams } from "react-router-dom";
 import { Article, useTitle } from "../Article";
+import { BenchStairs } from "../bench/BenchStairs";
+import { TEASER, benchStatus } from "../bench/echobench";
 import { Icon, PageHead, SiteFooter, SiteHeader } from "../Chrome";
 import { MorphLink } from "../Morph";
 import { Scene } from "../scenes/Scenes";
@@ -55,6 +57,16 @@ export function ResearchIndex() {
             </li>
           ))}
         </ol>
+
+        {/* The benchmark is a project, not a finding (docs/publishing.md), so it stands apart from the list. */}
+        <section className="r-section b-teaser" aria-labelledby="bench-title">
+          <div>
+            <h2 id="bench-title">{TEASER.title}</h2>
+            <p>{TEASER.text} <strong>{benchStatus()}</strong></p>
+            <Link className="text-link" to="/echobench">{TEASER.link}<Icon name="arrow" size={16} /></Link>
+          </div>
+          <BenchStairs />
+        </section>
 
         <section className="r-section" aria-labelledby="also-title">
           <h2 id="also-title">Also learned</h2>
