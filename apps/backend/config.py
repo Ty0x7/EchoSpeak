@@ -182,6 +182,71 @@ def _read_json_dict(path: Path) -> dict[str, Any]:
         return {}
 
 
+class SettingsFileError(OSError):
+    """settings.json is there but can't be read. Nothing may take that for "no settings", or privacy goes back to
+    its default and the next save replaces the file."""
+
+
+class SettingsFileDamaged(SettingsFileError):
+    """settings.json can be read, but what it holds isn't settings."""
+
+
+class SettingsNotInUse(RuntimeError):
+    """The saved settings couldn't be loaded; the ones from before stay in use."""
+
+
+# In settings.json after a start with a damaged file: the name of the copy that was kept.
+DAMAGED_COPY_KEY = "_damaged_settings_copy"
+
+
+def _read_settings_file() -> dict[str, Any]:
+    """What settings.json holds; nothing when there is no such file. Raises SettingsFileError."""
+    try:
+        raw = SETTINGS_PATH.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError as exc:
+        raise SettingsFileError(f"settings.json can't be read ({exc.strerror or type(exc).__name__})") from exc
+    return _parse_settings(raw)
+
+
+def _parse_settings(raw: bytes) -> dict[str, Any]:
+    try:
+        if not raw.strip():
+            raise ValueError("it is empty")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("it doesn't hold settings")
+        return data
+    except (ValueError, RecursionError) as exc:
+        raise SettingsFileDamaged(f"settings.json is damaged ({exc})") from exc
+
+
+def _set_damaged_settings_aside() -> None:
+    """Keep a copy of a damaged settings.json and put a new one in its place that starts in Offline mode."""
+    raw = SETTINGS_PATH.read_bytes()
+    try:
+        _parse_settings(raw)
+        return   # another EchoSpeak process was first
+    except SettingsFileDamaged:
+        pass
+    copy = SETTINGS_PATH.with_name(f"settings.damaged-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.json")
+    with os.fdopen(os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as handle:
+        handle.write(raw)
+        handle.flush()
+        os.fsync(handle.fileno())
+    _write_json_dict(SETTINGS_PATH, {"privacy_mode": "offline", DAMAGED_COPY_KEY: copy.name})
+
+
+def _why(exc: BaseException) -> str:
+    """The reason in words that can be shown: any other error may quote a setting, and with it a saved key."""
+    if isinstance(exc, SettingsFileError):
+        return str(exc)
+    if isinstance(exc, OSError) and exc.strerror:
+        return exc.strerror
+    return f"loading them stopped with a {type(exc).__name__}"
+
+
 def _json_env(name: str, default: Any) -> Any:
     """A JSON value from the environment, or ``default`` when unset or malformed."""
     raw = os.getenv(name, "").strip()
@@ -560,8 +625,8 @@ def _store_with_secrets(public_payload: dict[str, Any], secret_payload: dict[str
 
 def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: bool = True) -> dict[str, Any]:
     """The saved settings. When the secrets are left out, or can't be read, the payload carries _CREDENTIAL_REFS_KEY:
-    write_runtime_override_payload then keeps the stored ones."""
-    public_payload = _drop_retired_settings(_migrate_read_aloud(_migrate_app_allowlist(_migrate_context_32k(_migrate_v10_defaults(_read_json_dict(SETTINGS_PATH))))))
+    write_runtime_override_payload then keeps the stored ones. Raises SettingsFileError."""
+    public_payload = _drop_retired_settings(_migrate_read_aloud(_migrate_app_allowlist(_migrate_context_32k(_migrate_v10_defaults(_read_settings_file())))))
     refs = public_payload.get(_CREDENTIAL_REFS_KEY)
     refs = dict(refs) if isinstance(refs, dict) else {}
     secret_payload: dict[str, Any] = {}
@@ -645,9 +710,14 @@ def _with_saved_secrets(payload: dict[str, Any], credential_ref: str) -> dict[st
 
 def write_runtime_override_payload(overrides: dict[str, Any]) -> None:
     """Replace the saved settings. A secret missing from a full payload is deleted; one missing from a payload read
-    without its secrets is kept. A change to secrets that can't be read raises CredentialBrokerError."""
+    without its secrets is kept. A change to secrets that can't be read raises CredentialBrokerError, and a file that
+    can't be read is not replaced: SettingsFileError."""
     payload = overrides if isinstance(overrides, dict) else {}
-    existing_public = _read_json_dict(SETTINGS_PATH)
+    try:
+        existing_public = _read_settings_file()
+    except SettingsFileDamaged as exc:
+        raise SettingsFileDamaged(f"{exc}, so the change isn't saved. Restart EchoSpeak: it keeps a copy of the damaged "
+                                  "file and starts with a new one") from exc
     refs = existing_public.get(_CREDENTIAL_REFS_KEY)
     refs = dict(refs) if isinstance(refs, dict) else {}
     current_ref = str(refs.get(_SETTINGS_CREDENTIAL_REF_KEY) or "").strip()
@@ -809,10 +879,25 @@ class Config:
 
     def __init__(self):
         self._load_env_vars()
-        self._load_runtime_overrides()
+        try:
+            try:
+                self._load_runtime_overrides()
+            except SettingsFileDamaged as damaged:
+                try:
+                    _set_damaged_settings_aside()
+                except OSError:
+                    raise damaged
+                self._load_runtime_overrides()
+        except Exception as exc:
+            self._start_without_saved_settings(exc)
+        if self.settings_notice:
+            from loguru import logger
+
+            logger.warning(self.settings_notice)
 
     def _load_env_vars(self):
         """Load configuration from environment variables."""
+        self.settings_notice = ""   # what the owner must know about their saved settings
         local_provider_raw = os.getenv("LOCAL_MODEL_PROVIDER", "lmstudio")
         embedding_provider_raw = os.getenv("EMBEDDING_PROVIDER", "ollama")  # local; cloud embeddings only when chosen
         try:
@@ -1443,17 +1528,35 @@ class Config:
         ).strip()
 
     def _load_runtime_overrides(self) -> None:
-        try:
-            data = read_runtime_override_payload(include_secrets=True, migrate_legacy=True)
-            if isinstance(data, dict) and data:
-                if _CREDENTIAL_REFS_KEY in data:
-                    from loguru import logger
+        """Raises when the saved settings can't be loaded; this object is then half loaded."""
+        data = read_runtime_override_payload(include_secrets=True, migrate_legacy=True)
+        if data:
+            if _CREDENTIAL_REFS_KEY in data:
+                from loguru import logger
 
-                    logger.warning("Saved keys can't be read (is the keyring locked?). The other settings are in use; "
-                                   "connectors stay off until the keys can be read and EchoSpeak is restarted.")
-                self.apply_overrides(data)
-        except Exception:
-            pass
+                logger.warning("Saved keys can't be read (is the keyring locked?). The other settings are in use; "
+                               "connectors stay off until the keys can be read and EchoSpeak is restarted.")
+            self.apply_overrides(data)
+        from agent.privacy import MODES
+
+        if str(self.privacy_mode or "standard").strip().lower() not in MODES:
+            self.privacy_mode = "offline"
+            self.settings_notice = ("The saved privacy mode isn't one EchoSpeak knows, so it is in Offline mode. "
+                                    "Choose a privacy mode in Settings.")
+        if data.get(DAMAGED_COPY_KEY):
+            self.settings_notice = (
+                "Your settings file was damaged, so EchoSpeak started with new settings, in Offline mode. Choose a "
+                "privacy mode in Settings to go on, and enter your keys again. The damaged file is kept as "
+                f"{data[DAMAGED_COPY_KEY]} in EchoSpeak's data folder.")
+        self._enforce_host_auth()
+
+    def _start_without_saved_settings(self, exc: Exception) -> None:
+        """The app comes up all the same: the owner needs Settings to put it right. Which privacy mode they had is
+        not known, so it is the strictest one."""
+        self._load_env_vars()
+        self.privacy_mode = "offline"
+        self.settings_notice = (f"Your saved settings couldn't be loaded: {_why(exc)}. EchoSpeak started without them, "
+                                "in Offline mode. The file was left as it is.")
         self._enforce_host_auth()
 
     def _enforce_host_auth(self) -> None:
@@ -1468,10 +1571,15 @@ class Config:
 
     def reload(self) -> None:
         """Read everything again, then take it over at once. Loading starts from the defaults and may wait for the
-        keyring; nobody may see those in between, least of all a looser privacy mode."""
+        keyring; nobody may see those in between, least of all a looser privacy mode. When it fails, nothing is taken
+        over and SettingsNotInUse says why."""
         fresh = Config.__new__(Config)
-        fresh._load_env_vars()
-        fresh._load_runtime_overrides()
+        try:
+            fresh._load_env_vars()
+            fresh._load_runtime_overrides()
+        except Exception as exc:
+            raise SettingsNotInUse(f"The change is saved, but not in use yet: {_why(exc)}. EchoSpeak goes on with the "
+                                   "settings it had. Save it again, or restart EchoSpeak.") from exc
         self.__dict__.update(fresh.__dict__)
 
     def apply_overrides(self, overrides: dict[str, Any]) -> None:

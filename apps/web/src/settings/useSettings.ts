@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { noteOwnRevision, watchSettings } from "./settingsLive";
+import { noteOwnRevision, saveProblem, settingsNotice, watchSettings } from "./settingsLive";
 
 export type SettingsMap = Record<string, any>;
-export type SaveState = "idle" | "saving" | "saved" | "error";
+export type SaveState = "idle" | "saving" | "saved" | "unused" | "error";   // unused: saved, but not in use yet
 
 /** Reads /settings and saves patches immediately (toggles) or on commit (text). */
 export function useSettings(apiBase: string) {
   const [settings, setSettings] = useState<SettingsMap | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState("");
   const savedTimer = useRef(0);
@@ -19,6 +20,7 @@ export function useSettings(apiBase: string) {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       setSettings(data.settings || {});
+      setNotice(settingsNotice(data));
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -47,6 +49,7 @@ export function useSettings(apiBase: string) {
       setSettings((current) => mergeDeep(current || {}, patch));
       setSaveState("saving");
       setSaveError("");
+      let failed: SaveState = "error";
       try {
         const resp = await fetch(`${apiBase}/settings`, {
           method: "PUT",
@@ -54,11 +57,13 @@ export function useSettings(apiBase: string) {
           body: JSON.stringify(patch),
         });
         if (!resp.ok) {
-          const detail = await resp.text();
-          throw new Error(detail || `HTTP ${resp.status}`);
+          const problem = await saveProblem(resp);
+          if (problem.saved) failed = "unused";
+          throw new Error(problem.message);
         }
         const data = await resp.json();
         setSettings(data.settings || {});
+        setNotice(settingsNotice(data));
         noteOwnRevision(apiBase, data.revision);
         // The chat's model picker listens so a new default shows up there too.
         const detail = JSON.parse(JSON.stringify(patch, (key, value) => /api_key|secret|token|password/i.test(key) && typeof value === "string" ? (value ? "***" : "") : value));
@@ -68,7 +73,7 @@ export function useSettings(apiBase: string) {
         savedTimer.current = window.setTimeout(() => setSaveState("idle"), 1800);
       } catch (err) {
         await load();
-        setSaveState("error");
+        setSaveState(failed);
         setSaveError(err instanceof Error ? err.message : String(err));
       }
       });
@@ -78,7 +83,7 @@ export function useSettings(apiBase: string) {
     [apiBase, load]
   );
 
-  return { settings, error, reload: load, save, saveState, saveError };
+  return { settings, error, notice, reload: load, save, saveState, saveError };
 }
 
 export function mergeDeep(base: SettingsMap, patch: SettingsMap): SettingsMap {

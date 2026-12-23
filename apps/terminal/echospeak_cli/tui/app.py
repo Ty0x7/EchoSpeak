@@ -289,6 +289,7 @@ class EchoTUI:
         self.provider = ""
         self.approval_mode = "smart"
         self._schema_fetched = False
+        self._settings_notice = ""
         self._settings_revision = 0
         self._settings_polled_at = 0.0
         self.agents: list[dict] = []
@@ -3427,7 +3428,12 @@ class EchoTUI:
         if not self._schema_fetched:
             self._schema_fetched = True
             await self.call(control.refresh_schema, self.client)   # the backend's words; the offline copy otherwise
-        self.settings = await self.call(control.settings_of, self.client)
+        data = await self.call(control.settings_answer, self.client)
+        self.settings = data.get("settings") or {}
+        notice = control.settings_notice(data)
+        if notice and notice != self._settings_notice:   # said once, not after every change
+            self.note(notice, "error", self.caps.glyphs.fail)
+        self._settings_notice = notice
         mode = str(self.settings.get("lean_approval_mode") or "smart").lower()
         self.approval_mode = mode if mode in control.APPROVAL_MODES else "smart"
         self._read_aloud = bool(self.settings.get("voice_read_aloud"))

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from config import config, write_runtime_override_payload
-from api.deps import _look_up_keys, _read_runtime_settings, _reconcile_heartbeat_runtime
+from api.deps import _look_up_keys, settings_to_change, _reconcile_heartbeat_runtime
 
 router = APIRouter()
 
@@ -146,7 +146,10 @@ async def heartbeat_update(request: Request):
     """Update heartbeat configuration at runtime."""
     data = await request.json()
     await _look_up_keys()
-    existing = _read_runtime_settings()
+    try:
+        existing = settings_to_change()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to write settings: {exc}")
     for key in ("heartbeat_enabled", "heartbeat_interval", "heartbeat_prompt", "heartbeat_channels"):
         if key in data:
             existing[key] = data[key]
