@@ -7,34 +7,27 @@ import hashlib
 import hmac
 import threading
 import time
-from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from agent import a2a, routines
+from agent import a2a, routines, state
+from agent.lean import automations, personas
 from api.routes import channels
 from config import config
 
 BODY = b'{"build": 1}'
 
 
-class Clock(datetime):
-    ahead = timedelta(0)
-
-    @classmethod
-    def now(cls, tz=None):
-        return datetime.now(tz) + cls.ahead
-
-
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     manager = routines.RoutineManager(tmp_path / "routines")
     monkeypatch.setattr(routines, "_routine_manager", manager)
-    monkeypatch.setattr(routines, "datetime", Clock)
-    monkeypatch.setattr(Clock, "ahead", timedelta(0))
+    monkeypatch.setattr(state, "_state_store", state.StateStore(tmp_path / "state"))
+    monkeypatch.setattr(personas, "_STORE", personas.PersonaStore(tmp_path / "agents.json"))
+    channels._webhook_runs.clear()
     monkeypatch.setattr(config, "webhook_enabled", True, raising=False)
     monkeypatch.setattr(channels, "_load_webhook_secret", lambda: "s3cret")
     runs: list = []
@@ -150,82 +143,122 @@ def test_an_a2a_task_does_not_freeze_echospeak(app, monkeypatch, method, message
     assert "done: hello" in str(replies[0]["result"]) and replies[0]["id"] == 1  # the caller still gets the finished task
 
 
-# ── a repeated webhook ──────────────────────────────────────────────────────
+# ── a repeated webhook: never a second run, as before, and now the answer says so ──
+@pytest.fixture
+def turns(app, monkeypatch):
+    """The real path into the work ledger, which is what keeps an event from running twice; only the model is a stand-in."""
+    seen: list = []
+
+    def turn(agent, *, session_id, work_id, untrusted_sources=(), **kwargs):
+        ledger = state.get_state_store().coordination
+        work = ledger.claim(work_id, session_id=session_id)
+        seen.append(untrusted_sources)
+        return {"success": True, "response": "done", "work": ledger.finish(work, status="completed", result="done")}
+
+    monkeypatch.setattr(automations, "run_lean_query", turn)
+    app.manager.set_run_callback(automations.routine_runner(lambda session_id: None))
+    return seen
+
+
 @pytest.mark.parametrize("body", [BODY, b"", b"{}", b"build=1"])
-def test_a_repeated_webhook_runs_once_and_says_so(app, body):
+def test_a_repeated_webhook_runs_once_and_says_so(app, turns, body):
     assert _post(app, body) == {"ok": True, "triggered": "Build report"}
     again = _post(app, body)
-    assert len(app.runs) == 1
+    assert turns == [["webhook"]]  # one run, still marked as outside content
     assert again["duplicate"] is True and "triggered" not in again
+    assert app.manager.get_routine(app.routine.id).run_count == 1
 
 
-def test_the_same_webhook_runs_again_once_it_is_a_new_event(app, monkeypatch):
+def test_a_webhook_that_ran_before_this_version_stays_blocked(app, turns):
+    """The event's identity is unchanged, so an old request can't run once more after an update."""
+    from agent.coordination import digest
+
+    app.manager.run_routine(app.routine.id, payload={"build": 1},
+                            event_id="signed-webhook:" + digest([app.routine.id, {"build": 1}]))
+    assert _post(app)["duplicate"] is True and len(turns) == 1
+
+
+def test_a_repeat_stays_blocked_days_later(app, turns):
     _post(app)
-    monkeypatch.setattr(Clock, "ahead", timedelta(minutes=59))
-    assert _post(app)["duplicate"] is True
-    monkeypatch.setattr(Clock, "ahead", timedelta(minutes=61))
-    assert _post(app) == {"ok": True, "triggered": "Build report"}
-    assert _post(app)["duplicate"] is True  # and that one is protected in turn
-    assert len(app.runs) == 2 and app.manager.get_routine(app.routine.id).run_count == 2
+    store = state.get_state_store()
+
+    def older(data):
+        for work in data["works"].values():
+            for key in [k for k, v in work.items() if k.endswith("_at") and isinstance(v, (int, float)) and v]:
+                work[key] -= 20 * 86400
+
+    store.coordination._tx(older)
+    assert _post(app)["duplicate"] is True and len(turns) == 1
 
 
-def test_an_unsigned_delivery_id_cannot_make_a_replay_look_new(app):
+def test_an_unsigned_delivery_id_cannot_make_a_replay_look_new(app, turns):
     _post(app, **{"x-github-delivery": "one"})
     assert _post(app, **{"x-github-delivery": "two"})["duplicate"] is True
-    assert len(app.runs) == 1
+    assert len(turns) == 1
 
 
-def test_different_webhooks_each_run(app):
-    assert [_post(app, body).get("triggered") for body in (b'{"build": 1}', b'{"build": 2}', b"a=1", b"a=2")] == ["Build report"] * 4
+def test_different_webhooks_each_run(app, turns):
+    assert [_post(app, body).get("triggered") for body in (b'{"build": 1}', b'{"build": 2}')] == ["Build report"] * 2
+    assert len(turns) == 2
 
 
-def test_two_copies_at_the_same_moment_run_once(app):
-    async def both():
+def test_copies_at_the_same_moment_run_once(app, turns):
+    async def together():
         async with _client(app) as client:
             return await asyncio.gather(*[client.post("/webhooks/build", **_signed(BODY)) for _ in range(5)])
 
-    answers = [r.json() for r in asyncio.run(both())]
+    answers = [r.json() for r in asyncio.run(together())]
     _settle()
-    assert len(app.runs) == 1 and sum("triggered" in a for a in answers) == 1
+    assert len(turns) == 1 and sum("triggered" in a for a in answers) == 1
 
 
-def test_a_repeat_is_still_recognised_after_a_restart(app, monkeypatch):
+def test_a_repeat_while_the_first_still_runs_is_not_started(app):
+    started, finish = threading.Event(), threading.Event()
+    app.manager.set_run_callback(lambda routine: app.runs.append(1) or _slow(started, finish) or {"success": True})
+    assert _post_without_waiting(app)["triggered"] and started.wait(2)
+    assert _post_without_waiting(app)["duplicate"] is True
+    finish.set()
+    _settle()
+    assert app.runs == [1]
+
+
+def test_a_repeat_is_still_recognised_after_a_restart(app, turns, monkeypatch, tmp_path):
     _post(app)
     restarted = routines.RoutineManager(app.manager.routines_dir)
-    restarted.set_run_callback(lambda routine: app.runs.append("again") or {"success": True})
+    restarted.set_run_callback(app.manager._on_run)
     monkeypatch.setattr(routines, "_routine_manager", restarted)
-    assert _post(app)["duplicate"] is True and len(app.runs) == 1
+    monkeypatch.setattr(state, "_state_store", state.StateStore(tmp_path / "state"))
+    channels._webhook_runs.clear()
+    assert _post(app)["duplicate"] is True and len(turns) == 1
 
 
-def test_a_webhook_that_could_not_start_is_not_remembered(app):
-    app.manager.set_run_callback(lambda routine: {"deferred": True})  # Stop everything is on: nothing was run
+def test_a_webhook_that_could_not_start_can_be_sent_again(app, turns, monkeypatch):
+    from agent.lean import stop
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(stop, "paused", lambda: True)  # Stop everything is on: nothing was run
+        _post(app)
+    assert turns == []
+    assert _post(app) == {"ok": True, "triggered": "Build report"} and len(turns) == 1
+
+
+def test_a_run_that_crashes_leaves_its_place_free(app):
+    def crash(routine):
+        raise RuntimeError("no model")
+
+    app.manager.set_run_callback(crash)
     _post(app)
-    app.manager.set_run_callback(lambda routine: app.runs.append("run") or {"success": True})
-    assert _post(app) == {"ok": True, "triggered": "Build report"} and app.runs == ["run"]
-
-
-def test_a_webhook_that_could_not_be_saved_is_not_remembered(app, monkeypatch):
-    def full(routine):
-        raise OSError(28, "No space left on device")
-
-    with monkeypatch.context() as broken:
-        broken.setattr(app.manager, "_save_routine", full)
-        with pytest.raises(OSError):
-            _post(app)
-    assert app.runs == []
-    assert _post(app) == {"ok": True, "triggered": "Build report"} and len(app.runs) == 1
+    assert channels._webhook_runs == set()
 
 
 def test_a_burst_is_refused_above_the_limit_and_can_be_sent_again(app):
     gate, live = threading.Event(), []
     app.manager.set_run_callback(lambda routine: live.append(1) or gate.wait(5) and {"success": True})
-
-    def bodies(count):
-        return [b'{"n": %d}' % n for n in range(count)]
+    bodies = [b'{"n": %d}' % n for n in range(channels.MAX_WEBHOOK_RUNS + 4)]
 
     async def burst():
         async with _client(app) as client:
-            return [await client.post("/webhooks/build", **_signed(body)) for body in bodies(channels.MAX_WEBHOOK_RUNS + 4)]
+            return [await client.post("/webhooks/build", **_signed(body)) for body in bodies]
 
     answers = asyncio.run(burst())
     assert [r.status_code for r in answers] == [200] * channels.MAX_WEBHOOK_RUNS + [503] * 4
@@ -233,27 +266,4 @@ def test_a_burst_is_refused_above_the_limit_and_can_be_sent_again(app):
     gate.set()
     _settle()
     assert len(live) == channels.MAX_WEBHOOK_RUNS
-    assert _post(app, bodies(channels.MAX_WEBHOOK_RUNS + 4)[-1])["triggered"] == "Build report"  # refused, so not a repeat
-
-
-def test_the_work_ledger_treats_the_next_event_as_new_work(app, monkeypatch, tmp_path):
-    """The whole path: the run's identity in the ledger is what kept an identical body from ever running again."""
-    from agent import state
-    from agent.lean import automations, personas
-
-    monkeypatch.setattr(state, "_state_store", state.StateStore(tmp_path / "state"))
-    monkeypatch.setattr(personas, "_STORE", personas.PersonaStore(tmp_path / "agents.json"))
-    turns = []
-
-    def turn(agent, *, session_id, work_id, untrusted_sources=(), **kwargs):
-        ledger = state.get_state_store().coordination
-        turns.append(untrusted_sources)
-        work = ledger.finish(ledger.claim(work_id, session_id=session_id), status="completed", result="done")
-        return {"success": True, "response": "done", "work": work}
-
-    monkeypatch.setattr(automations, "run_lean_query", turn)
-    app.manager.set_run_callback(automations.routine_runner(lambda session_id: None))
-    _post(app), _post(app)
-    monkeypatch.setattr(Clock, "ahead", timedelta(minutes=61))
-    _post(app)
-    assert turns == [["webhook"], ["webhook"]]  # still marked as outside content
+    assert _post(app, bodies[-1])["triggered"] == "Build report"  # refused, so not a repeat

@@ -19,14 +19,14 @@ router = APIRouter()
 
 # Webhook runs working or waiting for their turn at once. Each holds a thread, so a burst needs a limit.
 MAX_WEBHOOK_RUNS = 16
-_webhook_slots = threading.BoundedSemaphore(MAX_WEBHOOK_RUNS)
+_webhook_runs: set[str] = set()  # the events of those runs; only the event loop adds, so looking and adding can't interleave
 
 
-def _run_webhook(manager, routine_id: str, run_id: str, body: dict) -> None:
+def _run_webhook(manager, routine_id: str, event: str, body: dict) -> None:
     try:
-        manager.run_routine(routine_id, event_id=run_id, payload=body)
+        manager.run_routine(routine_id, event_id=event, payload=body)
     finally:
-        _webhook_slots.release()
+        _webhook_runs.discard(event)
 
 
 def _load_webhook_secret() -> str:
@@ -100,26 +100,24 @@ async def webhook_trigger(path: str, request: Request):
     except Exception:
         body = {}
     
-    # Run the routine with the body as this occurrence's data. The same body is the same event for a while
-    # (routines.SAME_EVENT), so a re-sent webhook doesn't run the routine twice. Only the body is signed: a
-    # delivery ID in a header could be changed by whoever replays the request, so it isn't used.
+    # Run the routine with the body as this occurrence's data. The same body is the same event, so a re-sent
+    # or replayed webhook doesn't run the routine twice: the work ledger keeps one record for each event.
     from agent.coordination import digest
-    event = "signed-webhook:" + digest([routine.id, body or raw_body.decode("utf-8", "replace")])
-    if not _webhook_slots.acquire(blocking=False):
-        # Not remembered as received, so the sender can send it again.
+    from agent.lean.automations import event_already_ran
+
+    event = "signed-webhook:" + digest([routine.id, body])
+    if event in _webhook_runs or event_already_ran(routine.id, event):
+        return {"ok": True, "duplicate": True, "detail": f"This same webhook already started {routine.name}, so it was not run again."}
+    if len(_webhook_runs) >= MAX_WEBHOOK_RUNS:
         raise HTTPException(status_code=503, detail="Too many webhook runs are waiting. Send it again later.", headers={"Retry-After": "60"})
-    run_id = ""
+    _webhook_runs.add(event)
+    # In its own thread, like Run now: a whole agent turn here would stop every other request.
     try:
-        run_id = manager.accept_event(routine.id, event)
-    finally:
-        if not run_id:
-            _webhook_slots.release()
-    if not run_id:
-        return {"ok": True, "duplicate": True, "detail": f"This same webhook already started {routine.name} in the last hour, so it was not run again."}
-    # In its own thread, like Run now: a whole agent turn here would stop every other request, and the
-    # sender would give up waiting and send the webhook again.
-    threading.Thread(target=_run_webhook, args=(manager, routine.id, run_id, body), name="webhook-run", daemon=True).start()
-    
+        threading.Thread(target=_run_webhook, args=(manager, routine.id, event, body), name="webhook-run", daemon=True).start()
+    except BaseException:
+        _webhook_runs.discard(event)
+        raise
+
     return {"ok": True, "triggered": routine.name}
 
 

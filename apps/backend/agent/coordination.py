@@ -440,12 +440,17 @@ class Coordinator:
             raise PermissionError("Work is outside the caller's authority")
         return row
 
+    @staticmethod
+    def work_id_for(key: str, principal: str = "owner") -> str:
+        """The work that ``key`` names: creating it again gives back the same record."""
+        return "work_" + digest([principal, key])[:24]
+
     def create(self, *, objective: str, agent_id: str, principal: str = "owner", session_id: str = "", project_id: str = "",
                key: str = "", parent_id: str = "", tools: Optional[list[str]] = None, acceptance: str = "", dependencies=(),
                budget: Optional[dict] = None, open_budget: bool = False, taint=(), provenance: Optional[dict] = None) -> dict:
         if not objective.strip() or not agent_id or not principal:
             raise ValueError("Work requires an objective, agent and principal")
-        work_id = "work_" + (digest([principal, key])[:24] if key else uuid.uuid4().hex[:24])
+        work_id = self.work_id_for(key, principal) if key else "work_" + uuid.uuid4().hex[:24]
         def change(data):
             if work_id in data["works"]:
                 return self._work(data, work_id, principal)

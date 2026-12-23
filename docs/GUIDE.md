@@ -311,8 +311,9 @@ The speaker button, automatic read-aloud and standard voice conversations use th
 - **Settings › Automations**: routines that run a prompt on a schedule, and the heartbeat,
   which checks in on a timer and reports where you choose.
 - Webhooks (`POST /webhooks/<path>`) run routines and must be signed with the webhook secret.
-  They are answered at once. The same body sent again within an hour is taken as a repeat: the routine
-  does not run again, and the answer says `"duplicate": true`.
+  They are answered at once, before the routine finishes. A webhook with the same body as an earlier one
+  does not run the routine again, and the answer says `"duplicate": true`. An app that always sends the same
+  body should add something that changes, such as a time or a number.
 
 ## 8. Your data
 

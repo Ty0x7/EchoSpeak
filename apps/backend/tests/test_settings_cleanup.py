@@ -65,8 +65,7 @@ def webhook(monkeypatch):
         payloads.append((event_id, payload))
         return True
 
-    manager = SimpleNamespace(get_routine_by_webhook=lambda path: routine if path == "/build" else None, run_routine=run_routine,
-                              accept_event=lambda routine_id, event: event)
+    manager = SimpleNamespace(get_routine_by_webhook=lambda path: routine if path == "/build" else None, run_routine=run_routine)
     runs.payloads = payloads  # read by the signed-webhook test
     monkeypatch.setattr(routines, "get_routine_manager", lambda: manager)
     monkeypatch.setattr(server.config, "webhook_enabled", True, raising=False)
