@@ -105,6 +105,8 @@ export type LeanLiveState = {
   requestId: string;
   executionId: string;
   routing: boolean;
+  /** Another run (a routine, a check-in) has this chat; this one starts when it ends. */
+  waiting?: boolean;
   /** Autonomous mode: routine approvals don't interrupt this run. */
   autonomous?: boolean;
   startedAt: number;
@@ -146,6 +148,7 @@ export type LeanRoom = {
   kind: "group" | "direct";
   agent_ids: string[];
   thread_id: string;
+  created_at?: number;
   last_message_at: number;
   last_preview: string;
   updated_at: number;

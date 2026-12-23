@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from agent.lean import settings
 from agent.lean.policy import NATIVE_COMPUTER_ACT
@@ -678,6 +678,10 @@ class PendingApproval:
     scope: Optional[Scope] = None
     # File tools: the change it would make (agent/lean/file_changes.py, status "proposed").
     file_change: Optional[dict[str, Any]] = None
+    # The turn compares the file with the card itself after "Allow" (loop._approve), so a change is its to report.
+    compares_file: bool = False
+    # Whether the call still acts on the file its card shows (a link can be pointed elsewhere meanwhile).
+    same_file: Optional[Callable[[], bool]] = None
 
     def public(self) -> dict[str, Any]:
         out = {
@@ -722,7 +726,8 @@ class ApprovalBroker:
 
     def open(self, *, session_id: str, request_id: str, tool: str, summary: str, args: dict[str, Any], reason: str,
              grantable: bool = True, scope: Optional[Scope] = None,
-             file_change: Optional[dict[str, Any]] = None) -> PendingApproval:
+             file_change: Optional[dict[str, Any]] = None, compares_file: bool = False,
+             same_file: Optional[Callable[[], bool]] = None) -> PendingApproval:
         approval = PendingApproval(
             id=f"apr_{uuid.uuid4().hex[:12]}",
             session_id=session_id,
@@ -734,6 +739,8 @@ class ApprovalBroker:
             grantable=grantable,
             scope=scope,
             file_change=file_change,
+            compares_file=compares_file,
+            same_file=same_file,
         )
         with self._lock:
             self._pending[approval.id] = approval
@@ -813,6 +820,16 @@ class ApprovalBroker:
             item.event.set()
         return len(waiting)
 
+    def file_is_checked(self, approval_id: str) -> bool:
+        """Whether the changed-file check is settled for this card: the call still acts on the file shown, and its turn
+        compares that file or it is as shown."""
+        from agent.lean.file_changes import still_as_shown
+
+        with self._lock:
+            approval = self._pending.get(approval_id)
+        return (approval is not None and approval.same_file is not None and approval.same_file()
+                and (approval.compares_file or still_as_shown(approval.file_change)))
+
     def is_live(self, approval_id: str) -> bool:
         """Whether a running turn is still waiting on this approval or question (decided or not)."""
         with self._lock:
@@ -832,3 +849,28 @@ _BROKER = ApprovalBroker()
 
 def get_approval_broker() -> ApprovalBroker:
     return _BROKER
+
+
+def waiting_cards(session_id: str = "") -> list[dict[str, Any]]:
+    """Every approval and question the owner hasn't answered: the ones a running turn waits on, then the ones saved
+    with their work that nobody is waiting on any more (EchoSpeak restarted, the card timed out, or an unattended run
+    left it for the owner). A saved one is ``open`` while an answer still leads somewhere: its work waits for a card
+    and its own turn has ended. ``expired`` means it can't be allowed any more, only declined."""
+    from agent.state import get_state_store
+
+    cards = get_approval_broker().pending_for(session_id)
+    live = {card["id"] for card in cards}
+    coordination = get_state_store().coordination
+    left = [r for r in coordination.view("approvals") if r["status"] == "pending" and r["id"] not in live
+            and (not session_id or r["session_id"] == session_id)]
+    if not left:
+        return cards
+    works = {w["id"]: w["status"] for w in coordination.view("works")}
+    attempts = {a["id"]: a["status"] for a in coordination.view("attempts")}
+    for record in left:
+        cards.append({
+            **record, "kind": record.get("kind", "tool"), "decision": "", "grantable": False, "persistable": False,
+            "recovered": True, "expired": time.time() > float(record.get("expires_at") or 0),
+            "open": (works.get(record["work_id"]) in {"waiting_approval", "waiting_input"}
+                     and attempts.get(record["attempt_id"]) != "running")})
+    return cards

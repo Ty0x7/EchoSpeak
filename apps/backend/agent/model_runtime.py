@@ -258,19 +258,12 @@ def _is_chat_model(model_id: str) -> bool:
     return not any(tag in low for tag in ("embed", "embedding", "rerank", "whisper", "tts"))
 
 
-def list_local_models(provider: ModelProvider | str, base_url: str = "", timeout: float = 2.5) -> list[str]:
-    """Chat models a local server currently offers ([] when it is not reachable)."""
+def _server_rows(resolved: ModelProvider, base: str, timeout: float) -> dict[str, dict[str, Any]]:
+    """The chat models one server lists, by name: {"size": bytes or 0, "loaded": bool}. {} when it doesn't answer."""
 
     import json as _json
     from urllib.request import Request as _Request, urlopen as _urlopen
 
-    try:
-        resolved = provider if isinstance(provider, ModelProvider) else ModelProvider(str(provider))
-    except ValueError:
-        return []
-    base = resolve_local_provider_base_url(resolved, base_url).rstrip("/")
-    if not base:
-        return []
     if resolved == ModelProvider.OLLAMA:
         url = f"{base[:-3] if base.endswith('/v1') else base}/api/tags"
     else:
@@ -279,29 +272,84 @@ def list_local_models(provider: ModelProvider | str, base_url: str = "", timeout
         with _urlopen(_Request(url, headers={"Accept": "application/json"}), timeout=timeout) as resp:
             raw = resp.read(512_001)
         if len(raw) > 512_000:
-            return []
+            return {}
         payload = _json.loads(raw.decode("utf-8") or "{}")
     except Exception:
-        return []
+        return {}
     rows = payload.get("models") if resolved == ModelProvider.OLLAMA else payload.get("data")
-    names: list[str] = []
+    found: dict[str, dict[str, Any]] = {}
     for item in rows if isinstance(rows, list) else []:
         if not isinstance(item, dict):
             continue
         name = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
-        if name and _is_chat_model(name) and name not in names:
-            names.append(name)
+        if name and _is_chat_model(name) and name not in found:
+            status = item.get("status")          # llama-server's router says which model is loaded
+            size = item.get("size")
+            found[name] = {"size": size if isinstance(size, int) else 0,
+                           "loaded": isinstance(status, dict) and status.get("value") in {"loaded", "sleeping"}}
+    return found
+
+
+# (provider, model) -> (the server that lists it, or "" for the shared one; when that was learned)
+_MODEL_SERVERS: dict[tuple[str, str], tuple[str, float]] = {}
+_UNKNOWN_SERVER_SECONDS = 30.0
+
+
+def local_model_rows(provider: ModelProvider | str, base_url: str = "", timeout: float = 2.5) -> dict[str, dict[str, Any]]:
+    """Every chat model this provider can use now, from its own server and from the other loopback servers named in
+    model profiles. A server named for one model offers all of its models, so a model added to that server is there
+    without writing a profile for it. Which server each one lives on is remembered for ``model_server_url``."""
+
+    try:
+        resolved = provider if isinstance(provider, ModelProvider) else ModelProvider(str(provider))
+    except ValueError:
+        return {}
+    base = resolve_local_provider_base_url(resolved, base_url).rstrip("/")
+    if not base:
+        return {}
+    found = _server_rows(resolved, base, timeout)
+    now = time.monotonic()
+    for name in found:
+        _MODEL_SERVERS[(resolved.value, name)] = ("", now)
     if resolved != ModelProvider.OLLAMA:
-        # Models served by their own runtime on another port (a "base_url" in their capability profile) are
-        # offered under the same provider when that server lists them.
         from agent.lean.provider import declared_local_endpoints
-        own = _endpoint_key(base)
-        for model, url in declared_local_endpoints(resolved.value):
-            if model in names or _endpoint_key(url) == own:
+        seen = {_endpoint_key(base)}
+        for _, url in declared_local_endpoints(resolved.value):
+            if _endpoint_key(url) in seen:
                 continue
-            if model in list_local_models(resolved, url, timeout):
-                names.append(model)
-    return names
+            seen.add(_endpoint_key(url))
+            for name, row in _server_rows(resolved, url.rstrip("/"), timeout).items():
+                if name not in found:
+                    found[name] = row
+                    _MODEL_SERVERS[(resolved.value, name)] = (url, now)
+    return found
+
+
+def list_local_models(provider: ModelProvider | str, base_url: str = "", timeout: float = 2.5) -> list[str]:
+    """Chat models a local provider currently offers ([] when it is not reachable)."""
+
+    return list(local_model_rows(provider, base_url, timeout))
+
+
+def model_server_url(provider: str, model: str, base_url: str = "") -> str:
+    """The other loopback server that lists this model, or "" when the provider's shared address serves it.
+
+    Remembered from the last listing. A model not listed yet (just after a start) is looked up once, and an
+    unanswered lookup is not repeated for 30 seconds, so a stopped server never slows every request."""
+
+    key = (str(provider), str(model))
+    known = _MODEL_SERVERS.get(key)
+    if known and (known[0] != "?" or time.monotonic() - known[1] < _UNKNOWN_SERVER_SECONDS):
+        return "" if known[0] == "?" else known[0]
+    from agent.lean.provider import declared_local_endpoints
+    if not declared_local_endpoints(key[0]):
+        return ""              # no other server is known for this provider: nothing to ask
+    local_model_rows(provider, base_url, 1.0)
+    known = _MODEL_SERVERS.get(key)
+    if known and known[0] != "?":
+        return known[0]
+    _MODEL_SERVERS[key] = ("?", time.monotonic())
+    return ""
 
 
 def detect_local_providers(timeout: float = 1.2) -> list[dict[str, Any]]:

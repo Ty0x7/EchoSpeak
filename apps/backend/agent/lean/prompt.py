@@ -174,12 +174,14 @@ def _environment(*, project_root: str, notes: list[str], terminal_note: str = ""
 
 
 def _team(persona: AgentPersona, teammates: list[AgentPersona], room_name: str) -> str:
-    if not teammates:
+    if not teammates and not room_name:
         return ""
     lines = ["## Your team"]
     if room_name:
         lines.append(f"You are in the group chat \"{room_name}\" with the user and other agents. "
                      "Messages from other agents appear as [Name]: text. Reply only as yourself; never write their lines.")
+    if not teammates:
+        return "\n".join(lines)  # everyone answers at once, or tasks are on the board: no hand-offs in this turn
     lines.append("Teammates you can hand work to with delegate_to_agent:")
     for mate in teammates:
         if mate.id == persona.id:

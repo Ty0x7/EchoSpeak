@@ -18,12 +18,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+CLOSED_REASON = "EchoSpeak closed before this was finished"
+# A turn found unfinished at the next start, in the words of the replay log and the terminal (query_journal.py).
+RESTARTED_REASON = "EchoSpeak restarted during this run"
 PAUSED_REPLY = "All agents are paused right now: the owner pressed Stop everything. Nothing was run."
 
 _lock = threading.Lock()
 _running: set[threading.Event] = set()
 _state: dict[str, Any] | None = None
 _last_activity = time.time()
+_closing = threading.Event()  # EchoSpeak itself is shutting down
 
 
 def _path() -> Path:
@@ -126,6 +130,50 @@ def stop_everything(reason: str = "", include_servers: bool = False) -> dict[str
         pass
     return {"paused": True, "stopped": len(events) + cancelled_requests, "approvals_cancelled": waiting,
             "processes_stopped": processes["stopped"], "servers_running": processes["servers_running"]}
+
+
+def closing() -> bool:
+    """EchoSpeak is shutting down, so a turn that ends now was not stopped by the owner."""
+    return _closing.is_set()
+
+
+def stopped_reason() -> str:
+    return CLOSED_REASON if closing() else "you stopped it"
+
+
+def did_not_run(users_words: str, closed: str = "EchoSpeak closed before this tool ran.") -> str:
+    """What the record says about a tool a stop kept from running: the user's doing, or EchoSpeak closing."""
+    return closed if closing() else users_words
+
+
+def close_turns(seconds: float) -> bool:
+    """EchoSpeak is closing: stop every running turn the way Stop does and give them ``seconds`` to save what they
+    have. True once none is left. Unlike Stop everything, nothing stays paused after the restart."""
+    from agent.state import get_state_store
+    from api import deps
+
+    _closing.set()
+    deadline = time.monotonic() + seconds
+    while True:
+        with deps._ACTIVE_QUERY_CANCEL_LOCK:
+            chats = list(deps._ACTIVE_QUERY_CANCELLATIONS.values())
+            workers = len(deps._QUERY_WORKERS)
+        with _lock:
+            events = list(_running)  # after the chats: a chat that just left them may still be saving its follow-ups
+        for owner, event, _execution in chats:
+            if not event.is_set():
+                try:
+                    get_state_store().set_queue_paused(owner, True)  # queued follow-ups wait for the owner
+                except Exception:
+                    pass
+                event.set()
+        for event in events:
+            event.set()
+        if not events and not chats and not workers:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
 
 
 def resume() -> dict[str, Any]:
