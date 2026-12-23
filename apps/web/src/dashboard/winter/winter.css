@@ -1,0 +1,20 @@
+/* The winter look of a new chat (WinterScene.tsx). It lies behind everything and takes no clicks; only its small switch does. */
+.winter { position:absolute; inset:0; z-index:0; overflow:hidden; pointer-events:none; }
+.winter canvas { position:absolute; inset:0; width:100%; height:100%; image-rendering:pixelated; }
+.echo-root .is-empty-conversation:has(.winter) :is(.input-bar,.conversation-view) { position:relative; z-index:1; }
+.winter-switch { position:absolute; left:50%; bottom:7px; translate:-50% 0; display:inline-flex; align-items:center; gap:6px; min-height:26px; padding:0 9px; border:1px solid var(--es-border); border-radius:8px; background:var(--es-surface-1); color:var(--es-text-2); font:500 11.5px/1 var(--es-font); cursor:pointer; pointer-events:auto; }
+.winter-switch:is(:hover,:focus-visible) { color:var(--es-text); border-color:var(--es-border-strong); }
+.winter-switch:focus-visible { outline:2px solid var(--es-focus); outline-offset:1px; }
+
+.winter-hat { position:absolute; left:0; bottom:40px; width:52px; height:28px; }
+.winter-r { fill:#e5484d; } .winter-shade { fill:#b4232c; } .winter-w { fill:#fff; } .winter-trim { fill:#c9dcff; }
+.winter-line { fill:#a9c4f8; }
+.winter-drifts { position:absolute; left:18px; right:18px; bottom:calc(100% - 3px); z-index:1; display:flex; justify-content:space-between; align-items:flex-end; height:16px; overflow:hidden; pointer-events:none; }
+.winter-drifts svg { flex:none; height:16px; }
+:root[data-es-theme="dark"] :is(.winter-drifts .winter-w,.winter-trim) { fill:#eef4ff; } :root[data-es-theme="dark"] .winter-line { fill:#fff; }
+@media (max-width:650px) { .winter-drifts svg:nth-child(2) { display:none; } }
+@media (prefers-reduced-motion:no-preference) {
+  .winter-drifts svg { animation:winter-settle 24s steps(4) both; }
+  .winter-drifts svg:nth-child(2) { animation-delay:6s; }
+}
+@keyframes winter-settle { from { transform:translateY(16px); } to { transform:none; } }

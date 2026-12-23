@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { PixelSprite } from "../site/echo/PixelEcho";
+import { BoxSnow, SantaHat } from "./winter/WinterScene";
+import { useWinter } from "./winter/season";
 import "./newChat.css";
 
 type Act = "rest" | "look" | "bounce" | "stroll" | "hop";
@@ -19,6 +21,7 @@ const NAP_AFTER = 45_000;
  */
 export function ComposerEcho({ text }: { text: string }) {
   const ref = useRef<HTMLSpanElement>(null);
+  const winter = useWinter() === "on";
   const wake = useRef<(reading: boolean) => void>(() => undefined);
 
   useEffect(() => {
@@ -76,11 +79,12 @@ export function ComposerEcho({ text }: { text: string }) {
     window.setTimeout(() => { delete el.dataset.hop; }, 900);
   };
 
-  return (
+  return <>
+    {winter ? <BoxSnow /> : null}
     <span ref={ref} className="px composer-echo" data-mood="rest" aria-hidden="true" data-testid="composer-echo">
       <i className="px-ring" /><i className="px-ring" />
-      <i className="px-shadow" /><span className="px-jump" onClick={hop}><PixelSprite /></span>
+      <i className="px-shadow" /><span className="px-jump" onClick={hop}><PixelSprite />{winter ? <SantaHat /> : null}</span>
       <span className="px-zzz"><b>z</b><b>z</b></span>
     </span>
-  );
+  </>;
 }
