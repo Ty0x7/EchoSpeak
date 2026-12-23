@@ -156,6 +156,13 @@ function scope(sessionId: string, projectId: string, extra: Record<string, strin
   return q.toString();
 }
 
+/** What "Clear all" covers: the backend keeps the memories every chat shares (api/routes/memory.py clear_memory). */
+export const clearQuestion = (inProject: boolean) =>
+  `Delete the memories saved only for this ${inProject ? "project and this chat" : "chat"}? Memories shared by all your chats are kept.`;
+export const clearResult = (deleted: number, kept: number) =>
+  `${deleted ? `Deleted ${deleted} ${deleted === 1 ? "memory" : "memories"}.` : "Nothing was deleted."}`
+  + (kept ? ` Kept ${kept} shared by all your chats; you can delete ${kept === 1 ? "it" : "them"} one at a time.` : "");
+
 async function post(url: string, body: unknown): Promise<any> {
   const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await response.json().catch(() => ({}));
@@ -230,6 +237,7 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
   const [query, setQuery] = useState("");
   const [doctor, setDoctor] = useState<any>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [docs, setDocs] = useState<{ enabled: boolean; items: any[] } | null>(null);
   const [docBusy, setDocBusy] = useState(false);
   const [obsidian, setObsidian] = useState<{ plan: any; status: string; busy: boolean }>({ plan: null, status: "", busy: false });
@@ -267,6 +275,7 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
   }, [load]);
 
   const act = async (fn: () => Promise<unknown>) => {
+    setNotice("");
     try {
       await fn();
       await load();
@@ -276,6 +285,11 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
   };
   const update = (id: string, patch: Record<string, unknown>) =>
     act(() => post(`${apiBase}/memory/update`, { id, ...patch, thread_id: sessionId, project_id: projectId }));
+
+  const clearAll = async () => {
+    const done = await post(`${apiBase}/memory/clear?${scope(sessionId, projectId)}`, {});
+    setNotice(clearResult(Number(done.deleted) || 0, Number(done.kept) || 0));
+  };
 
   const shown = useMemo(() => {
     const words = query.trim().toLowerCase();
@@ -371,11 +385,12 @@ function MemoryPage({ s, save, apiBase, sessionId, projectId }: { s: SettingsMap
             </button>
           ) : null}
           <button type="button" className="es-btn es-btn-sm es-btn-quiet" disabled={!items?.length}
-            onClick={() => window.confirm("Delete every saved memory?") && void act(() => post(`${apiBase}/memory/clear?${scope(sessionId, projectId)}`, {}))}>
+            onClick={() => window.confirm(clearQuestion(Boolean(projectId))) && void act(clearAll)}>
             Clear all
           </button>
         </div>
         {error ? <Row label={<Status tone="err">{error}</Status>} /> : null}
+        {notice ? <Row label={<span className="st-muted" role="status">{notice}</span>} /> : null}
         {items === null ? <Row label="Loading…" /> : null}
         {items !== null && !shown.length ? <Row label={<span className="st-muted">{items.length ? "No memories match." : "No saved memories yet. Agents save lasting facts as you chat."}</span>} /> : null}
         <div className="st-mem-list">

@@ -30,7 +30,7 @@ const SECTIONS: Section[] = [
           items={[
             <><strong>Install EchoSpeak</strong><p>Follow the Linux desktop build guide. Windows is coming later.</p>
               <PlatformActions linuxUrl={`${GITHUB_URL}/blob/main/apps/desktop/LINUX.md`} /></>,
-            <><strong>Connect and verify a model</strong><p>Choose Ollama, <a href="https://lmstudio.ai" target="_blank" rel="noreferrer">LM Studio</a>, a compatible local server or a supported cloud provider. In <em>Settings › Models</em>, select the model, then choose <em>Test response</em> under <em>Check provider</em>.</p></>,
+            <><strong>Connect and verify a model</strong><p>Choose Ollama, <a href="https://lmstudio.ai" target="_blank" rel="noreferrer">LM Studio</a>, a compatible local server or a supported cloud provider. In <em>Settings › Models</em>, select the model, then choose <em>Test</em> for a local model or <em>Test response</em> for a cloud one.</p></>,
             <><strong>Start a conversation</strong><p>Type a prompt in the composer. Attach a folder when you want Echo to work with project files, or choose <em>Voice</em> to speak.</p>
               <div className="doc-example"><Face size={30} /><div><b>Try asking Echo</b><span>Help me plan a 25-minute focus session.</span></div></div></>,
           ]}
@@ -47,7 +47,7 @@ const SECTIONS: Section[] = [
       <>
         <p>The terminal client can use the same backend, settings and project sessions as the desktop.</p>
         <Steps items={[
-          <><strong>Install from a checkout</strong><p>Follow the <a href={`${GITHUB_URL}/blob/main/apps/terminal/README.md#install`}>terminal install guide</a>. The provided script creates a Python 3.12 environment with pinned dependencies.</p></>,
+          <><strong>Install from a checkout</strong><p>Follow the <a href={`${GITHUB_URL}/blob/main/apps/terminal/README.md#install`}>terminal install guide</a>. The script sets up the terminal with pinned Python 3.12 dependencies. Without the desktop app, add <code>--with-backend</code>.</p></>,
           <><strong>Connect to your backend</strong><p>Run <code>echospeak backend status</code> to check the active endpoint. Start <code>echospeak</code> and select a model when prompted.</p></>,
           <><strong>Pick up a session</strong><p>Open <code>/sessions</code> inside the terminal or run <code>echospeak resume &lt;id-or-prefix&gt;</code> to continue an existing conversation.</p></>,
         ]} />
@@ -75,8 +75,8 @@ const SECTIONS: Section[] = [
       <ul className="doc-list">
         <li><strong>Project work.</strong> Attach a folder, inspect the files a task uses and review its tool activity and checks.</li>
         <li><strong>Local models.</strong> Choose a model per chat and inspect the context window the server actually allocates.</li>
-        <li><strong>Consent for corrections.</strong> Approve a proposed update before Echo changes a recalled memory.</li>
-        <li><strong>Desktop updates.</strong> Echo Companion can report activity from supported agent sessions.</li>
+        <li><strong>Consent for corrections.</strong> Echo asks before updating a memory you didn’t tell it to save.</li>
+        <li><strong>Echo Companion.</strong> When turned on, it can report activity from supported agent sessions.</li>
       </ul>
       <p><a href={RELEASES_URL}>Published releases</a></p>
     </>,
@@ -104,9 +104,9 @@ const SECTIONS: Section[] = [
         </div>
         <ul className="doc-list">
           <li><strong>Chat with one agent:</strong> click it in the sidebar under <em>Agents</em>.</li>
-          <li><strong>Group chats:</strong> <em>Group chats › New</em>, pick the members. Type <code>@Jarvis</code> to choose who answers, or <code>@all</code> for everyone.</li>
-          <li><strong>Handoffs:</strong> agents pass work to each other (“Echo, get Glados to save that”). Each run ends with <em>✓ Done</em> or <em>Stopped</em> and the reason, so you always know if the job really finished.</li>
-          <li><strong>Discussion mode:</strong> agents take turns on a question and the lead writes a conclusion.</li>
+          <li><strong>Group chats:</strong> <em>Group chats › New group chat</em>, pick the members. Type <code>@Jarvis</code> to choose who answers, or <code>@all</code> for everyone.</li>
+          <li><strong>Handoffs:</strong> agents in a group chat or shared project can pass work to each other (“Echo, get Glados to save that”). Group chats and handoffs end with <em>✓ Done</em> or <em>Stopped</em> and the reason. <em>Done</em> is EchoSpeak’s own check, so look over results that matter.</li>
+          <li><strong>Work together:</strong> agents plan, split the work and do it, until it is checked done or reaches a limit.</li>
           <li><strong>Make your own agent:</strong> the <em>+</em> next to Agents. Give it a name, personality, model and allowed tools.</li>
         </ul>
         <GroupChatDiagram />
@@ -118,7 +118,7 @@ const SECTIONS: Section[] = [
     title: "Echo Companion",
     icon: "voice",
     body: <>
-      <p>Echo is the personal agent you chat with in EchoSpeak. Echo Companion is a separate desktop observer that can speak brief updates from EchoSpeak and supported Codex and Claude Code sessions. The Companion attributes each report to its source.</p>
+      <p>Echo is the personal agent you chat with in EchoSpeak. Echo Companion is a separate desktop observer, off until you turn it on, that can speak brief updates from EchoSpeak and supported Codex and Claude Code sessions. The Companion attributes each report to its source.</p>
       <ul className="doc-list">
         <li>Review voice and check-in options in <em>Settings › Echo Companion</em>.</li>
         <li>Check-ins can summarize observed work. A reported outcome and an EchoSpeak verification result carry different evidence.</li>
@@ -138,10 +138,10 @@ const SECTIONS: Section[] = [
         </div>
         <ul className="doc-list">
           <li><strong>What isn't saved:</strong> one-off requests, reminders, questions, things that only matter in the current chat, web content, and anything that looks like a password or key.</li>
-          <li><strong>Corrections require consent:</strong> when you correct a recalled fact, Echo shows the proposed update for your approval. The replacement stays in the original memory scope.</li>
+          <li><strong>Corrections:</strong> if you mention that a recalled fact has changed, Echo asks before updating it. If you tell it to remember the change, it saves straight away. The replacement stays in the original memory scope.</li>
           <li><strong>Pinned facts</strong> ride along in every chat; the rest are recalled only when they relate to what you asked.</li>
-          <li><strong>You're in charge:</strong> <em>Settings › Memory</em> shows everything, by kind. Edit, pin, change or delete any memory.</li>
-          <li><strong>Safety:</strong> if an agent read a web page or email in that chat, it asks before saving a memory, so nothing online can plant one.</li>
+          <li><strong>You're in charge:</strong> <em>Settings › Advanced › Memory &amp; documents</em> shows everything, by kind. Edit, pin, change or delete any memory.</li>
+          <li><strong>Safety:</strong> if an agent reads a web page or email while handling your message, it asks before saving a memory. Look through your saved memories now and then.</li>
         </ul>
         <Tip>Your chats themselves are kept separately and searchable. Memory is only for the facts worth carrying between chats.</Tip>
       </>
@@ -153,7 +153,7 @@ const SECTIONS: Section[] = [
     icon: "learn",
     body: (
       <>
-        <p>Echo learns on its own from checked work in Chat, Agents and Code, with whichever model you use. When a task is verified, a short lesson about what to repeat or avoid is written down, tried on similar tasks, and kept only if tasks go better with it. You don't have to manage any of it.</p>
+        <p>After a checked or failed task, Echo may write down a short lesson about what to repeat or avoid, and try it on similar tasks. Lessons that do badly are dropped. We haven’t yet shown that this makes results better.</p>
         <ol className="doc-ladder" aria-label="How sure EchoSpeak is that a task worked">
           {[["Claimed", "The agent said it was done"], ["Ran", "A tool actually ran"], ["Checked", "The result was read back or tested"], ["Double-checked", "Checked a second way"], ["You confirmed", "You pressed Worked"]].map(([t, d], i) => (
             <li key={t} style={{ "--n": i + 1 } as React.CSSProperties}><b>{t}</b>{d}</li>
@@ -161,7 +161,7 @@ const SECTIONS: Section[] = [
         </ol>
         <ul className="doc-list">
           <li><strong>Lessons are advice only.</strong> They can never change permissions, approvals, tools, settings or code.</li>
-          <li><strong>Only the risky ones wait for you.</strong> Lessons from a task that changed tests or EchoSpeak's own files, lessons about sending things, and lessons from web pages that name sites or say what to trust. Anything else learned while reading the web is tried with extra care and never shared between agents.</li>
+          <li><strong>Only the risky ones wait for you.</strong> Lessons from a task that changed tests or EchoSpeak's own files, lessons about sending things, and lessons from web pages that name sites or say what to trust. Other lessons from the web stay unused until work in another chat teaches the same thing, and are never shared between agents.</li>
           <li><strong>Tell it how it went, any way you like:</strong> the thumbs under a reply, or just say "that worked" or "that's wrong" in your next message.</li>
           <li><strong>Diagnostics</strong> in Settings › Advanced › Learning show each lesson, where it came from and whether it helps, and let you pause or reset learning.</li>
         </ul>
@@ -185,7 +185,7 @@ const SECTIONS: Section[] = [
     icon: "chart",
     body: (
       <>
-        <p>When the data fits, answers come with a card. Every card is built from the real source, so prices, links and numbers are never made up.</p>
+        <p>When the data fits, answers come with a card. Weather, stock, shopping, video, sports and source cards are filled in from what the tool fetched. Tables, diagrams and the written answer come from the model, so check them.</p>
         <div className="doc-cards">
           {[
             ["Weather", "Today plus a 7-day forecast"],
@@ -222,9 +222,9 @@ const SECTIONS: Section[] = [
     body: (
       <ul className="doc-list">
         <li><strong>Attach a folder</strong> (<em>Projects › +</em>, or drop a folder on the message box). Chats in that project work on those files.</li>
-        <li><strong>Agents can</strong> read, search, edit and create files, and run commands to test their work.</li>
-        <li><strong>Sandbox:</strong> if Docker Desktop is running, commands run in a sealed container. EchoSpeak asks before going online, running on your PC directly, or deleting project files.</li>
-        <li><strong>Undo:</strong> file edits are checkpointed, so “undo that” works.</li>
+        <li><strong>Agents can</strong> read and search a folder you attach. To let them edit files and run commands, trust the folder and switch those on in <em>Settings › Permissions</em>.</li>
+        <li><strong>Sandbox:</strong> on Linux, commands run in a bubblewrap sandbox, or in Docker. With neither, they run on your PC. By default EchoSpeak asks before going online, leaving the sandbox or deleting files.</li>
+        <li><strong>Undo:</strong> Echo’s file edits are checkpointed, so “undo that” can bring the old version back. Most changes made by commands aren’t covered.</li>
       </ul>
     ),
   },
@@ -238,9 +238,9 @@ const SECTIONS: Section[] = [
         <ul className="doc-list">
           <li><strong>They look first:</strong> agents see the branch and what changed before they touch anything.</li>
           <li><strong>They work on a branch,</strong> stage the files they changed by name, and write clear commit messages.</li>
-          <li><strong>Pushing waits for you.</strong> Push, merge or close pull requests, create releases, rebase or throw away changes: each of these asks first.</li>
-          <li><strong>Never sneaky:</strong> no force-pushing and no discarding work they didn't make, unless you ask for exactly that.</li>
-          <li><strong>GitHub:</strong> install the GitHub CLI and run <code>gh auth login</code> once. Agents can then open pull requests, read issues and check why CI failed.</li>
+          <li><strong>Pushing waits for you.</strong> With the default approval setting, pushing, merging, releasing, rebasing and throwing away changes ask first.</li>
+          <li><strong>Careful by instruction:</strong> agents are told not to force-push, or discard work they didn’t make, unless you ask. Read the approval card before you allow it.</li>
+          <li><strong>GitHub:</strong> install the GitHub CLI and run <code>gh auth login</code> once. The sandbox hides that login, so agents ask to run it on your PC when they open pull requests, read issues or check why CI failed.</li>
         </ul>
       </>
     ),
@@ -252,7 +252,7 @@ const SECTIONS: Section[] = [
     body: <>
       <ul className="doc-list">
         <li><strong>Dictation</strong> turns speech into a prompt. <strong>Voice</strong> opens a continuous conversation with Echo’s avatar and a live transcript.</li>
-        <li><strong>Settings › Voice</strong> configures speech recognition and playback. Local speech models are optional downloads; cloud speech services send audio or text to the selected provider.</li>
+        <li><strong>Settings › Voice</strong> configures speech recognition and playback. On Linux, first download a Whisper model there to talk to Echo, and Kokoro for spoken replies on your PC. Cloud speech sends audio or text to the provider you pick.</li>
         <li><strong>Gemini Live</strong> uses native audio with compatible API models. Other chat models use configured speech recognition, normal chat and speech playback.</li>
         <li><strong>Read aloud</strong> is available under assistant replies. Voice mode includes microphone and playback controls; optional wake word is in the composer’s more menu.</li>
         <li>Microphone permission and provider access are required where applicable. Voice tools follow the same permissions and approval rules as text chat.</li>
@@ -268,7 +268,7 @@ const SECTIONS: Section[] = [
         <ul className="doc-list">
           <li><strong>Stays on your PC:</strong> chats, memory, agents, settings and files.</li>
           <li><strong>Network use depends on your choices:</strong> cloud models receive request context, search contacts online services, and cloud speech or media generation sends the relevant audio, text or approved references. Local storage alone does not make every feature offline.</li>
-          <li><strong>Private mode</strong> (Settings › Privacy): your messages, files, memories and searches never go to a service outside your machines. Local models (LM Studio, Ollama) and your own SearXNG keep working. <strong>Offline mode</strong> allows only this PC and your own network. Both are enforced: a backstop refuses internet connections nothing approved, and the Privacy page runs a check that probes your setup and lists anything still reaching outside.</li>
+          <li><strong>Private mode</strong> (Settings › Privacy): EchoSpeak itself stops sending your messages, files, memories and searches to outside services, unless you allow one. Local models (LM Studio, Ollama) and your own SearXNG keep working. <strong>Offline mode</strong> allows only this PC and your own network. Programs it starts, such as terminal commands and local MCP servers, aren’t fully covered. The Privacy page has a check that lists anything still reaching outside.</li>
           <li><strong>Permissions and approvals:</strong> tool access depends on the agent, project scope and configured policy. Review the proposed action and arguments when approval is required. Terminal isolation depends on the operating system and the configured runner. Host terminal mode runs with your account’s access.</li>
           <li><strong>Outside content is untrusted:</strong> after reading a webpage or email, actions covered by the external action policy require approval or are refused where no one can approve. These checks run outside the model. Provider credentials authenticate requests to the selected service; never include keys in public screenshots or issues.</li>
           <li><strong>Strangers on Discord</strong> only get look-up tools, never your files, memory or terminal.</li>

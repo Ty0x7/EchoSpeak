@@ -46,22 +46,32 @@ def test_the_resting_face_is_a_true_square_with_straight_sides_and_two_eyes():
     assert avatar.FACE_REST == ("███████", "█▌▐█▌▐█", "███████")
 
 
-def test_the_entrance_slides_in_from_the_left_and_never_moves_back():
-    def left_edge(t):
-        bm = avatar.bitmap(t)
-        filled = [x for x in range(avatar.CANVAS_W) if any(r[x] == "#" for r in bm)]
-        return max(filled) if filled else -1     # the face's right edge enters first, from the left
+def test_the_entrance_drops_in_squashes_bounces_and_settles():
+    def floor(t):
+        """Half-rows between the sprite and the floor of the canvas; None while nothing is in view."""
+        rows = [y for y, r in enumerate(avatar.bitmap(t)) if "#" in r]
+        return avatar.CANVAS_H - 1 - max(rows) if rows else None
 
-    edges = [left_edge(t) for t in range(0, avatar.SLIDE_MS + 1, 10)]
-    assert edges[0] < 3 and edges[-1] == avatar.CANVAS_W - 1
-    assert all(b >= a for a, b in zip(edges, edges[1:])), "monotonic: no jitter back and forth"
-    steps = [b - a for a, b in zip(edges, edges[1:]) if b != a]
-    assert max(steps) <= 2, "at most a cell per 10 ms: smooth at 30 fps"
+    assert floor(0) is None, "Echo starts above the banner, out of sight"
+    fall = [floor(t) for t in range(0, avatar.FALL_MS, 10) if floor(t) is not None]
+    assert fall == sorted(fall, reverse=True), "falling never goes back up"
+    landed = avatar.bitmap(avatar.FALL_MS + 5)
+    assert floor(avatar.FALL_MS + 5) == 0 and landed[0] == landed[1] == "." * avatar.CANVAS_W, "squashed on landing"
+    peaks = [max(floor(t) for t in range(start, end, 10)) for start, end, _peak in avatar.BOUNCES]
+    assert peaks[0] > peaks[1] > 0, "each bounce is smaller than the one before"
+    assert avatar.bitmap(avatar.BLINK_AT + 10) != avatar.REST and avatar.ENTRANCE_MS <= 1300
+
+
+def test_the_start_screen_face_blinks_now_and_then_and_reduced_motion_keeps_it_still():
+    after = range(avatar.ENTRANCE_MS, avatar.ENTRANCE_MS + avatar.LIFE_MS, 20)
+    frames = [tuple(avatar.alive(t)) for t in after]
+    assert 3 <= len(set(frames)) <= 4 and frames.count(tuple(avatar.REST)) > len(frames) / 2, "alive, not restless"
+    assert {tuple(avatar.alive(t, reduced_motion=True)) for t in after} == {tuple(avatar.REST)}
 
 
 def test_the_entrance_settles_and_reduced_motion_is_still():
     frames = {avatar.frame(t) for t in range(0, avatar.ENTRANCE_MS, 10)}
-    assert len(frames) >= 6, "it slides in and blinks"
+    assert len(frames) >= 6, "it bounces in and blinks"
     assert avatar.frame(avatar.ENTRANCE_MS + 5000) == avatar.FACE_REST
     assert all(avatar.frame(t, reduced_motion=True) == avatar.FACE_REST for t in (0, 100, 700))
     assert avatar.done(0, reduced_motion=True) and not avatar.done(100)
@@ -105,7 +115,7 @@ def test_the_input_starts_two_cells_after_the_prompt_and_wraps_at_the_same_colum
         assert first == tui.caps.glyphs.prompt + "  "
         assert text(tui._line_prefix(0, 1)) == " " * len(first)    # a wrapped line
         assert text(tui._line_prefix(1, 0)) == " " * len(first)    # a second line (ctrl+j)
-        w = tui.width()
+        w = tui._live_w()     # the terminal's width, less Echo's column (tui/pet.py)
         tui.buffer.text = "x" * (w - 3)
         assert tui._input_rows() == 1
         tui.buffer.text = "x" * (w - 2)
