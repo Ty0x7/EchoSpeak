@@ -165,7 +165,7 @@ def remember(name: str, args: dict[str, Any], root: Path, originals: dict[Path, 
     elif name in PLACE_TOOLS:
         targets.append(_path(str(args.get("dst") or args.get("destination") or ""), root))
     elif name in COMMAND_TOOLS:
-        cwd = Path(str(args.get("cwd") or root)).expanduser()
+        cwd = Path(os.path.expanduser(str(args.get("cwd") or root)))
         cwd = cwd if cwd.is_absolute() else root / cwd
         for words, redirects, _piped, where in _segments(str(args.get("command") or args.get("cmd") or ""), cwd):
             targets += [_path(word, where) for word in words[1:] if not word.startswith("-")]
@@ -241,7 +241,7 @@ def overwrite(name: str, args: dict[str, Any], root: Path,
             _note(found, dst, empty=False)
     elif name in COMMAND_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
-        cwd = Path(str(args.get("cwd") or root)).expanduser()
+        cwd = Path(os.path.expanduser(str(args.get("cwd") or root)))
         _scan(command, cwd if cwd.is_absolute() else root / cwd, found, depth=0)
     else:
         return None
@@ -256,7 +256,7 @@ def read_paths(name: str, args: dict[str, Any], root: Path) -> set[Path]:
         return {target} if target is not None and target.is_file() else set()
     if name not in COMMAND_TOOLS:
         return set()
-    cwd = Path(str(args.get("cwd") or root)).expanduser()
+    cwd = Path(os.path.expanduser(str(args.get("cwd") or root)))
     cwd = cwd if cwd.is_absolute() else root / cwd
     seen: set[Path] = set()
     for words, _redirects, _piped, where in _segments(str(args.get("command") or args.get("cmd") or ""), cwd):

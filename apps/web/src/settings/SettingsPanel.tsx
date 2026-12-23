@@ -160,7 +160,7 @@ export type SettingsPanelProps = {
 };
 
 export function SettingsPanel(props: SettingsPanelProps) {
-  const { settings, error, save, saveState, saveError, reload } = useSettings(props.apiBase);
+  const { settings, error, notice, save, saveState, saveError, reload } = useSettings(props.apiBase);
   const [section, setSection] = useState<SectionId>(() => {
     try {
       return (localStorage.getItem("echospeak.settings.section") as SectionId) || "general";
@@ -262,7 +262,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             <h1>{current?.label || "Settings"}</h1>
             <div className="st-head-right">
               <span className="st-save" data-state={saveState} title={saveError || undefined}>
-                {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : saveState === "error" ? "Couldn't save" : ""}
+                {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : saveState === "unused" ? "Not in use yet" : saveState === "error" ? "Couldn't save" : ""}
               </span>
               {/* The Settings window has its own close button in the titlebar. */}
               {props.fullscreen ? null : (
@@ -272,11 +272,22 @@ export function SettingsPanel(props: SettingsPanelProps) {
               )}
             </div>
           </header>
-          <div className="st-scroll" ref={scrollRef}>{body}</div>
+          <div className="st-scroll" ref={scrollRef}>
+            <SettingsAlerts notice={notice} saveError={saveError} />
+            {body}
+          </div>
         </main>
       </div>
     </div>
   );
+}
+
+/** Problems with the settings file and with the last save, said in full where they can't be missed. */
+export function SettingsAlerts({ notice, saveError }: { notice: string; saveError: string }) {
+  return <>
+    {notice ? <p role="alert" className="st-alert">{notice}</p> : null}
+    {saveError ? <p role="alert" className="st-alert">{saveError}</p> : null}
+  </>;
 }
 
 type Save = (patch: SettingsMap) => Promise<void>;
@@ -1116,7 +1127,7 @@ export function TerminalSection({ s, save, apiBase }: { s: SettingsMap; save: Sa
       </Group>
       {mode !== "host" ? (
         <Group title="Sandbox options">
-          <Row label="Internet access" help="Needed for npm install, pip install, and git clone. Ask first keeps the sandbox offline until a command needs it.">
+          <Row label="Internet access" help="Needed for npm install, pip install, and git clone. Ask first keeps the sandbox offline until a command needs it. Always on also asks once a request has read outside text, such as a web page or an email.">
             <Select
               value={network}
               onChange={(v) => save({ terminal_docker_network: v })}

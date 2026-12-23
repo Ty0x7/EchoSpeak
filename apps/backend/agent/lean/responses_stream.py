@@ -9,7 +9,7 @@ import copy
 import json
 
 from agent.lean import settings
-from agent.lean.provider import ModelTurn, ProviderError, ToolCall, provider_affinity
+from agent.lean.provider import ModelTurn, ProviderError, ToolCall, ToolCallCutOff, end_reason, provider_affinity, thinking_controls
 
 
 def affinity(endpoint):
@@ -55,7 +55,9 @@ def responses_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
             "stream": True, "store": False,
             "max_output_tokens": min(int(max_tokens or settings.max_output_tokens(endpoint)), settings.max_output_tokens(endpoint))}
     if client.reasoning_effort:
-        body["reasoning"] = {"effort": client.reasoning_effort}
+        # The loop asks for the rest of a cut reply with "none"; models that always think would refuse it.
+        lowest = "none" if thinking_controls(endpoint.provider, endpoint.model, False)["toggle"] else "low"
+        body["reasoning"] = {"effort": lowest if client.reasoning_effort == "none" else client.reasoning_effort}
     if tools:
         # Echo's existing schemas have optional fields. Responses' default strict
         # normalization would silently change their meaning; keep them non-strict.
@@ -95,6 +97,7 @@ def responses_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
                     on_reasoning(delta)
             elif kind in ("error", "response.failed"):
                 # Do not expose raw output/state or execute partial tool deltas.
+                client.error_arrived()
                 raise ProviderError(502, "Responses stream failed; no tool calls from this turn were executed.", endpoint.provider)
             elif kind in ("response.completed", "response.incomplete"):
                 final = event.get("response") or {}
@@ -103,7 +106,9 @@ def responses_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
         raise ProviderError(502, "Responses stream ended before completion; no tool calls from this turn were executed.", endpoint.provider)
     output = final.get("output") or []
     complete = final.get("status") == "completed"
-    if not complete and any(item.get("type") == "function_call" for item in output):
+    if not complete and (cut := [str(item.get("name") or "a tool") for item in output if item.get("type") == "function_call"]):
+        if end_reason((final.get("incomplete_details") or {}).get("reason")) == "length":
+            raise ToolCallCutOff(cut)
         raise ProviderError(502, "Responses tool turn was incomplete; no tool calls from this turn were executed.", endpoint.provider)
     if not turn.content:
         turn.content = "".join(part.get("text", "") if part.get("type") == "output_text" else part.get("refusal", "")
