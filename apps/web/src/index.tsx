@@ -79,6 +79,7 @@ import { ComposerInput } from "./dashboard/ComposerInput";
 import { WelcomeTypewriter } from "./dashboard/WelcomeTypewriter";
 import { WelcomeTitle } from "./dashboard/WelcomeTitle";
 import { ComposerEcho } from "./dashboard/ComposerEcho";
+import { WinterScene } from "./dashboard/winter/WinterScene";
 import { NewChatBar } from "./dashboard/NewChatBar";
 import { ProjectChip } from "./dashboard/ProjectChip";
 import { AgentsPage } from "./lean/AgentsPage";
@@ -2409,6 +2410,7 @@ export const Dashboard: React.FC<{
                     voiceStage={voiceConversationMode ? <VoiceStage apiBase={apiBase} phase={voicePhase} notice={voiceNotice} listening={listening} speaking={speaking} streaming={streaming} native={nativeLiveVoice} level={voiceInputLevel} tool={activityItems.find(item => item.status === "running")?.label || ""} online={Boolean(backendOnline)} onListen={() => { if (streaming) stopActiveTurn(); void start(); }} onPause={pauseVoice} onEnd={toggleVoiceMode} onSettings={openVoiceSettings} /> : undefined}
                   />
                   </WidgetEnvProvider>
+                  {newChat ? <WinterScene /> : null}
                   {!voiceConversationMode || mainPage !== "chat" ? <div className="input-bar">
                     {emptyConversation && newChat ? <div className="conversation-welcome has-echo">
                       <WelcomeTitle text={`What should ${activeRoom?.kind === "group" ? "the team" : roomMembers[0]?.name || "Echo"} do?`} onTyped={setTitleTyped} />

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Desktop: a winter look on a new chat.** From 1 December to 6 January it snows behind the message box, with a lit Christmas tree, a snowman and a hat for the 8-bit Echo. Hide at the bottom turns it off, and stays off. It stops while you can't see it, and stands still with reduced motion.
+
 **Older chats with an agent or a group stay in the list.** Some older ones were saved without an entry in the list of conversations, so the new left bar and the Agents page could not show them. They get their entry back; nothing in the chats changes.
 
 **Desktop: every chat has someone who answers.** A new chat says who it is to, with Echo chosen, and its project sits beside effort and permissions in every chat, so the message box is one row slimmer; pick another agent before the first message and the chat is theirs. An agent can have many chats, each named after its topic, and the long chat you already have with an agent stays as it is ("Main chat with Jarvis"), where its check-ins keep arriving. Jarvis, Glados and the other agents are blue in dark mode too. The left bar has one list: what needs you first, then today, the past 7 days and earlier. Agents moved from that list to their own page, with what each one is doing, its chats, its routines and its groups. The 8-bit Echo stands on the message box of a new chat, and stands still when the system asks for reduced motion.
