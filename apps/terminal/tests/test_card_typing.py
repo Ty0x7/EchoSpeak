@@ -1,0 +1,198 @@
+"""A card that opens while you type: the sentence is not an answer, and nothing you approve is out of sight."""
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("prompt_toolkit")
+pytest.importorskip("rich")
+
+from prompt_toolkit.keys import Keys  # noqa: E402
+
+from echospeak_cli.tui import app as A  # noqa: E402
+from echospeak_cli.tui.dialog import CARD_GUARD_S  # noqa: E402
+
+from test_layout_matrix import make_tui, render_live  # noqa: E402
+from test_sessions import press, session, settle  # noqa: E402
+from prompt_toolkit.application import create_app_session  # noqa: E402
+from prompt_toolkit.application.current import set_app  # noqa: E402
+from prompt_toolkit.input import create_pipe_input  # noqa: E402
+from prompt_toolkit.key_binding.key_processor import KeyPress  # noqa: E402
+from prompt_toolkit.output import DummyOutput  # noqa: E402
+
+CARD = {"id": "apr1", "tool": "terminal", "summary": "Running `rm -rf build`", "args": {"command": "rm -rf build"},
+        "grantable": True, "persistable": True, "scope_label": "terminal: rm"}
+
+
+class Desk:
+    """A terminal with a hand-moved clock and the decisions it sent."""
+
+    def __init__(self, tui):
+        self.tui, self.clock, self.sent = tui, 100.0, []
+        tui.now = lambda: self.clock
+
+        async def decide(aid, decision):
+            self.sent.append((aid, decision))
+
+        tui._send_decision = decide
+
+    def card(self, **over):
+        self.tui.open_dialog(self.tui._approval_dialog({**CARD, **over}))
+
+    async def type(self, text, gap=0.12):
+        for ch in text:
+            self.clock += gap
+            press(self.tui, Keys.Enter if ch == "\r" else ch)
+        await settle(self.tui)
+
+    async def key(self, *keys, after=0.0):
+        self.clock += after
+        press(self.tui, *keys)
+        await settle(self.tui)
+
+
+@pytest.mark.parametrize("gap", [0.03, 0.12, 0.35, 0.5])
+def test_typing_through_a_card_is_not_an_answer_and_stays_in_the_message(gap):
+    async def go(tui):
+        desk = Desk(tui)
+        await desk.type("ple", gap)
+        desk.card()
+        await desk.type("ase also check yes and c", gap)
+        assert desk.sent == [] and tui.dialog is not None
+        assert tui.buffer.text == "please also check yes and c"
+        await desk.key("y", after=1.0)                      # after a pause it is an answer again
+        assert desk.sent == [("apr1", "allow")] and tui.dialog is None
+        assert tui.buffer.text == "please also check yes and c"
+    session(go)
+
+
+def test_a_word_the_card_does_not_know_starts_the_wait_again():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        desk.clock += 5                                     # a pause before the next word
+        await desk.type("please\r")
+        assert desk.sent == [] and tui.dialog is not None
+    session(go)
+
+
+def test_arrows_and_enter_meant_for_the_message_do_not_approve():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        await desk.key(Keys.Down, after=0.2)
+        await desk.key(Keys.Enter, after=0.5)
+        assert desk.sent == [] and tui.dialog.selected == -1
+        await desk.key(Keys.Down, after=1.0)                # on purpose: the arrow, then Enter at once
+        await desk.key(Keys.Enter, after=0.05)
+        assert desk.sent == [("apr1", "allow")]
+    session(go)
+
+
+def test_a_key_held_down_answers_neither_the_card_nor_the_one_behind_it():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        desk.card(id="apr2")
+        await desk.key("y", after=0.66)                     # the longest usual delay before a key repeats
+        await desk.type("y" * 60, 0.03)
+        assert desk.sent == []
+        await desk.key("y", after=1.0)
+        await desk.key("y", after=0.66)
+        await desk.type("y" * 60, 0.03)
+        assert desk.sent == [("apr1", "allow")] and tui.dialog.payload["id"] == "apr2"
+    session(go)
+
+
+@pytest.mark.parametrize("text", ["a", "3", "y", "check\nthis"])
+def test_a_paste_goes_to_the_message_and_is_never_an_answer(text):
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        desk.clock += 5
+        tui.app.key_processor.feed(KeyPress(Keys.BracketedPaste, text))
+        tui.app.key_processor.process_keys()
+        await settle(tui)
+        assert desk.sent == [] and tui.dialog is not None and tui.buffer.text == text
+    session(go)
+
+
+def test_a_burst_of_keys_from_a_script_or_an_old_terminals_paste_is_not_an_answer():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        await desk.key(*"also run it", after=5)             # one read: all of it is waiting at once
+        assert desk.sent == [] and tui.dialog is not None
+    session(go)
+
+
+def test_backspace_while_typing_corrects_the_message():
+    async def go(tui):
+        desk = Desk(tui)
+        await desk.type("chek")
+        desk.card()
+        await desk.key(Keys.Backspace, after=0.1)
+        await desk.type("ck")
+        assert tui.buffer.text == "check" and desk.sent == []
+    session(go)
+
+
+def test_escape_and_stop_work_at_once():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card()
+        await desk.key(Keys.Escape)
+        assert tui.dialog.text_mode                         # "tell Echo what to do instead"
+        await desk.key(Keys.Escape)
+        assert desk.sent == [("apr1", "deny")]
+        desk.card(id="apr2")
+        await desk.key(Keys.ControlC)
+        assert tui.dialog is None and desk.sent == [("apr1", "deny")]      # left waiting, not answered
+    session(go)
+
+
+def test_a_picker_you_opened_yourself_stays_quick():
+    async def go(tui):
+        desk = Desk(tui)
+        fut = tui.ask("Pick", [A.Option("One", 1), A.Option("Two", 2)])
+        await desk.key(Keys.Down, after=0.1)
+        await desk.key(Keys.Enter, after=0.25)
+        assert fut.done() and fut.result().value == 2
+    session(go)
+
+
+def test_the_wait_outlasts_the_usual_key_repeat_delay():
+    assert CARD_GUARD_S > 0.66
+
+
+# ── a long command ──────────────────────────────────────────────────
+def _screen(command: str, width: int, height: int, **over) -> tuple[str, str]:
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        tui, out = make_tui()
+        with set_app(tui.app):
+            tui.dialog = tui._approval_dialog({**CARD, "summary": "Running a script", "args": {"command": command}, **over})
+        rows, _want = render_live(tui, out, width, height)
+        return "\n".join(rows), tui.dialog.full_text
+
+
+LONG = "\n".join([f"echo step {i}" for i in range(1, 7)] + ["rm -rf ~/Documents", "echo done"])
+
+
+def test_lines_left_out_are_counted_and_ctrl_g_shows_them():
+    shown, full = _screen(LONG, 100, 40)
+    assert "rm -rf ~/Documents" not in shown
+    assert "2 more lines" in shown and "ctrl+g" in shown
+    assert "\nrm -rf ~/Documents\necho done" in full        # as lines, not inside one JSON string
+
+
+def test_a_command_that_fits_says_nothing_is_hidden():
+    shown, _full = _screen("\n".join(LONG.split("\n")[:6]), 100, 40)
+    assert "echo step 6" in shown and "more line" not in shown
+
+
+@pytest.mark.parametrize("width", [40, 80, 120])
+@pytest.mark.parametrize("height", [10, 11, 12, 13, 14, 16, 20])
+def test_a_short_terminal_still_says_that_lines_are_missing(width, height):
+    shown, _full = _screen(LONG, width, height)
+    steps = sum(f"echo step {i}" in shown for i in range(1, 7))
+    assert "rm -rf ~/Documents" not in shown
+    assert "ctrl+g" in shown and (f"{8 - steps} more line" in shown or f"+{8 - steps} lines" in shown), shown

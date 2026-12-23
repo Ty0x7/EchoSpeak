@@ -48,7 +48,7 @@ from . import motion as M
 from . import sessionpage
 from . import tasks as TK
 from .commands import COMMANDS, KEYS_HELP, SHORTCUTS, filter_commands, lookup, visible
-from .dialog import Action, Dialog, Option, approval_options, question_options
+from .dialog import CARD_GUARD_S, GUARD_S, Action, Dialog, Option, approval_options, question_options
 from .sessions import SessionBrowser, from_thread, plain_recap  # noqa: F401 (plain_recap: re-exported)
 from .state import Run
 from .theme import Caps
@@ -113,6 +113,10 @@ class ChipHighlighter(Processor):
 def _home(path: str) -> str:
     home = str(Path.home())
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def _more_lines(n: int) -> str:
+    return f"… {n} more line{'s' * (n != 1)} · ctrl+g"
 
 
 _WORDS = re.compile(r"(\s+)")
@@ -1083,7 +1087,20 @@ class EchoTUI:
                 diff_room = left - text_only
                 full = body(diff_room if diff_room >= 3 else 0)
                 if len(full) > left:
-                    if left == 1:
+                    # What a command card leaves out here, with the lines already left out of its body.
+                    keep = min(left, 2) if left <= 2 else left - 1
+                    counted = any(row and row[0][0] == "class:attention" for row in full[:keep])
+                    missing = len(full) - 1 - keep + (d.hidden - 1 if d.hidden and not counted else 0)
+                    if d.kind == "approval" and d.change is None and missing > 0:
+                        full = full[:keep]
+                        if left > 2:
+                            full.append([("class:attention", M.truncate(" " + _more_lines(missing), w))])
+                        else:
+                            st, text = full[-1][0]
+                            more = f" … +{missing} line{'s' * (missing != 1)} · ctrl+g" if w >= 40 else f" +{missing} ctrl+g"
+                            more = M.truncate(more, max(1, w - 1))
+                            full[-1] = [(st, M.truncate(text, max(1, w - M.width_of(more)))), ("class:attention", more)]
+                    elif left == 1:
                         # The title line (the question, "Edit a file") whole on one line beats a hint.
                         st, text = d.body[0]
                         full = [[(st, M.truncate(" " + one_line(text, 400), w))]] if st != DIFF_MARK else full[:1]
@@ -1403,8 +1420,12 @@ class EchoTUI:
         def _suspend(event) -> None:
             event.app.suspend_to_background()
 
-        @kb.add(Keys.BracketedPaste, filter=composer)
+        card_open = Condition(lambda: self.dialog is not None and self.dialog.is_card and not self.dialog.text_mode)
+
+        @kb.add(Keys.BracketedPaste, filter=composer | card_open)
         def _paste(event) -> None:
+            if self.dialog is not None:
+                self.dialog.ignore("", self.now())   # a paste is never an answer: it goes to the message
             data = event.data.replace("\r\n", "\n").replace("\r", "\n")
             lines = data.rstrip("\n").count("\n") + 1
             if len(data) > PASTE_CHARS or lines > PASTE_LINES:
@@ -1441,6 +1462,9 @@ class EchoTUI:
             if self.dialog and self.dialog.filterable and self.dialog.filter_text:
                 self.dialog.filter_text = self.dialog.filter_text[:-1]
                 self._refilter()
+            elif self.dialog and self.dialog.is_card and self.dialog.guarded(self.now()):
+                self.dialog.ignore("", self.now())   # still typing the message: correct it
+                self.buffer.delete_before_cursor()
 
         @kb.add(Keys.Any, filter=nav)
         def _dialog_char(event) -> None:
@@ -1451,6 +1475,10 @@ class EchoTUI:
             if d.filterable:
                 d.filter_text += data
                 self._refilter()
+                return
+            if d.is_card and any(k.key != Keys.CPRResponse for k in event.key_processor.input_queue):
+                # More keys came in the same read: a script, or a paste in a terminal that doesn't mark one.
+                self._not_an_answer(d.ignore(data, self.now()))
                 return
             self._dialog_key(data)
 
@@ -1486,7 +1514,15 @@ class EchoTUI:
             self.dialog_buffer.reset()
             self.app.layout.focus(self.dialog_text_window)
             return
+        if d.is_card and action.kind == "none" and action.text:
+            self._not_an_answer(action)
         self._close_dialog(action)
+
+    def _not_an_answer(self, action: Action) -> None:
+        """A character the card ignored: the rest of a message being typed, so it stays in that message."""
+        if self.buffer.text:
+            self.buffer.insert_text(action.text)
+        self.say_notice("the card takes an answer after a short pause")
 
     def _on_text_changed(self) -> None:
         if self.buffer.text:
@@ -1703,6 +1739,7 @@ class EchoTUI:
                 fut.set_result(action)
 
         self.open_dialog(Dialog(title=title, options=options, body=body or [], attention=attention, footer=footer,
+                                guard=GUARD_S if kind == "picker" else CARD_GUARD_S,
                                 selected=selected, filterable=filterable, kind=kind, on_result=done,
                                 text_prompt=text_prompt))
         return fut
@@ -2096,11 +2133,12 @@ class EchoTUI:
             opts = question_options(evt)
             d = Dialog(title=f"{agent} is asking", options=opts, body=body, kind="question", payload=evt,
                        selected=-1, footer=f"{g.arrow_up_down} choose · enter confirm · esc to leave it for later",
-                       full_text=full)
+                       guard=CARD_GUARD_S, full_text=full)
         else:
             args = evt.get("args") if isinstance(evt.get("args"), dict) else {}
             change = DV.parse(evt.get("file_change"))
             command = args.get("command") or args.get("cmd")
+            hidden = 0
             if change is not None:
                 # A file tool: the proposed change itself instead of its JSON arguments (edit-preview.md §3.3).
                 body.append(("class:title", DV.ask_title(change) + count))
@@ -2123,8 +2161,13 @@ class EchoTUI:
             if change is not None:
                 pass   # the diff replaces the arguments (ctrl+g still shows them)
             elif command:
-                for line in sanitize(command).splitlines()[:6] or [""]:
+                lines = sanitize(command).splitlines()
+                for line in lines[:6] or [""]:
                     body.append(("", f"$ {line}"))
+                hidden = max(0, len(lines) - 6)
+                if hidden:
+                    body.append(("class:attention", _more_lines(hidden)))
+                    full += "\n\nThe whole command\n" + "\n".join(lines)
                 where = args.get("cwd") or args.get("workdir")
                 if where:
                     body.append(("class:dim", f"in {_home(one_line(where, 200))}"))
@@ -2132,8 +2175,9 @@ class EchoTUI:
                 lines = B.args_text(args)
                 for line in lines[:12]:
                     body.append(("class:dim", line))
-                if len(lines) > 12:
-                    body.append(("class:dim", f"… {len(lines) - 12} more lines · ctrl+g"))
+                hidden = max(0, len(lines) - 12)
+                if hidden:
+                    body.append(("class:attention", _more_lines(hidden)))
             if len(str(evt.get("reason") or "").split()) > 2:   # "action tool" says nothing
                 body.append(("class:dim", "Why: " + one_line(evt.get("reason"), 400)))
             if evt.get("recovered"):
@@ -2143,11 +2187,13 @@ class EchoTUI:
             if change is not None and change.hunks:
                 footer = (f"y/n or {g.arrow_up_down} then enter {g.sep} pgup/pgdn diff {g.sep} ctrl+g full diff "
                           f"{g.sep} esc: tell {agent} instead")
+            elif hidden:
+                footer = f"ctrl+g to read all of it {g.sep} " + footer
             elif full:
                 footer += " · ctrl+g full arguments"
             d = Dialog(title=f"{agent} needs your OK", options=approval_options(evt, agent), body=body, kind="approval",
                        payload=evt, selected=-1, escape_value="__steer__", full_text=full, footer=footer,
-                       change=change)
+                       change=change, guard=CARD_GUARD_S, hidden=hidden)
         d.text_prompt = f"Tell {agent} what to do instead:" if not is_q else "Your answer:"
 
         async def decided(action: Action) -> None:
