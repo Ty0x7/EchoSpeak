@@ -213,7 +213,7 @@ def test_a_grant_for_writing_files_does_not_cover_emptying_one(monkeypatch, tmp_
 
 
 # ── what each command does under an earlier "for this chat" answer ──────────────────────────────────────────────────
-# (command, asked before this table was written, asks now). Only commands that lose nothing may go from True to False.
+# (command, asked before its row was written, asks now). Only commands that lose nothing may go from True to False.
 TABLE = [
     # Deletes, discarded work, dropped history and pushes, however they are written: all still ask.
     *((command, True, True) for command in (
@@ -261,6 +261,36 @@ TABLE = [
         "git fetch origin main:main", "git fetch origin '+refs/heads/*:refs/remotes/origin/*'", "git fetch --force", "git fetch -f git@host.example:o/r",
         "git merge main", "git cherry-pick abc", "git revert HEAD", "git branch --delete merged", "gh pr view 1", "gh pr list", "gh run list",
         "gh auth status", "npm install", "npm test", "npm uninstall lodash", "docker run --rm alpine true", "echo done", "echo hi > out.txt")),
+    # Git takes the start of a long option for the whole of it.
+    *((command, False, True) for command in (
+        "git branch --forc main HEAD~1", "git branch --f main HEAD~1", "git branch --del --remot origin/x", "git tag --del v1", "git tag --forc v1",
+        "git switch --force-c main HEAD~1", "git fetch --forc origin main:main", "git fetch --prune-t", "git fetch --ta --forc",
+        "git fetch --prun origin 'refs/heads/*:refs/heads/*'", "git gc --prun=now", "git reset --ha", "git reset --h HEAD~1", "git reset --me",
+        "git pull --re", "git switch --fo main", "git switch --di main", "git worktree remove --f ../x")),
+    # The same kinds of loss by other commands.
+    *((command, False, True) for command in (
+        "git -c pull.rebase=true pull", "git -c pull.rebase pull", "git -c Pull.Rebase=merges pull origin main", "git -c branch.main.rebase=true pull",
+        "git --config-env pull.rebase=X pull", "git --config-env=pull.rebase=X pull", "git --config-env a=B push", "git --attr-source HEAD push",
+        "git merge --abort", "git merge --ab", "git read-tree -u --reset HEAD", "git read-tree --reset -u HEAD", "git checkout-index -f -a",
+        "git checkout-index -af", "git checkout-index --force --all", "git remote remove origin", "git remote -v remove origin",
+        "gh cache delete --all", "gh project item-delete 1 --owner o --id x", "gh project delete 1", "gh ssh-key delete 1", "gh gpg-key delete 1",
+        "gh auth logout")),
+    # What the shell puts in place of a word that starts with `$` can be any option.
+    *((command, False, True) for command in (
+        "gh api $CALL", "gh api repos/o/r $MORE", 'gh api repos/o/r "$MORE"', "A=-XDELETE; gh api repos/o/r $A")),
+    ("git pull --rebase>log", True, True), ("git tag --delete>log v1", False, True), ("git pull --rebase=false>log", False, False),
+    ("git checkout --f main", True, True), ("gh api repos/o/r ${MORE}", True, True), ("git remote rm origin", True, True), ("gh release upload v1 a.zip", True, True), ("gh run delete 1", True, True),
+    *((command, True, True) for command in ("gh release download v1 --clobber", "gh release download --clobber -p '*.zip'")),
+    *((command, True, False) for command in (
+        "gh release download v1", "gh release download v1 -p '*.zip' -D out", "gh run download 12", "gh run download 12 -n logs")),
+    # Close to those, and nothing is lost.
+    *((command, False, False) for command in (
+        "git -c pull.rebase=false pull", "git -c user.name=x pull", "git -c pull.rebase=true fetch", "git fetch --pru", "git fetch --tags", "git gc --auto",
+        "git gc --aggressive", "git reset --soft HEAD~1", "git reset --mixed", "git merge --continue", "git merge --no-ff x", "git read-tree HEAD",
+        "git read-tree --reset HEAD", "git checkout-index -a", "git remote -v", "git remote add x https://host.example/x", "git remote prune origin",
+        "git branch --format='%(refname)'", "git branch --show-current", "git tag --list", "git tag --format='%(refname)'", "git switch --create new",
+        "git checkout --track origin/x", "git checkout --detach", "gh cache list", "gh project item-list 1", "gh auth token", "gh ssh-key list",
+        "gh api repos/$OWNER/r", "gh search prs delete")),
 ]
 
 
@@ -328,7 +358,9 @@ def test_a_grant_to_copy_or_move_does_not_cover_replacing_something(monkeypatch,
     for args in ({"src": "a.md", "dst": "taken.md", "overwrite": True}, {"source": "a.md", "to": "taken.md", "overwrite": "true"},
                  {"src": "a.md", "dst": "folder", "overwrite": True}):
         ran, cards = play([], **args)
-        assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False and cards[0]["reason"] == NOTE, args
+        replaced = "" if args.get("dst") == "folder" else "; it replaces the existing file taken.md"
+        assert ran == [] and len(cards) == 1 and cards[0]["grantable"] is False, args
+        assert cards[0]["reason"] == NOTE + replaced, args
 
 
 def test_replacing_a_file_has_no_new_card_in_the_default_mode(monkeypatch, tmp_path):

@@ -459,6 +459,22 @@ def switch_session_model(client: Client, session_id: str, provider: str, model: 
     return client.post("/provider/switch", body)
 
 
+def unsettled(client: Client, session_id: str) -> list[dict]:
+    """Work whose last action has an unknown outcome, so later changes wait: this chat's, else any other chat's."""
+    for sid in dict.fromkeys((session_id, "")):
+        works = (client.get("/lean/work", session_id=sid) or {}).get("works") or []
+        if waiting := [w for w in works if w.get("status") == "unknown"]:
+            return waiting
+    return []
+
+
+def settle(client: Client, work: dict, worked: bool) -> None:
+    """Record what the owner found. It only ends the wait: nothing runs again."""
+    client.post(f"/lean/work/{work['id']}", {
+        "action": "ready", "revision": int(work.get("revision") or 0), "session_id": str(work.get("session_id") or ""),
+        "reconciliation": "The owner checked: it worked." if worked else "The owner checked: it didn't work."})
+
+
 def chat_effort(settings: dict) -> str:
     return str(settings.get("chat_reasoning_effort") or "medium")
 

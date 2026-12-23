@@ -113,6 +113,7 @@ def test_too_many_background_processes_stops_the_new_one(project, monkeypatch):
     monkeypatch.setattr(term, "MAX_BACKGROUND", 0)
     out = _run(project, "sleep 5", timeout=1)
     assert out.startswith("[stopped after 1s") and "already running" in out
+    assert "check what it did" in out  # it ran part way: starting it again could repeat that
     assert term._PROCESSES == {}
 
 

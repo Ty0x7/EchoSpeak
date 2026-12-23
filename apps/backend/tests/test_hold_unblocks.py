@@ -5,7 +5,7 @@ A host command that ended with its outcome unknown held the project for every la
 
 1. Bookkeeping (task_list, set_objective, ask_user) is never held: it touches nothing in the project.
 2. The refusal names the command and whether it came from this chat or another one, and gives steps that exist
-   (the chat's Activity, or Agents › Tasks for another chat's work, and the API route without the desktop app).
+   (the chat's Activity, or Agents › Tasks for another chat's work, and /settle in the terminal).
 3. A hold refusal is the ledger's, not the agent's: it doesn't count against renewing the work budget.
 4. A second hold refusal in one request stops the run and says what holds the project, instead of reading on until
    "work budget exhausted" hides the cause.
@@ -57,8 +57,8 @@ def test_the_refusal_names_the_command_the_chat_and_real_steps(tmp_path):
     text = str(same.value)
     assert HOLD_MARK in text and "outcome is unknown" in text
     assert json.dumps(COMMAND) in text and "from this chat" in text
-    assert "› Activity" in text and "Save and continue" in text and "Agents › Tasks" not in text
-    assert f"/lean/work/{held_id}" in text and '"ready"' in text
+    assert "› Activity" in text and "Save and continue" in text and "/settle" in text and "Agents › Tasks" not in text
+    assert held_id in text
 
     with pytest.raises(PermissionError) as other:
         _next(ledger, "file_write", session="chat-b")

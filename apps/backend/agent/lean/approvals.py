@@ -307,19 +307,29 @@ _GIT_HARMLESS = {
 }
 
 
+# `git -c pull.rebase=true pull`, also from a variable: `--config-env=pull.rebase=NAME`.
+_GIT_REBASE_SETTING = re.compile(r"(?i)(?:--config-env=)?(?:pull|branch\..+)\.rebase(?!=(?:false|no|off|0)$)(?:=.*)?")
+
+
 def _git_drops_history(words: list[str]) -> bool:
     """`git …` that deletes files, rewrites or publishes commits, deletes or moves a branch or tag by force, or clears
     what git keeps to undo with, judged by its subcommand and options. Uncommitted work is delete_check's part.
     Amending and `git reset HEAD~1` are not: they are everyday steps, the files stay and git still has the old commit."""
-    from agent.lean.delete_check import _git_words
+    from agent.lean.delete_check import _git_words, has_long
 
     sub, *args = _git_words(words)[1:] or [""]
+    before_sub = words[1:len(words) - len(args) - 1]
     # Letters after one that takes a value (`-mfix`) are its value.
     valued = {"branch": "u", "tag": "muFn", "checkout": "b", "switch": "c", "pull": "sSXjo", "fetch": "jo"}.get(sub, "-")
     letters = "".join(arg[1:].partition(next((c for c in arg[1:] if c in valued), "-"))[0]
                       for arg in args if re.match(r"-[^-]", arg))
     before_paths = args[:args.index("--")] if "--" in args else args
     options = [arg for arg in before_paths if arg.startswith("-") and arg != "-"]
+    names = [arg for arg in before_paths if not arg.startswith("-")]
+
+    def has(*long: str) -> bool:
+        return has_long(options, *long)
+
     if sub in {"push", "filter-branch", "filter-repo", "update-ref"}:
         return True
     if sub == "rebase":
@@ -328,41 +338,50 @@ def _git_drops_history(words: list[str]) -> bool:
         needed, allowed = _GIT_HARMLESS[sub]
         return not (any(map(needed.fullmatch, options)) and all(map(allowed.fullmatch, options)))
     if sub in {"pull", "fetch"}:
-        forced = bool(set(letters) & set("fpP")) or any(re.match(r"--(?:force|prune)$", o) for o in options)
+        forced = bool(set(letters) & set("fpP")) or has("--force", "--prune")
         # `+main:main` moves the branch here. Copies of the remote's branches (refs/remotes) can be fetched again.
         moved = [bool(ref[1].startswith("+") or forced) for arg in args
                  if (ref := re.fullmatch(r"((?:\+|refs/)?[^:@]*):(?!//|refs/remotes/)(.+)", arg)) and not arg.startswith("-")]
-        return (any(moved) or "--prune-tags" in options or "P" in letters
-                or forced and ("t" in letters or "--tags" in options)
-                or sub == "pull" and ("r" in letters or any(
-                    o.startswith("--reb") and o not in {"--rebase=false", "--rebase=no"} for o in options)))
+        return (any(moved) or any(o.startswith("--prune-") for o in options) or "P" in letters
+                or forced and ("t" in letters or has("--tags"))
+                or sub == "pull" and ("r" in letters or any(map(_GIT_REBASE_SETTING.fullmatch, before_sub)) or any(
+                    has_long([o], "--rebase") and re.split("[<>]", o)[0].partition("=")[2] not in {"false", "no"} for o in options)))
     if sub == "branch":
-        return bool(set(letters) & set("fMC") or "--force" in args
+        return bool(set(letters) & set("fMC") or has("--force")
                     # Without force git keeps an unmerged branch, but not a copy of a remote one.
-                    or ("d" in letters or "--delete" in args) and ("r" in letters or "--remotes" in args))
+                    or ("d" in letters or has("--delete")) and ("r" in letters or has("--remotes")))
     if sub == "checkout":
         return "B" in letters or bool(args and re.match(r"--(?!track|orphan|detach)\S", args[0]))
     if sub == "switch":
-        return "C" in letters or "--force-create" in args
+        return "C" in letters or has("--force-create")
     if sub == "tag":
-        return bool(set(letters) & {"d", "f"} or {"--delete", "--force"} & set(args))
-    if sub == "update-ref":
-        return True
+        return bool(set(letters) & {"d", "f"}) or has("--delete", "--force")
+    if sub == "merge":
+        return has("--abort")  # with what was resolved so far
+    if sub == "read-tree":
+        return "u" in letters and has("--reset")
+    if sub == "checkout-index":
+        return "f" in letters or has("--force")
+    if sub == "remote":
+        return names[:1] in (["remove"], ["rm"])
     if {"-n", "--dry-run"} & set(args):
         return False
     return (sub == "prune" or sub == "reflog" and args[:1] in (["expire"], ["delete"])
-            or sub == "gc" and any(arg.startswith("--prune") for arg in args))
+            or sub == "gc" and has("--prune"))
 
 
-_GH_GROUPS = frozenset({"pr", "issue", "release", "repo", "workflow", "run", "gist", "secret", "variable", "label", "ruleset"})
-_GH_READS = frozenset({"view", "list", "status", "diff", "checks"})
-_GH_LOCAL = {("pr", "checkout"), ("run", "watch"), ("repo", "clone")}
+_GH_GROUPS = frozenset({"pr", "issue", "release", "repo", "workflow", "run", "gist", "secret", "variable", "label", "ruleset",
+                        "cache", "project", "ssh-key", "gpg-key"})
+_GH_READS = frozenset({"view", "list", "status", "diff", "checks", "item-list", "field-list"})
+_GH_LOCAL = {("pr", "checkout"), ("run", "watch"), ("repo", "clone"), ("release", "download"), ("run", "download")}
 _GH_API_PLAIN = re.compile(r"-i|--include|--paginate|--slurp|--silent|--verbose|--(?:jq|template|cache|preview|hostname)=.*", re.S)
 _GH_API_VALUES = frozenset({"-q", "--jq", "-t", "--template", "--cache", "-p", "--preview", "--hostname"})
 
 
 def _gh_api_reads(args: list[str]) -> bool:
     """`gh api` that only gets something: no method but GET, and no fields without one (they make it a POST)."""
+    if any(arg.startswith(("$", "`")) for arg in args):
+        return False  # what the shell puts there can be any option
     methods, fields = [], False
     rest = iter(args)
     for arg in rest:
@@ -396,9 +415,12 @@ def _gh_changes(words: list[str]) -> bool:
     group, verb = (*names[:2], "", "")[:2]
     if group == "api":
         return not _gh_api_reads(words[words.index("api") + 1:])
+    if (group, verb) == ("auth", "logout"):
+        return True
     if group not in _GH_GROUPS or not verb or verb in _GH_READS:
         return False
-    return (group, verb) not in _GH_LOCAL or verb == "checkout" and any(re.match(r"--force|-[^-]*f", o) for o in options)
+    overwrites = {"checkout": r"--force|-[^-]*f", "download": r"--clobber"}.get(verb)
+    return (group, verb) not in _GH_LOCAL or bool(overwrites) and any(re.match(overwrites, o) for o in options)
 
 
 def _git_or_github_discards(command: str, depth: int = 0) -> bool:

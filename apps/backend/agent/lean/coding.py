@@ -9,8 +9,9 @@ All paths go through the same allowed-root checks as the legacy file tools.
 """
 
 from __future__ import annotations
-from agent.atomic_replace import replace as atomic_replace
+from agent.atomic_replace import create_beside, replace as atomic_replace
 
+import codecs
 import difflib
 import fnmatch
 import os
@@ -44,39 +45,84 @@ def _resolve(path: str, *, read: bool = False) -> tuple[Optional[Path], str]:
     return target, ""
 
 
+_UNKNOWN = "cp1252"  # not UTF-8 or UTF-16: read as cp1252, but it can be any older encoding
+_BOMS = {"utf-16-le": codecs.BOM_UTF16_LE, "utf-16-be": codecs.BOM_UTF16_BE}
+
+
 def _read_text(path: Path) -> tuple[Optional[str], str]:
+    text, _encoding, error = _read_encoded(path)
+    return text, error
+
+
+def _read_encoded(path: Path) -> tuple[Optional[str], str, str]:
+    """(text, the encoding ``_encode`` writes it back with, error)."""
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
-            return None, f"Error: {path.name} is larger than 2 MB; read a slice with offset/limit via file_search first."
+            return None, "", f"Error: {path.name} is larger than 2 MB; read a slice with offset/limit via file_search first."
         data = path.read_bytes()
     except FileNotFoundError:
-        return None, f"Error: file not found: {path}"
+        return None, "", f"Error: file not found: {path}"
     except Exception as exc:
-        return None, f"Error: could not read {path}: {exc}"
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):  # UTF-16 with a BOM, e.g. from Windows PowerShell `>`
+        return None, "", f"Error: could not read {path}: {exc}"
+    # UTF-16 with a BOM, e.g. from Windows PowerShell `>` (with two zero bytes after it, it is UTF-32: not read)
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") and data[2:4] != b"\x00\x00":
         try:
-            return data.decode("utf-16"), ""
+            return data.decode("utf-16"), "utf-16-le" if data[:2] == codecs.BOM_UTF16_LE else "utf-16-be", ""
         except UnicodeDecodeError:
             pass
     if b"\x00" in data[:4096]:
-        return None, f"Error: {path.name} looks like a binary file."
-    for encoding in ("utf-8-sig", "cp1252"):
+        return None, "", f"Error: {path.name} looks like a binary file."
+    for encoding in ("utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8", _UNKNOWN):
         try:
-            return data.decode(encoding), ""
+            return data.decode(encoding), encoding, ""
         except UnicodeDecodeError:
             continue
-    return None, f"Error: {path.name} is not valid text."
+    return None, "", f"Error: {path.name} is not valid text."
 
 
-def _atomic_write(path: Path, text: str, reason: str) -> None:
+def _encode(text: str, encoding: str) -> bytes:
+    return _BOMS.get(encoding, b"") + text.encode(encoding)
+
+
+def _safe_in_any_encoding(text: str, old: str, new: str) -> bool:
+    """Whether replacing ``old`` with ``new`` is right whatever older encoding the file has.
+
+    All of them store ASCII as itself, and _UNKNOWN gives every other byte back unchanged. So the part that really
+    differs must be ASCII, and must not start right after a non-ASCII character: in Shift-JIS, GBK and Big5 the second
+    byte of a character can look like an ASCII letter.
+    """
+    start = len(os.path.commonprefix([old, new]))
+    gone, added = old[start:], new[start:]
+    end = len(os.path.commonprefix([gone[::-1], added[::-1]]))
+    if not (gone[:len(gone) - end] + added[:len(added) - end]).isascii():
+        return False
+    at = text.find(old)
+    while at >= 0:
+        if not text[max(0, at + start - 1):at + start].isascii():
+            return False
+        at = text.find(old, at + len(old))
+    return True
+
+
+def _unknown_encoding(name: str) -> str:
+    return (f"Error: {name} isn't UTF-8 and its encoding can't be told for certain, so this change could damage its "
+            "accented or non-Latin text. Nothing was changed. Changes in plain ASCII text that isn't right after such "
+            "a character work. For anything else, ask the user which encoding the file uses.")
+
+
+def _atomic_write(path: Path, data: bytes, reason: str) -> None:
     from agent.checkpoints import back_up
 
     back_up([path], reason)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    with open(temp, "w", encoding="utf-8", newline="") as handle:
-        handle.write(text)
-    atomic_replace(temp, path)
+    opened = create_beside(temp, path)  # outside the try: when that name is taken, the file isn't ours to remove
+    try:
+        with opened as handle:
+            handle.write(data)
+        atomic_replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)  # still there only when that failed, e.g. on a full disk
 
 
 def _diff(before: str, after: str, name: str, limit: int = 60, secret: bool = False) -> str:
@@ -239,6 +285,8 @@ def _indent(line: str) -> str:
 
 def _loose_match(text: str, old: str, new: str) -> tuple[Optional[str], str, int]:
     """(updated text, how it matched, places found) for an old_text that isn't in the file exactly."""
+    from agent.tools import windows_lines
+
     pattern = old.splitlines()
     while pattern and not pattern[-1].strip():
         pattern.pop()
@@ -258,7 +306,8 @@ def _loose_match(text: str, old: str, new: str) -> tuple[Optional[str], str, int
             return None, label, len(found)
         start = found[0]
         region = lines[start:start + size]
-        eol = "\r\n" if region[0].endswith("\r\n") else "\n"
+        # The last line may have no line break of its own: then the rest of the file decides.
+        eol = "\r\n" if region[0].endswith("\r\n") or not region[0].endswith("\n") and windows_lines(text) else "\n"
         ends_line = region[-1].endswith(("\n", "\r"))
         # Move the new lines from old_text's indentation to the file's.
         theirs = next(_indent(line) for line in pattern if line.strip())
@@ -327,6 +376,24 @@ def _miss_hint(text: str, old: str, secret: bool = False) -> str:
             f"limit={span}) and copy the lines exactly. Replace 2–5 lines at a time, not a whole block.")
 
 
+def as_in_file(text: str, old: str, new: str) -> tuple[str, str]:
+    """old_text and new_text the way the file has them. The approval card uses this too, so both see the same edit."""
+    from agent.tools import windows_lines
+
+    # Models sometimes paste line-number prefixes from file_read; strip them.
+    if old not in text and re.search(r"^\s*\d+\| ", old, re.M):
+        old = re.sub(r"(?m)^\s*\d+\| ", "", old)
+        new = re.sub(r"(?m)^\s*\d+\| ", "", new)
+    # Tolerate Windows line endings, and keep them in the new lines.
+    if "\r" not in old + new and windows_lines(text):
+        return old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+    if old not in text and "\r\n" in text:
+        old_crlf, new_crlf = old.replace("\r\n", "\n").replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
+        if old_crlf in text:
+            return old_crlf, new_crlf
+    return old, new
+
+
 def file_edit(args: dict[str, Any]) -> str:
     target, error = _resolve(args.get("path") or "")
     if error:
@@ -336,7 +403,7 @@ def file_edit(args: dict[str, Any]) -> str:
     replace_all = bool(args.get("replace_all", False))
     if not target.exists():
         return f"Error: {target} does not exist. Use file_write to create a new file."
-    text, error = _read_text(target)
+    text, encoding, error = _read_encoded(target)
     if error:
         return error
     secret = names_secrets(args)  # its lines are shown as file_read shows them
@@ -344,15 +411,7 @@ def file_edit(args: dict[str, Any]) -> str:
         return "Error: old_text is empty. Copy the exact lines you want to change from file_read (without the line-number prefix)."
     if old == new:
         return "Error: old_text and new_text are identical; nothing to change."
-    # Models sometimes paste line-number prefixes from file_read; strip them.
-    if old not in text and re.search(r"^\s*\d+\| ", old, re.M):
-        old = re.sub(r"(?m)^\s*\d+\| ", "", old)
-        new = re.sub(r"(?m)^\s*\d+\| ", "", new)
-    # Tolerate Windows line endings.
-    if old not in text and "\r\n" in text:
-        old_crlf, new_crlf = old.replace("\r\n", "\n").replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
-        if old_crlf in text:
-            old, new = old_crlf, new_crlf
+    old, new = as_in_file(text, old, new)
     count = text.count(old)
     key = str(target).casefold()
     if count == 0:
@@ -364,8 +423,10 @@ def file_edit(args: dict[str, Any]) -> str:
                     "text to the file's indentation it is identical to what is already there. To change indentation "
                     "or whitespace, file_read the file and rewrite it with file_write.")
         if updated is not None:
+            if encoding == _UNKNOWN and not _safe_in_any_encoding(text, text, updated):
+                return _unknown_encoding(target.name)
             _MISSES.pop(key, None)
-            _atomic_write(target, updated, "file_edit")
+            _atomic_write(target, _encode(updated, encoding), "file_edit")
             return (f"Edited {target} (1 replacement). old_text wasn't exact; it matched one place {how}, and your "
                     f"new text was fitted to the file's indentation. Check the diff:\n{_diff(text, updated, target.name, secret=secret)}")
         if places > 1:
@@ -386,8 +447,10 @@ def file_edit(args: dict[str, Any]) -> str:
     updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
     if updated == text:
         return f"Error: nothing changed in {target.name}; the replacement produced the same text."
+    if encoding == _UNKNOWN and not _safe_in_any_encoding(text, old, new):
+        return _unknown_encoding(target.name)
     _MISSES.pop(key, None)
-    _atomic_write(target, updated, "file_edit")
+    _atomic_write(target, _encode(updated, encoding), "file_edit")
     changed = count if replace_all else 1
     return f"Edited {target} ({changed} replacement{'s' if changed != 1 else ''}).\n{_diff(text, updated, target.name, secret=secret)}"
 

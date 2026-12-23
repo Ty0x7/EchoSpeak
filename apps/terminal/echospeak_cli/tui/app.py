@@ -3380,6 +3380,23 @@ class EchoTUI:
             self.prompted.discard(str(item.get("id")))
             await self._on_approval(item, verified=True)
 
+    async def cmd_settle(self, args) -> None:
+        works = await self.call(control.unsettled, self.client, self.sid)
+        if not works:
+            self.note("nothing is waiting for you to check")
+        for work in works:
+            body = [("", one_line(work.get("unclear") or work.get("objective") or "An earlier action", 300))]
+            if self.sid and work.get("session_id") != self.sid:
+                body.append(("class:dim", "from another chat"))
+            body.append(("class:dim", "Its outcome is unknown, so later changes wait. Check it first; nothing runs again."))
+            act = await self.ask("Did this work?", [Option("Yes, it worked", True, "y"), Option("No, it didn't", False, "n")],
+                                 body=body, selected=-1, kind="confirm", footer="y/n or ↑↓ then enter · esc later")
+            if act.kind != "choose":
+                self.note("Still waiting · /settle asks again")
+                return
+            await self.call(control.settle, self.client, work, bool(act.value))
+            self.note("Recorded. Changes can go on: tell Echo what to do next.")
+
     async def cmd_memory(self, args) -> None:
         query = " ".join(args).strip().lower()
         params = {"limit": 200}
