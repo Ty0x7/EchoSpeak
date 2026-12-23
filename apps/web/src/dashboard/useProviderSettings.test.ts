@@ -14,6 +14,7 @@ let bound: Record<string, Bound>;
 let active: { current: string };
 let log: string[];
 let switchStatus: number;
+let providerDown: boolean;
 
 const mount = async () => {
   const hook = mountHook(() => useProviderSettings({
@@ -32,6 +33,7 @@ beforeEach(() => {
   active = { current: "A" };
   log = [];
   switchStatus = 200;
+  providerDown = false;
   vi.stubGlobal("window", Object.assign(new EventTarget(), {
     setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
     clearTimeout: (id: number) => clearTimeout(id),
@@ -52,6 +54,7 @@ beforeEach(() => {
     }
     const session = String(new URL(url).searchParams.get("session_id"));
     const answer = bound[session];
+    if (providerDown) return reply({}, 500);
     await new Promise((resolve) => setTimeout(resolve, 600));
     return reply({ ...answer, base_url: "http://local", binding_revision: 1, session_id: session });
   });
@@ -155,10 +158,64 @@ describe("only the owner's pick switches a chat's model", () => {
     hook.current.pickModel("ollama", "model-b");
     await vi.advanceTimersByTimeAsync(5000);
     expect(log).toEqual(["cancel A", "switch A to ollama/model-b"]);
+    expect(hook.current.providerDraft.model).toBe("model-a");
+    expect(hook.current.providerError).toBeTruthy();
     switchStatus = 200;
     hook.current.pickModel("ollama", "model-b");
     await vi.advanceTimersByTimeAsync(3000);
     expect(log.length).toBe(4);
     expect(hook.current.providerInfo?.model).toBe("model-b");
+    expect(hook.current.providerError).toBeNull();
+  });
+
+  // The chat's own model details never arrive, so the pick can't be applied yet.
+  const pickWhileDown = async () => {
+    const hook = await mount();
+    active.current = "B";
+    providerDown = true;
+    void hook.current.refreshProviderInfo();
+    hook.current.seedProviderDraft("ollama", "model-b");
+    await vi.advanceTimersByTimeAsync(100);
+    hook.current.pickModel("ollama", "agent-model");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hook.current.providerDraft.model).toBe("agent-model");
+    return hook;
+  };
+  const recover = async (hook: Awaited<ReturnType<typeof mount>>) => {
+    providerDown = false;
+    void hook.current.refreshProviderInfo();
+    await vi.advanceTimersByTimeAsync(3000);
+  };
+
+  it("a pick that can't be applied expires, and says so", async () => {
+    const hook = await pickWhileDown();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(hook.current.providerDraft.model).toBe("model-b");
+    expect(hook.current.providerError).toMatch(/^Model not changed/);
+    await recover(hook);
+    expect(log).toEqual([]);
+    expect(hook.current.providerInfo?.model).toBe("model-b");
+  });
+
+  it("a pick still waiting when a message is sent never stops that message's reply", async () => {
+    const hook = await pickWhileDown();
+    hook.current.messageSent("B");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hook.current.providerDraft.model).toBe("model-b");
+    expect(hook.current.providerError).toMatch(/^Model not changed/);
+    await recover(hook);
+    expect(log).toEqual([]);
+    hook.current.messageSent("B"); // the next message clears the notice
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hook.current.providerError).toBeNull();
+  });
+
+  it("a short outage does not lose the pick", async () => {
+    const hook = await pickWhileDown();
+    await recover(hook);
+    expect(log).toEqual(["cancel B", "switch B to ollama/agent-model"]);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(hook.current.providerError).toBeNull();
+    expect(hook.current.providerDraft.model).toBe("agent-model");
   });
 });

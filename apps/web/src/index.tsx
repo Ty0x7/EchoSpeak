@@ -757,7 +757,7 @@ export const Dashboard: React.FC<{
   };
 
   const {
-    providerInfo, setProviderModels, providerDraft, pickModel, seedProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
+    providerInfo, setProviderModels, providerDraft, pickModel, messageSent, seedProviderDraft, providerError, switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
     refreshProviderInfo, showModelPicker, modelPickerOptions, modelPickerValue, modelsLoading,
   } = useProviderSettings({ apiBase, activeThreadIdRef, cancelSessionTurn });
   // How hard the model thinks is a saved setting shared with the terminal (settings.json `chat_*`); localStorage
@@ -1008,7 +1008,7 @@ export const Dashboard: React.FC<{
     };
     const runRequestId = recovery?.id || crypto.randomUUID();
     const streamProjectId = String(activeProjectIdRef.current || activeProjectId || "");
-    if (!recovery) cancelSessionTurn(streamThreadId);
+    if (!recovery) { messageSent(streamThreadId); cancelSessionTurn(streamThreadId); }
     const streamController = new AbortController();
     streamControllersRef.current.set(streamThreadId, streamController);
     activeRequestIdsRef.current.set(streamThreadId, runRequestId);

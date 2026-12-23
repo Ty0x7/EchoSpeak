@@ -4,6 +4,13 @@ import type { ProviderInfo, ProviderModelsResponse } from "../app/types";
 
 const PROVIDER_LABELS: Record<string, string> = { lmstudio: "LM Studio", ollama: "Ollama", localai: "LocalAI", vllm: "vLLM" };
 
+/** How long a pick waits for the chat's own model details before it is dropped. */
+const PICK_WAIT_MS = 15000;
+
+type Draft = { provider: string; model: string; base_url: string };
+/** `before`: what the picker goes back to when the pick can't be applied. */
+type Pick = { sessionId: string; before: Draft };
+
 /** The model the active Session uses: provider info, the composer's provider/model picker,
  *  switching, and backend reachability (with slow retries while it is offline). */
 export function useProviderSettings({
@@ -19,7 +26,7 @@ export function useProviderSettings({
 
   const [providerInfo, setProviderInfo] = useState<ProviderInfo | null>(null);
   const [providerModels, setProviderModels] = useState<string[]>([]);
-  const [providerDraft, setProviderDraft] = useState<{ provider: string; model: string; base_url: string }>({
+  const [providerDraft, setProviderDraft] = useState<Draft>({
     provider: "",
     model: "",
     base_url: "",
@@ -35,18 +42,41 @@ export function useProviderSettings({
   const suppressAutoApplyRef = useRef(true);
   /** The owner's pick, waiting to be applied to the chat it was made in. Nothing else switches a model:
    *  a switch stops the running reply and cancels pending approvals. */
-  const pickRef = useRef<{ sessionId: string } | null>(null);
+  const pickRef = useRef<Pick | null>(null);
+  /** Why the last pick in a chat was not applied. Kept apart from providerError, which every refresh clears. */
+  const [pickError, setPickError] = useState<{ sessionId: string; text: string } | null>(null);
 
   const pickModel = (provider: string, model: string) => {
-    if (!lmStudioOnly) pickRef.current = { sessionId: String(activeThreadIdRef.current || "") };
+    setPickError(null);
+    if (!lmStudioOnly) {
+      const pick = { sessionId: String(activeThreadIdRef.current || ""), before: pickRef.current?.before || providerDraft };
+      pickRef.current = pick;
+      window.setTimeout(() => { if (pickRef.current === pick) dropPick("Echo didn't answer in time"); }, PICK_WAIT_MS);
+    }
     setProviderDraft((d) => ({ ...d, provider, model }));
+  };
+
+  const dropPick = (why: string) => {
+    const pick = pickRef.current;
+    if (!pick) return;
+    pickRef.current = null;
+    setProviderDraft(pick.before);
+    setPickError({ sessionId: pick.sessionId, text: `Model not changed: ${why}. Pick it again.` });
+  };
+
+  /** A reply starts in this chat: a pick still waiting must not stop it later. */
+  const messageSent = (sessionId: string) => {
+    if (pickRef.current?.sessionId === sessionId) dropPick("a message was sent first");
+    else setPickError(null);
   };
 
   /** Show the model a chat already uses. Never switches it, and never replaces a pick still being applied. */
   const seedProviderDraft = (provider?: string, model?: string, baseUrl?: string) => {
-    if (pickRef.current?.sessionId === String(activeThreadIdRef.current || "")) return;
+    const seeded = (d: Draft) => ({ provider: provider || d.provider, model: model || d.model, base_url: baseUrl || d.base_url });
+    const pick = pickRef.current;
+    if (pick?.sessionId === String(activeThreadIdRef.current || "")) { pick.before = seeded(pick.before); return; }
     pickRef.current = null;
-    setProviderDraft((d) => ({ provider: provider || d.provider, model: model || d.model, base_url: baseUrl || d.base_url }));
+    setProviderDraft(seeded);
   };
 
   const scheduleBackendRetry = () => {
@@ -126,9 +156,8 @@ export function useProviderSettings({
     }
   };
 
-  const applyProviderSwitch = async (draft?: { provider: string; model: string; base_url: string }) => {
+  const applyProviderSwitch = async (next: Draft, pick: Pick) => {
     if (lmStudioOnly) return;
-    const next = draft || providerDraft;
     if (!next.provider) return;
     setSwitchingProvider(true);
     setProviderError(null);
@@ -153,7 +182,9 @@ export function useProviderSettings({
       lastAppliedProviderRef.current = { provider: next.provider, model: next.model || "" };
       await refreshProviderInfo();
     } catch (e) {
-      setProviderError(e instanceof Error ? e.message : String(e));
+      setPickError({ sessionId: pick.sessionId, text: e instanceof Error ? e.message : String(e) });
+      if (!pickRef.current && pick.sessionId === String(activeThreadIdRef.current || "")) setProviderDraft(pick.before);
+      await refreshProviderInfo(); // what the chat really uses now, and the revision the next pick needs
     } finally {
       setSwitchingProvider(false);
     }
@@ -205,7 +236,7 @@ export function useProviderSettings({
       if (pick.sessionId !== String(activeThreadIdRef.current || "")) return;
       const last = lastAppliedProviderRef.current;
       if (last && last.provider === next.provider && last.model === (next.model || "")) return;
-      applyProviderSwitch(next);
+      applyProviderSwitch(next, pick);
     }, next.provider === "llama_cpp" ? 800 : 250);
 
     return () => window.clearTimeout(t);
@@ -225,9 +256,10 @@ export function useProviderSettings({
   const modelPickerValue = showModelPicker ? providerDraft.model : modelPickerOptions[0];
 
   return {
-    providerInfo, providerModels, setProviderModels, providerDraft, pickModel, seedProviderDraft, providerError, setProviderError,
+    providerInfo, providerModels, setProviderModels, providerDraft, pickModel, messageSent, seedProviderDraft, setProviderError,
+    providerError: (pickError?.sessionId === String(activeThreadIdRef.current || "") && pickError.text) || providerError,
     switchingProvider, backendOnline, setBackendOnline, lmStudioOnly,
-    refreshProviderInfo, applyProviderSwitch,
+    refreshProviderInfo,
     showModelPicker, modelPickerOptions, modelPickerValue, modelsLoading,
   };
 }
