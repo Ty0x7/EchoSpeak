@@ -13,7 +13,8 @@ from typing import Optional, Dict, Any
 from fastapi import HTTPException
 from loguru import logger
 
-from config import config, ModelProvider, look_up_keys, read_runtime_override_payload
+from agent.credential_broker import CredentialBrokerError
+from config import SettingsFileError, config, ModelProvider, look_up_keys, read_runtime_override_payload
 from agent.state import get_state_store
 
 
@@ -120,6 +121,17 @@ def _read_runtime_settings() -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def settings_to_change() -> dict:
+    """The saved settings, for a change that is written back. When they can't be read this raises: written back as "no
+    settings", the change would replace them all, and privacy by its default."""
+    try:
+        return read_runtime_override_payload(include_secrets=True, migrate_legacy=True)
+    except (OSError, CredentialBrokerError):
+        raise
+    except Exception as exc:   # its text may quote a saved key
+        raise SettingsFileError(f"the saved settings can't be read ({type(exc).__name__}), so the change isn't saved") from exc
 
 
 async def _look_up_keys(payload: Optional[dict] = None) -> None:

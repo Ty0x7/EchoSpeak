@@ -42,6 +42,7 @@ from api.deps import (
     _normalize_thread_id,
     _look_up_keys,
     _read_runtime_settings,
+    settings_to_change,
     _reconcile_discord_bot_runtime,
     _reconcile_heartbeat_runtime,
     _reconcile_privacy_runtime,
@@ -648,7 +649,7 @@ def _apply_settings_patch_inner(patch: dict) -> None:
     """Persist a settings patch and keep provider, port and open chats consistent."""
     from agent.model_runtime import is_known_local_default_url, local_provider_default_url
 
-    saved = _read_runtime_settings()
+    saved = settings_to_change()
     existing = _sanitize_incoming_settings(saved)
     if DAMAGED_COPY_KEY in saved and "privacy_mode" not in patch:   # still to be told: they haven't chosen a mode yet
         existing[DAMAGED_COPY_KEY] = saved[DAMAGED_COPY_KEY]
@@ -691,7 +692,10 @@ _AUTOCONFIG_LAST = 0.0
 
 def _local_setup_chosen() -> bool:
     """The user (or a previous auto-setup) already picked where models run."""
-    overrides = _read_runtime_settings() or {}
+    try:
+        overrides = settings_to_change()
+    except Exception:
+        return True   # what they chose can't be read now: nothing is chosen for them
     if "use_local_models" in overrides or _CREDENTIAL_REFS_KEY in overrides:   # saved keys that can't be read now
         return True
     local = overrides.get("local") if isinstance(overrides.get("local"), dict) else {}

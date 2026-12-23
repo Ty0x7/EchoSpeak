@@ -177,3 +177,79 @@ def test_lm_studio_only_stays_on_while_the_file_is_damaged():
     assert deps._is_lmstudio_only_enabled() is True
     SETTINGS_PATH.write_bytes(DAMAGED["half written"])
     assert deps._is_lmstudio_only_enabled() is True
+
+
+# ── a save starts from what is saved, or it doesn't happen ──
+def _one_failed_read(monkeypatch):
+    """The next read of the file fails, as with too many open files; the ones after it work."""
+    real, left = type(SETTINGS_PATH).read_bytes, [1]
+
+    def read_bytes(path):
+        if path == SETTINGS_PATH and left and left.pop():
+            raise OSError(24, "Too many open files")
+        return real(path)
+
+    monkeypatch.setattr(type(SETTINGS_PATH), "read_bytes", read_bytes)
+
+
+def _change_a_setting(client):
+    return client.put("/settings", json={"voice_read_aloud": True}).status_code
+
+
+def _change_the_heartbeat(client):
+    return client.post("/heartbeat", json={"heartbeat_interval": 45}).status_code
+
+
+def _remove_a_connector(client):
+    from agent.connector_gallery import remove_server
+
+    try:
+        remove_server("files")
+    except OSError:
+        return 500
+    return 200
+
+
+CHANGES = [_change_a_setting, _change_the_heartbeat, _remove_a_connector]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_made_while_the_file_cannot_be_read_replaces_nothing(client, monkeypatch, change):
+    from api.routes import channels, settings
+
+    async def ready(*_args):
+        return None
+
+    monkeypatch.setattr(channels, "_look_up_keys", ready)      # it reads the file too, and handles its own errors
+    monkeypatch.setattr(settings, "_look_up_keys", ready)
+    before = SETTINGS_PATH.read_bytes()
+    with monkeypatch.context() as patch:
+        _one_failed_read(patch)
+        assert change(client) == 500
+    assert SETTINGS_PATH.read_bytes() == before
+    config.reload()
+    assert in_use() == ("offline", "A", "ghp_fake")
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_to_settings_that_cannot_be_loaded_replaces_nothing(client, monkeypatch, change):
+    monkeypatch.setattr("config._migrate_v10_defaults", _fail)
+    before = SETTINGS_PATH.read_bytes()
+    assert change(client) == 500
+    assert SETTINGS_PATH.read_bytes() == before and in_use() == ("offline", "A", "ghp_fake")
+
+
+def test_removing_a_connector_keeps_the_notice_about_a_damaged_file(client):
+    SETTINGS_PATH.write_bytes(DAMAGED["half written"])
+    config.__dict__.update(Config().__dict__)
+    assert _remove_a_connector(client) == 200
+    assert config.privacy_mode == "offline" and "damaged" in config.settings_notice
+
+
+def test_no_model_is_chosen_for_the_owner_while_their_choice_cannot_be_read(monkeypatch):
+    from api.routes import settings
+
+    monkeypatch.setattr(settings, "CLOUD_PROVIDERS", ())
+    with monkeypatch.context() as patch:
+        _one_failed_read(patch)
+        assert settings._local_setup_chosen() is True

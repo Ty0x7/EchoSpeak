@@ -71,16 +71,19 @@ def gallery() -> list[dict[str, Any]]:
 def remove_server(name: str) -> None:
     """Take a connector out: its saved sign-in, its pin and its settings entry."""
     from agent import mcp_trust
-    from api.deps import _read_runtime_settings
+    from api.deps import settings_to_change
     from api.routes.settings import _sanitize_incoming_settings
-    from config import config, write_runtime_override_payload
+    from config import DAMAGED_COPY_KEY, config, write_runtime_override_payload
 
+    saved = settings_to_change()   # first: when it can't be read, nothing is taken out
     raw = _servers().get(name)
     url = str((raw or {}).get("url") or (raw or {}).get("endpoint") or "").strip() if isinstance(raw, dict) else ""
     if url:
         from agent import mcp_oauth
         mcp_oauth.sign_out(url)
-    existing = _sanitize_incoming_settings(_read_runtime_settings())
+    existing = _sanitize_incoming_settings(saved)
+    if DAMAGED_COPY_KEY in saved:
+        existing[DAMAGED_COPY_KEY] = saved[DAMAGED_COPY_KEY]
     if isinstance(existing.get("mcp_servers"), dict):
         existing["mcp_servers"].pop(name, None)
     write_runtime_override_payload(existing)
