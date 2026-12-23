@@ -467,6 +467,20 @@ def _long_job(rounds: int) -> tuple[dict[str, Any], Reviewer]:
     return scripts, Reviewer([more] * (rounds - 1) + [{"done": True, "summary": "All parts written."}])
 
 
+def test_groups_from_before_start_at_15_and_a_choice_stays(tmp_path):
+    """Every room used to be saved with 30, chosen or not. 15 and 60 were choices, and so is a 30 from now on."""
+    from agent.lean.rooms import RoomStore
+
+    path = tmp_path / "rooms.json"
+    rows = [{"id": f"r{n}", "name": "Team", "agent_ids": ["echo", "forge"], "thread_id": f"t{n}", "max_messages": n} for n in (8, 15, 30, 60)]
+    path.write_text(json.dumps({"version": 1, "rooms": rows}))
+    store = RoomStore(path)
+    assert {r.id: r.max_messages for r in store.list()} == {"r8": 8, "r15": 15, "r30": 15, "r60": 60}
+    assert store.update("r30", max_messages=30).max_messages == 30
+    assert RoomStore(path).get("r30").max_messages == 30
+    assert store.update("r8", max_messages=8).max_messages == 15
+
+
 def test_local_members_have_no_turn_limit(monkeypatch):
     scripts, reviewer = _long_job(40)
     session, _ = _session(monkeypatch, scripts, reviewer, Project(), cap=15)

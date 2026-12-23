@@ -28,7 +28,7 @@ from agent.lean import chat_run as chat_run_mod
 from agent.lean import session_logs
 from agent.lean.prompt import build_system_prompt, request_context, request_note
 from agent.lean.provider import ChatClient, reasoning_effort_for, resolve_endpoint
-from agent.lean.rooms import Room, get_room_store, mentioned_agents
+from agent.lean.rooms import DEFAULT_TURNS, Room, get_room_store, mentioned_agents
 from agent.lean.coding import coding_tools, project_overview
 from agent.integrations import integration_tools
 from agent.lean.computer import tools as computer_tools
@@ -46,10 +46,8 @@ Emit = Callable[[dict[str, Any]], None]
 MAX_DELEGATION_DEPTH = 2
 # Handoffs one user message may trigger in total, across all agents.
 MAX_HANDOFFS_PER_MESSAGE = 6
-# Work-together groups: opinions before the team must commit to tasks, and the
-# default turn budget when a room still carries an old "messages" cap (≤ 12).
+# Work-together groups: opinions before the team must commit to tasks.
 MAX_DISCUSS_TURNS = 3
-DEFAULT_WORK_TURNS = 30
 # How many agents answer one message when several are called by name or with @all.
 MAX_RESPONDERS = 4
 # Bookkeeping tools: calling them is not evidence that work got done.
@@ -1100,7 +1098,7 @@ class LeanSession:
     def _turn_budget(self) -> int:
         cap = int(self.room.max_messages or 0) if self.room else 0
         # Rooms made before 10.0.4 stored a talk cap of 4–8 messages; give those the default budget.
-        return cap if cap > 12 else DEFAULT_WORK_TURNS
+        return cap if cap > 12 else DEFAULT_TURNS
 
     def _is_paid(self, persona: AgentPersona) -> bool:
         try:

@@ -34,6 +34,10 @@ describe("the turn limit of a group that works together", () => {
     expect(one.header).toContain("at most 15 paid turns");
     expect(show([agent("a", "Echo"), agent("b", "Glados", "lmstudio")], "openai").dialog).toContain("Echo uses a paid model:");
   });
+  it("starts at 15", () => {
+    const fresh = renderToStaticMarkup(<RoomDialog room={{ ...room, max_messages: undefined }} agents={[agent("a", "Echo", "anthropic"), agent("b", "Glados")]} onClose={() => {}} onSave={async () => {}} />);
+    expect(fresh).toMatch(/<option[^>]*selected[^>]*>at most 15 turns/);
+  });
   it("ignores agents who are not in the group", () => {
     expect(show([agent("a", "Echo"), agent("b", "Glados"), agent("c", "Ada", "xai")], "lmstudio").limit).toBe(false);
   });

@@ -177,7 +177,7 @@ export function AgentEditor({
   );
 }
 
-const turnLimit = (room: LeanRoom | null) => (room?.max_messages && room.max_messages > 12 ? room.max_messages : 30);
+const turnLimit = (room: LeanRoom | null) => (room?.max_messages && room.max_messages > 12 ? room.max_messages : 15);
 
 /** Members whose turns cost money: their own model is a paid cloud one, or they follow the app's default and that is. */
 export const paidMembers = (members: LeanPersona[], defaultProvider = "") =>

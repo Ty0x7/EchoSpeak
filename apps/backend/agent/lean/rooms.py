@@ -22,6 +22,10 @@ from config import DATA_DIR
 _STORE_PATH = Path(DATA_DIR) / "lean" / "rooms.json"
 
 
+# How many turns members on a paid model get per message in a "Work together" group, until the owner picks another number.
+DEFAULT_TURNS = 15
+
+
 class Room(BaseModel):
     id: str
     name: str
@@ -34,9 +38,9 @@ class Room(BaseModel):
     last_preview: str = ""
     # "reply": the chosen agent(s) answer once. "discussion" (shown as "Work
     # together"): the team discusses, assigns tasks, does them and keeps going
-    # until the goal is verified done. max_messages is that mode's turn budget.
+    # until the goal is verified done. max_messages limits the turns of members on a paid model.
     mode: str = "reply"
-    max_messages: int = 30
+    max_messages: int = DEFAULT_TURNS
 
 
 ROOM_MODES = {"reply", "discussion"}
@@ -53,8 +57,8 @@ def _clean_cap(value: Any) -> int:
     try:
         cap = int(value)
     except (TypeError, ValueError):
-        return 30
-    return 30 if cap <= 12 else min(60, cap)
+        return DEFAULT_TURNS
+    return DEFAULT_TURNS if cap <= 12 else min(60, cap)
 
 
 class RoomStore:
@@ -64,8 +68,12 @@ class RoomStore:
         self._rooms: dict[str, Room] = {}
         if path.exists():
             try:
-                for row in json.loads(path.read_text(encoding="utf-8")).get("rooms") or []:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                for row in saved.get("rooms") or []:
                     room = Room(**row)
+                    # Until 23 December 2026 (version 1) every room was saved with 30, chosen or not.
+                    if int(saved.get("version") or 1) < 2 and room.max_messages == 30:
+                        room.max_messages = DEFAULT_TURNS
                     self._rooms[room.id] = room
             except Exception:
                 self._rooms = {}
@@ -73,7 +81,7 @@ class RoomStore:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
-        temp.write_text(json.dumps({"version": 1, "rooms": [r.model_dump() for r in self._rooms.values()]}, indent=2, ensure_ascii=False), encoding="utf-8")
+        temp.write_text(json.dumps({"version": 2, "rooms": [r.model_dump() for r in self._rooms.values()]}, indent=2, ensure_ascii=False), encoding="utf-8")
         atomic_replace(temp, self.path)
 
     def list(self) -> list[Room]:
@@ -94,7 +102,7 @@ class RoomStore:
                     return room.model_copy()
         return None
 
-    def create(self, *, name: str, agent_ids: list[str], kind: str = "group", mode: str = "reply", max_messages: int = 30) -> Room:
+    def create(self, *, name: str, agent_ids: list[str], kind: str = "group", mode: str = "reply", max_messages: int = DEFAULT_TURNS) -> Room:
         from agent.threads import get_thread_manager
 
         agent_ids = [a for a in dict.fromkeys(str(x).strip() for x in agent_ids) if a]
