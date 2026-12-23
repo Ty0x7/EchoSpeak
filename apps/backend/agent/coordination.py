@@ -99,6 +99,18 @@ def policy_snapshot() -> dict:
     return {"privacy": privacy.mode(), "flags": {flag: bool(getattr(config, flag.lower(), False)) for flag in sorted(flags)}}
 
 
+def policy_changed(saved: dict) -> bool:
+    """Has a safety setting changed since ``saved``? Tools register when the first agent starts, so right after a
+    restart the snapshot lists fewer switches. One that is only not listed yet is read from the settings; a switch
+    with another value, or one that did not exist when the approval was saved, still counts as a change."""
+    from config import config
+    now, before = policy_snapshot(), saved.get("flags") or {}
+    flags = dict(now.get("flags") or {})
+    for flag in before:
+        flags.setdefault(flag, bool(getattr(config, flag.lower(), False)))
+    return now.get("privacy") != saved.get("privacy") or flags != before
+
+
 def _resource(tool: str, work: dict) -> str:
     """What a writing action reserves. There is one desktop (mouse, keyboard, focus); writes are
     scoped to the work's project, or to its own chat when it has none. Review R2: every project-less
@@ -930,7 +942,7 @@ class Coordinator:
             record = data["approvals"].get(approval_id)
             if not record or record["principal"] != principal or record["status"] != "pending":
                 raise KeyError("Approval is unavailable")
-            if decision == "allow" and (time.time() > record["expires_at"] or (not rechecked and record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", ""))) or record["policy"] != policy_snapshot()):
+            if decision == "allow" and (time.time() > record["expires_at"] or (not rechecked and record["snapshot"] != operation_snapshot(record["tool"], record["args"], record.get("base_path", ""))) or policy_changed(record["policy"])):
                 raise PermissionError("Approval is stale; inspect and request a fresh action")
             record["status"] = "approved" if decision == "allow" else "denied"
             row = data["works"][record["work_id"]]
@@ -951,16 +963,24 @@ class Coordinator:
     def consume_approval(self, context, tool, args) -> bool:
         base_path = self.get(context.work_id, principal=context.principal)["provenance"].get("project_root", "")
         snapshot = operation_snapshot(tool, args, base_path)
-        policy = policy_snapshot()
         def change(data):
             for record in data["approvals"].values():
                 if record["work_id"] == context.work_id and record["status"] == "approved" and record["tool"] == tool and record["snapshot"] == snapshot:
-                    if time.time() > record["expires_at"] or record["policy"] != policy:
+                    if time.time() > record["expires_at"] or policy_changed(record["policy"]):
                         raise PermissionError("Approved action became stale")
                     record["status"] = "consumed"
                     return True
             return False
         return self._tx(change)
+
+    def allowed_action(self, work_id, *, principal="owner") -> dict:
+        """The action the owner allowed after its turn had ended (a restart). The turn that carries the work on does it."""
+        with self.store._lock:
+            data = self._read()
+        self._work(data, work_id, principal)
+        found = [r for r in data["approvals"].values() if r["work_id"] == work_id and r["status"] == "approved"
+                 and time.time() <= r["expires_at"]]
+        return copy.deepcopy(max(found, key=lambda r: r["created_at"])) if found else {}
 
     def retire_approval(self, approval_id) -> None:
         """An Allow whose call is over, used or not: it must not cover the same call again."""

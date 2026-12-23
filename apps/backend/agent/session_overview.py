@@ -65,9 +65,11 @@ def _waiting() -> dict[str, list[str]]:
     """session id -> kinds of cards waiting on the owner there ("question" or "approval")."""
     out: dict[str, list[str]] = {}
     try:
-        from agent.lean.approvals import get_approval_broker
+        from agent.lean.approvals import waiting_cards
 
-        for row in get_approval_broker().pending_for(""):
+        for row in waiting_cards():
+            if row.get("recovered") and (row["expired"] or not row["open"]):
+                continue  # an answer would no longer do anything
             kind = "question" if row.get("kind") == "question" or row.get("tool") == "ask_user" else "approval"
             out.setdefault(str(row.get("session_id") or ""), []).append(kind)
     except Exception:

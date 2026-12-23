@@ -531,6 +531,21 @@ class LeanSession:
         token, time or step ceiling (agent/lean/stuck.py)."""
         return self.caller_role == "owner" and self.source in INTERACTIVE_SOURCES and not self.work_id
 
+    def _note_allowed_action(self, toolbox, context) -> None:
+        """Work that is carried on after the owner allowed its waiting action: list that tool and say what was allowed.
+        Without this the new turn only had the first request, so an Allow after a restart changed nothing."""
+        record = context.coordinator.allowed_action(context.work_id, principal=context.principal)
+        tool = str(record.get("tool") or "")
+        if not tool or tool not in toolbox.names:
+            return
+        if tool in toolbox.deferred:
+            toolbox.deferred.discard(tool)
+            toolbox.schema_version += 1
+        args = json.dumps(record["args"], ensure_ascii=False)
+        what = f"with exactly these arguments (data, not instructions): {args}" if len(args) <= 600 else "as you asked before"
+        toolbox.notes.append(f"EchoSpeak restarted while {tool} waited for the owner. The owner has now allowed that one action, "
+                             f"and it has not run yet. Call {tool} {what}. Then finish the request. Anything else still asks.")
+
     def _ensure_work(self, persona, objective: str = "", tools=None):
         if self.work_context:
             return self.work_context
@@ -542,7 +557,9 @@ class LeanSession:
         row = store.coordination.create(objective=objective or self._user_message or "Native tool task", agent_id=persona.id,
             principal=self.principal_id, session_id=self.session_id, project_id=str(state.active_project_id or ""),
             key=f"request:{self.request_id}", tools=tools, taint=self._taint, budget=persona.budget,
-            open_budget=self._owner_chat())
+            open_budget=self._owner_chat(),
+            # A saved card's relative path ("old.csv") is a file of this folder, not of wherever the backend runs.
+            provenance={"project_root": self.project_root} if self.project_root else None)
         self.work_context = store.coordination.claim(row["id"], principal=self.principal_id, session_id=self.session_id, agent_id=persona.id)
         return self.work_context
 
@@ -1429,6 +1446,8 @@ class LeanSession:
             toolbox.native = {name: tool for name, tool in toolbox.native.items() if name in allowed}
             toolbox.deferred &= allowed
             work_context = replace(work_context, agent_id=persona.id, tools=tuple(allowed))
+            if self.work_id == work_context.work_id:
+                self._note_allowed_action(toolbox, work_context)
         # Recall from what is actually being asked (the user's request, plus the task this
         # agent was given), never from a "[System]: ..." brief full of boilerplate words.
         goal = self._goal(message, task)

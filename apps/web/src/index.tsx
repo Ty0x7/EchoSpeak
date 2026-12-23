@@ -74,6 +74,7 @@ import { globalCss } from "./app/globalCss";
 import { useProviderSettings } from "./dashboard/useProviderSettings";
 import { useVoice } from "./dashboard/useVoice";
 import { projectSessionHistory } from "./dashboard/historyProjection";
+import { WaitingCards } from "./dashboard/WaitingCards";
 import { ComposerInput } from "./dashboard/ComposerInput";
 import { WelcomeTypewriter } from "./dashboard/WelcomeTypewriter";
 import { WelcomeTitle } from "./dashboard/WelcomeTitle";
@@ -1743,7 +1744,8 @@ export const Dashboard: React.FC<{
     return () => { alive = false; stopWatching(); window.removeEventListener("focus", onFocus); };
   }, [apiBase]);
   const unifiedLayout = assistantMode === "unified" && overviewRows !== null;
-  const overviewKey = `${threads.length}:${threads.map(t => t.id + t.name + t.messageCount).join("|").length}:${rooms.length}:${[...inFlightSessionIds].join(",")}:${activeProjectId}`;
+  const [overviewTick, setOverviewTick] = useState(0);
+  const overviewKey = `${overviewTick}:${threads.length}:${threads.map(t => t.id + t.name + t.messageCount).join("|").length}:${rooms.length}:${[...inFlightSessionIds].join(",")}:${activeProjectId}`;
   useEffect(() => {
     if (assistantMode !== "unified") return;
     let alive = true;
@@ -2398,6 +2400,8 @@ export const Dashboard: React.FC<{
                     timeline={timeline} live={lean.live} providerInfo={providerInfo}
                     onQuickReply={(text) => void sendText(text)}
                     onLeanApproval={decideLeanApproval}
+                    waiting={<WaitingCards apiBase={apiBase} sessionId={activeThreadId} streaming={streaming} status={openRow?.status} agents={agents}
+                      onChanged={session => { setOverviewTick(tick => tick + 1); if (session === activeThreadIdRef.current) void loadHistory(session); }} />}
                     actions={{ ...(environment === "chat" && mainPage === "chat" ? { agentTargets: agents.map(agent => ({ id: agent.id, name: agent.name })), onSendToAgent: (message: Message, agentId: string) => void sendToAgent(message, agentId) } : {}), onRevise: reviseMessage, onRead: readMessage, onFeedback: (message, value, note) => leanClient.feedback(message.executionId || "", value, note || "", message.lean?.agent?.id || ""), readingId: speaking ? readingId : "", actionBusy: messageActionBusy }}
                     voiceStage={voiceConversationMode ? <VoiceStage apiBase={apiBase} phase={voicePhase} notice={voiceNotice} listening={listening} speaking={speaking} streaming={streaming} native={nativeLiveVoice} level={voiceInputLevel} tool={activityItems.find(item => item.status === "running")?.label || ""} online={Boolean(backendOnline)} onListen={() => { if (streaming) stopActiveTurn(); void start(); }} onPause={pauseVoice} onEnd={toggleVoiceMode} onSettings={openVoiceSettings} /> : undefined}
                   />

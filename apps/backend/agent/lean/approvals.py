@@ -849,3 +849,28 @@ _BROKER = ApprovalBroker()
 
 def get_approval_broker() -> ApprovalBroker:
     return _BROKER
+
+
+def waiting_cards(session_id: str = "") -> list[dict[str, Any]]:
+    """Every approval and question the owner hasn't answered: the ones a running turn waits on, then the ones saved
+    with their work that nobody is waiting on any more (EchoSpeak restarted, the card timed out, or an unattended run
+    left it for the owner). A saved one is ``open`` while an answer still leads somewhere: its work waits for a card
+    and its own turn has ended. ``expired`` means it can't be allowed any more, only declined."""
+    from agent.state import get_state_store
+
+    cards = get_approval_broker().pending_for(session_id)
+    live = {card["id"] for card in cards}
+    coordination = get_state_store().coordination
+    left = [r for r in coordination.view("approvals") if r["status"] == "pending" and r["id"] not in live
+            and (not session_id or r["session_id"] == session_id)]
+    if not left:
+        return cards
+    works = {w["id"]: w["status"] for w in coordination.view("works")}
+    attempts = {a["id"]: a["status"] for a in coordination.view("attempts")}
+    for record in left:
+        cards.append({
+            **record, "kind": record.get("kind", "tool"), "decision": "", "grantable": False, "persistable": False,
+            "recovered": True, "expired": time.time() > float(record.get("expires_at") or 0),
+            "open": (works.get(record["work_id"]) in {"waiting_approval", "waiting_input"}
+                     and attempts.get(record["attempt_id"]) != "running")})
+    return cards
