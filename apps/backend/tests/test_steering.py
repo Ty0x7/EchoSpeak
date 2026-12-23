@@ -192,6 +192,30 @@ def test_steer_route_needs_a_running_turn_in_that_session(monkeypatch):
     assert result["steered"] and steering.pending("steer")[0]["text"] == "focus on price"
 
 
+def test_a_claimed_follow_up_can_go_back_to_the_front(tmp_path, monkeypatch):
+    """The app claimed it, then another chat was opened before it could start."""
+    import asyncio
+
+    import api.routes.chat as chat_routes
+    from agent.state import StateStore
+
+    store = StateStore(tmp_path / "s")
+    monkeypatch.setattr(chat_routes, "get_state_store", lambda: store)
+
+    def put(message, request_id, **extra):
+        asyncio.run(chat_routes.queue_query(chat_routes.QueryQueueRequest(
+            thread_id="t", message=message, client_request_id=request_id, **extra)))
+
+    for n in range(100):  # a full queue: going back must not push another one out
+        put(f"m{n}", f"q{n}")
+    item = asyncio.run(chat_routes.claim_queued_query("t"))["item"]
+    put("added meanwhile", "late")
+    for _ in range(2):  # a retried POST: no duplicate
+        put(item["message"], item["client_request_id"], first=True)
+    messages = [row["message"] for row in StateStore(tmp_path / "s").list_queued_turns("t")]
+    assert messages == [*(f"m{n}" for n in range(100)), "added meanwhile"]
+
+
 def test_queue_routes_edit_and_remove_by_client_id(tmp_path, monkeypatch):
     import asyncio
 

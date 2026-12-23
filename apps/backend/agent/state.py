@@ -1739,7 +1739,9 @@ class StateStore:
         *,
         message: str,
         client_request_id: str,
+        first: bool = False,
     ) -> dict[str, Any]:
+        """Add a follow-up. ``first`` puts back one that was claimed but couldn't start."""
         key = str(thread_id or "default").strip() or "default"
         text = str(message or "").strip()
         request_id = str(client_request_id or "").strip()
@@ -1764,7 +1766,8 @@ class StateStore:
                 "client_request_id": request_id[:128],
                 "created_at": time.time(),
             }
-            state.queued_turns = [*list(state.queued_turns or []), item][-100:]
+            pending = list(state.queued_turns or [])
+            state.queued_turns = [item, *pending] if first else [*pending, item][-100:]
             state.updated_at = time.time()
             self._thread_state[key] = state
             self._persist_thread_state()

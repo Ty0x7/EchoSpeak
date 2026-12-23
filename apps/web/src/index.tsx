@@ -32,6 +32,7 @@ import { ChatFollower, distanceFromBottom, innerScrollerTakes } from "./app/chat
 import { isLeanEvent } from "./lean/liveReducer";
 import { useLeanLive } from "./lean/useLeanLive";
 import { FollowUpQueue, useFollowUps } from "./lean/FollowUps";
+import { startFollowUp } from "./lean/startFollowUp";
 import { LiveStatusPill } from "./lean/LiveStatus";
 import { TaskStrip } from "./lean/TaskStrip";
 import { leanApi } from "./lean/api";
@@ -1023,7 +1024,8 @@ export const Dashboard: React.FC<{
       followerRef.current.reset(true, chatScrollRef.current || undefined);
       scrollChatToBottom(true);
     }
-    if (!recovery && !overrideText) setInput("");
+    // A follow-up, quick reply or retry sends its own text: what is being typed stays.
+    if (!recovery && (!overrideText || voiceTranscript)) setInput("");
 
     const clampContext = (t: string, n: number) => {
       const s = (t || "").replace(/\s+/g, " ").trim();
@@ -1059,7 +1061,7 @@ export const Dashboard: React.FC<{
       streamThreadId,
       (projectionRevisionRef.current.get(streamThreadId) || 0) + 1,
     );
-    if (!recovery) { appendTurnMessage(userMsg); setInput(""); }
+    if (!recovery) appendTurnMessage(userMsg);
     setStreaming(true);
     lean.start(runRequestId, streamThreadId);
     setMention(null);
@@ -1325,16 +1327,7 @@ export const Dashboard: React.FC<{
           void followUps.refresh(streamThreadId);
           if (followUps.isPaused(streamThreadId)) return;
           try {
-            const response = await fetch(
-              `${apiBase}/query/queue/claim?thread_id=${encodeURIComponent(streamThreadId)}`,
-              { method: "POST" },
-            );
-            if (!response.ok) return;
-            const payload = await response.json();
-            const message = String(payload?.item?.message || "").trim();
-            if (payload?.claimed && message && activeThreadIdRef.current === streamThreadId) {
-              void sendText(message);
-            }
+            await startNextFollowUp(streamThreadId);
           } catch {
             // The durable queue remains available for the next idle reconnect.
           }
@@ -1342,6 +1335,12 @@ export const Dashboard: React.FC<{
       }
     }
   };
+
+  const startNextFollowUp = (session: string, force = false) => startFollowUp({
+    apiBase, session, force,
+    canStart: () => activeThreadIdRef.current === session && !streamControllersRef.current.has(session),
+    send: (message) => void sendText(message),
+  });
 
   const recoveredRunsRef = useRef(new Set<string>());
   useEffect(() => {
@@ -1393,12 +1392,7 @@ export const Dashboard: React.FC<{
     const session = activeThreadIdRef.current || activeThreadId;
     followUps.resume(session);
     try {
-      // force: Run next is the owner's explicit go-ahead after Stop.
-      const response = await fetch(`${apiBase}/query/queue/claim?thread_id=${encodeURIComponent(session)}&force=true`, { method: "POST" });
-      if (!response.ok) return;
-      const payload = await response.json();
-      const message = String(payload?.item?.message || "").trim();
-      if (payload?.claimed && message && activeThreadIdRef.current === session) void sendText(message);
+      await startNextFollowUp(session, true);
     } finally {
       void followUps.refresh(session);
     }
@@ -1418,27 +1412,16 @@ export const Dashboard: React.FC<{
   useEffect(() => {
     const sessionId = String(activeThreadId || "").trim();
     if (!sessionId || streaming || streamControllersRef.current.has(sessionId)) return;
-    let cancelled = false;
     const resumeQueued = async () => {
       void followUps.refresh(sessionId);
       if (followUps.isPaused(sessionId)) return;
       try {
-        const response = await fetch(
-          `${apiBase}/query/queue/claim?thread_id=${encodeURIComponent(sessionId)}`,
-          { method: "POST" },
-        );
-        if (!response.ok || cancelled) return;
-        const payload = await response.json();
-        const message = String(payload?.item?.message || "").trim();
-        if (payload?.claimed && message && activeThreadIdRef.current === sessionId) {
-          void sendText(message);
-        }
+        await startNextFollowUp(sessionId);
       } catch {
         // Persisted input remains queued until the Session is idle again.
       }
     };
     void resumeQueued();
-    return () => { cancelled = true; };
     // sendText intentionally follows the current render's exact Session state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeThreadId, apiBase, streaming]);
