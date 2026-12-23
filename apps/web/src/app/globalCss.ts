@@ -1253,39 +1253,13 @@ export const globalCss = `
            min-width: 0;
            overflow: visible;
          }
-         /* Session strip + textarea share one column so edges always line up */
+         /* The rows of the message box share one column so edges always line up */
          .composer-input-stack {
            flex: 1 1 auto;
            min-width: 0;
            display: flex;
            flex-direction: column;
            gap: 0;
-         }
-         .session-folder-strip {
-           display: inline-flex;
-           align-items: center;
-           flex-wrap: wrap;
-           gap: 12px;
-           width: fit-content;
-           max-width: 100%;
-           box-sizing: border-box;
-           padding: 5px 10px;
-           margin: 0;
-           font-size: 10px;
-           line-height: 1.3;
-           color: rgba(var(--es-ink-rgb), 0.48);
-           font-family: 'JetBrains Mono', ui-monospace, monospace;
-           border: 1px solid rgba(var(--es-edge-rgb), calc(0.1 * var(--es-edge-k)));
-           border-bottom: none;
-           background: rgba(var(--es-shade-rgb), calc(0.5 * var(--es-shade-k)));
-           border-radius: 3px 3px 0 0;
-           position: relative;
-           z-index: 1;
-         }
-         .session-folder-strip.is-drop-active {
-           border-color: rgba(var(--es-edge-rgb), calc(0.65 * var(--es-edge-k)));
-           border-style: dashed;
-           background: rgba(var(--es-wash-rgb), calc(0.07 * var(--es-wash-k)));
          }
          .input-field {
            box-sizing: border-box;

@@ -99,6 +99,8 @@ def admitted(function):
     @functools.wraps(function)
     def call(*args, **kwargs):
         from agent.coordination import current
+        if args and hasattr(args[0], "partial"):
+            args[0].partial = None      # the last call's cost: a call refused by the checks below has none of its own
         context = current()
         if context:
             context.coordinator.check(context)

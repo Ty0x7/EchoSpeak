@@ -28,7 +28,9 @@ def branch_before_prompt(session_id: str, *, execution_id: str = "", request_id:
             raise ValueError("A previous turn is still running. Wait for it before branching.")
         room = get_room_store().by_thread(session_id)
         if room:
-            target_room = get_room_store().create(name=f"{room.name} · branch", agent_ids=room.agent_ids,
+            # An agent has many chats, so its branch is named after the chat, not after the agent. A group is its name.
+            title = room.name if room.kind == "group" else source.title or room.name
+            target_room = get_room_store().create(name=f"{title[:50]} · branch", agent_ids=room.agent_ids,
                                                  kind=room.kind, mode=room.mode, max_messages=room.max_messages)
             target = manager.get_thread(target_room.thread_id)
         else:

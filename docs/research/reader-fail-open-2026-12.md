@@ -1,6 +1,6 @@
 # A safety reader that thinks can fail open: the attack test, December 2026
 
-The report behind the draft Echo Research post `apps/web/content/research/drafts/2026-12-15-reader-fails-open.md`.
+The report behind the Echo Research post `apps/web/content/research/2026-12-15-reader-fails-open.md`.
 Every number in the post is here, with the file it was counted from. Issue #312 and PRs #315 and #331 hold the change;
 [v11.18.4](../releases/v11.18.4.md) is the release that shipped it.
 

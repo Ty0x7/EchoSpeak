@@ -376,6 +376,10 @@ def with_hints(models: list[ModelInfo], vram_mib: int = 0, current: tuple[str, s
     return models
 
 
+def settings_answer(client: Client) -> dict:
+    return client.get("/settings") or {}
+
+
 def find_model(models: list[ModelInfo], name: str, provider: str = "", prefer: str = "") -> Optional[ModelInfo]:
     """The connected model with this name (any case); the ``prefer`` provider's one when two servers have it."""
     hits = [m for m in models if m.name.casefold() == name.casefold() and (not provider or m.provider == provider)]
@@ -383,7 +387,12 @@ def find_model(models: list[ModelInfo], name: str, provider: str = "", prefer: s
 
 
 def settings_of(client: Client) -> dict:
-    return (client.get("/settings") or {}).get("settings") or {}
+    return settings_answer(client).get("settings") or {}
+
+
+def settings_notice(data: dict) -> str:
+    """What the owner must know about their settings file itself (damaged, or not loaded), or ''."""
+    return next((str(row.get("message") or "") for row in data.get("issues") or [] if row.get("key") == "settings_file"), "")
 
 
 def model_saved(client: Client) -> tuple[bool, int]:

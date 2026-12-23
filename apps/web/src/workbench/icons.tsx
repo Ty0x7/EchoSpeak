@@ -11,8 +11,8 @@ export function WorkbenchIcon({ kind }: { kind: string }) {
     browser: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c6 5 6 13 0 18-6-5-6-13 0-18" /></>,
     pull_requests: <><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="19" r="2" /><path d="M6 7v10m8-14 4 4-4 4m4-4v10" /></>,
     usage: <path d="M5 20v-6m7 6V4m7 16V9" />,
+    screen: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></>,
     device: <><rect x="5" y="2" width="14" height="20" rx="2" /><path d="M10 18h4" /></>,
-    linked_prs: <><path d="m9 15 6-6m-8 3-2 2a4 4 0 0 0 6 6l2-2m-2-12 2-2a4 4 0 0 1 6 6l-2 2" /></>,
     research: <><path d="M4 5h7v15H4zm7 0h9v15h-9M7 9h1m7 0h2m-2 4h2" /></>,
     activity: <path d="M2 12h5l3-8 4 16 3-8h5" />,
   };

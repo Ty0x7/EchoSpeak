@@ -201,6 +201,16 @@ class ThreadManager:
             logger.info(f"Thread created: {tid} ({title})")
             return thread
 
+    def add_missing(self, found: List[ThreadInfo]) -> int:
+        """List conversations that are saved but have no entry here. An entry that exists is never changed."""
+        with self._lock:
+            new = {thread.thread_id: thread for thread in found if thread.thread_id not in self._threads}
+            if new:
+                self._threads.update(new)
+                self._save()
+                logger.info("Listed {} saved conversation(s) that had no entry", len(new))
+            return len(new)
+
     def get_thread(self, thread_id: str) -> Optional[ThreadInfo]:
         """Get thread info by ID."""
         with self._lock:

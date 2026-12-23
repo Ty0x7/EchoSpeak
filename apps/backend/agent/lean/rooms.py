@@ -113,17 +113,47 @@ class RoomStore:
         return room.model_copy()
 
     def direct(self, agent_id: str, name: str) -> Room:
-        """An agent's one-to-one conversation with the owner, created the first time it's needed.
+        """The conversation where an agent messages the owner (check-ins, notes from other agents).
 
-        This is the agent's "contact" in Agents: where the owner messages it and where it
-        messages the owner (check-ins, reminders).
+        An agent can have many conversations with the owner. This is the oldest one that was used, so its own
+        messages keep landing in one place and never in a new chat the owner opened and left empty. It is
+        created the first time it's needed.
         """
         with self._lock:
-            found = next((room for room in self._rooms.values()
-                          if room.kind == "direct" and room.agent_ids == [agent_id]), None)
+            own = [room for room in self._rooms.values() if room.kind == "direct" and room.agent_ids == [agent_id]]
+            found = min(own, key=lambda room: (not room.last_message_at, room.created_at), default=None)
             if found is not None:
                 return found.model_copy()
             return self.create(name=name, agent_ids=[agent_id], kind="direct")
+
+    def answer_with(self, thread_id: str, agent_id: str, name: str = "") -> Optional[Room]:
+        """Choose who answers in a conversation that already exists: one agent, or "" for the owner's own chat.
+
+        The caller checks that nothing was said there yet (api/routes/lean.py). The conversation itself, its
+        project and its settings stay as they are; only who answers changes.
+        """
+        with self._lock:
+            before = dict(self._rooms)
+            room = next((r for r in before.values() if r.thread_id == thread_id), None)
+            if room is not None and room.kind != "direct":
+                raise ValueError("A group chat's members are changed in the group")
+            if not agent_id:
+                if room is None:
+                    return None
+                del self._rooms[room.id]
+            elif room is not None:
+                room = room.model_copy(update={"agent_ids": [agent_id], "name": name[:60] or room.name, "updated_at": time.time()})
+                self._rooms[room.id] = room
+            else:
+                room = Room(id=f"room_{uuid.uuid4().hex[:10]}", name=name[:60] or agent_id, kind="direct",
+                            agent_ids=[agent_id], thread_id=thread_id)
+                self._rooms[room.id] = room
+            try:
+                self._save()
+            except Exception:
+                self._rooms = before
+                raise
+            return room.model_copy() if agent_id else None
 
     def update(
         self,
@@ -191,17 +221,51 @@ def get_room_store() -> RoomStore:
 
 
 _MENTION = re.compile(r"(?<![\w@])@([A-Za-z][\w-]{0,39})")
-# Plain-language ways of addressing the whole group, treated like @all.
+# Plain-language ways of addressing the whole group, treated like @all. "Everyone" only when it speaks to the
+# group: "write an email to everyone on the list" is a job for one agent, not a call to all of them.
+_ALL = r"(?:everyone|everybody)"
+_REPLY = (r"(?:answer|reply|respond|say|give|share|introduce|vote|pick|tell|weigh\s+in|chime\s+in|help|think|agree|explain|"
+          r"suggest|check|look)")
+_START = r"(?:^|[.!?\n][ \t]*)"
 _EVERYONE = re.compile(
-    r"\b(each of you|all of you|every one of you|you all|y'?all|everyone|everybody|both of you|all three of you)\b",
+    r"\b(?:each of you|all of you|every one of you|you all|y'?all|both of you|all three of you)\b"
+    # "Everyone, quick vote", "Everyone please answer", "Everyone what do you think?"
+    rf"|{_START}{_ALL}(?=\s*(?:[,:;!?.\u2013\u2014-]|$)|\s+(?:please\s+)?(?:what|how|should|{_REPLY})\b)"
+    # "Hi everyone!", "Hey everyone what do you think", not "hello to everyone" or "thanks everyone on the list"
+    rf"|\b(?:hi|hey|hello|ok|okay|alright|thanks|thank you|welcome|morning|afternoon|evening)\s+{_ALL}\b"
+    r"(?!\s+(?:who|on|in|at|from|for)\b)"
+    # "What do you think, everyone?"
+    rf"|,\s*{_ALL}[\s.!?]*$"
+    # "What does everyone think?", "Can everyone introduce themselves?", "I want everyone to weigh in"
+    rf"|\b(?:does|do|would|did)\s+{_ALL}(?:\s+here)?\s+(?:think|say|suggest|recommend|prefer)\b"
+    rf"|\b(?:can|could|will|would|should|let|please)\s+{_ALL}(?:\s+(?:here|please))?\s+{_REPLY}\b"
+    rf"|\b(?:want|need|like)\s+{_ALL}(?:\s+here)?\s+to\s+{_REPLY}\b"
+    # "How is everyone doing?", "What's everyone's opinion?"
+    rf"|\b(?:how|what)(?:['\u2019]s|\s+is|\s+are)\s+{_ALL}\b(?!\s+(?:who|on|in|at|from|for|else)\b)",
     re.IGNORECASE,
 )
 
 
 def mentioned_agents(message: str, candidates: list[Any]) -> list[Any]:
-    names = {m.group(1).casefold() for m in _MENTION.finditer(message or "")}
-    if not names:
-        return list(candidates) if len(candidates) > 1 and _EVERYONE.search(message or "") else []
-    if names & {"all", "everyone", "team"}:
+    """The agents a message calls with @, by whole name or id. Names can be several words ("@Plant Doctor", "@Bob (QA)"):
+    the longest one wins at each @, so that never also calls an agent named Plant."""
+    labels = sorted(((label.casefold(), agent.id) for agent in candidates for label in (agent.name.strip(), agent.id) if label),
+                    key=lambda row: -len(row[0]))
+    text = (message or "").casefold()
+    found: set[str] = set()
+    everyone = other = False
+    for at in re.finditer(r"(?<![\w@])@", text):
+        rest = text[at.end():]
+        # A name ends where it ends: "@Jarvis" is not a call to an agent named Jar.
+        called = next((agent_id for label, agent_id in labels
+                       if rest.startswith(label) and not re.match(r"[\w-]", rest[len(label):])), "")
+        if called:
+            found.add(called)
+        elif word := _MENTION.match(text, at.start()):
+            everyone = everyone or word.group(1) in {"all", "everyone", "team"}
+            other = True
+    if everyone:
         return list(candidates)
-    return [agent for agent in candidates if agent.name.casefold() in names or agent.id.casefold() in names]
+    if found or other:
+        return [agent for agent in candidates if agent.id in found]
+    return list(candidates) if len(candidates) > 1 and _EVERYONE.search(message or "") else []
