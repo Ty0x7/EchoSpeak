@@ -560,13 +560,13 @@ def _plain_words(text: str) -> frozenset[str]:
 
 
 def find_duplicate(fact: str, records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """An active account memory that already says this fact, if any."""
+    """An active account memory that already says this fact, if any. Doubt means no: the new fact is saved then."""
     for record in records:
         if not bool(record.get("active", True)):
             continue
         if str(record.get("memory_type") or "") == "conversation":
             continue
-        if same_fact(fact, str(record.get("text") or "")):
+        if restates(_compact(fact), _compact(record.get("text"))):
             return record
     return None
 
