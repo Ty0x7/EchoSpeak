@@ -175,3 +175,87 @@ def test_plain_text_with_a_few_odd_bytes_still_uploads(upload):
     data = "caf\u00e9 \x1b[31mred\x1b[0m\ttab\r\nnext line ".encode() * 20 + b"\xff\x00"
     response, text = upload("build.log", data)
     assert response.status_code == 200 and text.startswith("caf\u00e9 ") and "\ufffd" not in text
+
+
+def word_xml(xml: str | bytes) -> bytes:
+    return packed({"word/document.xml": xml})
+
+
+@pytest.mark.parametrize("make", [
+    lambda: word_xml(f'<w:document xmlns:w="{W}" xmlns:a="{"u" * 400_000}">' + "<a:b/>" * 20_000 + "</w:document>"),
+    lambda: word_xml("<d " + " ".join(f'a{i}=">"' for i in range(1_000_000)) + "/>"),
+    lambda: word_xml("<d>" + "".join(f"<n{i}/>" for i in range(700_000)) + "</d>"),
+], ids=["long declaration", "many attributes", "many names"])
+def test_hostile_word_xml_is_settled_with_little_work(make):
+    import resource
+    import time
+
+    from agent.document_text import UnreadableUpload, upload_text
+
+    data = make()
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    started = time.thread_time()
+    try:
+        assert upload_text(data) == ""
+    except UnreadableUpload as exc:
+        assert "Word" in str(exc)
+    assert time.thread_time() - started < 2
+    assert (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - peak) / 1024 < 150
+
+
+def test_reading_a_word_document_has_a_time_limit(upload, monkeypatch):
+    import agent.document_text as document_text
+
+    monkeypatch.setattr(document_text, "MAX_WORD_SECONDS", -1)
+    refused(upload("a.docx", docx(paragraph("Main text."))), 413, "too long")
+
+
+def test_a_large_embedded_drawing_does_not_block_the_text(upload):
+    drawing = f'<w:p><w:r><w:pict gfxdata="{"QUJD" * 250_000}"/></w:r></w:p>'
+    _response, text = upload("a.docx", docx(paragraph("Before.") + drawing + paragraph("After.")))
+    assert text.split() == ["Before.", "After."]
+
+
+@pytest.mark.parametrize("encoding", ["bogus-enc", "shift_jis"])
+def test_a_word_part_in_an_unknown_encoding_is_refused(upload, encoding):
+    data = word_xml(document(paragraph("hi"), f'<?xml version="1.0" encoding="{encoding}"?>'))
+    refused(upload("a.docx", data), 400, "Word")
+
+
+def test_a_wrong_archive_directory_offset_is_refused(upload):
+    data = bytearray(docx(paragraph("hi")))
+    end = data.rindex(b"PK\x05\x06")
+    data[end + 16:end + 20] = (2**31).to_bytes(4, "little")
+    refused(upload("a.docx", bytes(data)), 400, "Word")
+
+
+def test_word_hyphens_stay_and_tab_stops_add_nothing(upload):
+    body = (paragraph("First.") + '<w:p><w:pPr><w:tabs><w:tab w:pos="1"/></w:tabs></w:pPr>'
+            "<w:r><w:t>Call 555</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>")
+    assert upload("a.docx", docx(body))[1] == "First.\nCall 555-1234"
+
+
+CODE = "def f(x):\n    return x  # ok\n" * 10
+
+
+@pytest.mark.parametrize("encoding, words", [
+    ("cp1251", "\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440, \u044d\u0442\u043e \u0442\u0435\u0441\u0442"),
+    ("shift_jis", "\u65e5\u672c\u8a9e\u306e\u30c6\u30ad\u30b9\u30c8\u3067\u3059\u3002\u4fa1\u683c\u306f\u767e\u5186\u3002"),
+    ("gbk", "\u8fd9\u662f\u4e00\u4e2a\u6d4b\u8bd5\u6587\u4ef6"),
+    ("euc-kr", "\uc548\ub155\ud558\uc138\uc694 \ubc18\uac11\uc2b5\ub2c8\ub2e4"),
+])
+def test_a_few_words_in_an_old_encoding_are_refused(upload, encoding, words):
+    refused(upload("notes.py", (CODE + "# " + words).encode(encoding)), 415, "UTF-8")
+
+
+@pytest.mark.parametrize("text", [
+    "La soci\u00e9t\u00e9 cr\u00e9\u00e9e \u00e0 Orl\u00e9ans \u2014 \u00ab\u00c9tude\u00bb \u2014 co\u00fbte 5 \u20ac.",
+    "Title\n" + "\u2014" * 60 + "\nGr\u00f6\u00dfe: 5 \u00b5m",
+])
+def test_windows_text_keeps_accents_dashes_and_signs(upload, text):
+    assert upload("notes.txt", text.encode("cp1252"))[1] == text
+
+
+def test_utf8_text_with_one_damaged_byte_keeps_its_letters(upload):
+    text = "\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440"
+    assert upload("notes.txt", text.encode() + b"\xff")[1] == text

@@ -9,23 +9,24 @@ from __future__ import annotations
 import codecs
 import io
 import re
+import time
 import zipfile
-import zlib
 from xml.parsers import expat
 
 MAX_WORD_XML_BYTES = 64 * 1024 * 1024  # unpacked, all parts together
 MAX_ARCHIVE_ENTRIES = 10_000
+MAX_WORD_SECONDS = 20  # processor time, so a busy PC doesn't count against the file
 MAX_XML_DEPTH = 1_000
+MAX_XML_NAMES = 5_000  # different tag and attribute names; Word uses a few hundred
+MAX_XML_TAG_BYTES = 4 * 1024 * 1024  # one tag with its attributes; Word keeps whole drawings in some
 
 _MAIN_PART = re.compile(r"word/document\d*\.xml")  # some writers number it
 _NOTE_PARTS = ("word/footnotes.xml", "word/endnotes.xml")
-_WORD_NAMESPACES = {
-    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-    "http://purl.oclc.org/ooxml/wordprocessingml/main",
-}
-# Text that is on the page twice: the pre-2010 copy of a text box, and where a moved passage used to be.
-_SKIPPED = {"Fallback", "moveFrom"}
-_BREAKS = {"tab": "\t", "br": "\n", "cr": "\n"}
+# Text that is on the page twice (the pre-2010 copy of a text box, where a moved passage used to be), and
+# paragraph settings, whose <w:tab> is a tab stop.
+_SKIPPED = {"Fallback", "moveFrom", "pPr"}
+_MARKS = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "-"}
+_NON_ASCII = bytes(range(128, 256))
 
 
 class UnreadableUpload(ValueError):
@@ -61,35 +62,40 @@ def _word_text(data: bytes) -> str:
             if not main:
                 raise UnreadableUpload("This file type can't be read. Upload a PDF, a Word document (.docx) or a text file.")
             budget = MAX_WORD_XML_BYTES
+            deadline = time.thread_time() + MAX_WORD_SECONDS
             texts = []
             for name in (main, *(note for note in _NOTE_PARTS if note in names)):
-                text, budget = _part_text(archive, name, budget)
+                text, budget = _part_text(archive, name, budget, deadline)
                 texts.append(text)
-    except (zipfile.BadZipFile, zlib.error, expat.ExpatError, EOFError, RuntimeError, NotImplementedError,
-            UnicodeError, OSError) as exc:
+    except UnreadableUpload:
+        raise
+    except Exception as exc:  # zipfile and expat raise many kinds of error on a malformed file
         raise _damaged_word() from exc
     return "\n".join(text for text in texts if text)
 
 
-def _part_text(archive: zipfile.ZipFile, name: str, budget: int) -> tuple[str, int]:
+def _part_text(archive: zipfile.ZipFile, name: str, budget: int, deadline: float) -> tuple[str, int]:
     if archive.getinfo(name).compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
         raise _damaged_word()
-    out: list[str] = []
+    out = io.StringIO()
     depth = skipping = 0
     in_text = False
 
+    # Tags are matched by local name. Asking expat to resolve namespaces would copy the full namespace into
+    # every tag, at a cost the file controls.
     def start(tag: str, _attributes: dict) -> None:
         nonlocal depth, skipping, in_text
         depth += 1
-        if depth > MAX_XML_DEPTH:
+        if depth > MAX_XML_DEPTH or len(parser.intern) > MAX_XML_NAMES:
             raise _damaged_word()
-        namespace, _, local = tag.rpartition(" ")
+        local = tag.rpartition(":")[2]
         if skipping or local in _SKIPPED:
             skipping += 1
-        elif namespace in _WORD_NAMESPACES:
+            in_text = False
+        else:
             in_text = local == "t"
-            if local in _BREAKS:
-                out.append(_BREAKS[local])
+            if local in _MARKS:
+                out.write(_MARKS[local])
 
     def end(tag: str) -> None:
         nonlocal depth, skipping, in_text
@@ -97,31 +103,37 @@ def _part_text(archive: zipfile.ZipFile, name: str, budget: int) -> tuple[str, i
         in_text = False
         if skipping:
             skipping -= 1
-        elif tag.rpartition(" ")[2] == "p":
-            out.append("\n")
+        elif tag.rpartition(":")[2] == "p":
+            out.write("\n")
 
     def characters(text: str) -> None:
         if in_text:
-            out.append(text)
+            out.write(text)
 
     def doctype(*_args: object) -> None:
         raise _damaged_word()
 
-    parser = expat.ParserCreate(namespace_separator=" ")
+    parser = expat.ParserCreate()
     parser.buffer_text = True
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     parser.CharacterDataHandler = characters
     parser.StartDoctypeDeclHandler = doctype
+    fed = 0
     with archive.open(name) as part:
         # The sizes an archive states about itself can be false, so count what really comes out.
         while chunk := part.read(64 * 1024):
-            budget -= len(chunk)
-            if budget < 0:
+            fed += len(chunk)
+            if fed > budget:
                 raise UnreadableUpload("This Word document is too large to read once unpacked.", 413)
             parser.Parse(chunk, False)
+            # expat holds back an unfinished tag, then builds every attribute at once.
+            if fed - parser.CurrentByteIndex > MAX_XML_TAG_BYTES:
+                raise _damaged_word()
+            if time.thread_time() > deadline:
+                raise UnreadableUpload("This Word document takes too long to read.", 413)
     parser.Parse(b"", True)
-    return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip(), budget
+    return re.sub(r"\n{3,}", "\n\n", out.getvalue()).strip(), budget - fed
 
 
 def _plain_text(data: bytes) -> str:
@@ -141,10 +153,15 @@ def _plain_text(data: bytes) -> str:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             text = data.decode("utf-8", errors="ignore")
-            if data.decode("utf-8", errors="replace").count("\ufffd") * 4 > len(data):
-                raise UnreadableUpload("This file isn't text, or uses an old text encoding. "
-                                       "If it is text, save it as UTF-8 and upload that.")
-            if text.isascii():  # no accented letter survived as UTF-8, so it is Windows text
+            bad_bytes = len(data.decode("utf-8", errors="surrogateescape")) - len(text)
+            if bad_bytes > len(text) - len(text.encode("ascii", errors="ignore")):  # an older encoding, not damaged UTF-8
+                # Three or more different non-ASCII bytes side by side are a Cyrillic, Greek, Chinese, Japanese or
+                # Korean word. In Western Windows text they stand alone or in pairs, or repeat as a drawn line.
+                runs = (match[0] for match in re.finditer(rb"[\x80-\xff]{3,}", data))
+                foreign = sum(len(run) for run in runs if len(set(run)) > 1)
+                if foreign * 2 > len(data) - len(data.translate(None, _NON_ASCII)):
+                    raise UnreadableUpload("This file isn't text, or uses an old text encoding. "
+                                           "If it is text, save it as UTF-8 and upload that.")
                 text = data.decode("cp1252", errors="ignore")
     controls = sum(text.count(chr(code)) for code in range(32) if chr(code) not in "\b\t\n\v\f\r\x1b")
     if controls * 100 > len(text):
