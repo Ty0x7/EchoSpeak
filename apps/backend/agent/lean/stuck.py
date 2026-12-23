@@ -17,7 +17,11 @@ least one of its calls did one of these:
   must bring mostly new lines; the same lines under another query, offset or flag bring none;
 - finished a checklist step the harness accepted, or followed a new instruction from the owner.
 
-Waiting on a running process is neither progress nor a lack of it. A turn is stuck after STOP_AT steps in a row without
+Waiting on a running process is neither progress nor a lack of it: it never stops a turn, and the agent is told after
+every WAIT_NOTE checks in a row that showed nothing new. A server never ends, so checking on one does not excuse
+another call of the same step that brought nothing, and neither does a sleep. A call that was not run (the same one again, arguments nobody
+can read) or that only updates the checklist is a step without progress. A call the owner stopped, or a question they
+left unanswered, says nothing about the agent and is not counted. A turn is stuck after STOP_AT steps in a row without
 progress (LOOKUP_STOP while it only looks things up: that ends in an answer), or when a window of WINDOW steps held
 fewer than WINDOW_MIN of them. The agent is told at each of NOTE_AT, with the evidence, so it can change course first:
 in a private replay of recorded turns one circled for 26 steps, then made the fix, so the stop is set above that. There is no total: a turn that keeps progressing is never stopped here.
@@ -30,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 import threading
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -41,6 +46,7 @@ NOTE_AT = (8, 18)       # steps in a row without progress: tell the agent
 STOP_AT = 30            # ... and then stop
 LOOKUP_STOP = 12        # a turn that only looks things up: it ends in an answer from what it found
 WINDOW, WINDOW_MIN = 60, 6
+WAIT_NOTE = 10          # checks in a row on something still running, with nothing new: tell the agent
 SAME_FAILURES = 4       # the same failing result this often: more edits to the same files don't count until it moves
 VARIATION = 0.6         # word overlap with an earlier call that makes a call "a small variation" of it
 VARIATIONS = 3          # this many earlier look-alikes before a variation has to bring mostly new lines
@@ -60,6 +66,75 @@ _PROSE = (".md", ".txt", ".rst", ".adoc", ".tex", ".csv", ".json", ".yaml", ".ym
 _FAILED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:failed|failures?|failing|errors?)\b|\b(?:failed|failures|errors)\s*[=:]\s*(\d+)")
 _PASSED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:passed|passing)\b|\bpassed\s*[=:]\s*(\d+)")
 _ONLY_SAYS = re.compile(r"(?i)^\s*(?:(?:echo|printf|true|:|sleep|date)\b[^|;&<>]*(?:&&|;|$)\s*)+$")
+_SECONDS = re.compile(r"(\d+(?:\.\d+)?)([smh]?)")
+_NO_FILE = re.compile(r"\s(?:[12]?>>?|&>)\s*/dev/null(?=\s|$|[;&|])|\s2>&1(?=\s|$|[;&|])")   # output thrown away or joined
+_LOOKS = frozenset("cat cd cut du echo egrep fgrep grep head jq ls nl pgrep printf ps pwd sleep stat tail test tr true wc [".split())
+_CURL_FLAGS = re.compile(r"-[sSfLIikv]+|--(?:silent|show-error|fail|location|head|include|insecure|verbose)")
+
+
+def _only_looks(words: list[str]) -> bool:
+    """One simple command that shows something and can't write a file, send anything or start another program."""
+    name, rest = words[0], words[1:]
+    if name == "date":
+        return all(word.startswith("+") for word in rest)
+    if name == "sed":
+        return (len(rest) > 1 and rest[0] == "-n" and bool(re.fullmatch(r"[\d$]+(?:,[\d$]+)?p", rest[1]))
+                and not any(word.startswith("-") for word in rest[2:]))
+    if name == "tail" and any(re.match(r"-[a-z]*f|--(?:follow|retry)", word, re.I) for word in rest):
+        return False                                # it never ends, so each one would stay behind in the background
+    if name != "curl":
+        return name in _LOOKS
+    if any("$" in word for word in rest):           # it could hold more options
+        return False
+    words, urls = iter(rest), 0
+    for word in words:                              # a plain GET: every option is one of these, or it isn't one
+        if word in {"-m", "--max-time", "--connect-timeout"}:
+            if not _SECONDS.fullmatch(next(words, "")):
+                return False
+        elif word in {"-o", "--output"}:
+            if next(words, "") != "/dev/null":
+                return False
+        elif word in {"-w", "--write-out"}:
+            if re.match(r"@|.*%output", next(words, "@"), re.S):
+                return False
+        elif re.match(r"(?i)https?://|(?:localhost|127\.0\.0\.1)\b", word):
+            urls += 1
+        elif not _CURL_FLAGS.fullmatch(word):
+            return False
+    return urls > 0
+
+
+def sleeps_then_looks(command: str) -> bool:
+    """A command that waits a second or more and then at most looks: `sleep 60`, `sleep 30 && tail build.log`. It may run
+    as often as the agent likes, so anything not known to be harmless is not one of these."""
+    text = str(command or "")
+    if any(mark in text for mark in ("`", "$(", "${", "$'", "#", "\r")):    # runs something, or shlex reads it differently
+        return False
+    lexer = shlex.shlex(_NO_FILE.sub(" ", text.replace("\n", " ; ")), posix=True, punctuation_chars=";&|<>()")
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:                              # an unclosed quote
+        return False
+    parts: list[list[str]] = [[]]
+    joins: list[str] = []
+    for word in words:
+        if word and set(word) <= set(";&|<>()"):
+            if word not in {";", "&&", "||", "|"}:
+                return False
+            joins.append(word)
+            parts.append([])
+        else:
+            parts[-1].append(word)
+    if parts and not parts[-1] and joins and joins[-1] == ";":
+        parts.pop()
+    if not all(parts):
+        return False
+    first = next((at for at, part in enumerate(parts) if part[0] != "cd"), 0)
+    wait = _SECONDS.fullmatch(parts[first][1]) if parts[first][0] == "sleep" and len(parts[first]) == 2 else None
+    if wait is None or float(wait[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[wait[2]] < 1:
+        return False
+    return not set(joins[:first + 1]) - {";", "&&"} and all(_only_looks(part) for part in parts)
 
 
 def _count(pattern: re.Pattern, text: str) -> Optional[int]:
@@ -187,25 +262,31 @@ class Progress:
         self._failure, self._failures = "", 0
         self._fewest_failed: Optional[int] = None
         self._most_passed: Optional[int] = None
-        self._step_good = self._step_waiting = False
+        self._step_good = self._step_waiting = self._step_ends = self._step_idle = False
         self._step_calls = 0
         self._why: deque[str] = deque(maxlen=STOP_AT)
         self._window: deque[bool] = deque(maxlen=WINDOW)
         self.idle = 0                   # steps in a row without progress
+        self.waits = 0                  # steps that only waited since the last progress
         self.last = ""                  # the step just closed: "progress", "waiting", "idle" or "" (it ran nothing)
         self.steps = self.useful = 0
 
     # ── evidence ────────────────────────────────────────────────────────
     def call(self, name: str, args: dict[str, Any], ok: bool, output: str, *, files: Optional[dict[str, str]] = None,
-             check: bool = False, refused: bool = False, waiting: bool = False, tree_changed: bool = False) -> bool:
+             check: bool = False, refused: bool = False, waiting: bool = False, tree_changed: bool = False,
+             skipped: str = "", ends: bool = False) -> bool:
         """Judge one finished call. `files`: the text now in each file it changed. `check`: it ran a command.
-        `tree_changed`: the project's files differ from before it (a command that edits files says so nowhere else)."""
+        `tree_changed`: the project's files differ from before it (a command that edits files says so nowhere else).
+        `skipped`: it brought nothing because it was not run or is bookkeeping, and this says so to the owner.
+        `ends`: what a waiting call waits for is a job that will end, not a server."""
         with self._lock:
             self._step_calls += 1
-            good, why = self._judge(name, args, ok, str(output or ""), files or {}, check, refused, tree_changed)
-            if waiting and ok and not good:
-                self._step_waiting = True
+            good, why = (False, skipped) if skipped else self._judge(
+                name, args, ok, str(output or ""), files or {}, check, refused, tree_changed)
+            if waiting and not refused and not good:
+                self._step_waiting, self._step_ends = True, self._step_ends or ends
             elif not good:
+                self._step_idle = True
                 self._why.append(why)
             self._step_good = self._step_good or good
             return good
@@ -313,7 +394,7 @@ class Progress:
     def fresh_start(self) -> None:
         """A new instruction from the owner: what came before no longer counts against the turn."""
         with self._lock:
-            self.idle = 0
+            self.idle = self.waits = 0
             self._window.clear()
             self._why.clear()
 
@@ -321,17 +402,20 @@ class Progress:
     def end_step(self, lookup: bool = False) -> str:
         """Close the step. "stuck", "note" (at each of NOTE_AT) or "". `lookup`: the turn has only looked things up."""
         with self._lock:
-            good, waiting, calls = self._step_good, self._step_waiting, self._step_calls
-            self._step_good, self._step_waiting, self._step_calls = False, False, 0
+            good, calls = self._step_good, self._step_calls
+            waiting = self._step_waiting and (self._step_ends or not self._step_idle)
+            self._step_good = self._step_waiting = self._step_ends = self._step_idle = False
+            self._step_calls = 0
             self.last = "progress" if good else "waiting" if waiting else "idle" if calls else ""
             if not calls and not good:
                 return ""
             self.steps += 1
             if waiting and not good:
+                self.waits += 1
                 return ""
             self._window.append(good)
             if good:
-                self.idle = 0
+                self.idle = self.waits = 0
                 self.useful += 1
                 self._why.clear()
             else:

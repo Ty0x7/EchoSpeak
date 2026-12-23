@@ -1400,9 +1400,9 @@ def _describe_call(name: str, args: dict[str, Any]) -> str:
     if name == "process_start":
         return f"Starting `{pick('command')[:140]}` in the background"
     if name == "process_output":
-        return f"Checking process {pick('id')}"
+        return f"Checking process {pick('process_id', 'id')}"
     if name == "process_stop":
-        return f"Stopping process {pick('id')}"
+        return f"Stopping process {pick('process_id', 'id')}"
     if name == "memory_save":
         return "Saving to memory"
     if name == "memory_search":
