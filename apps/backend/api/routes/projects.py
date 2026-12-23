@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from loguru import logger
 
 from config import config, read_runtime_override_payload, write_runtime_override_payload
+from agent.credential_broker import CredentialBrokerError
 from agent.state import get_state_store
 from api.deps import _apply_thread_scope, _look_up_keys, get_agent, get_existing_agent
 
@@ -368,15 +369,11 @@ async def set_workspace(request: WorkspaceChangeRequest):
         if not new_root.is_dir():
             raise HTTPException(status_code=400, detail=f"Path is not a directory: {new_root}")
         await _look_up_keys()
+        # Saved first: a change that can't be saved is an error, and not in use either.
+        overrides = read_runtime_override_payload(include_secrets=True, migrate_legacy=True)
+        overrides["file_tool_root"] = str(new_root)
+        write_runtime_override_payload(overrides)
         config.file_tool_root = str(new_root)
-        try:
-            overrides = read_runtime_override_payload(include_secrets=True, migrate_legacy=True)
-            if not isinstance(overrides, dict):
-                overrides = {}
-            overrides["file_tool_root"] = str(new_root)
-            write_runtime_override_payload(overrides)
-        except Exception as persist_error:
-            logger.warning(f"Failed to persist FILE_TOOL_ROOT override: {persist_error}")
         logger.info(f"FILE_TOOL_ROOT changed to: {new_root}")
         from agent.tools import _file_tool_root
         root = _file_tool_root()
@@ -388,7 +385,7 @@ async def set_workspace(request: WorkspaceChangeRequest):
             writable=bool(getattr(config, "enable_system_actions", False) and getattr(config, "allow_file_write", False)),
             terminal=bool(getattr(config, "enable_system_actions", False) and getattr(config, "allow_terminal_commands", False)),
         )
-    except HTTPException:
+    except (HTTPException, CredentialBrokerError):   # the second is answered with its reason (api/server.py)
         raise
     except Exception as e:
         logger.error(f"Workspace change error: {e}")

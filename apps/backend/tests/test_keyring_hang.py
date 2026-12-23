@@ -106,12 +106,46 @@ def test_the_keyring_is_asked_again_after_the_pause(hanging, monkeypatch):
     assert hanging == ["lookup"] * 3
 
 
-def test_a_heartbeat_change_that_was_not_saved_is_an_error_and_not_in_use(saved, monkeypatch):
-    def full(*_args, **_kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
+def _full_disk(*_args, **_kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_folder_change_that_was_not_saved_is_an_error_and_not_in_use(saved, monkeypatch, tmp_path):
+    before = config.file_tool_root
+    with monkeypatch.context() as patch:
+        patch.setattr(config_module, "_write_json_dict", _full_disk)
+        response, _ = asyncio.run(_request("POST", "/workspace", json={"root": str(tmp_path)}))
+    assert response.status_code == 500 and "No space left" in response.json()["detail"]
+    assert config.file_tool_root == before
+    # Old plain keys and no keyring: refused with the keyring's reason, like every other save.
+    config_module._write_json_dict(config_module.SETTINGS_SECRETS_PATH, {"notion_token": "fake"}, chmod_owner_only=True)
+    with monkeypatch.context() as patch:
+        def locked(*_args, **_kwargs):
+            raise credential_posix.WrappingKeyUnavailable("the keyring is locked")
+        patch.setattr(credential_posix, "wrapping_key", locked)
+        patch.setattr(config_module, "_saved_secrets", lambda _ref: {"github_token": "ghp_fake"})
+        response, _ = asyncio.run(_request("POST", "/workspace", json={"root": str(tmp_path)}))
+    assert response.status_code == 503 and "the keyring is locked" in response.json()["detail"]
+    assert config.file_tool_root == before
+
+
+def test_a_cleared_key_that_could_not_be_removed_is_an_error(saved, monkeypatch):
+    write_runtime_override_payload({"privacy_mode": "offline"})
+    secrets_path, real = config_module.SETTINGS_SECRETS_PATH, config_module._write_json_dict
+    real(secrets_path, {"notion_token": "fake"}, chmod_owner_only=True)
+
+    def cannot_write_the_plain_file(path, *args, **kwargs):
+        return _full_disk() if path == secrets_path else real(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(config_module, "_write_json_dict", full)
+        patch.setattr(config_module, "_write_json_dict", cannot_write_the_plain_file)
+        response, _ = asyncio.run(_request("PUT", "/settings", json={"notion_token": ""}))
+    assert response.status_code == 500 and "No space left" in response.json()["detail"]
+
+
+def test_a_heartbeat_change_that_was_not_saved_is_an_error_and_not_in_use(saved, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(config_module, "_write_json_dict", _full_disk)
         response, _ = asyncio.run(_request("POST", "/heartbeat", json={"heartbeat_interval": 45}))
     assert response.status_code == 500 and "No space left" in response.json()["detail"]
     assert config.heartbeat_interval == 30

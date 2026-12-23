@@ -672,11 +672,8 @@ def write_runtime_override_payload(overrides: dict[str, Any]) -> None:
                 get_credential_broker().delete(current_ref)
             except Exception:
                 pass
-        try:
-            if SETTINGS_SECRETS_PATH.exists():
-                _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
-        except Exception:
-            pass
+        if _read_json_dict(SETTINGS_SECRETS_PATH):   # a failure here is an error: the cleared key would come back
+            _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
 
 
 class DiscordUserRole(str, Enum):
