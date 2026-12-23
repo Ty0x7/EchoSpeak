@@ -100,6 +100,21 @@ def test_stale_pid_is_ignored(rt):
     assert endpoint_file.read_endpoint() is None
 
 
+@pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="reads /proc")
+def test_an_exited_backend_nobody_collected_yet_is_stale_too(rt):
+    """The terminal that started it is still open: the process is a zombie, and kill(pid, 0) still finds it."""
+    path = _write()
+    exited = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        os.waitid(os.P_PID, exited.pid, os.WEXITED | os.WNOWAIT)      # it has exited; leave it uncollected
+        path.write_text(json.dumps({**json.loads(path.read_text()), "pid": exited.pid}))
+        assert endpoint_file.read_endpoint() is None
+        assert _write() == path                                       # a new backend may publish itself
+        assert endpoint_file.read_endpoint()["pid"] == os.getpid()
+    finally:
+        exited.wait()
+
+
 def test_rewrite_replaces_atomically_even_with_leftover_temp(rt):
     _write()
     leftover = rt / f".endpoint.json.{os.getpid()}.tmp"

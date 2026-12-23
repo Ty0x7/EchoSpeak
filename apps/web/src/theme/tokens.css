@@ -1,7 +1,7 @@
 /*
  * EchoSpeak theme tokens. One set of names, two themes.
  *
- * Quiet dark and neutral light share the same workspace geometry. Dark is the
+ * Quiet dark and blue light share the same workspace geometry. Dark is the
  * default for new profiles; saved appearance choices remain authoritative.
  * The theme is chosen in Settings › General › Appearance (theme/theme.ts sets
  * data-es-theme on <html>); every window follows the same choice.
@@ -86,43 +86,43 @@
 
 :root[data-es-theme="light"] {
   color-scheme: light;
-  --es-ink-rgb: 30, 30, 35;
-  --es-edge-rgb: 40, 40, 50;
-  --es-edge-k: 1.1;
-  --es-wash-rgb: 40, 40, 50;
-  --es-wash-k: 1;
-  --es-shade-rgb: 22, 54, 102;
-  --es-shade-k: 0.32;
+  --es-ink-rgb: 16, 56, 158;
+  --es-edge-rgb: 27, 83, 214;
+  --es-edge-k: 1.7;
+  --es-wash-rgb: 27, 83, 214;
+  --es-wash-k: 1.15;
+  --es-shade-rgb: 18, 58, 160;
+  --es-shade-k: 0.4;
   --es-surface-rgb: 255, 255, 255;
 
-  --es-bg-0: #f3f3f5;
-  --es-bg: #fafafa;
+  --es-bg-0: #edf3ff;
+  --es-bg: #f8fbff;
   --es-surface-1: #ffffff;
-  --es-surface-2: #f6f6f7;
-  --es-surface-3: #efeff1;
-  --es-border-soft: #ededf0;
-  --es-border: #e0e0e5;
-  --es-border-strong: #bdbdc6;
+  --es-surface-2: #f2f7ff;
+  --es-surface-3: #e0eaff;
+  --es-border-soft: #dbe7ff;
+  --es-border: #c5d8fd;
+  --es-border-strong: #86acf6;
 
-  /* Neutral ink keeps controls, the workspace and the transcript consistent. */
-  --es-text-strong: #202024;
-  --es-text: #303036;
-  --es-text-soft: #50505a;
-  --es-text-2: #60606b;
-  --es-text-3: #70707b;
-  --es-text-4: #767680;
-  --es-dim: #60606b;
-  --es-faint: #70707b;
+  /* Blue ink: nothing in the light theme is black or grey. Every step keeps 4.5:1 or more on the page and the sidebar. */
+  --es-text-strong: #0c3399;
+  --es-text: #143fa9;
+  --es-text-soft: #234fb8;
+  --es-text-2: #2b57bf;
+  --es-text-3: #355fc2;
+  --es-text-4: #446bc7;
+  --es-dim: #2b57bf;
+  --es-faint: #3e66c4;
 
   --es-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --es-focus: rgba(47, 125, 242, 0.55);
+  --es-focus: rgba(27, 95, 224, 0.6);
 
-  --es-emph: #2f7df2;
-  --es-emph-fill: #4268d4;
-  --es-emph-hover: #2a6fe0;
+  --es-emph: #1b5fe0;
+  --es-emph-fill: linear-gradient(180deg, #2a6bea 0%, #1b5fe0 100%);
+  --es-emph-hover: #1650c4;
   --es-on-emph: #ffffff;
-  --es-accent: #2f7df2;
-  --es-accent-soft: #e8f1fe;
+  --es-accent: #1b5fe0;
+  --es-accent-soft: #e0ebff;
 
   --es-ok: #14955a;
   --es-warn: #a86a00;
@@ -130,8 +130,8 @@
   --es-err-text: #c2363a;
   --es-err-label: #c62f35;
   --es-err-soft: #9d2a2f;
-  --es-info: #2f7df2;
+  --es-info: #1b5fe0;
 
-  --es-glow: rgba(64, 145, 255, 0.35);
-  --es-label: #70707b;
+  --es-glow: rgba(64, 145, 255, 0.5);
+  --es-label: #355fc2;
 }

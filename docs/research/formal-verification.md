@@ -50,13 +50,16 @@ The test also covers a `connection` action, `where=host` commands, and host term
 
 The invariant is only as strong as two lists: the sources that set taint, and the outward tools.
 
-- **Taint.** It comes from `_note_source` and `is_untrusted_source`. In the PR #354 review, these outside texts set no taint:
+- **Taint.** It comes from `_note_source` and `policy.holds_outside_text`. A failed result counts too, unless it is
+  known to be in EchoSpeak's own words (#357). So does `curl` or `wget` of a web address with no network flag, on this
+  PC or in a sandbox whose internet is always on. These outside texts still set no taint:
   - a document read with `file_read` while `LEAN_QUARANTINE_FILES` is off (the default);
-  - a terminal command without network (`cat ~/Downloads/x`);
-  - failed tool output.
-- **Outward tools.** These tools can act outward but are not in `EXTERNAL_ACTIONS`, so they are allowed after taint: `generation_submit`, and `safe_web_fetch` and `browse_task` (data can leave in a URL).
+  - a terminal command that prints a file (`cat ~/Downloads/x`);
+  - on this PC, other programs that go online without the call saying so (`gh`, `git`, package managers, scripts).
+- **Outward tools.** `tests/test_external_actions_match_registry.py` checks `EXTERNAL_ACTIONS` against the registered
+  tools. `web_search` is not on the list (PR #466 is open for it).
 
-Those gaps are tracked in an issue. The proof says nothing about them.
+Those gaps are tracked in #357. The proof says nothing about them.
 
 Run it with `apps/backend/.venv/bin/python tools/formal/check_rule_of_two.py`, after setting `ECHOSPEAK_LEAN4_ROOT` as above.
 
