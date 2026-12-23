@@ -296,6 +296,7 @@ class EchoTUI:
         # live state
         self.run: Optional[Run] = None
         self.run_gen = 0
+        self._sending = asyncio.Lock()          # held while a message starts a run (send)
         self.follow_abandon: Optional[threading.Event] = None
         self.pending: list[PendingInput] = []
         self.dialogs: list[Dialog] = []
@@ -1787,16 +1788,24 @@ class EchoTUI:
 
     # ── runs ─────────────────────────────────────────────────────────
     async def send(self, text: str, request_id: str = "", queued: bool = False, display: str = "") -> None:
-        if self.running:
+        # One at a time: until the first message has its conversation and its run, a second one sent right
+        # after it would start its own. It waits, and then joins the run like any message sent during one.
+        async with self._sending:
+            busy = self.running
+            started = not busy and await self._start(text, request_id, queued, display)
+        if busy:
             await self._steer(text)
-            return
+        elif started:
+            await self._refresh_title()
+
+    async def _start(self, text: str, request_id: str, queued: bool, display: str) -> bool:
         # Paste chips stay chips in the transcript; the backend gets the full text.
         self.emit(B.UserLine(display or text, queued=queued))
         try:
             sid = await self.call(self.core.ensure_session, CHIP_RE.sub("(pasted text)", display) if display else text)
         except (ApiError, ConnectError) as exc:
             self._report(exc)
-            return
+            return False
         rid = request_id or new_request_id()
         # Mark busy before the network round trip so a second Enter steers instead of racing a 409.
         self._begin_run(rid)
@@ -1805,9 +1814,9 @@ class EchoTUI:
         except (ApiError, ConnectError) as exc:
             self.run = None
             self._report(exc)
-            return
+            return False
         self._follow(rid, first)
-        await self._refresh_title()
+        return True
 
     def _begin_run(self, rid: str) -> None:
         self.run_gen += 1
