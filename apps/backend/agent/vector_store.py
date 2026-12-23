@@ -30,7 +30,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 import numpy as np
 from loguru import logger
@@ -85,6 +85,34 @@ class VectorStore:
         store = cls(embeddings)
         store.add_texts(texts, metadatas=metadatas, ids=ids)
         return store
+
+    @classmethod
+    def from_vectors(cls, embeddings: Any, ids: list[str], texts: list[str], metadatas: list[dict],
+                     vectors: list[list[float]]) -> "VectorStore":
+        """A store from vectors that are already computed."""
+        store = cls(embeddings)
+        store.vectors = np.asarray(vectors, dtype=np.float32)
+        if store.vectors.ndim != 2 or not store.vectors.shape[0] == len(ids) == len(texts) == len(metadatas):
+            raise ValueError("ids, texts, metadatas and vectors must be the same length")
+        store.ids = [str(i) for i in ids]
+        store.docs = [Document(str(t), dict(m or {})) for t, m in zip(texts, metadatas)]
+        return store
+
+    def sample(self, skip: Callable[[str], bool]) -> list[tuple[str, np.ndarray]]:
+        """The first and last text with their vectors, to check which model made them (same_vector)."""
+        rows = [i for i, doc in enumerate(self.docs) if doc.page_content.strip() and not skip(doc.page_content)]
+        return [(self.docs[i].page_content, self.vectors[i].copy()) for i in sorted({rows[0], rows[-1]})] if rows else []
+
+    @staticmethod
+    def same_vector(old: Any, new: Any) -> bool:
+        """Whether two vectors for one text come from the same model.
+
+        One model repeats itself almost exactly, also in another batch or at another quantization; the distance
+        allowed is a cosine similarity of about 0.95 for vectors of length one. Unrelated models are far apart.
+        """
+        old, new = np.asarray(old, dtype=np.float32), np.asarray(new, dtype=np.float32)
+        return old.shape == new.shape and bool(
+            np.linalg.norm(old - new) <= 0.32 * max(np.linalg.norm(old), np.linalg.norm(new)))
 
     def add_texts(self, texts: Iterable[str], metadatas: Optional[list[dict]] = None,
                   ids: Optional[list[str]] = None) -> list[str]:

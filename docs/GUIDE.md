@@ -19,8 +19,11 @@ name Windows describe the Windows app.
    through Ollama or LM Studio after you choose **Download and load**. On the last
    step, **Check my model** sends a small response request. **Start chatting** opens
    your first chat only after setup finishes; it does not send a greeting for you.
-3. Linux builds do not update themselves. To update, install a newer build.
+3. Linux builds do not update themselves. The Linux guide has the steps to
+   [update](../apps/desktop/LINUX.md#update) and to
+   [go back to an earlier version](../apps/desktop/LINUX.md#go-back-to-an-earlier-version).
    **Settings › About** shows the version you have.
+4. The `echospeak` terminal command is [installed separately](../apps/terminal/README.md#install).
 
 ### From source
 
@@ -41,7 +44,7 @@ npm run dev                        # http://localhost:5174/app
 ```
 
 On Arch or CachyOS (PEP 668), install with `./.venv/bin/python -m pip install -r requirements.txt`.
-`scripts/install.sh` does the same steps and writes a `start` script.
+Don't use `scripts/install.sh`: it is an older installer, and the repository address in it is a placeholder.
 
 ## 2. Pick a model
 

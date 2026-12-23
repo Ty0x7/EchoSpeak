@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { RESEARCH_TEASER_TEXT } from "./Home";
 import { findPost } from "./research/posts";
-import { UPDATES, latestUpdate } from "./updates/updates";
+import { ALSO_LEARNED } from "./research/Research";
+import { RELEASES } from "./updates/history";
+import { NEWS, UPDATES, headlines, latestUpdate } from "./updates/updates";
 import { LAUNCH_12_TEXT } from "./launch/drafts/launch12";
 
 // The publishing rule (docs/publishing.md, section 3): every number on a page links to a committed file that
-// contains it. This reads the text of the front-page updates, of the research teaser and of the 12.0.0 launch draft
+// contains it. This reads the text of the updates, of the research teaser, of the Research page and of the 12.0.0 launch draft
 // and checks, for each:
 //   - no number stands outside a link (the name of the release the page is about, "12.0.0", is the one exception);
 //   - a link with a number names a file in the repository and quotes the words of that file that hold the number:
@@ -128,7 +130,7 @@ describe("the evidence check itself", () => {
   });
 });
 
-describe("front-page updates", () => {
+describe("updates", () => {
   it("has a latest update, a harness update and a model update", () => {
     expect(latestUpdate()).toBeDefined();
     expect(latestUpdate("harness")).toBeDefined();
@@ -168,6 +170,47 @@ describe("front-page updates", () => {
       expect(version, u.name).toBeTruthy();
       expect(changes, u.name).toContain(`## v${version} — ${u.title}\n`);
     }
+  });
+});
+
+describe("the news", () => {
+  it("gives every update an address of its own", () => {
+    expect(new Set(UPDATES.map((u) => u.slug)).size).toBe(UPDATES.length);
+  });
+
+  it("lists updates and findings newest first, and never the method page", () => {
+    expect(NEWS.map((n) => n.date)).toEqual(NEWS.map((n) => n.date).sort().reverse());
+    expect(NEWS.map((n) => n.to)).not.toContain("/research/research-methodology");
+  });
+
+  it("leads the front page with the newest item, then one of each other kind", () => {
+    const shown = headlines();
+    expect(shown[0]).toBe(NEWS[0]);
+    expect(new Set(shown.map((n) => n.kind)).size).toBe(shown.length);
+  });
+});
+
+describe("the release log", () => {
+  const changes = readFileSync(repoFile("CHANGES.md"), "utf8");
+
+  // It may lag behind the changelog: a version bump must not have to touch the website, which would publish it.
+  it("skips no release between 11.18.0 and the newest it lists", () => {
+    const logged = [...changes.matchAll(/^## v(11\.18\.\d+) — /gm)].map((m) => m[1]);
+    expect(RELEASES.map((r) => r.version)).toEqual(logged.slice(logged.indexOf(RELEASES[0].version)));
+  });
+
+  it.each(RELEASES.map((r) => [r.version, r] as const))("%s: the changelog's title, and the date in its note", (_version, r) => {
+    expect(changes).toContain(`## v${r.version} — ${r.title}\n`);
+    const [year, month, day] = r.date.split("-").map(Number);
+    expect([year, month]).toEqual([2026, 12]);
+    const heading = readFileSync(repoFile(`docs/releases/v${r.version}.md`), "utf8").split("\n").slice(0, 5).join("\n");
+    expect(heading).toMatch(new RegExp(`(?<!\\d)${day} December ${year}`));
+  });
+});
+
+describe("the Research page", () => {
+  it("every number in its short findings links to the article that says it", () => {
+    expect(ALSO_LEARNED.flatMap(({ title, text }) => problems(`${title}\n${text}`, title))).toEqual([]);
   });
 });
 
