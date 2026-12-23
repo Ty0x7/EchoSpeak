@@ -1,15 +1,17 @@
 """The desktop keyring can be locked, missing or slow. The saved settings must still load, and nothing that is saved
 while the keys can't be read may erase them."""
 
+import errno
 import json
 import os
+import shutil
 import stat
 
 import pytest
 from fastapi.testclient import TestClient
 
 import config as config_module
-from agent import credential_posix, model_runtime
+from agent import credential_broker, credential_posix, model_runtime, voice_setup
 from api.routes import settings as settings_routes
 from api.server import app
 from config import SETTINGS_PATH, SETTINGS_SECRETS_PATH, Config, config, read_runtime_override_payload, write_runtime_override_payload
@@ -147,6 +149,98 @@ def test_keys_in_the_old_plain_file_load_without_a_keyring_and_are_not_erased(ke
     assert (started.privacy_mode, started.github_token) == ("offline", "ghp_old")
     assert client.put("/settings", json={"voice_read_aloud": True}).status_code == 503
     assert json.loads(SETTINGS_SECRETS_PATH.read_text()) == {"github_token": "ghp_old"}
+
+
+def _full_disk(*_args, **_kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.fixture(params=["folder not writable", "credentials is not a folder", "disk full", "settings cannot be written"])
+def cannot_move_plain_keys(request, keyring, monkeypatch):
+    """Old plain keys, and a disk that doesn't let them move into the credential store."""
+    write_runtime_override_payload({"user_display_name": "A", "privacy_mode": "offline"})
+    config_module._write_json_dict(SETTINGS_SECRETS_PATH, {"github_token": "ghp_old"}, chmod_owner_only=True)
+    folder, aside = config_module.DATA_DIR / "credentials", config_module.DATA_DIR / "credentials-aside"
+    if folder.exists():
+        folder.rename(aside)
+    monkeypatch.setattr(credential_broker, "_BROKER", None)
+    credential_posix.forget_cached_keys()
+    if request.param == "folder not writable":
+        folder.mkdir()
+        folder.chmod(0o500)
+        if os.access(folder, os.W_OK):
+            folder.rmdir()
+            if aside.exists():
+                aside.rename(folder)
+            pytest.skip("this user may write anywhere")
+    elif request.param == "credentials is not a folder":
+        folder.write_text("")
+    elif request.param == "disk full":
+        monkeypatch.setattr(credential_broker.os, "fsync", _full_disk)
+    else:
+        real = config_module._write_json_dict
+        monkeypatch.setattr(config_module, "_write_json_dict", lambda path, *args, **kwargs: _full_disk()
+                            if path == SETTINGS_PATH else real(path, *args, **kwargs))
+    yield request.param
+    monkeypatch.undo()
+    if folder.is_dir():
+        folder.chmod(0o700)
+        shutil.rmtree(folder)
+    else:
+        folder.unlink(missing_ok=True)
+    if aside.exists():
+        aside.rename(folder)
+    credential_broker._BROKER = None
+    credential_posix.forget_cached_keys()
+
+
+def test_old_plain_keys_that_cannot_be_moved_still_work_and_nothing_is_reset(cannot_move_plain_keys, monkeypatch):
+    settings_before = SETTINGS_PATH.read_bytes()
+    config.reload()
+    assert (config.privacy_mode, config.user_display_name, config.github_token) == ("offline", "A", "ghp_old")
+    refused = client.put("/settings", json={"voice_read_aloud": True})
+    assert refused.status_code in {500, 503}
+    # Nor does the start-up model setup, which asks nobody.
+    monkeypatch.delenv("USE_LOCAL_MODELS", raising=False)
+    monkeypatch.delenv("LOCAL_MODEL_NAME", raising=False)
+    monkeypatch.setattr(settings_routes, "_AUTOCONFIG_LAST", 0.0)
+    monkeypatch.setattr(model_runtime, "detect_local_providers", lambda *a, **k: [
+        {"provider": "ollama", "base_url": "http://localhost:11434", "models": ["other"], "running": True}])
+    assert settings_routes._autoconfigure_local_provider() is None
+    assert SETTINGS_PATH.read_bytes() == settings_before
+    assert json.loads(SETTINGS_SECRETS_PATH.read_text()) == {"github_token": "ghp_old"}
+    if cannot_move_plain_keys == "settings cannot be written":
+        # The copy that could not be linked from settings.json is not left behind, once per read.
+        assert not list((config_module.DATA_DIR / "credentials").glob("*.bin"))
+
+
+def test_the_provider_page_works_without_a_keyring_and_with_old_plain_keys(keyring, monkeypatch):
+    write_runtime_override_payload({"privacy_mode": "offline"})
+    config_module._write_json_dict(SETTINGS_SECRETS_PATH, {"github_token": "ghp_old"}, chmod_owner_only=True)
+    keyring.lock()
+    monkeypatch.delenv("USE_LOCAL_MODELS", raising=False)
+    monkeypatch.delenv("LOCAL_MODEL_NAME", raising=False)
+    monkeypatch.setattr(settings_routes, "_AUTOCONFIG_LAST", 0.0)
+    monkeypatch.setattr(model_runtime, "detect_local_providers", lambda *a, **k: [
+        {"provider": "ollama", "base_url": "http://localhost:11434", "models": ["other"], "running": True}])
+    assert client.get("/provider").status_code == 200
+    # Asked for by hand, it says why it could not.
+    asked = client.post("/provider/detect")
+    assert asked.status_code == 503 and "the keyring is locked" in asked.json()["detail"]
+
+
+def test_voice_setup_with_a_locked_keyring_keeps_everything(locked):
+    voice_setup._activate("base")
+    saved = _saved_after_unlock(locked)
+    assert saved.pop("voice_local_stt_provider") == "faster-whisper-local" and saved.pop("voice_faster_whisper_model_path")
+    assert saved == SAVED
+
+
+def test_old_plain_keys_that_were_moved_are_left_out_when_secrets_are(keyring):
+    config_module._write_json_dict(SETTINGS_PATH, {"user_display_name": "A", "github_token": "ghp_old"})
+    payload = read_runtime_override_payload(include_secrets=False)
+    assert "ghp_old" not in json.dumps(payload) and "ghp_old" not in SETTINGS_PATH.read_text()
+    assert read_runtime_override_payload() == {"user_display_name": "A", "github_token": "ghp_old"}
 
 
 def test_old_plain_keys_never_replace_stored_ones_that_cannot_be_read(locked):

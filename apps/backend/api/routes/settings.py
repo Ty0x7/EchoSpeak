@@ -25,6 +25,7 @@ from config import (
     _strip_mcp_secret_overrides,
     write_runtime_override_payload,
 )
+from agent.credential_broker import CredentialBrokerError
 from agent.state import get_state_store
 from api.deps import (
     _ACTIVE_QUERY_CANCELLATIONS,
@@ -711,14 +712,20 @@ def _autoconfigure_local_provider(force: bool = False) -> Optional[dict]:
         found = next((row for row in detect_local_providers() if row.get("running")), None)
         if not found:
             return None
-        _apply_settings_patch({
-            "use_local_models": True,
-            "local": {
-                "provider": found["provider"],
-                "base_url": found["base_url"],
-                "model_name": found["models"][0],
-            },
-        })
+        try:
+            _apply_settings_patch({
+                "use_local_models": True,
+                "local": {
+                    "provider": found["provider"],
+                    "base_url": found["base_url"],
+                    "model_name": found["models"][0],
+                },
+            })
+        except (CredentialBrokerError, OSError) as exc:
+            if force:   # asked for by hand: say why
+                raise
+            logger.warning("Local models were found but could not be saved: {}", exc)
+            return None
         logger.info(f"Auto-configured local models: {found['provider']} at {found['base_url']} ({found['models'][0]})")
         return found
 

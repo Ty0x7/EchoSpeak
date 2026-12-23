@@ -530,8 +530,25 @@ def _saved_secrets(credential_ref: str) -> dict[str, Any]:
     except Exception as exc:
         raise CredentialBrokerError(
             "This change was not saved: your saved keys can't be read right now, and saving it could erase them. "
-            f"{exc} If those keys are gone for good, move the folder {DATA_DIR / 'credentials'} away, restart "
+            f"{str(exc).rstrip('.')}. If those keys are gone for good, move the folder {DATA_DIR / 'credentials'} away, restart "
             "EchoSpeak and enter them again.") from exc
+
+
+def _store_with_secrets(public_payload: dict[str, Any], secret_payload: dict[str, Any], refs: dict[str, Any]) -> None:
+    """Seal the secrets, then save the other settings with the reference to them, then empty the old plain file."""
+    from agent.credential_broker import get_credential_broker
+
+    broker = get_credential_broker()
+    current_ref = str(refs.get(_SETTINGS_CREDENTIAL_REF_KEY) or "").strip()
+    new_ref = broker.put(secret_payload, label="EchoSpeak runtime Settings", reference=current_ref)
+    try:
+        _write_json_dict(SETTINGS_PATH, {**public_payload,
+                                         _CREDENTIAL_REFS_KEY: {**refs, _SETTINGS_CREDENTIAL_REF_KEY: new_ref}})
+    except Exception:
+        if not current_ref:
+            broker.delete(new_ref)   # nothing points to this copy
+        raise
+    _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
 
 
 def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: bool = True) -> dict[str, Any]:
@@ -558,31 +575,21 @@ def read_runtime_override_payload(include_secrets: bool = True, migrate_legacy: 
     if legacy_secret_payload:
         secret_payload = _deep_merge(secret_payload, legacy_secret_payload)
     if migrate_legacy and (legacy_secret_payload or legacy_secret_file):
-        from agent.credential_broker import CredentialBrokerError, get_credential_broker
-
         try:
-            credential_ref = get_credential_broker().put(
-                secret_payload,
-                label="EchoSpeak runtime Settings",
-                reference=credential_ref,
-            )
-        except CredentialBrokerError:
-            pass   # no keyring to move them into: they stay where they are and still work
-        else:
-            public_payload = _strip_secret_overrides(public_payload)
-            public_payload[_CREDENTIAL_REFS_KEY] = {
-                **refs,
-                _SETTINGS_CREDENTIAL_REF_KEY: credential_ref,
-            }
-            _write_json_dict(SETTINGS_PATH, public_payload)
             # Successful DPAPI migration removes the plaintext authority. The
             # durable values are preserved by the opaque credential reference.
-            _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
-    refs = public_payload.pop(_CREDENTIAL_REFS_KEY, None)
+            without_secrets = _strip_secret_overrides(public_payload)
+            _store_with_secrets(without_secrets, secret_payload, refs)
+            public_payload = without_secrets
+        except Exception:
+            # No keyring, a folder that can't be written, a full disk: the keys stay where they are and still work.
+            # Raising here would make every caller treat all saved settings as missing.
+            pass
+    public_payload.pop(_CREDENTIAL_REFS_KEY, None)
     if include_secrets:
         return _deep_merge(public_payload, secret_payload)
     # Marks a payload whose secrets were left out, so writing it back can't be read as "delete them".
-    public_payload[_CREDENTIAL_REFS_KEY] = refs if isinstance(refs, dict) else {}
+    public_payload[_CREDENTIAL_REFS_KEY] = refs
     return public_payload
 
 
@@ -624,19 +631,7 @@ def write_runtime_override_payload(overrides: dict[str, Any]) -> None:
     secret_payload = _extract_secret_overrides(payload)
     public_payload.pop(_CREDENTIAL_REFS_KEY, None)
     if secret_payload:
-        from agent.credential_broker import get_credential_broker
-
-        new_ref = get_credential_broker().put(
-            secret_payload,
-            label="EchoSpeak runtime Settings",
-            reference=current_ref,
-        )
-        public_payload[_CREDENTIAL_REFS_KEY] = {
-            **refs,
-            _SETTINGS_CREDENTIAL_REF_KEY: new_ref,
-        }
-        _write_json_dict(SETTINGS_PATH, public_payload)
-        _write_json_dict(SETTINGS_SECRETS_PATH, {}, chmod_owner_only=True)
+        _store_with_secrets(public_payload, secret_payload, refs)
     else:
         _write_json_dict(SETTINGS_PATH, public_payload)
         if current_ref:
