@@ -204,8 +204,10 @@ Dangerous commands ask first in every mode.
   GitHub with `gh`, replacing something with a copy or move, or commands that could wipe the system. Those cards don't
   offer it, and say so when you answered **For this chat** before. Amending the last commit is covered, because git
   still keeps the old one.
-  A command is judged by what it says, not by what it starts. So the answer does cover a script or build step that
-  deletes files (`make clean`, `python cleanup.py`) and a command that writes over a file (`> file`, `mv`). An action of
+  Running a saved file with a delete in it asks too, each time: a script, an npm script or a make target. The card names
+  the file. Echo reads the file for this and runs nothing. It can't see everything, such as a delete in code that the
+  script loads from another file, in tests or in installed programs. The answer does cover those, and a command that
+  writes over a file (`> file`, `mv`). An action of
   a connected app (MCP) keeps its own answer, even when it deletes.
 - After an agent reads a web page or email, anything that would send data out asks first, even
   with approvals off. A tool call that contains one of your API keys is always refused.

@@ -4036,6 +4036,12 @@ class LeanTurn:
             lost = lost_work(self.toolbox.file_change_preview(name, args))
             if lost:
                 needs, reason = True, lost
+        script = ""
+        if settings.approval_mode() != "never" and hasattr(self.toolbox, "script_delete"):
+            # A delete saved in a file asks like the same delete typed as a command (agent/lean/script_deletes.py).
+            script = self.toolbox.script_delete(name, args)
+            if script:
+                needs, reason = True, script if not needs or reason == "action tool" else f"{reason}; {script}"
         context = self.work_context
         if context and context.coordinator.consume_approval(context, name, args):
             return True, "", ""
@@ -4047,7 +4053,7 @@ class LeanTurn:
         grant = file_access.grant_key(folder) if folder is not None else policy.grant_name(name)
         # Only screen-guided desktop control and folder reads can be allowed for a whole chat; other outside
         # content asks every time, and so does a call that deletes or discards work.
-        discards = approvals.discards_work(entry, name, args) or (
+        discards = bool(script) or approvals.discards_work(entry, name, args) or (
             needs and hasattr(self.toolbox, "replaces_existing") and self.toolbox.replaces_existing(name, args))
         grantable = ((not policy_reason or rule in {"screen_control", "read_outside"}) and not approvals.always_asks(name, args) and not approvals.changes_a_device(entry, args)
                      and not consent and not lost and not discards)

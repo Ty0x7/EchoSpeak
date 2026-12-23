@@ -1766,6 +1766,32 @@ class Launch:
 
 
 # ── tool surface ────────────────────────────────────────────────────────
+def working_folder(project_root: str, raw: Any) -> tuple[Optional[Path], str]:
+    """The folder a command runs in, or None and why not."""
+    from agent.tools import _format_file_tool_roots, _safe_file_path
+
+    value = str(raw or "").strip()
+    if project_root and not workspace_roots(project_root):
+        return None, "Error: the attached project is not an available workspace folder."
+    if not value or value == ".":
+        base = project_root or str(getattr(config, "file_tool_root", "") or "")
+        path = Path(base) if base else None
+        if path is None or not path.exists():
+            roots = workspace_roots(project_root)
+            path = roots[0] if roots else None
+        if path is None:
+            return None, "Error: no workspace folder is configured. Attach a project folder or set a workspace root in Settings."
+        return path, ""
+    target = _safe_file_path(value)
+    if target is None:
+        return None, f"Error: folder not allowed: {value}. Allowed: {_format_file_tool_roots()}"
+    if project_root and not target.resolve().is_relative_to(Path(project_root).resolve()):
+        return None, "Error: choose a working directory inside the attached project."
+    if not target.exists() or not target.is_dir():
+        return None, f"Error: folder not found: {target}"
+    return target, ""
+
+
 class Terminal:
     """Bound to one session's project folder."""
 
@@ -1775,28 +1801,7 @@ class Terminal:
         self.mode = resolved_mode()
 
     def _cwd(self, raw: Any) -> tuple[Optional[Path], str]:
-        from agent.tools import _format_file_tool_roots, _safe_file_path
-
-        value = str(raw or "").strip()
-        if self.project_root and not workspace_roots(self.project_root):
-            return None, "Error: the attached project is not an available workspace folder."
-        if not value or value == ".":
-            base = self.project_root or str(getattr(config, "file_tool_root", "") or "")
-            path = Path(base) if base else None
-            if path is None or not path.exists():
-                roots = workspace_roots(self.project_root)
-                path = roots[0] if roots else None
-            if path is None:
-                return None, "Error: no workspace folder is configured. Attach a project folder or set a workspace root in Settings."
-            return path, ""
-        target = _safe_file_path(value)
-        if target is None:
-            return None, f"Error: folder not allowed: {value}. Allowed: {_format_file_tool_roots()}"
-        if self.project_root and not target.resolve().is_relative_to(Path(self.project_root).resolve()):
-            return None, "Error: choose a working directory inside the attached project."
-        if not target.exists() or not target.is_dir():
-            return None, f"Error: folder not found: {target}"
-        return target, ""
+        return working_folder(self.project_root, raw)
 
     def describe(self) -> str:
         if self.mode == "bwrap":
