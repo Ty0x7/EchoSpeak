@@ -23,6 +23,7 @@ from pathlib import Path
 from loguru import logger
 from pydantic import BaseModel, Field, AliasChoices
 
+from agent.atomic_replace import create_beside
 from agent.tool_decorator import tool
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1028,13 +1029,23 @@ def _looks_like_code_stub(path: str, content: str) -> bool:
     return False
 
 
+def windows_lines(text: str) -> bool:
+    """Whether every line of the text ends the Windows way (CRLF), so a change to it should too."""
+    return "\r\n" in text and "\n" not in text.replace("\r\n", "")
+
+
 def append_text(existing: str, body: str) -> tuple[str, bool]:
     """Text after appending `body`, and whether a line break was added between them.
 
     Appending to a text file means adding lines: "alpha" + "beta" becoming "alphabeta" was the most common
     file mistake in the five-model evaluation (gemma4 2 of 3 runs, qwen3.5 once). When the file doesn't end
-    with a line break and the new text doesn't start with one, the new text starts on its own line.
+    with a line break and the new text doesn't start with one, the new text starts on its own line. A file with
+    Windows line endings keeps them.
     """
+    if windows_lines(existing) and "\r" not in body:
+        body = body.replace("\n", "\r\n")
+        if body and not existing.endswith("\n") and not body.startswith("\r"):
+            return f"{existing}\r\n{body}", True
     if existing and body and not existing.endswith(("\n", "\r")) and not body.startswith(("\n", "\r")):
         return f"{existing}\n{body}", True
     return existing + body, False
@@ -1105,13 +1116,13 @@ def file_write(path: str, content: str, append: bool = False) -> str:
         new_line = False
         if append and target.exists():
             try:
-                final_body, new_line = append_text(target.read_text(encoding="utf-8", errors="strict"), body)
+                final_body, new_line = append_text(target.read_bytes().decode("utf-8"), body)
             except UnicodeDecodeError:
                 return "Unsupported text encoding; UTF-8 append required for safe editing."
         temp_target = target.with_name(f".{target.name}.echospeak-{uuid.uuid4().hex}.tmp")
         try:
-            with open(temp_target, "x", encoding="utf-8", newline="") as f:
-                f.write(final_body)
+            with create_beside(temp_target, target) as f:
+                f.write(final_body.encode("utf-8"))
                 f.flush()
                 os.fsync(f.fileno())
             # Recheck the exact approval precondition at the final replacement

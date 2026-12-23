@@ -1,0 +1,208 @@
+"""An edit changes the text it was asked to change, and nothing else about the file.
+
+Found on 22 December 2026 with the real tools: editing a script took away its execute permission, editing a private
+(600) file made it readable by everyone on the computer, and file_edit rewrote UTF-16, cp1252 and Shift-JIS files as
+UTF-8 and dropped the byte order mark.
+"""
+from __future__ import annotations
+
+import os
+import stat
+
+import pytest
+
+from agent import checkpoints
+from agent.lean import coding
+from agent.lean.coding import file_edit
+from agent.tools import _tool_execution_context, file_write
+from config import config
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setattr(config, "enable_system_actions", True, raising=False)
+    monkeypatch.setattr(config, "allow_file_write", True, raising=False)
+    monkeypatch.setattr(checkpoints, "CHECKPOINTS_DIR", tmp_path / "checkpoints")
+    coding._MISSES.clear()
+    token = _tool_execution_context.set({"strict_scope": True, "project_root": str(project), "lean_runtime": True,
+                                         "enforce_tools": True, "allowed_tool_names": ["file_write", "file_edit"]})
+    umask = os.umask(0o022)
+    yield project
+    os.umask(umask)
+    _tool_execution_context.reset(token)
+
+
+def _mode(path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def _edit(path, old, new, **more) -> str:
+    return file_edit({"path": path.name, "old_text": old, "new_text": new, **more})
+
+
+CHANGES = {
+    "edit": lambda path: _edit(path, "one", "two"),
+    "loose edit": lambda path: _edit(path, "  one  \nend", "  two\nend"),
+    "write": lambda path: file_write.func(path.name, "two\nend\n"),
+    "append": lambda path: file_write.func(path.name, "two\n", append=True),
+}
+
+
+# ── permissions ─────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such permission bits")
+@pytest.mark.parametrize("mode", [0o755, 0o600, 0o664, 0o400])
+@pytest.mark.parametrize("how", CHANGES)
+def test_a_change_keeps_the_files_permissions(root, how, mode):
+    path = root / "run.sh"
+    path.write_text("one\nend\n")
+    path.chmod(mode)
+    out = CHANGES[how](path)
+    assert "two" in path.read_text(), out
+    assert oct(_mode(path)) == oct(mode)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such permission bits")
+@pytest.mark.parametrize("how", ["edit", "write"])
+def test_a_private_files_new_text_is_never_readable_by_others(root, how, monkeypatch):
+    """Not even in the temporary file, before it takes the old one's place."""
+    path = root / "private.cfg"
+    path.write_text("one\n")
+    path.chmod(0o600)
+    seen = []
+    real = os.replace
+
+    def replace(source, target):
+        seen.append(_mode(type(path)(source)))
+        real(source, target)
+
+    opened = []
+    real_open = os.open
+
+    def watch(name, flags, mode=0o777, **more):
+        handle = real_open(name, flags, mode, **more)
+        if ".tmp" in str(name):
+            opened.append(stat.S_IMODE(os.fstat(handle).st_mode))
+        return handle
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "open", watch)
+    CHANGES[how](path)
+    assert "two" in path.read_text()
+    assert seen == [0o600] and opened == [0o600]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such permission bits")
+def test_a_new_file_gets_the_usual_permissions(root):
+    file_write.func("new.txt", "hello\n")
+    assert oct(_mode(root / "new.txt")) == oct(0o644)
+    os.umask(0o077)
+    file_write.func("new2.txt", "hello\n")
+    assert oct(_mode(root / "new2.txt")) == oct(0o600)
+
+
+def test_a_drive_without_permissions_still_takes_the_edit(root, monkeypatch):
+    path = root / "a.txt"
+    path.write_text("one\n")
+
+    def no_chmod(*_args, **_more):
+        raise PermissionError("not supported here")
+
+    monkeypatch.setattr(os, "chmod", no_chmod)
+    for how in ("edit", "write"):
+        CHANGES[how](path)
+        assert "two" in path.read_text()
+        path.write_text("one\n")
+
+
+# ── encodings ───────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("before, old, new, after", [
+    ("price=1\r\nname=é\r\n".encode("utf-16"), "price=1", "price=2 €", "price=2 €\r\nname=é\r\n".encode("utf-16")),
+    (b"\xfe\xff" + "a=1\nñ\n".encode("utf-16-be"), "a=1", "a=2", b"\xfe\xff" + "a=2\nñ\n".encode("utf-16-be")),
+    ("\ufeffa,b\n1,2\n".encode(), "1,2", "1,é", "\ufeffa,b\n1,é\n".encode()),
+    ("\ufeffa,b\n1,2\n".encode(), "a,b", "c,d", "\ufeffc,d\n1,2\n".encode()),
+    ("plain é\nx=1\n".encode(), "plain é", "plain ü", "plain ü\nx=1\n".encode()),
+    ("name=Zoë\nx=1\n".encode("cp1252"), "x=1", "x=2", "name=Zoë\nx=2\n".encode("cp1252")),
+    ("name=Zoë\nx=1\n".encode("cp1252"), "name=Zoë\nx=1", "name=Zoë\nx=2", "name=Zoë\nx=2\n".encode("cp1252")),
+    ("日本語テスト\nx=1\n".encode("shift_jis"), "x=1", "x=2", "日本語テスト\nx=2\n".encode("shift_jis")),
+    ("Привет\nx=1\n".encode("cp1251"), "x=1", "y=22", "Привет\ny=22\n".encode("cp1251")),
+], ids=["utf-16", "utf-16-be", "utf-8-bom", "utf-8-bom-first-line", "utf-8", "cp1252", "cp1252-kept-word", "shift-jis", "cp1251"])
+def test_an_edit_keeps_the_encoding_and_every_other_byte(root, before, old, new, after):
+    path = root / "file.txt"
+    path.write_bytes(before)
+    out = _edit(path, old, new)
+    assert path.read_bytes() == after, out
+
+
+def test_every_place_of_a_repeated_edit_keeps_its_encoding(root):
+    path = root / "file.txt"
+    path.write_bytes("x=1 é\nx=1 ü\n".encode("cp1252"))
+    _edit(path, "x=1", "x=2", replace_all=True)
+    assert path.read_bytes() == "x=2 é\nx=2 ü\n".encode("cp1252")
+
+
+@pytest.mark.parametrize("before, old, new", [
+    ("name=Zoë\nx=1\n".encode("cp1252"), "x=1", "x=é"),            # é in which encoding?
+    ("Привет\nx=1\n".encode("cp1251"), "x=1", "x=Привет"),
+    ("name=Zoë\nx=1\n".encode("cp1252"), "Zoë", "Zoe"),            # half of a two-byte character, for all it can tell
+    ("テ=1\n".encode("shift_jis"), "e", "o"),                       # the second byte of テ is the letter e
+    ("テ=1 x\nab x\n".encode("shift_jis"), "x\nab x\n", "x\nab é\n"),
+], ids=["new-accent", "new-cyrillic", "changed-accent", "inside-a-character", "later-accent"])
+def test_when_the_encoding_is_not_certain_the_edit_is_refused_and_the_file_untouched(root, before, old, new):
+    path = root / "file.txt"
+    path.write_bytes(before)
+    out = _edit(path, old, new)
+    assert path.read_bytes() == before
+    assert out.startswith("Error:") and "encoding" in out and "Nothing was changed" in out
+    assert list(root.iterdir()) == [path] and not checkpoints._load_index()
+
+
+def test_a_four_byte_wide_file_is_not_edited_as_utf16(root):
+    path = root / "wide.txt"
+    before = b"\xff\xfe\x00\x00" + "x=1\n".encode("utf-32-le")
+    path.write_bytes(before)
+    assert _edit(path, "1", "2").startswith("Error:")
+    assert path.read_bytes() == before
+
+
+# ── line endings ────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("old, new, after", [
+    ("b", "b\nb2", b"a\r\nb\r\nb2\r\nc\r\n"),
+    ("a\nb", "a\nB", b"a\r\nB\r\nc\r\n"),
+    ("  b  ", "x\ny", b"a\r\nx\r\ny\r\nc\r\n"),
+    ("  end  ", "x\ny", None),
+])
+def test_an_edit_keeps_windows_line_endings(root, old, new, after):
+    path = root / "win.txt"
+    path.write_bytes(b"a\r\nb\r\nc\r\n" if after else b"a\r\nend")
+    _edit(path, old, new)
+    assert path.read_bytes() == (after or b"a\r\nx\r\ny")
+
+
+def test_an_edit_that_is_about_line_endings_still_changes_them(root):
+    path = root / "win.txt"
+    path.write_bytes(b"a\r\nb\r\n")
+    _edit(path, "\r\n", "\n", replace_all=True)
+    assert path.read_bytes() == b"a\nb\n"
+
+
+@pytest.mark.parametrize("before, body, after", [
+    (b"a\r\nb\r\n", "c\nd\n", b"a\r\nb\r\nc\r\nd\r\n"),
+    (b"a\r\nb", "c\n", b"a\r\nb\r\nc\r\n"),
+    (b"a\nb", "c\n", b"a\nb\nc\n"),
+    (b"\xef\xbb\xbfa\n", "c\n", b"\xef\xbb\xbfa\nc\n"),
+])
+def test_an_append_leaves_the_earlier_lines_alone(root, before, body, after):
+    path = root / "log.txt"
+    path.write_bytes(before)
+    file_write.func("log.txt", body, append=True)
+    assert path.read_bytes() == after
+
+
+def test_an_append_to_another_encoding_is_still_refused(root):
+    path = root / "utf16.txt"
+    before = "é\n".encode("utf-16")
+    path.write_bytes(before)
+    assert file_write.func("utf16.txt", "x\n", append=True).startswith("Unsupported text encoding")
+    assert path.read_bytes() == before
