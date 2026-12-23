@@ -33,6 +33,8 @@ Windows packaging is unchanged; everything Linux-specific lives in
 - On Arch/Omarchy, use the AppImage, or extract the `.deb`
   (`bsdtar -xf ... data.tar.gz`) into a PKGBUILD. A native PKGBUILD is a recommended
   follow-up.
+- None of these packages contains the `echospeak` terminal command. It is
+  [installed separately](../terminal/README.md#install), from a checkout of this repository.
 
 ### glibc and where to build
 
@@ -52,6 +54,94 @@ over `usr/bin/echospeak-desktop` and the backend's `.so` files.
 `scripts/check-glibc-floor.sh PATH/TO/EchoSpeak.AppImage [FLOOR]` does this for every ELF file inside an
 AppImage and fails above the floor (default 2.35, Ubuntu 22.04's glibc). The `AppImage glibc floor` workflow builds
 the AppImage on an `ubuntu-22.04` runner on every pull request that touches the desktop app and runs that check.
+
+## Update
+
+EchoSpeak does not update itself on Linux, and there are no Linux packages on the releases page yet. An
+update is a new build that you put in place of the old one. Your chats, memory and settings are in a separate
+folder (see [Where things are](#where-things-are)) and stay there.
+
+**1. Close EchoSpeak.** If "Keep running in the tray" is on, closing the window only hides it: choose
+**Quit EchoSpeak** in the tray menu. If you also use the terminal client, stop its backend. Otherwise the
+new app connects to the old backend that is still running.
+
+```bash
+echospeak backend stop
+echospeak backend status     # should say: no backend running
+```
+
+**2. Back up your data.** You need this backup if you want to go back later.
+
+```bash
+echospeak backup             # a new folder in ~/echospeak-backups, checked after copying
+```
+
+Without the terminal client, copy the folder yourself while EchoSpeak is closed:
+
+```bash
+cp -a ~/.local/share/ai.echospeak.desktop/runtime ~/echospeak-data-before-update
+```
+
+**3. Build the new version**, from your checkout:
+
+```bash
+git rev-parse HEAD                        # note this: it is the version you are leaving
+git pull
+cd apps/desktop
+scripts/build-linux.sh --make-venv        # also brings the build's Python packages up to date
+```
+
+**4. Put it in place.** Keep the old package until you are happy with the new one.
+
+- **AppImage:** keep it outside the checkout, under a name that stays the same. These examples use
+  `~/Applications`.
+
+  ```bash
+  mv ~/Applications/EchoSpeak.AppImage ~/Applications/EchoSpeak-previous.AppImage
+  cp src-tauri/target/release/bundle/appimage/EchoSpeak_<version>_amd64.AppImage ~/Applications/EchoSpeak.AppImage
+  ```
+
+- **`.deb` or `.rpm`:** install the new file with the command under [Install](#install). The files are in
+  `src-tauri/target/release/bundle/deb/` and `rpm/`.
+
+**5. Open EchoSpeak.** **Settings › About** shows the version. The terminal client does not change with the
+app: [update it too](../terminal/README.md#update).
+
+## Go back to an earlier version
+
+An older version may not be able to read data that a newer one has saved. EchoSpeak does not convert data
+back, so put the older version and the backup you made before the update in place together. **Anything you did
+after that backup is not in it**; step 3 keeps it in a folder of its own.
+
+1. Close EchoSpeak and stop the terminal's backend, as in step 1 above.
+2. Put the older app back:
+   - **AppImage:**
+
+     ```bash
+     mv ~/Applications/EchoSpeak.AppImage ~/Applications/EchoSpeak-newer.AppImage
+     mv ~/Applications/EchoSpeak-previous.AppImage ~/Applications/EchoSpeak.AppImage
+     ```
+
+   - **`.deb`:** `sudo apt install --allow-downgrades ./EchoSpeak_<older version>_amd64.deb`
+   - **`.rpm`:** `sudo dnf downgrade ./EchoSpeak-<older version>-1.x86_64.rpm`
+
+   If you no longer have the older package, check out the commit you noted and build it again.
+3. Put the older data back. `restore` never writes into the live folder, so you swap the folders yourself:
+
+   ```bash
+   echospeak restore ~/echospeak-backups/echospeak-backup-<date> --to ~/echospeak-restored
+   mv ~/.local/share/ai.echospeak.desktop/runtime ~/.local/share/ai.echospeak.desktop/runtime-newer
+   mv ~/echospeak-restored ~/.local/share/ai.echospeak.desktop/runtime
+   ```
+
+   If you copied the folder by hand, skip `restore` and move that copy into place instead.
+4. If you use the terminal client, [take it back too](../terminal/README.md#go-back-to-an-earlier-version).
+5. Open EchoSpeak and check your chats. Only then remove `runtime-newer`, if you don't need it.
+
+Saved sign-ins open only on the same computer, for the same user and in the same folder. A backup does not
+include the app window's own storage or the desktop logs.
+
+If you set `XDG_DATA_HOME`, use that folder instead of `~/.local/share` in these commands.
 
 ## Where things are
 
@@ -135,8 +225,8 @@ prints each path, size and SHA-256, and writes `SHA256SUMS` next to them.
 ## Known limitations
 
 - **Updates.** Linux builds do not update themselves. Settings > About says updates
-  come from the package manager or a newer AppImage. The Windows updater, its signing
-  and `latest.json` are untouched.
+  come from the package manager or a newer AppImage; for now that means [building one](#update).
+  The Windows updater, its signing and `latest.json` are untouched.
 - **NVIDIA on Wayland.** WebKitGTK's DMA-BUF renderer makes the compositor drop the app
   ("Error 71 (Protocol error) dispatching to Wayland display"). When an NVIDIA driver is
   loaded and `WEBKIT_DISABLE_DMABUF_RENDERER` is unset, the app sets it to `1`. Set it to

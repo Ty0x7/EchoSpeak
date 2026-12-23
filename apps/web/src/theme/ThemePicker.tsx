@@ -3,7 +3,7 @@ import { useTheme, type ThemeChoice } from "./theme";
 
 /** Light, Dark or Match system, each with a small preview. Used in Settings and in setup. */
 const OPTIONS: { value: ThemeChoice; label: string; hint: string }[] = [
-  { value: "light", label: "Light", hint: "Quiet light" },
+  { value: "light", label: "Light", hint: "White and glowing blue" },
   { value: "dark", label: "Dark", hint: "Quiet dark" },
   { value: "system", label: "Match system", hint: "Follows Windows" },
 ];

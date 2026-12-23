@@ -89,17 +89,26 @@ version it measured. Neither stands in for the other.
 When one piece of work produces more than one kind (a new model setting and a measured finding about it, for
 example), write each as its own page and link them.
 
-### The front page
+### Updates and the front page
 
-The front page shows the latest update near the top, and further down the latest harness update and the latest
-model update. Each is one file in `apps/web/content/updates/`, with its kind, name, title, date, full page, summary
-and status in the header and the details below. The newest file of all is the latest update; the newest of each kind
-fills its place further down. An optional `headline` is a few words cut from the title, shown as the heading of
-the latest update. The full page of a small update is its note under `docs/releases/`; of a model, its
-page under `docs/local-models/`; of a major release, its launch page.
+Each update is one file in `apps/web/content/updates/`: its kind, address (`slug`), name, title, date, full record,
+picture (`art`), summary and status in the header, and the text below in `## ` sections. It gets its own page at
+`#/updates/<slug>` and a place on the Updates page. A line `::scene name` puts an animated picture in the text
+(`src/site/scenes/Scenes.tsx`). An optional `headline` is a few words cut from the title, used as its heading.
 
-A release does not change the front page by itself, because a version bump never republishes the site. After a
-release, the update file is changed in a website pull request, which the owner merges like any other website change.
+- **The Updates page** lists updates and research findings together, newest first, with a filter for each kind. Each
+  opens its own page, so the four kinds above stay separate. A method page is not listed as news.
+- **The release log** below it has one line for every release since 11.18.0 (`src/site/updates/history.ts`), linked to
+  its note. Most releases need only this line. Write an update page when a release changes what someone can do.
+- **The front page** shows the newest item, then the newest of each other kind. Nothing else needs editing.
+- **The status line comes before the details** and says where it can be used and what was not checked.
+
+The full record of a harness update is its note under `docs/releases/`; of a model, its page under
+`docs/local-models/`; of a major release, its launch page.
+
+A release does not change the site by itself, because a version bump never republishes it. After a release, add its
+line to the release log, and its page if it earns one, in a website pull request. The owner merges it like any other
+website change. The log may lag behind the changelog, but a test fails when it skips a release.
 
 ## 3. One rule across all four
 
@@ -110,7 +119,7 @@ release, the update file is changed in a website pull request, which the owner m
 - A number in a chart or in a summary line follows the same rule as a number in the text.
 - If the raw runs behind a number are no longer available, the page says so next to the number or in its limits.
 - A number with no evidence is removed, or the sentence says it was not measured.
-- On the front page and on a launch page, a number's link names the file and quotes the words of it that hold the
+- On the front page, in an update and on a launch page, a number's link names the file and quotes the words of it that hold the
   number: `[47 sandbox tests](docs/releases/v11.18.14.md "47 sandbox tests pass")`. The page shows the quote when
   the link is pointed at. A test (`apps/web/src/site/evidence.test.ts`)
   fails when a number stands outside a link, when the file is missing or no longer says the quoted words, or when

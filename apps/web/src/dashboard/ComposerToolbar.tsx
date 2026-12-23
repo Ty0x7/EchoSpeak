@@ -12,7 +12,7 @@ type ComposerToolbarProps = {
   listening: boolean; voicePhase: string; voiceNotice: string; voiceInputLevel: number;
   startMic(): void; stopMic(): void; monitoring: boolean; toggleMonitor(): void;
   speechEnabled: boolean; setSpeechEnabled(value: boolean): void;
-  providerDraft: ProviderDraft; setProviderDraft: React.Dispatch<React.SetStateAction<ProviderDraft>>;
+  providerDraft: ProviderDraft; pickModel(provider: string, model: string): void;
   setProviderModels(models: string[]): void; switchingProvider: boolean; lmStudioOnly: boolean;
   providerInfo: ProviderInfo | null; modelPickerValue: string; modelPickerOptions: string[];
   showModelPicker: boolean; modelsLoading?: boolean; reasoningEffort: ReasoningEffort; setReasoningEffort(value: ReasoningEffort): void;
@@ -49,7 +49,7 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
     </div>
     {open === "model" ? <WorkspacePopover anchor={modelButton} label="Choose AI model" width={390} onClose={() => setOpen(null)} className="es-model-popover">
       <ConnectedModelBrowser apiBase={p.apiBase} info={p.providerInfo} provider={p.providerDraft.provider} model={p.modelPickerValue} locked={p.lmStudioOnly}
-        onChoose={(provider, model, models) => { p.setProviderModels(models); p.setProviderDraft(old => ({ ...old, provider, model })); setOpen(null); modelButton.current?.focus(); }}
+        onChoose={(provider, model, models) => { p.setProviderModels(models); p.pickModel(provider, model); setOpen(null); modelButton.current?.focus(); }}
         onConfigure={p.onProviderSettings ? () => { setOpen(null); p.onProviderSettings?.(); } : undefined} />
     </WorkspacePopover> : null}
     {open === "effort" ? <WorkspacePopover anchor={effortButton} label="Reasoning" width={thinking?.effort_notes && Object.keys(thinking.effort_notes).length ? 260 : 174} onClose={() => setOpen(null)}>
