@@ -42,10 +42,10 @@ def _no_copy_of(monkeypatch, name: str) -> None:
 
 
 def _full_index(monkeypatch) -> None:
-    def fsync(handle):
+    def replace(source, target):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(checkpoints.os, "fsync", fsync)
+    monkeypatch.setattr(checkpoints, "atomic_replace", replace)
 
 
 CHANGES = {
@@ -94,7 +94,6 @@ def test_a_change_without_a_backup_is_refused(root, monkeypatch, change, problem
 
 def test_new_files_and_folders_need_no_backup(root, monkeypatch):  # noqa: F811
     _full_index(monkeypatch)
-    monkeypatch.setattr("agent.tools.os.fsync", lambda handle: None)
     for out in (file_copy.func("new.jpg", "copy.jpg"), file_move.func("copy.jpg", "moved.jpg"),
                 file_write.func("text.txt", "hello"), file_delete.func("Photos", recursive=True)):
         assert not looks_failed(out), out

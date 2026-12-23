@@ -6,6 +6,7 @@ and provides an undo mechanism to revert to the last state.
 
 from __future__ import annotations
 
+import errno
 import filecmp
 import json
 import os
@@ -16,7 +17,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Dict, Any, Iterable, List, Optional
+from typing import Dict, Any, Iterable, List, Optional, Tuple
 from loguru import logger
 
 from agent.atomic_replace import replace as atomic_replace
@@ -29,6 +30,8 @@ except Exception:  # pragma: no cover - import-safe fallback
     DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CHECKPOINTS_DIR = Path(DATA_DIR) / "checkpoints"
 _KEPT = 50
+# The most room the listed backups take together; the same again for what undo wrote over. The oldest go first.
+_KEPT_BYTES = 5 * 1024 ** 3
 # Backups that versions before the clean-up left behind are kept: only the backups that a save drops from the history
 # are removed. True removes the old ones too.
 _REMOVE_OLD_LEFTOVERS = False
@@ -73,7 +76,8 @@ def _set_damaged_index_aside() -> None:
     logger.warning("[Checkpoints] The undo history was damaged and starts again; the old file is kept as {}", aside)
 
 
-def _save_index(index: List[Dict[str, Any]]) -> bool:
+def _save_index(index: List[Dict[str, Any]], dropped: Iterable[Dict[str, Any]] = ()) -> bool:
+    """Write the undo history. ``dropped``: entries just taken out of it, whose backups go once it is saved."""
     _safe_init()
     index_path = CHECKPOINTS_DIR / "checkpoints_index.json"
     temp = index_path.with_name(f".{index_path.name}.{uuid.uuid4().hex[:8]}.tmp")
@@ -90,18 +94,19 @@ def _save_index(index: List[Dict[str, Any]]) -> bool:
         logger.warning("Failed to save checkpoints index: {}", exc)
         _remove_quietly(temp)
         return False
-    _prune_backups(trimmed, dropped=index[:-_KEPT])
+    _prune_backups(trimmed, dropped=[*dropped, *index[:-_KEPT]])
     return True
 
 
 def _prune_backups(index: List[Dict[str, Any]], dropped: List[Dict[str, Any]]) -> None:
-    """Remove backups that a full index no longer lists. Undo only goes through the index, so they can't be used.
+    """Remove backups that the index no longer lists. Undo only goes through the index, so they can't be used.
 
     Goes by the files in the checkpoint folder, never by a path in the index: only regular files (no links) with a
     backup's name, not listed, and no newer than the oldest of the listed ones. A damaged index kept aside may still
     tell what the backups from its time are, so those stay as long as it does.
     """
-    if len(index) < _KEPT:
+    full = len(index) >= _KEPT
+    if not full and not dropped:
         return
     try:
         oldest = min(int(entry["timestamp"]) for entry in index)
@@ -113,7 +118,7 @@ def _prune_backups(index: List[Dict[str, Any]], dropped: List[Dict[str, Any]]) -
         for item in files:
             name = _BACKUP_NAME.fullmatch(item.name)
             if (name and damaged < int(name.group(1)) <= oldest and item.name not in listed
-                    and (_REMOVE_OLD_LEFTOVERS or item.name in just_dropped)):
+                    and ((full and _REMOVE_OLD_LEFTOVERS) or item.name in just_dropped)):
                 _remove_quietly(Path(item.path))
     except Exception as exc:
         logger.warning("[Checkpoints] Failed to clean up old backups: {}", exc)
@@ -124,7 +129,10 @@ def _private(path: str, flags: int) -> int:
 
 
 def _copy_in(source: Path, ending: str, timestamp: int) -> Path:
-    """Copy a file's exact bytes into the checkpoint folder, readable by the owner only. Nothing is left if it fails."""
+    """Copy a file's exact bytes into the checkpoint folder, readable by the owner only.
+
+    Nothing is left if it fails, and a copy that was cut short has failed.
+    """
     # Unique even for two same-named files saved in the same millisecond
     # (agents working in parallel): a shared name let one backup overwrite the other.
     name = os.fsdecode(os.fsencode(source.name)[:200])  # room for the rest: a file name has at most 255 bytes
@@ -132,7 +140,13 @@ def _copy_in(source: Path, ending: str, timestamp: int) -> Path:
     try:
         with open(copy, "xb", opener=_private):
             pass
+        size = source.stat().st_size
         shutil.copyfile(source, copy)
+        with open(copy, "rb+") as handle:
+            copied = os.fstat(handle.fileno()).st_size
+            if copied < size:
+                raise OSError(f"only {copied} of {size} bytes were copied")
+            os.fsync(handle.fileno())  # on the disk before the file itself is replaced or removed
     except BaseException:
         _remove_quietly(copy)
         raise
@@ -144,15 +158,57 @@ def _keep_present(target: Path, backup: Path) -> Optional[Path]:
 
     It may be work nobody else has, such as the user's own later changes. The newest of these copies are kept.
     """
-    if not target.exists() or (target.is_file() and filecmp.cmp(target, backup, shallow=False)):
+    if not target.exists() or _same_bytes(target, backup):
         return None
     kept = _copy_in(target, ".undone", int(time.time() * 1000))
     with os.scandir(CHECKPOINTS_DIR) as folder:
-        old = sorted((item.name for item in folder
-                      if _UNDONE_NAME.fullmatch(item.name) and item.is_file(follow_symlinks=False)), reverse=True)
-    for name in old[_KEPT:]:
-        _remove_quietly(CHECKPOINTS_DIR / name)
+        old = sorted(((item.name, item.stat().st_size) for item in folder if item.name != kept.name
+                      and _UNDONE_NAME.fullmatch(item.name) and item.is_file(follow_symlinks=False)), reverse=True)
+    room = _KEPT_BYTES - kept.stat().st_size
+    for count, (name, size) in enumerate(old, start=1):
+        room -= size
+        if count >= _KEPT or room < 0:
+            _remove_quietly(CHECKPOINTS_DIR / name)
     return kept
+
+
+def _same_bytes(target: Path, backup: Path) -> bool:
+    filecmp.clear_cache()  # it goes by size and time, and a file can change without either
+    return target.is_file() and filecmp.cmp(target, backup, shallow=False)
+
+
+def _nothing_to_undo(entry: Dict[str, Any]) -> bool:
+    """Whether the file already is what its backup holds: the change failed after the backup, or was put right since."""
+    target, backup = Path(str(entry.get("original_path") or "")), _own_backup(str(entry.get("backup_path") or ""))
+    try:
+        return (backup is not None and not target.is_symlink() and _same_bytes(target, backup)
+                and entry.get("mode") in (None, stat.S_IMODE(target.stat().st_mode)))
+    except OSError:
+        return False
+
+
+def _next_to_undo(index: List[Dict[str, Any]], thread: str, root: str) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(the entry undo takes next, the entries before it that have nothing to undo).
+
+    The newest first, but one that couldn't be restored lets the others go first, so it never blocks them. The older
+    steps of the same file wait with it: a file's steps are only ever undone in order.
+    """
+    failed: Dict[str, int] = {}
+    waiting = []
+    for entry in reversed(index):
+        if str(entry.get("thread_id") or "legacy") != thread:
+            continue
+        if root and str(entry.get("project_root") or "").strip() != root:
+            continue
+        path = str(entry.get("original_path") or "")
+        failed[path] = max(failed.get(path, 0), int(entry.get("failed") or 0))
+        waiting.append((failed[path], entry))
+    done: List[Dict[str, Any]] = []
+    for _, entry in sorted(waiting, key=lambda item: item[0]):
+        if not _nothing_to_undo(entry):
+            return entry, done
+        done.append(entry)
+    return None, done
 
 
 def _remove_quietly(path: Path) -> None:
@@ -206,13 +262,8 @@ def get_last_checkpoint(thread_id: str = "default", project_root: str = "") -> O
         index = _load_index()
     except (OSError, ValueError):
         return None
-    for candidate in reversed(index):
-        if str(candidate.get("thread_id") or "legacy") != wanted_thread:
-            continue
-        if wanted_root and str(candidate.get("project_root") or "").strip() != wanted_root:
-            continue
-        return dict(candidate)
-    return None
+    entry, _ = _next_to_undo(index, wanted_thread, wanted_root)
+    return dict(entry) if entry is not None else None
 
 
 def create_checkpoint(file_path: str, reason: str = "before_write") -> Optional[str]:
@@ -261,8 +312,8 @@ def back_up(paths: Iterable[Any], reason: str) -> None:
             logger.warning("[Checkpoints] Failed to back up before {}: {}", reason, exc)
             names = " and ".join(Path(path).name for path in paths)
             why = f"{p.name}: {exc.strerror or exc}" if isinstance(exc, OSError) else str(exc)
-            raise BackupError(f"{names} couldn't be backed up first ({why}), so nothing was changed. Tell the user; a full "
-                              "disk is the usual cause.") from exc
+            raise BackupError(f"{names} couldn't be backed up first ({why}), so nothing was changed. Tell the user: "
+                              f"backups go to {CHECKPOINTS_DIR}, and a full disk there is the usual cause.") from exc
         finally:
             if not recorded:
                 for entry in entries:
@@ -304,11 +355,26 @@ def _record(entries: List[Dict[str, Any]]) -> bool:
     except OSError as exc:
         logger.warning("Failed to read checkpoints index: {}", exc)
         return False
-    if not _save_index([*index, *entries]):
+    index += entries
+    dropped = []
+    sizes = [_backup_size(entry) for entry in index]
+    # Never the backups of the change being made, however large
+    while len(index) > len(entries) and sum(sizes) > _KEPT_BYTES:
+        dropped.append(index.pop(0))
+        sizes.pop(0)
+    if not _save_index(index, dropped):
         return False
     for entry in entries:
         logger.info("[Checkpoints] Created checkpoint for {} -> {}", entry["filename"], Path(entry["backup_path"]).name)
     return True
+
+
+def _backup_size(entry: Dict[str, Any]) -> int:
+    backup = _own_backup(str(entry.get("backup_path") or ""))
+    try:
+        return backup.stat().st_size if backup is not None else 0
+    except OSError:
+        return 0
 
 
 def undo_last_change(thread_id: str = "default", project_root: str = "") -> str:
@@ -331,62 +397,84 @@ def _undo_last_change(thread_id: str, project_root: str) -> str:
 
     wanted_thread = str(thread_id or "default")
     wanted_root = str(project_root or "").strip()
-    match_index = None
-    for idx in range(len(index) - 1, -1, -1):
-        candidate = index[idx]
-        if str(candidate.get("thread_id") or "legacy") != wanted_thread:
-            continue
-        candidate_root = str(candidate.get("project_root") or "").strip()
-        if wanted_root and candidate_root != wanted_root:
-            continue
-        match_index = idx
-        break
-    if match_index is None:
+    entry, done = _next_to_undo(index, wanted_thread, wanted_root)
+    if entry is None and not done:
         return "No checkpoint exists for this thread and project scope. Nothing to undo."
-    entry = index.pop(match_index)
-    orig_path_str = entry.get("original_path")
-    backup_path_str = entry.get("backup_path")
+    index = [item for item in index if not any(item is other for other in done)]
+    if entry is None:
+        _forget(index, done)
+        return "Nothing to undo: the files already are as they were before the last changes."
 
-    if not orig_path_str or not backup_path_str:
-        return "Invalid checkpoint entry. Undo failed."
-
-    orig_p = Path(orig_path_str)
-    backup_p = _own_backup(backup_path_str)
-    if wanted_root:
-        try:
-            if os.path.commonpath([str(Path(wanted_root).resolve()), str(orig_p.resolve())]) != str(Path(wanted_root).resolve()):
-                return "Checkpoint path is outside the current thread project scope. Undo blocked."
-        except Exception:
-            return "Checkpoint scope could not be verified. Undo blocked."
-
-    if backup_p is None:
+    name = Path(str(entry.get("original_path") or "")).name or "a file"
+    backup_p = _own_backup(str(entry.get("backup_path") or ""))
+    rest = [item for item in index if item is not entry]
+    if backup_p is None and entry.get("backup_path"):
         # Clean up stale index and try again
-        _save_index(index)
-        return f"Backup file {Path(backup_path_str).name} not found. Re-run undo if older checkpoints exist."
+        _forget(rest, done)
+        return f"Backup file {Path(entry['backup_path']).name} not found. Re-run undo if older checkpoints exist."
 
-    if orig_p.is_symlink():
-        _save_index(index)
-        return (f"{orig_p.name} is a link now, so it was left as it is. The backup of the file that was there is at "
-                f"{backup_p}. Re-run undo if older checkpoints exist.")
-
+    kept = None
     try:
+        orig_p = _place_to_restore(entry, wanted_root)
+        if backup_p is None:
+            raise ValueError("its entry in the undo history names no backup")
         if entry.get("exact") is not True and "\ufffd".encode() in backup_p.read_bytes():
             # Take the entry out, so it doesn't stand in the way of older ones, but keep the backup
-            _save_index(index)
-            return (f"{orig_p.name} was left as it is. Its backup was made by an older version, which saved some files "
+            _forget(rest, done)
+            return (f"{name} was left as it is. Its backup was made by an older version, which saved some files "
                     f"with characters missing, and this one looks damaged. The backup is still at {backup_p}. "
                     "Re-run undo if older checkpoints exist.")
 
         kept = _keep_present(orig_p, backup_p)
         _restore(backup_p, orig_p, entry.get("mode"))
-
-        # Save updated index, then remove the backup file from disk: an entry never names a missing backup
-        if _save_index(index):
-            _remove_quietly(backup_p)
-
-        logger.info("[Checkpoints] Undid change to {}", orig_p.name)
-        return (f"Successfully reverted {orig_p.name} to last checkpoint."
-                + (f" What it held just before is kept at {kept}." if kept else ""))
     except Exception as exc:
         logger.error("[Checkpoints] Reverting to checkpoint failed: {}", exc)
-        return f"Failed to revert file: {exc}"
+        if kept is not None:
+            _remove_quietly(kept)  # the file still holds it
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC and not entry.get("no_space"):
+            entry["no_space"] = True  # room can be made, so this one is tried once more before the others
+        else:
+            entry["failed"] = int(entry.get("failed") or 0) + 1
+        following = _next_to_undo(index, wanted_thread, wanted_root)[0] if _forget(index, done) else entry
+        if following is entry or following is None:
+            then = "Undo again tries it again."
+        else:
+            then = (f"It stays in the undo history. Undo again goes on with another change first, to "
+                    f"{following.get('filename') or Path(str(following.get('original_path') or '')).name}.")
+        return f"Failed to revert file: {name}: {exc}." + (f" Its backup is at {backup_p}." if backup_p else "") + f" {then}"
+
+    _forget(rest, [*done, entry])
+    logger.info("[Checkpoints] Undid change to {}", name)
+    return (f"Successfully reverted {name} to last checkpoint."
+            + (f" What it held just before is kept at {kept}." if kept else ""))
+
+
+def _place_to_restore(entry: Dict[str, Any], root: str) -> Path:
+    """The path an entry's backup goes back to. Raises ValueError, with the reason, if undo must leave it alone."""
+    if not entry.get("original_path"):
+        raise ValueError("its entry in the undo history names no file")
+    path = Path(entry["original_path"])
+    if root:
+        base = str(Path(root).resolve())
+        try:
+            inside = os.path.commonpath([base, str(path.resolve())]) == base
+        except Exception:
+            inside = False
+        if not inside:
+            raise ValueError("Checkpoint path is outside the current thread project scope. Undo blocked")
+    if path.is_symlink():
+        raise ValueError("it is a link now, so it was left as it is")
+    if path.is_dir():
+        raise ValueError("there is a folder with its name now, which was left as it is")
+    return path
+
+
+def _forget(index: List[Dict[str, Any]], entries: List[Dict[str, Any]]) -> bool:
+    """Save the history without these entries, then remove their backups: an entry never names a missing backup."""
+    if not _save_index(index):
+        return False
+    for entry in entries:
+        backup = _own_backup(str(entry.get("backup_path") or ""))
+        if backup is not None:
+            _remove_quietly(backup)
+    return True
