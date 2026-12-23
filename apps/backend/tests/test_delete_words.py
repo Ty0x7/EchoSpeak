@@ -240,6 +240,14 @@ def test_no_generated_delete_loses_its_check(sandbox, project, monkeypatch):
     assert sum(any(found) for found in before.values()) > 2900
 
 
+@pytest.mark.parametrize("change", ["cd", "time cd", "timeout 5 cd", "timeout 5s cd"])
+def test_text_saved_after_changing_to_a_hidden_folder_is_searched(change):
+    text = "cat > x.py <<'EOF'\nos.remove('a')\nEOF"
+    assert delete_check.only_text(f"{change} src && {text}")
+    for folder in (".git/hooks", "~/.config", "$HOME", "../other", ""):
+        assert not delete_check.only_text(f"{change} {folder} && {text}")
+
+
 @pytest.mark.parametrize("cwd", [".git/hooks", "/home/me/.config/app", "../other", "~"])
 def test_text_saved_from_a_hidden_or_unknown_folder_is_searched(cwd):
     command = "cat > x.py <<'EOF'\nos.remove('a')\nEOF"
