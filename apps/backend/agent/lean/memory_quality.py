@@ -560,13 +560,13 @@ def _plain_words(text: str) -> frozenset[str]:
 
 
 def find_duplicate(fact: str, records: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """An active account memory that already says this fact, if any."""
+    """An active account memory that already says this fact, if any. Doubt means no: the new fact is saved then."""
     for record in records:
         if not bool(record.get("active", True)):
             continue
         if str(record.get("memory_type") or "") == "conversation":
             continue
-        if same_fact(fact, str(record.get("text") or "")):
+        if restates(_compact(fact), _compact(record.get("text"))):
             return record
     return None
 
@@ -596,7 +596,7 @@ def render(memories: Iterable[dict[str, Any]]) -> str:
     used = 0
     for memory in rows:
         line = _compact(memory["content"])
-        if any(same_fact(line, other) for other in seen):
+        if any(restates(line, other) for other in seen):  # "Marie" and "Maria" are both shown
             continue
         if lines and used + len(line) > PROMPT_CHARS:
             break

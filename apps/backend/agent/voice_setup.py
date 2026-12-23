@@ -76,13 +76,9 @@ def status() -> dict[str, Any]:
 
 def _activate(size: str) -> None:
     """Point speech input at the downloaded model and make it the provider."""
-    from config import config, read_runtime_override_payload, write_runtime_override_payload
+    from api.routes.settings import _apply_settings_patch
 
-    payload = read_runtime_override_payload(include_secrets=False, migrate_legacy=False)
-    payload["voice_faster_whisper_model_path"] = str(model_dir(size))
-    payload["voice_local_stt_provider"] = "faster-whisper-local"
-    write_runtime_override_payload(payload)
-    config.apply_overrides({
+    _apply_settings_patch({
         "voice_faster_whisper_model_path": str(model_dir(size)),
         "voice_local_stt_provider": "faster-whisper-local",
     })

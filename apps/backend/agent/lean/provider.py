@@ -22,6 +22,7 @@ from loguru import logger
 
 from config import ModelProvider, config
 from agent.lean import settings
+from agent.whole_text import whole_messages
 
 
 class _RepeatedProse:
@@ -698,6 +699,8 @@ class ChatClient:
         tool_choice: Optional[str] = None,
     ) -> ModelTurn:
         from agent.lean.observations import hydrate
+        # The one way out to every provider. Half a character, e.g. from the model's own reply, can't be sent as UTF-8.
+        messages = whole_messages(messages)
         has_visual = any(message.get("observations") for message in messages)
         profile = capability_profile(self.endpoint.provider, self.endpoint.model)
         # A text-only model never gets pixels: the turn goes on with a note that says so, so the
