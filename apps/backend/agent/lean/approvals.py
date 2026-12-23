@@ -196,7 +196,7 @@ _DANGEROUS_COMMAND = re.compile(
         rm|rmdir|rd|del|erase|remove-item|format|diskpart|shutdown|restart-computer|stop-computer|
         reg|regedit|bcdedit|takeown|icacls|cipher|set-executionpolicy|
         stop-process|kill|taskkill|net\s+user|new-service|sc\s+delete|
-        git\s+push|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--|git\s+branch\s+-D|
+        git\s+push|git\s+reset\s+--hard|git\s+clean|git\s+checkout\s+--(?!track|orphan|detach)|git\s+branch\s+-D|
         git\s+rebase|git\s+restore|git\s+stash\s+(?:drop|clear)|git\s+filter-branch|
         # Any GitHub CLI write publishes under the owner's account; only reads go unasked.
         gh\s+(?:pr|issue|release|repo|workflow|run|gist|secret|variable|label|ruleset)\s+(?!(?:view|list|status|diff|checks)\b)[a-z-]+|gh\s+api|
