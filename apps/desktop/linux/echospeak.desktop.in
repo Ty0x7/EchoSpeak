@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=EchoSpeak
+GenericName=Personal AI
+Comment=EchoSpeak desktop app (@VERSION@)
+Exec=@EXEC@
+Icon=echospeak
+Terminal=false
+Categories=Office;Utility;
+# Must equal the window's Wayland app_id / X11 class (apps/desktop/LINUX.md), or the shell cannot tie the
+# running window to this entry and its icon.
+StartupWMClass=echospeak-desktop

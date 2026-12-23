@@ -170,7 +170,9 @@ def outcome_blocks(*, outcome: Optional[dict], work: Optional[dict], journal: st
     label = VERIFICATION.get(verification, sanitize(verification).capitalize() if verification else "")
     verified = verification in VERIFIED
     if journal in {"cancelled", "interrupted"} or (outcome and outcome.get("status") == "stopped"):
-        reason = one_line((outcome or {}).get("reason") or "you stopped it", 300)
+        # The journal marks a run "interrupted" only when the backend starts again and finds it unfinished.
+        why = "EchoSpeak restarted during this run" if journal == "interrupted" else "you stopped it"
+        reason = one_line((outcome or {}).get("reason") or why, 300)
         return [B.Outcome(g.stopped, f"Stopped: {reason}", "bold")]
     if denied and success is False and not outcome:
         return [B.Outcome(g.denied, "Stopped: you denied a step it needed", "bold")]
