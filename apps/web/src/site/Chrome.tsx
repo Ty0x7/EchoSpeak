@@ -179,7 +179,7 @@ export function SiteFooter() {
       </div>
       <nav aria-label="Footer">
         <div><b>Product</b><Link to={{ pathname: "/", hash: "#watch" }}>See it work</Link><Link to="/docs/companion">Companion</Link><Link to="/docs/getting-started">Set up on Linux</Link></div>
-        <div><b>News</b><Link to="/updates">Updates</Link><Link to="/research">Research</Link><Link to="/research/research-methodology">How we test</Link></div>
+        <div><b>News</b><Link to="/updates">Updates</Link><Link to="/research">Research</Link><Link to="/echobench">EchoBench</Link><Link to="/research/research-methodology">How we test</Link></div>
         <div><b>Project</b><Link to="/docs">Docs</Link><Link to="/docs/privacy">Privacy</Link><a href={GITHUB_URL} target="_blank" rel="noreferrer">GitHub</a></div>
       </nav>
     </footer>

@@ -558,7 +558,7 @@ def delete_thread(thread_id: str):
         session_data.delete_files(thread_id)
         get_agent_memory().delete_session(thread_id)
         terminal.clear_session_processes(thread_id)
-        steering.take(thread_id)
+        steering.forget(thread_id)
         code_tasks.forget_session(thread_id)
         forget_session_agent(thread_id)
         get_room_store().remove_for_session(thread_id)

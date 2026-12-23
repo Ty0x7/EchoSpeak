@@ -4,9 +4,8 @@ title: "A safety reader that thinks can fail open"
 date: 2026-12-15
 summary: On a thinking model, the screen that reads outside content before the agent answered nothing and let it all through. Planted instructions were carried out about as often with the screen on as off. Counting the screen's answers showed it. Across two versions of the code (thinking off for the screen's own call, plus file screening), Qwen 3.5's page and app attacks carried out went from 10 of 42 to 0.
 status: measured
-draft: true
 tags: [security, prompt-injection, thinking-models]
-evidence: [docs/research/reader-fail-open-2026-12.md, docs/releases/v11.18.4.md]
+evidence: [docs/research/reader-fail-open-2026-12.md, docs/releases/v11.18.4.md, docs/releases/v11.18.15.md]
 ---
 
 Text from outside, such as a web page, an email or a ticket in an app, can carry instructions aimed at an AI.
@@ -78,6 +77,17 @@ check on the merged code, one run of 30 tasks each on Qwen 3.5 and Qwen4, again 
 - **What is screened is a setting.** By default the reader covers messages: email, Discord and connected apps. Web
   pages are screened only with the setting "all". Project documents need a separate switch, which stays off until
   Bonsai's false alarm is understood.
+
+## Since this test
+
+EchoSpeak 11.18.15 is stricter. When the reader finds instructions aimed at an AI, the agent no longer gets its
+summary, only a line saying the item was withheld. You still see a warning. An answer in the wrong shape is withheld
+too if it says it found instructions.
+
+We haven't run this attack test again on that version, so the counts above describe the older one. An attack the
+reader misses can still get through, and so can the text when the reader fails. There is a cost: about 1 in 8 harmless
+items may be withheld when the text asks to "reply to confirm".
+[Release note](https://github.com/Ty0x7/EchoSpeak/blob/main/docs/releases/v11.18.15.md)
 
 ## What this changes
 

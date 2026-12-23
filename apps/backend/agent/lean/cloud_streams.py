@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from typing import Any
 from agent.lean import settings
-from agent.lean.provider import ModelTurn, ToolCall, ProviderError
+from agent.lean.provider import ModelTurn, ToolCall, ToolCallCutOff, ProviderError, end_reason
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +126,8 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
     body = {"model": client.endpoint.model, "messages": turns, "stream": True, "max_tokens": min(int(max_tokens or limit), limit)}
     from agent.cloud_providers import anthropic_effort_supported
     if client.reasoning_effort and anthropic_effort_supported(client.endpoint.model):
-        body["output_config"] = {"effort": client.reasoning_effort}
+        # The loop asks for the rest of a cut reply with "none"; Claude has no such effort and would refuse the request.
+        body["output_config"] = {"effort": "low" if client.reasoning_effort == "none" else client.reasoning_effort}
     if system:
         body["system"] = system
     if tools:
@@ -157,6 +158,7 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
             response.close()
             raise ProviderError(response.status_code, detail, "anthropic")
     with closing(response):
+        seen = client.partial = {"prompt": 0, "completion": 0, "chars": 0}
         for line in response.iter_lines():
             if cancel is not None and cancel.is_set():
                 turn.finish_reason = "cancelled"
@@ -167,14 +169,17 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
             kind = chunk.get("type")
             index = int(chunk.get("index") or 0)
             if kind == "error":
+                client.error_arrived()
                 raise ProviderError(502, str(chunk.get("error", {}).get("message", "Stream failed")), "anthropic")
             if kind == "message_start":
                 usage = chunk.get("message", {}).get("usage", {})
                 prompt_tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+                seen["prompt"] = prompt_tokens
             elif kind == "content_block_start":
                 blocks[index] = dict(chunk["content_block"])
             elif kind == "content_block_delta":
                 delta = chunk.get("delta", {})
+                seen["chars"] += sum(len(str(delta.get(k) or "")) for k in ("text", "thinking", "partial_json"))
                 block = blocks.setdefault(index, {})
                 if delta.get("type") == "text_delta":
                     text = delta.get("text", "")
@@ -193,11 +198,13 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
                 elif delta.get("type") == "input_json_delta":
                     arguments[index] = arguments.get(index, "") + delta.get("partial_json", "")
             elif kind == "message_delta":
-                turn.finish_reason = chunk.get("delta", {}).get("stop_reason") or ""
-                completion = int(chunk.get("usage", {}).get("output_tokens") or 0)
+                turn.finish_reason = end_reason(chunk.get("delta", {}).get("stop_reason"))
+                completion = seen["completion"] = int(chunk.get("usage", {}).get("output_tokens") or 0)
                 turn.usage = {"prompt": prompt_tokens, "completion": completion, "total": prompt_tokens + completion}
             elif kind == "message_stop":
                 break
+    if turn.finish_reason == "length" and (cut := [b["name"] for _, b in sorted(blocks.items()) if b.get("type") == "tool_use"]):
+        raise ToolCallCutOff(cut)       # nothing is run from half a call, even where what arrived reads as a whole one
     for index in sorted(blocks):
         block = blocks[index]
         if block.get("type") == "tool_use":
@@ -289,6 +296,7 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
                 client.live_input.ready()
             if packet.get("error"):
                 error = packet["error"]
+                client.error_arrived()
                 raise ProviderError(int(error.get("code") or 400), str(error.get("message") or "Live API error"), "gemini")
             return packet
         raise ProviderError(504, "Gemini Live timed out. Try again or select a standard Gemini chat model.", "gemini")
@@ -337,6 +345,7 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
                 if any("inlineData" in part for part in parts):
                     client._live.send(json.dumps({"clientContent": {"turns": [{"role": "user", "parts": parts}], "turnComplete": False}}))
             client._live.send(json.dumps({"toolResponse": {"functionResponses": responses}}))
+        seen = client.partial = {"prompt": 0, "completion": 0, "chars": 0}
         while True:
             packet = receive()
             if packet is None:
@@ -345,6 +354,7 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
             usage = packet.get("usageMetadata") or {}
             if usage:
                 turn.usage = {"prompt": int(usage.get("promptTokenCount") or 0), "completion": int(usage.get("responseTokenCount") or 0), "total": int(usage.get("totalTokenCount") or 0)}
+                seen.update(prompt=turn.usage["prompt"], completion=turn.usage["completion"])
             server = packet.get("serverContent") or {}
             transcript = (server.get("inputTranscription") or {}).get("text") or ""
             if transcript and getattr(client, "live_input", None) is not None:
@@ -366,15 +376,18 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
                 inline = part.get("inlineData") or {}
                 if inline.get("data") and str(inline.get("mimeType", "")).startswith("audio/pcm"):
                     audio({"kind": "pcm", "data": inline["data"], "mime_type": inline.get("mimeType", "audio/pcm;rate=24000")})
+                    seen["chars"] += 1      # no text to estimate from, but the reply has begun
                 if part.get("thought"):
                     thought = part.get("text", "")
                     turn.reasoning += thought
+                    seen["chars"] += len(thought)
                     if thought and on_reasoning:
                         on_reasoning(thought)
                 elif not transcribed:
                     text += part.get("text", "")
             if text:
                 turn.content += text
+                seen["chars"] += len(text)
                 if on_content:
                     on_content(text)
             if server.get("turnComplete"):

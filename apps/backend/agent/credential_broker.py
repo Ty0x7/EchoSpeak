@@ -22,10 +22,15 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Optional
 
-try:
-    from config import DATA_DIR
-except Exception:  # pragma: no cover - isolated tooling fallback
-    DATA_DIR = Path("data")
+
+def _data_dir() -> Path:
+    # Asked for late: config reads the saved keys through this module while it loads, so importing it at the top
+    # would leave a backend that loads this module first without its keys.
+    try:
+        from config import DATA_DIR
+    except Exception:  # pragma: no cover - isolated tooling fallback
+        return Path("data")
+    return DATA_DIR
 
 
 class CredentialBrokerError(RuntimeError):
@@ -129,7 +134,7 @@ class CredentialBroker:
     """
 
     def __init__(self, root: Optional[Path] = None) -> None:
-        self.root = Path(root or (DATA_DIR / "credentials")).expanduser().resolve()
+        self.root = Path(root or (_data_dir() / "credentials")).expanduser().resolve()
         self.index_path = self.root / "index.json"
         self._lock = threading.RLock()
         self._index: dict[str, Any] = {

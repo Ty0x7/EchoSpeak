@@ -65,13 +65,13 @@ export function useFollowUps(apiBase: string, threadId: string) {
   }, [apiBase, threadId, refresh]);
 
   /** Returns "steered", or "queued" when nothing was running any more. */
-  const steer = useCallback(async (text: string, session: string = threadId): Promise<"steered" | "queued" | "failed"> => {
+  const steer = useCallback(async (text: string, session: string = threadId, requestId?: string): Promise<"steered" | "queued" | "failed"> => {
     const message = text.trim();
     if (!message || !session) return "failed";
     const response = await fetch(`${apiBase}/query/steer`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ thread_id: session, message, client_request_id: crypto.randomUUID() }),
+      body: JSON.stringify({ thread_id: session, message, client_request_id: crypto.randomUUID(), request_id: requestId }),
     });
     if (response.ok) {
       setNotice("Sent to the agent. It reads it at its next step.");

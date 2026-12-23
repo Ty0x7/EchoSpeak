@@ -9,7 +9,8 @@ const PHRASES = [
 const AGENT_PHRASES = ["Give your agent a task, or just catch up.", "Your agents remember, follow up, and check in with you.", "Hand off research, building, or anything you repeat."];
 
 const CODE_PHRASES = ["Build a feature, fix a bug, or explore your code.", "Review changes and work through ideas with your agent.", "Keep your project, tools, and progress in one workspace."];
-export function WelcomeTypewriter({ coding = false, agents = false }: { coding?: boolean; agents?: boolean }) {
+/** `waiting`: the title above is still being typed, so this line stays empty until it is done. */
+export function WelcomeTypewriter({ coding = false, agents = false, waiting = false }: { coding?: boolean; agents?: boolean; waiting?: boolean }) {
   const phrases = coding ? CODE_PHRASES : agents ? AGENT_PHRASES : PHRASES;
   const [reduced, setReduced] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [frame, setFrame] = useState({ phrase: 0, count: 0, deleting: false });
@@ -21,7 +22,7 @@ export function WelcomeTypewriter({ coding = false, agents = false }: { coding?:
     return () => media.removeEventListener("change", update);
   }, []);
   useEffect(() => {
-    if (reduced) return;
+    if (reduced || waiting) return;
     const text = phrases[frame.phrase];
     const delay = frame.deleting ? 18 : frame.count === text.length ? 2200 : frame.count === 0 ? 350 : 34;
     const timer = window.setTimeout(() => setFrame(current => {
@@ -30,6 +31,6 @@ export function WelcomeTypewriter({ coding = false, agents = false }: { coding?:
       return { ...current, count: current.count + (current.deleting ? -1 : 1) };
     }), delay);
     return () => window.clearTimeout(timer);
-  }, [frame, reduced, phrases]);
-  return <p className="welcome-typewriter"><span className="welcome-accessible" style={{ position:"absolute", width:1, height:1, overflow:"hidden", clipPath:"inset(50%)", whiteSpace:"nowrap" }}>{phrases.join(" ")}</span><span aria-hidden="true">{reduced ? phrases[0] : phrases[frame.phrase].slice(0, frame.count)}{!reduced ? <i className="welcome-caret" /> : null}</span></p>;
+  }, [frame, reduced, phrases, waiting]);
+  return <p className="welcome-typewriter"><span className="welcome-accessible" style={{ position:"absolute", width:1, height:1, overflow:"hidden", clipPath:"inset(50%)", whiteSpace:"nowrap" }}>{phrases.join(" ")}</span><span aria-hidden="true">{reduced ? phrases[0] : phrases[frame.phrase].slice(0, frame.count)}{!reduced && !waiting ? <i className="welcome-caret" /> : null}</span></p>;
 }

@@ -426,13 +426,9 @@ def task_list(thread_id: str = Query(...)) -> Optional[dict[str, Any]]:
 
 @router.get("/approvals")
 def list_approvals(session_id: str = Query(default="")) -> dict[str, Any]:
-    from agent.state import get_state_store
-    items = get_approval_broker().pending_for(session_id)
-    live = {r["id"] for r in items}
-    for record in get_state_store().coordination.view("approvals"):
-        if record["status"] == "pending" and record["id"] not in live and (not session_id or record["session_id"] == session_id):
-            items.append({**record, "kind": record.get("kind", "tool"), "decision": "", "grantable": False, "persistable": False, "recovered": True})
-    return {"items": items}
+    from agent.lean.approvals import waiting_cards
+
+    return {"items": waiting_cards(session_id)}
 
 
 @router.post("/approvals/{approval_id}")
@@ -448,10 +444,13 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest) -> dict[
             elif recovered and request.decision not in {"allow", "deny"}:
                 raise ValueError("Recovered approvals allow only this exact action")
             else:
-                decided = coordinator.decide(approval_id, "allow" if request.decision in {"always", "persist"} else request.decision)
+                decided = coordinator.decide(approval_id, "allow" if request.decision in {"always", "persist"} else request.decision,
+                                             rechecked=get_approval_broker().file_is_checked(approval_id))
             if recovered:
                 return {"ok": True, "approval": decided, "resume_work_id": record["work_id"]}
         approval = get_approval_broker().resolve(approval_id, request.decision)
+        if approval is None and record:
+            coordinator.retire_approval(approval_id)  # the turn stopped waiting just now: this answer covers nothing
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (PermissionError, KeyError) as exc:
@@ -495,18 +494,30 @@ class SkillFromLessonRequest(BaseModel):
 
 @router.get("/mcp/approvals")
 def mcp_approvals() -> dict[str, Any]:
-    """MCP servers waiting for the owner's review (agent/mcp_trust.py)."""
+    """MCP servers waiting for the owner: to be reviewed (agent/mcp_trust.py), or started again after they stopped."""
     from agent import mcp_trust
     from agent.mcp_client import get_mcp_manager
     from config import config
 
     raw_servers = dict(getattr(config, "mcp_servers", None) or {})
     items = [
-        {"name": row["name"], "approval": row["approval"], "detail": mcp_trust.describe(raw_servers.get(row["name"]) or {}),
+        {"name": row["name"], "approval": row["approval"] or "stopped", "detail": mcp_trust.describe(raw_servers.get(row["name"]) or {}),
          "message": row["last_error"]}
-        for row in get_mcp_manager().status()["servers"] if row.get("approval")
+        for row in get_mcp_manager().status()["servers"] if row.get("approval") or row.get("gave_up")
     ]
     return {"items": items}
+
+
+@router.post("/mcp/{name}/reconnect")
+def reconnect_mcp_server(name: str) -> dict[str, Any]:
+    """Start one server again that stopped by itself. It is not approved by this: a changed server still waits."""
+    from agent.mcp_client import get_mcp_manager
+    from config import config
+
+    raw_servers = dict(getattr(config, "mcp_servers", None) or {})
+    if not isinstance(raw_servers.get(name), dict):
+        raise HTTPException(status_code=404, detail="No MCP server with that name in settings")
+    return {"ok": True, "status": get_mcp_manager().reconnect(name, raw_servers)}
 
 
 @router.post("/mcp/{name}/approve")
@@ -1046,6 +1057,38 @@ def create_room(payload: RoomPayload) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return room.model_dump()
+
+
+class ThreadAgentPayload(BaseModel):
+    agent_id: str = Field(default="", description="The agent that answers here; empty or 'echo' for Echo")
+
+
+@router.put("/threads/{thread_id}/agent")
+def set_thread_agent(thread_id: str, payload: ThreadAgentPayload) -> dict[str, Any]:
+    """Choose who answers in a new conversation. Once something was said there, it stays with who said it."""
+    from agent.environments import OWNER_SOURCES
+    from agent.threads import get_thread_manager
+
+    thread = get_thread_manager().get_thread(thread_id)
+    if thread is None or thread.archived:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    made_as_room = thread.source == "room"
+    if thread.surface != "chat" or not (made_as_room or thread.source in OWNER_SOURCES):
+        raise HTTPException(status_code=409, detail="Who answers can't be changed in this conversation")
+    if thread.message_count > 0:
+        raise HTTPException(status_code=409, detail="This conversation has started. Start a new one to talk to someone else.")
+    agent_id = payload.agent_id.strip()
+    agent = None
+    # The owner's own chat is Echo's without a room. A conversation made as a room keeps one, also for Echo.
+    if made_as_room or agent_id not in {"", "echo"}:
+        agent = next((item for item in get_persona_store().list() if item.id == (agent_id or "echo")), None)
+        if agent is None:
+            raise HTTPException(status_code=400, detail="Unknown agent")
+    try:
+        room = get_room_store().answer_with(thread_id, agent.id if agent else "", agent.name if agent else "")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"thread_id": thread_id, "agent_id": agent.id if agent else "echo", "room": room.model_dump() if room else None}
 
 
 @router.patch("/rooms/{room_id}")

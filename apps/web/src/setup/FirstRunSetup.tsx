@@ -132,7 +132,7 @@ export function FirstRunSetup({ apiBase, autoShow = true, onReady, windowed = fa
       {step > 0 ? <button type="button" className="es-btn es-btn-quiet" disabled={saving} onClick={() => void advance(step - 1)}>Back</button> : <span />}
       <span className="setup-footer-gap" />
       {STEP_INTRO[step]?.tag === "Optional" ? <button type="button" className="es-btn es-btn-quiet" disabled={saving} onClick={() => void advance(step + 1)}>Skip for now</button> : null}
-      <button type="button" className="es-btn es-btn-primary setup-next" disabled={saving || checking || settings.saveState === "saving" || settings.saveState === "error" || (step === 5 && !ready)} onClick={() => void (step === 5 ? finish() : advance(Math.min(5, step + 1)))}>{step === 5 ? "Start chatting" : step === 0 ? "Get started" : "Continue"}</button>
+      <button type="button" className="es-btn es-btn-primary setup-next" disabled={saving || checking || ["saving", "error", "unused"].includes(settings.saveState) || (step === 5 && !ready)} onClick={() => void (step === 5 ? finish() : advance(Math.min(5, step + 1)))}>{step === 5 ? "Start chatting" : step === 0 ? "Get started" : "Continue"}</button>
     </footer>
   </div>;
   return windowed ? dialog : createPortal(<div className="setup-backdrop">{dialog}</div>, document.body);

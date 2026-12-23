@@ -1,4 +1,5 @@
 import type { ChatSearchHit } from "../components/ProjectSidebar";
+import type { RoutineRow } from "../app/chatList";
 import type {
   LeanPersona,
   LeanRoom,
@@ -61,6 +62,14 @@ export const leanApi = (apiBase: string) => ({
   },
   async createRoom(payload: { name: string; agent_ids: string[]; kind?: string; mode?: string; max_messages?: number }): Promise<LeanRoom> {
     return json(await fetch(`${apiBase}/lean/rooms`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }));
+  },
+  /** Who answers in a chat that hasn't started: an agent's id, or "echo". */
+  async setThreadAgent(threadId: string, agentId: string): Promise<{ agent_id: string; room: LeanRoom | null }> {
+    return json(await fetch(`${apiBase}/lean/threads/${encodeURIComponent(threadId)}/agent`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent_id: agentId }) }));
+  },
+  async routines(): Promise<RoutineRow[]> {
+    const data = await json<{ items: RoutineRow[] }>(await fetch(`${apiBase}/lean/routines`));
+    return data.items || [];
   },
   async updateRoom(id: string, payload: { name?: string; agent_ids?: string[]; mode?: string; max_messages?: number }): Promise<LeanRoom> {
     return json(await fetch(`${apiBase}/lean/rooms/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }));
