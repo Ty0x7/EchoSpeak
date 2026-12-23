@@ -3,13 +3,15 @@
 # EchoSpeak Installation Script
 #
 # Usage:
-#   curl -sSL https://echospeak.dev/install.sh | bash
+#   curl -sSL https://raw.githubusercontent.com/Ty0x7/EchoSpeak/main/scripts/install.sh | bash
 #
 # This script:
 # 1. Checks prerequisites (Python 3.11+, Node.js 18+)
 # 2. Creates virtual environment
 # 3. Installs dependencies
 # 4. Creates a start script (setup happens in the app on first run)
+#
+# An existing install is never deleted: it is moved aside, and moved back if a step fails.
 
 set -e
 
@@ -66,8 +68,34 @@ version_le() {
     [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
 }
 
+# What a failed or interrupted run has to undo (see undo_unfinished)
+STAGING=""      # where the new copy is downloaded, next to the install folder
+BACKUP=""       # where the previous install was moved
+NEW_IN_PLACE="" # set while the folder at INSTALL_DIR is this run's unfinished copy
+FINISHED=""
+
+undo_unfinished() {
+    set +e                       # one failed clean-up step must not stop the next
+    trap '' HUP INT TERM
+    [ -z "$STAGING" ] || rm -rf "$STAGING"
+    [ -z "$FINISHED" ] || return
+    [ -z "$NEW_IN_PLACE" ] || rm -rf "$INSTALL_DIR"
+    if [ -n "$BACKUP" ] && [ -e "$BACKUP" ]; then
+        if [ ! -e "$INSTALL_DIR" ] && mv "$BACKUP" "$INSTALL_DIR"; then
+            print_warning "Your previous install is back in place: $INSTALL_DIR"
+        else
+            print_error "Your previous install is safe, but could not be moved back. It is in: $BACKUP"
+        fi
+    fi
+}
+
 # Main installation
 main() {
+    trap undo_unfinished EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
     print_header
 
     # Check Python
@@ -111,25 +139,35 @@ main() {
 
     # Determine install directory
     INSTALL_DIR="${INSTALL_DIR:-$HOME/.echospeak}"
-    
-    if [ -d "$INSTALL_DIR" ]; then
+    INSTALL_DIR="${INSTALL_DIR%/}"
+    case "$INSTALL_DIR" in
+        /*) ;;
+        *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+    esac
+
+    REPLACE=""
+    if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
         print_warning "Installation directory already exists: $INSTALL_DIR"
-        read -p "  Overwrite? [y/N] " -n 1 -r
+        echo "  It will be moved aside, not deleted. Close EchoSpeak first if it is running."
+        read -p "  Install a new copy in its place? [y/N] " -n 1 -r || true
         echo
         if [[ ! $REPLY =~ ^[Yy]$ ]]; then
             echo "  Installation cancelled."
             exit 0
         fi
-        rm -rf "$INSTALL_DIR"
+        REPLACE=1
     fi
 
     # Clone or download repository
     print_step "Downloading EchoSpeak..."
     
     if command_exists git; then
-        REPO_URL="${REPO_URL:-https://github.com/your-org/EchoSpeak.git}"
-        git clone "$REPO_URL" "$INSTALL_DIR" 2>/dev/null || {
-            print_error "Failed to clone repository"
+        REPO_URL="${REPO_URL:-https://github.com/Ty0x7/EchoSpeak.git}"
+        mkdir -p "$(dirname "$INSTALL_DIR")"
+        STAGING=$(mktemp -d "$INSTALL_DIR.new.XXXXXX")
+        git clone --quiet "$REPO_URL" "$STAGING/EchoSpeak" || {
+            print_error "Failed to clone repository: $REPO_URL"
+            [ -z "$REPLACE" ] || echo "  Your existing install was not changed."
             exit 1
         }
         print_success "Cloned from $REPO_URL"
@@ -138,6 +176,17 @@ main() {
         echo "  Install git: https://git-scm.com/downloads"
         exit 1
     fi
+
+    # The new copy is here: only now move the existing install aside. The Python environment is made after
+    # this because it only works in the folder it was created in.
+    if [ -n "$REPLACE" ]; then
+        BACKUP="$INSTALL_DIR.old-$(date +%Y%m%d-%H%M%S)"
+        while [ -e "$BACKUP" ]; do BACKUP="$BACKUP-1"; done
+        mv "$INSTALL_DIR" "$BACKUP"
+        print_success "Moved the existing install to $BACKUP"
+    fi
+    NEW_IN_PLACE=1
+    mv "$STAGING/EchoSpeak" "$INSTALL_DIR"
 
     # Create virtual environment
     print_step "Setting up Python environment..."
@@ -198,6 +247,7 @@ EOF
     print_success "Created launch scripts"
 
     # Done
+    FINISHED=1
     echo ""
     echo -e "${GREEN}╭─────────────────────────────────────────────────────────────╮${NC}"
     echo -e "${GREEN}│${NC}                                                             ${GREEN}│${NC}"
@@ -213,6 +263,12 @@ EOF
     echo -e "${GREEN}│${NC}                                                             ${GREEN}│${NC}"
     echo -e "${GREEN}╰─────────────────────────────────────────────────────────────╯${NC}"
     echo ""
+    if [ -n "$BACKUP" ]; then
+        print_warning "Your previous install was kept, with its chats and settings: $BACKUP"
+        echo "  The new copy starts empty. The old chats are in apps/backend/data and the old settings file is"
+        echo "  apps/backend/.env inside that folder. Delete it only when you no longer need them."
+        echo ""
+    fi
 }
 
 # Run main
