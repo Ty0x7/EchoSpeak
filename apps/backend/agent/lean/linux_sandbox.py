@@ -92,6 +92,21 @@ def _existing(paths: Iterable[Path]) -> list[Path]:
     return out
 
 
+def _linked(home: Path) -> list[Path]:
+    """Where credentials reached through a link really are (a dotfile manager keeps ~/.ssh in its own folder). The
+    link can't be mounted over, and the files would stay readable at their real place. Never the home folder itself
+    or a folder that contains it."""
+    out: list[Path] = []
+    for rel in (*HIDDEN_DIRS, *HIDDEN_FILES):
+        try:
+            target = (home / rel).resolve()
+        except (OSError, RuntimeError):  # a link to itself
+            continue
+        if target != home / rel and not _inside(home, target) and target not in out:
+            out.append(target)
+    return out
+
+
 def _inside(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -158,6 +173,12 @@ def wrap(argv: list[str], *, cwd: Path, writable: Iterable[Path], network: bool 
         args += ["--tmpfs", str(path)]
     for path in _existing(home / rel for rel in HIDDEN_FILES):
         if path.is_file():
+            args += ["--ro-bind", "/dev/null", str(path)]
+    for path in _linked(home):
+        if path.is_dir():
+            masked.append(path)
+            args += ["--tmpfs", str(path)]
+        elif path.is_file():
             args += ["--ro-bind", "/dev/null", str(path)]
     for root in roots:
         if any(_inside(root, path) for path in masked):
