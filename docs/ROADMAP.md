@@ -40,7 +40,6 @@ The sections below predate this plan. Where they conflict with it, it supersedes
 
 1. **State migration.** Remove the dormant 9.x approval fields from `agent/state.py` with a migration checked against real chat state. **M**
 2. **Drop faiss.** After one release of conversions, remove the faiss dependency (it only reads 11.7 indexes). **S**
-3. **Partitioned memory rebuild.** With `memory_partition_enabled`, per-chat indexes aren't rebuilt from records; make rebuild cover them. **S**
 
 ## 4. Later
 

@@ -157,6 +157,7 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
             response.close()
             raise ProviderError(response.status_code, detail, "anthropic")
     with closing(response):
+        seen = client.partial = {"prompt": 0, "completion": 0, "chars": 0}
         for line in response.iter_lines():
             if cancel is not None and cancel.is_set():
                 turn.finish_reason = "cancelled"
@@ -171,10 +172,12 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
             if kind == "message_start":
                 usage = chunk.get("message", {}).get("usage", {})
                 prompt_tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+                seen["prompt"] = prompt_tokens
             elif kind == "content_block_start":
                 blocks[index] = dict(chunk["content_block"])
             elif kind == "content_block_delta":
                 delta = chunk.get("delta", {})
+                seen["chars"] += sum(len(str(delta.get(k) or "")) for k in ("text", "thinking", "partial_json"))
                 block = blocks.setdefault(index, {})
                 if delta.get("type") == "text_delta":
                     text = delta.get("text", "")
@@ -194,7 +197,7 @@ def anthropic_turn(client, messages, tools, on_reasoning, on_content, cancel, ma
                     arguments[index] = arguments.get(index, "") + delta.get("partial_json", "")
             elif kind == "message_delta":
                 turn.finish_reason = chunk.get("delta", {}).get("stop_reason") or ""
-                completion = int(chunk.get("usage", {}).get("output_tokens") or 0)
+                completion = seen["completion"] = int(chunk.get("usage", {}).get("output_tokens") or 0)
                 turn.usage = {"prompt": prompt_tokens, "completion": completion, "total": prompt_tokens + completion}
             elif kind == "message_stop":
                 break
@@ -337,6 +340,7 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
                 if any("inlineData" in part for part in parts):
                     client._live.send(json.dumps({"clientContent": {"turns": [{"role": "user", "parts": parts}], "turnComplete": False}}))
             client._live.send(json.dumps({"toolResponse": {"functionResponses": responses}}))
+        seen = client.partial = {"prompt": 0, "completion": 0, "chars": 0}
         while True:
             packet = receive()
             if packet is None:
@@ -345,6 +349,7 @@ def gemini_live_turn(client, messages, tools, on_reasoning, on_content, cancel, 
             usage = packet.get("usageMetadata") or {}
             if usage:
                 turn.usage = {"prompt": int(usage.get("promptTokenCount") or 0), "completion": int(usage.get("responseTokenCount") or 0), "total": int(usage.get("totalTokenCount") or 0)}
+                seen.update(prompt=turn.usage["prompt"], completion=turn.usage["completion"])
             server = packet.get("serverContent") or {}
             transcript = (server.get("inputTranscription") or {}).get("text") or ""
             if transcript and getattr(client, "live_input", None) is not None:
