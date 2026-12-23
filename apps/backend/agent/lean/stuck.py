@@ -5,11 +5,12 @@ what it brought, from the tools' own results and never from what the model says 
 least one of its calls did one of these:
 
 - changed a file in a new way: lines the file has not had in this request, compared with numbers, quoted text, spacing
-  and comments masked. A translation or a table filled in row by row looks the same every time once masked, so a line
-  with exactly new text counts too when it replaces one the agent did not write in this request, or comes on top: the
-  file then holds more of the agent's own lines than ever before. Rewording a line the agent itself wrote is churn, not
-  a change. While the same failing check keeps coming back unchanged (SAME_FAILURES times), more edits to the files
-  already tried stop counting;
+  and comments masked. Rewording a line the agent itself wrote is churn, not a change. Two kinds of real work look the
+  same every time once masked, so they are judged by the exact lines instead. Replacing a line that was there when the
+  request first touched the file counts, once for each such line: a translation, a renumbering, one setting changed in
+  many places. And a line added on top counts when its words are new, or when its numbers are more than a counter: a
+  row of a table does, "debug 17" after "debug 16" does not. While the same failing check keeps coming back unchanged
+  (SAME_FAILURES times), more edits to the files already tried stop counting;
 - moved a check: fewer failures or more passes than the best so far, or output not seen before;
 - showed something new: output lines not seen before in this request. A call that is a small variation of earlier calls
   must bring mostly new lines; the same lines under another query, offset or flag bring none;
@@ -50,6 +51,7 @@ _STRING = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`[^`\n]*`")
 _COMMENT = re.compile(r"^\s*(?:#(?!!|include|define|if|endif|pragma)|//|/\*|\*(?:\s|/|$)|<!--|--\s|;;)|^\s*(?:\"\"\"|''')")
 _TRAILING = re.compile(r"\s+(?:#|//)\s.*$")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_CLOCK = re.compile(r"\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b|\b1[5-9]\d{8}(?:\d{3})?\b")     # a time of day, or an epoch
 _WORD = re.compile(r"[A-Za-z_]{2,}|\d+")
 _PROSE = (".md", ".txt", ".rst", ".adoc", ".tex", ".csv", ".json", ".yaml", ".yml", ".toml", ".ini")
 _FAILED = re.compile(r"(?i)(\d+)\s+(?:tests?\s+)?(?:failed|failures?|failing|errors?)\b|\b(?:failed|failures|errors)\s*[=:]\s*(\d+)")
@@ -72,13 +74,19 @@ def shape(line: str, prose: bool = False) -> str:
     return text if re.search(r"\w", text) else ""
 
 
-def _exact(line: str, prose: bool = False) -> str:
-    """A file line as written, without spacing, a trailing comment or the comma after a row. '' when `shape` is."""
-    if not shape(line, prose):
-        return ""
-    if not prose and (comment := _TRAILING.search(_STRING.sub(lambda s: "'" * len(s.group()), line))):
-        line = line[:comment.start()]
+def _key(line: str) -> str:
+    """A file line as written, without its spacing and the comma after a row."""
     return " ".join(line.split()).rstrip(" ,;")
+
+
+def _exact(line: str, prose: bool = False) -> str:
+    """The same without a comment. '' for a line that says nothing else."""
+    if not prose:
+        if _COMMENT.match(line):
+            return ""
+        if comment := _TRAILING.search(_STRING.sub(lambda s: "'" * len(s.group()), line)):
+            line = line[:comment.start()]
+    return _key(line) if re.search(r"\w", line) else ""
 
 
 def _lines(text: str) -> set[str]:
@@ -96,9 +104,64 @@ class _File:
     lines: Counter = field(default_factory=Counter)     # its shapes after the last change seen
     ever: set[str] = field(default_factory=set)         # every shape it has had in this request
     own: set[str] = field(default_factory=set)          # shapes the agent added in this request
-    texts: set[str] = field(default_factory=set)        # every exact line it has had in this request
-    own_texts: set[str] = field(default_factory=set)    # exact lines the agent added in this request
-    most: int = 0                                       # the most of those it has held at once
+    keys: list[str] = field(default_factory=list)       # its lines as written, after the last change seen
+    theirs: list[bool] = field(default_factory=list)    # ... and which of them were there at the first change seen
+    texts: set[str] = field(default_factory=set)        # every line as written it has had in this request
+    most: int = 0                                       # the most lines of the agent's own it has held at once
+    # A line without its numbers -> the numbers of the last such line, and how far each had moved from the one before.
+    rows: dict[str, tuple[list[float], list[float]]] = field(default_factory=dict)
+
+    def carry(self, keys: list[str], cut: bool) -> tuple[int, list[int]]:
+        """Take over the file's new lines. Returns how many lines that were there before the agent have gone, and
+        where the lines are that this change added. `cut`: only the start of the file was read, so what left or
+        appeared at its end says nothing."""
+        old, theirs = self.keys, self.theirs
+        head = 0
+        while head < min(len(old), len(keys)) and old[head] == keys[head]:
+            head += 1
+        tail = 0
+        while tail < min(len(old), len(keys)) - head and old[-1 - tail] == keys[-1 - tail]:
+            tail += 1
+        middle, new = old[head:len(old) - tail], keys[head:len(keys) - tail]
+        left = Counter(k for k, before in zip(middle, theirs[head:]) if before)
+        stayed = Counter(middle)
+        kept, added = [], []
+        for at, key in enumerate(new, head):
+            kept.append(left[key] > 0)
+            left[key] -= kept[-1]
+            if stayed[key] > 0:
+                stayed[key] -= 1
+            else:
+                added.append(at)
+        if cut:
+            for key in reversed(middle):
+                if left[key] <= 0:
+                    break
+                left[key] -= 1
+            known = set(middle)
+            for at in range(len(new) - 1, -1, -1):
+                if new[at] in known:
+                    break
+                kept[at] = True
+                added.remove(head + at)
+        self.keys, self.theirs = keys, theirs[:head] + kept + theirs[len(old) - tail:]
+        return sum(n for key, n in left.items() if n > 0 and re.search(r"\w", key)), added
+
+    def says_more(self, texts: list[str]) -> bool:
+        """Whether the lines one change added are more than the last ones counted on: new words, numbers that move apart
+        (a row of data), or one number that doesn't move at a steady pace. Remembers them for the next time."""
+        words, irregular, moved = False, False, set()
+        for text in texts:
+            text = _CLOCK.sub("", text)
+            numbers = [float(n) for n in _NUMBER.findall(text)]
+            row = _NUMBER.sub("0", text)
+            last, pace = self.rows.get(row, ([], []))
+            step = [round(b - a, 6) for a, b in zip(last, numbers)]
+            words = words or row not in self.rows
+            irregular = irregular or (any(step) and step != pace)
+            moved |= {by for by in step if by}
+            self.rows[row] = (numbers, step)
+        return words or irregular or len(moved) > 1
 
 
 class Progress:
@@ -107,7 +170,6 @@ class Progress:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._files: dict[str, _File] = {}
-        self.made: set[str] = set()      # files that were not there when the request began: every line is the agent's
         self._seen: set[str] = set()     # digests of output lines
         self._calls: deque[tuple[str, frozenset[str]]] = deque(maxlen=MAX_CALLS)
         self._quiet_done: set[str] = set()
@@ -178,11 +240,14 @@ class Progress:
         prose = path.lower().endswith(_PROSE)
         written = str(text or "")[:MAX_TEXT].splitlines()
         now = Counter(s for s in (shape(line, prose) for line in written) if s)
-        texts = {t for t in (_exact(line, prose) for line in written) if t}
+        written = [line for line in written if line.strip()]
+        keys, cut = [_key(line) for line in written], len(text or "") >= MAX_TEXT
         record = self._files.get(path)
         if record is None:
-            own = set(texts) if path in self.made else set()
-            self._files[path] = _File(now, set(now), set(), set(texts), own, len(own))
+            record = self._files[path] = _File(now, set(now), set(), keys, [True] * len(keys))
+            texts = [t for t in (_exact(line, prose) for line in written) if t]
+            record.texts.update(texts)
+            record.says_more(texts)
             return True                                     # the first change to a file in this request
         added, removed = now - record.lines, record.lines - now
         fresh = [s for s in added if s not in record.ever]
@@ -190,15 +255,18 @@ class Progress:
         record.lines = now
         record.ever |= set(now)
         record.own |= set(fresh)
-        record.own_texts |= texts - record.texts
-        record.texts |= texts
-        held = len(texts & record.own_texts)
-        more, record.most = held > record.most, max(held, record.most)
+        gone, added_at = record.carry(keys, cut)
+        exact = [_exact(line, prose) for line in written]
+        own = {t for t, before in zip(exact, record.theirs) if t and not before}
+        more = record.says_more([exact[at] for at in added_at if exact[at]]) and not own <= record.texts \
+            and len(own) > record.most                      # on top, not in place of another of its own
+        record.texts |= own
+        record.most = max(len(own), record.most)
         if self._failures >= SAME_FAILURES:
             return False
-        if more:                                            # it replaced a line it did not write, or added a new one
+        if gone or more:
             return True
-        if not (fresh or removed):
+        if cut or not (fresh or removed):                   # cut: what a line pushed out at the end is no change
             return False
         if churn:                                           # rewording its own lines: only real growth counts
             return len(fresh) - sum(removed.values()) >= 3
