@@ -128,6 +128,14 @@ def test_what_was_asked_for_still_runs(project, command):
     assert _refused(command, project) == ""
 
 
+@pytest.mark.parametrize("command", [
+    "which rm; echo \"$(date)\"", "command -v rm && x=$(pwd)", "git commit -m 'stop calling rm on exit' && git stash",
+    "echo 'about to rm the cache' && git checkout .",
+])
+def test_naming_a_remover_beside_other_work_is_not_refused(project, command):
+    assert _refused(command, project) == ""
+
+
 def test_a_name_with_brackets_is_still_one_file(project):
     (project / "notes (1).md").write_text("x", encoding="utf-8")
     for command in ("rm 'notes (1).md'", "rm notes\\ \\(1\\).md"):

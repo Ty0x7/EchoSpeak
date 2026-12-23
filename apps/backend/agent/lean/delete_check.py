@@ -241,8 +241,10 @@ def _computed(words: list[str], command: str) -> bool:
 
 
 def computed_remover(command: str) -> bool:
-    """Some part of the command runs a remover whose name the shell works out."""
-    return "$" in command and any(_computed(words, command) for words in simple_commands(command))
+    """Some part of the command runs a remover whose name the shell works out. `which rm` alone only says where it is."""
+    looked_up = re.search(r"\$\([^)]*\b(?:which|type|command)\b", command)
+    return "$" in command and any(_computed(words, command) and (looked_up or words[0].startswith("$"))
+                                  for words in simple_commands(command))
 
 
 def _moves_away(program: str, args: list[str]) -> bool:
@@ -263,7 +265,7 @@ def _moves_away(program: str, args: list[str]) -> bool:
     return False
 
 
-def _removes(words: list[str], command: str) -> bool:
+def _removes(words: list[str], command: str, git_discards: bool = True) -> bool:
     program, args = _base(words[0]), words[1:]
     if program in REMOVERS and words[0] != f"./{program}":
         return True
@@ -273,7 +275,7 @@ def _removes(words: list[str], command: str) -> bool:
             flag in {"-exec", "-execdir", "-ok", "-okdir"} and _base(target) in REMOVERS
             for flag, target in zip(args, args[1:]))):
         return True
-    if program == "git" or program in _RUNNERS:
+    if git_discards and (program == "git" or program in _RUNNERS):
         git = next((at for at, word in enumerate(words) if _base(word) == "git"), None)
         if git is not None and _git_discards(words[git:], piped=program in {"xargs", "parallel"}, command=command):
             return True
@@ -290,19 +292,20 @@ def _removes(words: list[str], command: str) -> bool:
     return False
 
 
-def deletes(command: str, pattern: re.Pattern | None = None, _depth: int = 0) -> bool:
+def deletes(command: str, pattern: re.Pattern | None = None, _depth: int = 0, git_discards: bool = True) -> bool:
     """True when some part of the command deletes files. `pattern` adds the caller's own list of commands: it is
-    matched against the start of each simple command, plainly spelled."""
+    matched against the start of each simple command, plainly spelled. ``git_discards``: throwing away uncommitted work
+    counts (`git stash`)."""
     command = command or ""
     for words in simple_commands(command):
-        if _removes(words, command):
+        if _removes(words, command, git_discards):
             return True
         if pattern is not None:
             plain = _git_words(words) if _base(words[0]) == "git" else [_base(words[0]), *words[1:]]
             if pattern.match(" ".join(plain) + " "):
                 return True
         if _depth < _MAX_DEPTH:
-            if any(deletes(inner, pattern, _depth + 1) for inner in _scripts(_base(words[0]), words)):
+            if any(deletes(inner, pattern, _depth + 1, git_discards) for inner in _scripts(_base(words[0]), words)):
                 return True
         elif any(_SUBSTITUTION.search(word) for word in words) and re.search(r"\b(?:rm|rmdir|unlink|shred)\b", command):
             return True  # nested too deeply to read: a remover is named in it, so ask

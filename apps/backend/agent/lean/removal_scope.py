@@ -345,8 +345,8 @@ def removal(name: str, args: dict[str, Any], root: Path) -> Removal | None:
         found.targets, found.project = resolved.targets, resolved.project
         found.recursive = found.recursive and any(p.is_dir() and not p.is_symlink() for p in found.targets)
         if not any(os.path.basename(tok.rstrip(";&|")) in {"rm", "rmdir", "unlink", "shred"} for tok in tokens):
-            if not _INTERPRETER.search(command) and not delete_check.deletes(command):
-                return None  # only text mentioning a removal (`grep "rm -rf" notes.md`): nothing is removed
+            if not _INTERPRETER.search(command) and not delete_check.deletes(command, git_discards=False):
+                return None  # only text mentioning a removal (`git commit -m "drop rm" && git stash`): no file is removed
             # The removal is inside a script a shell will run (`sh -c 'rm …'`, `eval`): its operands aren't listable.
             found.indirect = True
         # Operands it can't name (a variable, a substitution), or a changed folder (`cd x && rm y`), remove
