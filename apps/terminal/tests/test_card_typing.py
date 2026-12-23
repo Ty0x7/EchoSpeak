@@ -225,6 +225,43 @@ def test_editing_the_message_is_typing_too(key, letter):
     session(go)
 
 
+DIFF = {"op": "edit", "path": "/p/a.py", "display_path": "a.py", "language": "python", "added": 1, "removed": 0,
+        "status": "proposed", "change_id": "c1", "hunks": [{"old_start": 1, "old_lines": 90, "new_start": 1, "new_lines": 91,
+                                                           "lines": [["+", "new"]] + [[" ", f"line {i}"] for i in range(90)]}]}
+
+
+@pytest.mark.parametrize("key", [Keys.Enter, Keys.PageUp, Keys.PageDown])
+@pytest.mark.parametrize("card", ["command", "diff"])
+@pytest.mark.parametrize("letter", ["a", "c", "y"])
+def test_a_key_that_did_nothing_on_the_card_is_typing(key, card, letter):
+    """A pause, Enter to send the message, and on with the next sentence."""
+    async def go(tui):
+        desk = Desk(tui)
+        await desk.type("fix it")
+        desk.card(**({"tool": "file_edit", "file_change": DIFF} if card == "diff" else {}))
+        await desk.key(key, after=1.0)
+        if card == "diff" and key == Keys.PageDown:
+            assert tui.dialog.diff_top > 0                  # this one did something: it is reading
+            tui.dialog.diff_top = 10 ** 6
+            await desk.key(key, after=1.0)                  # to the end
+            await desk.key(key, after=1.0)                  # at the end: nothing left to scroll
+        await desk.key(letter, after=0.15)
+        assert desk.sent == [] and tui.dialog is not None
+        await desk.key("y", after=1.0)
+        assert desk.sent == [("apr1", "allow")]
+    session(go)
+
+
+def test_scrolling_a_diff_is_reading_and_an_answer_may_follow_at_once():
+    async def go(tui):
+        desk = Desk(tui)
+        desk.card(tool="file_edit", file_change=DIFF)
+        await desk.key(Keys.PageDown, after=1.0)
+        await desk.key("y", after=0.05)
+        assert desk.sent == [("apr1", "allow")]
+    session(go)
+
+
 def test_backspace_after_a_pause_still_corrects_the_message():
     async def go(tui):
         desk = Desk(tui)
@@ -236,12 +273,11 @@ def test_backspace_after_a_pause_still_corrects_the_message():
     session(go)
 
 
-def test_reading_and_choosing_do_not_start_the_wait_again():
+def test_choosing_and_the_mouse_do_not_start_the_wait_again():
     async def go(tui):
         desk = Desk(tui)
         desk.card()
-        await desk.key(Keys.PageDown, after=1)              # reading: then an answer at once
-        await desk.key(Keys.Down, after=0.05)
+        await desk.key(Keys.Down, after=1)
         tui.app.key_processor.feed(KeyPress(Keys.Vt100MouseEvent, "\x1b[<35;10;10M"))      # the mouse moved
         tui.app.key_processor.process_keys()
         await desk.key(Keys.Enter, after=0.05)

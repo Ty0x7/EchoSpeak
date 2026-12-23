@@ -1520,22 +1520,26 @@ class EchoTUI:
         @kb.add("enter", filter=nav)
         @kb.add("escape", filter=nav, eager=True)
         def _dialog_keys(event) -> None:
-            self._card_key = self.dialog is not None and not self.dialog.guarded(self.now())
+            d = self.dialog
+            before = None if d is None or d.guarded(self.now()) else (d.selected, d.text_mode)
             key = {"up": "up", "down": "down", "c-m": "enter", "escape": "escape"}.get(event.key_sequence[0].key,
                                                                                       event.key_sequence[0].key)
             self._dialog_key(key)
+            if before is not None:    # a key that changed nothing on the card was typing
+                self._card_key = self.dialog is not d or (d.selected, d.text_mode) != before
 
         @kb.add("pageup", filter=nav)
         @kb.add("pagedown", filter=nav)
         def _dialog_scroll(event) -> None:
             d = self.dialog
-            self._card_key = d is not None and not d.guarded(self.now())
             if d is None or d.change is None:
                 return
             page, width, indent = self._scroll_page()
             total = len(self._diff_rows(d.change, width, indent))
             step = max(1, page - 2)
+            top = d.diff_top
             d.scroll_diff(step if event.key_sequence[0].key == Keys.PageDown else -step, total, page)
+            self._card_key = d.diff_top != top and not d.guarded(self.now())
             self.app.invalidate()
 
         @kb.add("backspace", filter=nav)
