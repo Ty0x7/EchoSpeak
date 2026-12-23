@@ -60,6 +60,9 @@ class Routine(BaseModel):
     last_task_id: str = ""
     last_result_status: str = ""
     last_error: str = ""
+    # Occurrences that started and now wait for the owner (interrupted, an approval, a question): the time each
+    # was due -> its work ID. The schedule goes on without them.
+    open_runs: Dict[str, str] = Field(default_factory=dict)
 
 
 class RoutineManager:
@@ -240,8 +243,10 @@ class RoutineManager:
         
         routine.updated_at = datetime.now(timezone.utc).isoformat()
         
-        # Recalculate next run time
-        if routine.trigger_type == "schedule" and routine.schedule and croniter:
+        # Recalculate next run time, only when the schedule changed or was switched on: a routine that is due
+        # stays due when its name or chat changes.
+        rescheduled = any(value is not None for value in (schedule, trigger_type, enabled)) or not routine.next_run
+        if rescheduled and routine.trigger_type == "schedule" and routine.schedule and croniter:
             try:
                 cron = croniter(routine.schedule, datetime.now().astimezone())
                 routine.next_run = cron.get_next(datetime).isoformat()
@@ -271,21 +276,31 @@ class RoutineManager:
             logger.error(f"Failed to delete routine {routine_id}: {e}")
             return False
     
-    def mark_run(self, routine_id: str, *, success: bool, task_id: str = "", error: str = "") -> None:
-        """Mark a routine as run, updating last_run and next_run."""
+    def mark_run(self, routine_id: str, *, success: bool, task_id: str = "", error: str = "", open_run: str = "") -> None:
+        """Mark a routine as run, updating last_run and next_run.
+
+        ``open_run`` is an occurrence that waited for the owner (Routine.open_runs) and is now over. The
+        schedule moved on when it began to wait, and the result of a later run stays the routine's last one."""
         routine = self._cache.get(routine_id)
         if not routine:
             return
         
         now = datetime.now(timezone.utc)
-        routine.last_run = now.isoformat()
         routine.run_count += 1
+        if open_run:
+            routine.open_runs.pop(open_run, None)
+            if routine.last_run and datetime.fromisoformat(routine.last_run) > datetime.fromisoformat(open_run):
+                self._save_routine(routine)
+                return
+        routine.last_run = now.isoformat()
         routine.last_task_id = str(task_id or "")
         routine.last_result_status = "complete" if success else "failed"
         routine.last_error = str(error or "")[:1000]
         routine.updated_at = now.isoformat()
         
-        if routine.trigger_type == "schedule" and routine.schedule and croniter:
+        if open_run:
+            pass  # next_run already belongs to a later occurrence
+        elif routine.trigger_type == "schedule" and routine.schedule and croniter:
             try:
                 cron = croniter(routine.schedule, now.astimezone())
                 routine.next_run = cron.get_next(datetime).isoformat()
@@ -298,6 +313,38 @@ class RoutineManager:
 
         self._save_routine(routine)
     
+    def _leave_open(self, routine: Routine, due: str, result: Dict[str, Any], checked_at: datetime) -> None:
+        """An occurrence started and now waits for the owner: keep it for them and move the schedule on.
+
+        It is not started again by itself, because some of its actions may already have happened."""
+        routine.open_runs[due] = str(result["work_id"])
+        try:
+            routine.next_run = croniter(routine.schedule, datetime.now().astimezone()).get_next(datetime).isoformat()
+            if result.get("started_earlier"):
+                # EchoSpeak was closed since, so a later time may have been missed: run the last one, once.
+                missed = croniter(routine.schedule, checked_at.astimezone()).get_prev(datetime)
+                if missed > datetime.fromisoformat(due):
+                    routine.next_run = missed.isoformat()
+        except Exception as e:
+            logger.warning(f"Could not schedule the next run of routine {routine.name}: {e}")
+        self._save_routine(routine)
+
+    def _finish_open_runs(self, routine: Routine) -> None:
+        """Go on with the waiting occurrences the owner has dealt with: run what they approved, deliver what finished."""
+        from agent.coordination_service import coordinator
+
+        states = {work["id"]: work["status"] for work in coordinator().view("works")}
+        for due, work_id in list(routine.open_runs.items()):
+            if work_id not in states:
+                # The record is gone, so running this occurrence would start it from the beginning.
+                del routine.open_runs[due]
+                self._save_routine(routine)
+            elif states[work_id] in {"ready", "completed", "failed", "cancelled"}:
+                result = self._on_run(routine.model_copy(deep=True, update={"next_run": due}))
+                if isinstance(result, dict) and not result.get("deferred"):
+                    self.mark_run(routine.id, success=bool(result.get("success", False)), task_id=str(result.get("task_id") or ""),
+                                  error=str(result.get("error") or ""), open_run=due)
+
     def _save_routine(self, routine: Routine) -> None:
         """Save routine to disk."""
         file_path = self._routine_path(routine.id)
@@ -361,6 +408,11 @@ class RoutineManager:
         for routine in self.list_routines(enabled_only=True):
             if routine.trigger_type not in {"schedule", "once"}:
                 continue
+            if routine.open_runs:
+                try:
+                    self._finish_open_runs(routine)
+                except Exception as e:
+                    logger.error(f"Could not finish the waiting runs of routine {routine.id}: {e}")
             if not routine.next_run:
                 continue
 
@@ -368,8 +420,12 @@ class RoutineManager:
                 next_run = datetime.fromisoformat(routine.next_run.replace("Z", "+00:00"))
                 if next_run <= now:
                     logger.info(f"Running scheduled routine: {routine.name}")
+                    due = routine.next_run
                     result = self._on_run(routine)
                     if isinstance(result, dict) and result.get("deferred"):
+                        if result.get("work_id") and routine.trigger_type == "schedule" and croniter:
+                            self._leave_open(routine, due, result, now)
+                            continue
                         # Not now (the chat is mid-reply, or Stop everything is on): still due, retried next check.
                         continue
                     success = isinstance(result, dict) and bool(result.get("success", False))
