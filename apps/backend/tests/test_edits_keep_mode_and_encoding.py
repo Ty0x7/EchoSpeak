@@ -93,7 +93,7 @@ def test_a_private_files_new_text_is_never_readable_by_others(root, how, monkeyp
     monkeypatch.setattr(os, "open", watch)
     CHANGES[how](path)
     assert "two" in path.read_text()
-    assert seen == [0o600] and opened == [0o600]
+    assert set(seen) == {0o600} and set(opened) == {0o600}  # the undo index is written this way too
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no such permission bits")
@@ -330,7 +330,7 @@ def _windows(text: str) -> str:
 def test_edits_agree_with_the_earlier_ones_apart_from_new_windows_lines(root, monkeypatch, lines):
     """Random edits. Unix and mixed files come out as before; a Windows file comes out as its Unix twin would, with
     Windows lines, and as before wherever the earlier edit left no Unix line in it. The card shows the same change."""
-    monkeypatch.setattr(checkpoints, "create_checkpoint", lambda *_args, **_more: None)  # hundreds of backups
+    monkeypatch.setattr(checkpoints, "back_up", lambda *_args, **_more: None)  # hundreds of backups
     rng = random.Random(511)
     path, atoms, changed = root / "f.txt", ["a", "b", " ", "  ", "\n", "\n", "x=1", "é"], 0
     for i in range(300):

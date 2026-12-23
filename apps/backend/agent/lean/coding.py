@@ -110,13 +110,9 @@ def _unknown_encoding(name: str) -> str:
 
 
 def _atomic_write(path: Path, data: bytes, reason: str) -> None:
-    try:
-        from agent.checkpoints import create_checkpoint
+    from agent.checkpoints import back_up
 
-        if path.exists():
-            create_checkpoint(str(path), reason=reason)
-    except Exception:
-        pass
+    back_up([path], reason)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     opened = create_beside(temp, path)  # outside the try: when that name is taken, the file isn't ours to remove

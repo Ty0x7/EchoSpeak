@@ -40,6 +40,7 @@ Scope and transfer (one learning system across Chat, Agents and Code):
 from __future__ import annotations
 
 import random
+import re
 import time
 from typing import Optional
 
@@ -375,11 +376,24 @@ def fit(lessons: list[Lesson], budget: int) -> list[Lesson]:
     return kept
 
 
+def merged_into(lesson: Lesson) -> list[str]:
+    """The lesson this one was merged into, and what that one was merged into since, if so."""
+    ids: list[str] = []
+    current: Optional[Lesson] = lesson
+    while current is not None and current.status == "retired" and (found := re.match(r"merged into (\w+),", current.note)):
+        if found[1] in ids:
+            break
+        ids.append(found[1])
+        current = get_experience_store().get_lesson(found[1])
+    return ids
+
+
 def consolidate(agent_id: str = "") -> int:
     """Merge active lessons that say the same thing (deterministic; no model call). Returns how many merged.
 
     The curator already merges a new proposal into its twin; this catches twins that were admitted apart
-    (different wording at different times). The better-proven one keeps the evidence of both.
+    (different wording at different times). The better-proven one keeps the evidence of both. A pair the owner has
+    separated, by bringing a merged lesson back, stays two lessons.
     """
     from agent.learning.curator import same_lesson
 
@@ -390,6 +404,7 @@ def consolidate(agent_id: str = "") -> int:
     kept: list[Lesson] = []
     for lesson in lessons:
         twin = next((k for k in kept if k.agent_id == lesson.agent_id and k.project_id == lesson.project_id
+                     and k.id not in lesson.kept_apart and lesson.id not in k.kept_apart
                      and same_lesson(f"{k.title} {k.text}", f"{lesson.title} {lesson.text}")), None)
         if twin is None:
             kept.append(lesson)
@@ -438,13 +453,13 @@ def retire_stale(now: Optional[float] = None) -> int:
     store = get_experience_store()
     retired = 0
     for lesson in store.lessons(statuses=("pending_review",)):
-        if now - lesson.created_at > PENDING_EXPIRY_DAYS * 86400:
+        if now - max(lesson.created_at, lesson.restored_at) > PENDING_EXPIRY_DAYS * 86400:
             before = Lesson.from_dict(lesson.to_dict())
             lesson.status, lesson.note = "quarantined", f"set aside: not reviewed within {PENDING_EXPIRY_DAYS} days, never used"
             store.update_lesson(lesson, actor="system", action="status:quarantined", reason=lesson.note, before=before)
             retired += 1
     for lesson in store.lessons(statuses=ACTIVE_STATUSES):
-        last = max(lesson.last_used_at, lesson.created_at)
+        last = max(lesson.last_used_at, lesson.created_at, lesson.restored_at)
         days = STALE_PROVEN_DAYS if lesson.status == "established" else STALE_UNPROVEN_DAYS
         if now - last > days * 86400:
             before = Lesson.from_dict(lesson.to_dict())
