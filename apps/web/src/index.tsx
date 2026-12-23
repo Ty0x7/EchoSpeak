@@ -42,6 +42,7 @@ import { AGENTS_CHANGED } from "./settings/DesktopControlOffer";
 import { COMPOSE_EVENT } from "./widgets/McpAppView";
 import type { ObservationRef } from "./widgets/types";
 import { RightPanel, CHAT_MIN, RIGHT_PANEL_MIN, clampPanelWidth, collectActivity, lastReplyId, loadPanelWidth, savePanelWidth, type RightTab } from "./widgets/RightPanel";
+import { artifactSaved, type OpenArtifact } from "./widgets/ArtifactPanel";
 import { liveAudioPlayback, type LiveAudioPacket } from "./liveVoiceTransport";
 import { ArtifactsPage, GroupChatsPage, PageCloseContext, ProjectsPage, RoutinesPage, type ArtifactSummary } from "./lean/Pages";
 import { ProjectWorkspace } from "./projects/ProjectWorkspace";
@@ -132,7 +133,7 @@ export const Dashboard: React.FC<{
   const [codeQuery, setCodeQuery] = useState("");
   const workbench = useWorkbench();
   /** The artifact shown in the side panel. */
-  const [openArtifact, setOpenArtifact] = useState<{ id: string; version?: number; auto?: boolean } | null>(null);
+  const [openArtifact, setOpenArtifact] = useState<OpenArtifact | null>(null);
   const [openObservation, setOpenObservation] = useState<ObservationRef | null>(null);
   /** Shared right side panel: selected tab, open state and remembered width. */
   const [rightTab, setRightTab] = useState<RightTab>("artifact");
@@ -1794,7 +1795,8 @@ export const Dashboard: React.FC<{
           const key = `${widget.data.id}@${widget.data.version}`;
           if (seenArtifactsRef.current.has(key)) continue;
           seenArtifactsRef.current.add(key);
-          setOpenArtifact({ id: widget.data.id, auto: true });
+          const { id: savedId, version: savedVersion } = widget.data;
+          setOpenArtifact((open) => artifactSaved(open, savedId, savedVersion));
           if (!workbench.rightOpen) setRightTab("artifact");
         }
       }
