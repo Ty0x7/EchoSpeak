@@ -566,15 +566,18 @@ def _named_paths(args: dict[str, Any]) -> list[str]:
     return [path for path in dict.fromkeys(found) if path.strip()]
 
 
-_MARKS = (HIDDEN, "[hidden: key material]")
+# The markers EchoSpeak shows, also escaped for sed or in other capitals; and what a model may shorten them to.
+_MARK = re.compile(r"\\?\[hidden: (?:secret value|key material)\\?\]", re.I)
+_MARK_LIKE = re.compile(r"\\?\[(?:hidden\b[^\]\n]*|redacted secret\\?)\]", re.I)
 _WRITES_CONTENT = frozenset({"file_write", "file_edit", "self_edit", "artifact_write", "notepad_write"})
 _REPLACED_TEXT = frozenset({"old_text", "old_string", "old_content"})
 # Commands that can name a marker without writing it: a search, a printed line, a commit message.
-_ONLY_SHOWS = re.compile(r"\s*(?:git\s+(?:log|grep|commit)|[ef]?grep|rg|echo|printf)\s[^<>|;&\n`$]*")
+_ONLY_SHOWS = re.compile(r"\s*(?:git\s+(?:log|grep|commit)|[ef]?grep|rg|echo|printf|cat|head|tail|wc)\s[^<>|;&\n`$]*")
+_ERRORS_AWAY = re.compile(r"\s2>(?:/dev/null|&1)(?=\s|$)")
 
 
-def _marks(text: str) -> int:
-    return sum(text.count(mark) for mark in _MARKS)
+def _only_shows(command: str) -> bool:
+    return all(_ONLY_SHOWS.fullmatch(part) for part in _ERRORS_AWAY.sub(" ", command).split("|"))
 
 
 def refuse_marker_write(name: str, args: dict[str, Any]) -> str:
@@ -584,19 +587,21 @@ def refuse_marker_write(name: str, args: dict[str, Any]) -> str:
     args = args or {}
     if name in {"terminal", "terminal_run", "process_start"}:
         command = str(args.get("command") or args.get("cmd") or "")
-        if not _marks(command) or _ONLY_SHOWS.fullmatch(command):
+        if not _MARK.search(command) or _only_shows(command):
             return ""
         where = "a file"
     elif name in _WRITES_CONTENT:
-        new = sum(_marks(str(value)) for key, value in args.items() if key not in _REPLACED_TEXT)
+        path = str(args.get("path") or args.get("file_path") or args.get("filename") or "")
+        secret = bool(path) and _secret_target(path)
+        mark = _MARK_LIKE if secret else _MARK
+        new = sum(len(mark.findall(str(value))) for key, value in args.items() if key not in _REPLACED_TEXT)
         if not new:
             return ""
-        path = str(args.get("path") or args.get("file_path") or args.get("filename") or "")
         target = _resolved(path) if path else None
         try:
-            if (target is not None and not _secret_target(path) and target.is_file()
+            if (target is not None and not secret and target.is_file()
                     and target.stat().st_size <= 2_000_000
-                    and new <= _marks(target.read_text(encoding="utf-8", errors="replace"))):
+                    and new <= len(mark.findall(target.read_text(encoding="utf-8", errors="replace")))):
                 return ""
         except OSError:
             pass

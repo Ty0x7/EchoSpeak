@@ -53,6 +53,8 @@ HIDDEN_FILES = (".netrc", ".git-credentials", ".pgpass", ".pypirc", ".npmrc", ".
 # The hidden folders whose own entries are credentials: a link in one leads to a credential kept somewhere else.
 CREDENTIAL_DIRS = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".config/hub",
                    ".local/share/keyrings", ".password-store", ".config/rclone", ".vault-token.d")
+# Files in those folders that hold no credential. Emptying one that is kept in a dotfiles project breaks git there.
+_NO_CREDENTIAL = frozenset({"config", "known_hosts", "known_hosts.old", "authorized_keys", "allowed_signers"})
 # Package caches: writable so installs and builds work. Nothing here runs by itself.
 CACHE_DIRS = (".cache", ".npm")
 # Variables that point a command at a socket outside the sandbox.
@@ -126,6 +128,12 @@ def _linked(home: Path) -> list[Path]:
     return out
 
 
+def _holds_no_credential(path: Path) -> bool:
+    folder = path.parent.name
+    return (folder == ".ssh" and (path.name in _NO_CREDENTIAL or path.suffix == ".pub")
+            or folder == "gh" and path.name == "config.yml")
+
+
 def _linked_files(folder: Path) -> list[Path]:
     """The files that links inside a credential folder lead to: `~/.aws/credentials` kept in a dotfiles folder. Only the
     user's own files that aren't programs, so a link to an installed tool hides nothing."""
@@ -137,7 +145,7 @@ def _linked_files(folder: Path) -> list[Path]:
             if seen > 5000:  # this runs before every command
                 return found
             path = Path(current, name)
-            if not path.is_symlink():
+            if not path.is_symlink() or _holds_no_credential(path):
                 continue
             try:
                 target = path.resolve()

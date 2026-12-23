@@ -39,6 +39,11 @@ def box(tmp_path, monkeypatch):
     ("terminal", {"command": f"sed -i 's/^API_TOKEN=.*/API_TOKEN={f.HIDDEN}/' .env"}),
     ("terminal", {"command": f"python3 -c \"open('.env','w').write('API_TOKEN={f.HIDDEN}')\""}),
     ("process_start", {"command": f"printf '{f.HIDDEN}' | tee .env"}),
+    ("terminal", {"command": r"sed -i 's/^API_TOKEN=.*/API_TOKEN=\[hidden: secret value\]/' .env"}),
+    ("terminal", {"command": "cat .env | grep '[hidden: secret value]' > copy.txt"}),
+    ("file_write", {"path": ".env", "content": "API_TOKEN=[Hidden: Secret Value]\n"}),
+    ("file_write", {"path": ".env", "content": "API_TOKEN=[hidden]\n"}),
+    ("file_edit", {"path": "settings.txt", "old_text": "DEBUG=true", "new_text": "API_TOKEN=[redacted secret]"}),
 ])
 def test_a_marker_is_never_written_over_a_value(box, tmp_path, monkeypatch, name, args):
     ran = []
@@ -60,6 +65,9 @@ def test_a_marker_is_never_written_over_a_value(box, tmp_path, monkeypatch, name
     ("terminal", {"command": f"grep -rn '{f.HIDDEN}' ."}),
     ("terminal", {"command": f"git commit -m 'Show {f.HIDDEN} for keys'"}),
     ("terminal", {"command": "echo hello > a.txt"}),
+    ("terminal", {"command": f"cat .env | grep '{f.HIDDEN}'"}),
+    ("terminal", {"command": f"grep -rn '{f.HIDDEN}' . 2>/dev/null | head -5"}),
+    ("file_write", {"path": "page.md", "content": "A [hidden] menu and a [redacted secret]\n"}),
 ])
 def test_other_writes_and_searches_are_not_refused(box, name, args):
     assert box._in_tool_context(lambda: f.refuse_marker_write(name, args)) == ""
@@ -111,6 +119,16 @@ def _emptied(home):
 
 def test_a_linked_file_in_a_credential_folder_is_hidden_where_it_is(home):
     assert _emptied(home) == {str(home / "dotfiles" / name) for name in ("aws", "key", "mail.gpg")}
+
+
+def test_linked_files_without_credentials_stay_readable(home):
+    (home / ".config" / "gh").mkdir(parents=True)
+    for link in (".ssh/config", ".ssh/known_hosts", ".ssh/authorized_keys", ".ssh/id_ed25519.pub", ".config/gh/config.yml",
+                 ".config/gh/hosts.yml"):
+        (home / "dotfiles" / link.replace("/", "_")).write_text("text", encoding="utf-8")
+        (home / link).symlink_to(home / "dotfiles" / link.replace("/", "_"))
+    names = {name.rsplit("/", 1)[-1] for name in _emptied(home)}
+    assert names == {"aws", "key", "mail.gpg", ".config_gh_hosts.yml"}
 
 
 def test_a_credential_folder_that_links_to_the_home_folder_hides_nothing_in_it(home):
