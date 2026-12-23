@@ -972,6 +972,10 @@ class Toolbox:
             return ToolResult(False, f"Blocked by the user's privacy setting: {blocked} This is intended, not a fault: "
                               "don't retry it or look for another way around it. Continue without it, or tell the "
                               "user what it would need.", 0, outcome="refused")
+        from agent.lean.secret_files import refuse_marker_write
+        marker = self._in_tool_context(lambda: refuse_marker_write(name, args))
+        if marker:
+            return ToolResult(False, marker, 0, outcome="refused")
         snap = self._file_snapshot(name, args)
         # Connections the tool makes count as its component's (agent/privacy.py backstop).
         with privacy.scope(privacy.tool_component(name, args)):

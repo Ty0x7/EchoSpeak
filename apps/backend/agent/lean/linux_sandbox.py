@@ -31,6 +31,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -46,6 +47,9 @@ HIDDEN_DIRS = (
 )
 # Home-relative credential files (replaced by an empty file).
 HIDDEN_FILES = (".netrc", ".git-credentials", ".pgpass", ".pypirc", ".npmrc", ".vault-token", ".claude.json")
+# The hidden folders whose own entries are credentials: a link in one leads to a credential kept somewhere else.
+CREDENTIAL_DIRS = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".config/hub",
+                   ".local/share/keyrings", ".password-store", ".config/rclone", ".vault-token.d")
 # Package caches: writable so installs and builds work. Nothing here runs by itself.
 CACHE_DIRS = (".cache", ".npm")
 # Variables that point a command at a socket outside the sandbox.
@@ -104,7 +108,38 @@ def _linked(home: Path) -> list[Path]:
             continue
         if target != home / rel and not _inside(home, target) and target not in out:
             out.append(target)
+    for rel in CREDENTIAL_DIRS:
+        try:
+            folder = (home / rel).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not _inside(home, folder):  # a link to the home folder or above: not a credential folder
+            out += [target for target in _linked_files(folder) if target not in out]
     return out
+
+
+def _linked_files(folder: Path) -> list[Path]:
+    """The files that links inside a credential folder lead to: `~/.aws/credentials` kept in a dotfiles folder. Only the
+    user's own files that aren't programs, so a link to an installed tool hides nothing."""
+    found: list[Path] = []
+    seen = 0
+    for current, _dirs, names in os.walk(folder):
+        for name in names:
+            seen += 1
+            if seen > 5000:  # this runs before every command
+                return found
+            path = Path(current, name)
+            if not path.is_symlink():
+                continue
+            try:
+                target = path.resolve()
+                info = target.stat()
+            except (OSError, RuntimeError):
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o111 and not _inside(
+                    target, folder):
+                found.append(target)
+    return found
 
 
 def _inside(path: Path, root: Path) -> bool:

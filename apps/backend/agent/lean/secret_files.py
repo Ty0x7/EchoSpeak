@@ -33,8 +33,8 @@ _ASSIGNMENT = re.compile(r"^(?P<prefix>\s*(?:\d+[|:-]\s?)?[{\[,\s]*(?:export\s+)
                          r"(?:=|:(?!//))\s*)(?P<value>[^\s{\[].*?)(?P<tail>\s*,?\s*)$")
 # A line that is one base64 or base32 value, padded with "=": `c2VjcmV0…Q==` read as a setting with nothing in it.
 _PADDED = re.compile(r"(?P<prefix>\s*(?:\d+[|:-]\s?)?[\"']?)(?P<value>[A-Za-z0-9+/_-]{20,}={1,6})(?P<rest>[\"']?,?\s*$|\s.*)")
-# What such a line can be instead: an empty setting (NEXT_PUBLIC_ANON_KEY=, one case, in words) or a checksum.
-_SETTING_NAME = re.compile(r"(?:[A-Z][A-Z0-9]*[_-][A-Z0-9_-]*|[a-z][a-z0-9]*[_-][a-z0-9_-]*|[A-Z]+|[a-z]+)=|sha\d+-.*")
+# What such a line can be instead: an empty setting (NEXT_PUBLIC_ANON_KEY= or nextPublicAnonKey=, in words) or a checksum.
+_SETTING_NAME = re.compile(r"(?:[A-Za-z][a-z]+(?:[A-Z][a-z]{2,})+|[A-Z][A-Z0-9]*[_-][A-Z0-9_-]*|[a-z][a-z0-9]*[_-][a-z0-9_-]*|[A-Z]+|[a-z]+)=|sha\d+-.*")
 # The credential in a link: `https://user:TOKEN@github.com` (a .git-credentials line) or `https://TOKEN@github.com`.
 # Only it is hidden; the rest of the link stays readable.
 _URL_PASSWORD = re.compile(r"(?P<head>\b[A-Za-z][\w+.\-]*://(?:[^\s/:@]*:)?)[^\s/:@]+(?=@)")
@@ -563,6 +563,49 @@ def _named_paths(args: dict[str, Any]) -> list[str]:
     found = [str(args.get(key) or "") for key in _TARGET_KEYS]
     found.append(str(args.get("path") or args.get("file") or ""))
     return [path for path in dict.fromkeys(found) if path.strip()]
+
+
+_MARKS = (HIDDEN, "[hidden: key material]")
+_WRITES_CONTENT = frozenset({"file_write", "file_edit", "self_edit", "artifact_write", "notepad_write"})
+_REPLACED_TEXT = frozenset({"old_text", "old_string", "old_content"})
+# Commands that can name a marker without writing it: a search, a printed line, a commit message.
+_ONLY_SHOWS = re.compile(r"\s*(?:git\s+(?:log|grep|commit)|[ef]?grep|rg|echo|printf)\s[^<>|;&\n`$]*")
+
+
+def _marks(text: str) -> int:
+    return sum(text.count(mark) for mark in _MARKS)
+
+
+def refuse_marker_write(name: str, args: dict[str, Any]) -> str:
+    """Why this call isn't run, or "". A model that reads a secrets file sees a marker instead of each value. Written
+    back, the marker would replace the real value, which nobody could recover. A file that isn't a secrets file and
+    already has the marker as its own text (EchoSpeak's code) can still be changed."""
+    args = args or {}
+    if name in {"terminal", "terminal_run", "process_start"}:
+        command = str(args.get("command") or args.get("cmd") or "")
+        if not _marks(command) or _ONLY_SHOWS.fullmatch(command):
+            return ""
+        where = "a file"
+    elif name in _WRITES_CONTENT:
+        new = sum(_marks(str(value)) for key, value in args.items() if key not in _REPLACED_TEXT)
+        if not new:
+            return ""
+        path = str(args.get("path") or args.get("file_path") or args.get("filename") or "")
+        target = _resolved(path) if path else None
+        try:
+            if (target is not None and not _secret_target(path) and target.is_file()
+                    and target.stat().st_size <= 2_000_000
+                    and new <= _marks(target.read_text(encoding="utf-8", errors="replace"))):
+                return ""
+        except OSError:
+            pass
+        where = PurePath(path).name or "a file"
+    else:
+        return ""
+    return (f"Not run: this would write “{HIDDEN}” into {where}. EchoSpeak shows that text in place of a real value you "
+            "can't see, so the real value would be lost. Nothing was changed. Change only the other lines with "
+            "file_edit, leaving out every line with a hidden value. If a hidden value itself must change, ask the user "
+            "to do it.")
 
 
 def guard_output(name: str, args: dict[str, Any], output: str) -> str:

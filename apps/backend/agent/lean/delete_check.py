@@ -132,19 +132,32 @@ _LOOKS_LIKE_PATH = re.compile(r"\.{1,2}(?:/.*)?|/.*|:[/(!].*|.*/|.*[*?\[].*|(?:.
 _VERSION = re.compile(r"(?:.*/)?[vV]?\d+(?:\.\d+)*\.(?:x|rc|alpha|beta|dev|pre|post)\w*")
 
 
-def _git_discards(words: list[str], piped: bool = False) -> bool:
-    """`git …` that throws away uncommitted work, or takes it out of the folder (`git stash`), whatever the order of
-    its options. Making or switching a branch, and commands that only touch the index, are not. ``piped``: xargs adds
-    paths at the end."""
+def _without_redirects(words: list[str], kept: frozenset[str] = frozenset()) -> list[str]:
     plain: list[str] = []
     skip = False
     for word in words:
-        redirect = _REDIRECT.match(word)
+        redirect = None if word in kept else _REDIRECT.match(word)
         if not skip and not redirect:
-            name = re.split(r"[<>]", word, maxsplit=1)[0]
+            name = word if word in kept else re.split(r"[<>]", word, maxsplit=1)[0]
             plain.append(name)
             redirect = _REDIRECT.match(word, len(name))  # `stash>log`: attached to the word before it
         skip = bool(redirect and redirect.end() == len(word))  # `> file`: the next word is its target
+    return plain
+
+
+def _git_discards(words: list[str], piped: bool = False, command: str = "") -> bool:
+    """`git …` that discards uncommitted work, read both ways when a word may have its `>` inside quotes: as a
+    redirect, and as part of the name."""
+    bare = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.", "''", command, flags=re.S)
+    quoted = frozenset(word for word in words if re.search("[<>]", word) and word not in bare)
+    return _discards(_without_redirects(words), piped) or bool(quoted) and _discards(
+        _without_redirects(words, quoted), piped)
+
+
+def _discards(plain: list[str], piped: bool) -> bool:
+    """`git …` that throws away uncommitted work, or takes it out of the folder (`git stash`), whatever the order of
+    its options. Making or switching a branch, and commands that only touch the index, are not. ``piped``: xargs adds
+    paths at the end."""
     sub, *args = _git_words(plain)[1:] or [""]
     cut = args.index("--") if "--" in args else len(args)
     options, names, paths = [], [], args[cut + 1:]
@@ -218,7 +231,7 @@ def _removes(words: list[str], command: str) -> bool:
         return True
     if program == "git" or program in _RUNNERS:
         git = next((at for at, word in enumerate(words) if _base(word) == "git"), None)
-        if git is not None and _git_discards(words[git:], piped=program in {"xargs", "parallel"}):
+        if git is not None and _git_discards(words[git:], piped=program in {"xargs", "parallel"}, command=command):
             return True
     if program == "rsync" and any(_RSYNC_DELETE.match(arg) for arg in args):
         return True
