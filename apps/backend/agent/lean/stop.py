@@ -155,11 +155,11 @@ def close_turns(seconds: float) -> bool:
     _closing.set()
     deadline = time.monotonic() + seconds
     while True:
-        with _lock:
-            events = list(_running)
         with deps._ACTIVE_QUERY_CANCEL_LOCK:
             chats = list(deps._ACTIVE_QUERY_CANCELLATIONS.values())
             workers = len(deps._QUERY_WORKERS)
+        with _lock:
+            events = list(_running)  # after the chats: a chat that just left them may still be saving its follow-ups
         for owner, event, _execution in chats:
             if not event.is_set():
                 try:

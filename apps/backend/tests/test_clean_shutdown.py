@@ -121,13 +121,14 @@ def test_the_server_gives_up_waiting_before_the_desktop_kills_it(monkeypatch):
 class HalfWritten:
     """A model that wrote half a reply and is still going."""
 
-    def __init__(self) -> None:
-        self.started = threading.Event()
+    def __init__(self, lingers: float = 0) -> None:
+        self.started, self.lingers = threading.Event(), lingers
 
     def stream_turn(self, messages, *, on_content=None, cancel=None, **_):
         on_content("The first half of the answer.")
         self.started.set()
         cancel.wait(20)
+        time.sleep(self.lingers)
         return ModelTurn(content="The first half of the answer.", finish_reason="cancelled")
 
     def close(self):
@@ -144,7 +145,7 @@ class Asks:
         pass
 
 
-def _start(monkeypatch, client, events=None, cancel=None):
+def _start(monkeypatch, client, events=None, cancel=None, message="Write the long answer.", request_id="request-12345"):
     monkeypatch.setattr(runtime.LeanSession, "_endpoint_for", lambda *a, **k: Endpoint(
         provider="fixture", model="m", base_url="http://127.0.0.1:1", api_key="", local=True))
     monkeypatch.setattr(runtime.LeanSession, "_recall", lambda *a, **k: [])
@@ -152,7 +153,7 @@ def _start(monkeypatch, client, events=None, cancel=None):
     cancel = cancel or threading.Event()
     out: dict = {}
     thread = threading.Thread(daemon=True, target=lambda: out.update(runtime.run_lean_query(
-        SimpleNamespace(memory=None), message="Write the long answer.", session_id="chat", request_id="request-12345",
+        SimpleNamespace(memory=None), message=message, session_id="chat", request_id=request_id,
         emit=(events if events is not None else []).append, cancel=cancel, source="web")))
     thread.start()
     return thread, cancel, out
@@ -349,6 +350,48 @@ def test_a_chat_turn_is_stopped_and_its_follow_ups_wait(store, shutdown):
     assert stop.close_turns(4) is True
     assert event.is_set() and store.queue_paused("chat")
     assert not stop.paused()  # quitting is not "Stop everything": routines run again after the restart
+
+
+def test_quitting_records_a_message_that_still_waited_and_keeps_its_follow_up(store, shutdown, monkeypatch):
+    """A message waits behind another run in its chat, with a follow-up held for it. Both are on disk once the turns
+    are closed, however slow the disk is."""
+    from agent.lean import steering
+
+    client = HalfWritten(lingers=0.7)  # so the message gives up its wait first
+    _start(monkeypatch, client, message="The routine.")
+    assert client.started.wait(20)
+    events, cancel = [], threading.Event()
+    deps._register_query_cancellation("request-waits", "chat", cancel)
+    waiting, _, _ = _start(monkeypatch, client, events, cancel, message="My question.", request_id="request-waits")
+    _until(lambda: any(e["type"] == "session_wait" for e in events))
+    steering.add("chat", "In French, please.", request_id="request-waits")
+    run_turn = runtime.LeanSession._run_turn
+
+    def slow_turn(self, *args, **kwargs):
+        time.sleep(1)
+        return run_turn(self, *args, **kwargs)
+
+    monkeypatch.setattr(runtime.LeanSession, "_run_turn", slow_turn)
+    # What the stream's collector does once the worker is done (api/routes/chat.py).
+    threading.Thread(daemon=True, target=lambda: (
+        waiting.join(10), deps._release_query_cancellation("request-waits", cancel))).start()
+    assert stop.close_turns(10) is True
+    assert {row.query: row.status for row in store.list_executions("chat")} == {
+        "The routine.": "canceled", "My question.": "canceled"}
+    assert [row["message"] for row in store.list_queued_turns("chat")] == ["In French, please."]
+    assert store.queue_paused("chat")
+
+
+def test_a_held_follow_up_is_waited_for_after_its_message_is_recorded(store, shutdown, monkeypatch):
+    from agent.lean import steering
+
+    cancel, queued = threading.Event(), []
+    deps._register_query_cancellation("request-waits", "chat", cancel)
+    monkeypatch.setattr(steering, "request_over", lambda *_: (time.sleep(0.5), queued.append(True)))
+    threading.Thread(daemon=True, target=lambda: (
+        cancel.wait(5), deps._release_query_cancellation("request-waits", cancel))).start()
+    assert stop.close_turns(10) is True
+    assert queued == [True]
 
 
 def test_a_turn_that_does_not_stop_is_not_waited_for_longer_than_the_limit(shutdown):

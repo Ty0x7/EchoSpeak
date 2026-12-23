@@ -308,17 +308,24 @@ class LeanSession:
     def _stopped_while_waiting(self, message: str, persona_id: str, lock: _TurnLock, place: object) -> dict[str, Any]:
         """Stop ends the wait now. The message keeps its place and is filed as stopped when its turn comes: doing it now
         would mark the turn that is still running as superseded."""
+        tracked = threading.Event()
+
         def file_it() -> None:
-            lock.wait(place)
-            try:
-                self._run_turn(message, persona_id=persona_id)
-            except Exception:
-                logger.warning("Could not record a message stopped while it waited", exc_info=True)
-            finally:
-                lock.release()
+            # Counted as running, so quitting waits for the record. An entry of its own: the one under self.cancel
+            # ends when the caller returns.
+            with stop.tracking(threading.Event()):
+                tracked.set()
+                lock.wait(place)
+                try:
+                    self._run_turn(message, persona_id=persona_id)
+                except Exception:
+                    logger.warning("Could not record a message stopped while it waited", exc_info=True)
+                finally:
+                    lock.release()
 
         self._emit = lambda _event: None
         threading.Thread(target=file_it, name="stopped-wait", daemon=True).start()
+        tracked.wait()
         return {"execution_id": "", "success": False, "response": "", "messages": [], "error": ""}
 
     def _run_turn(self, message: str, *, persona_id: str = "") -> dict[str, Any]:
