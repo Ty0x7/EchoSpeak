@@ -59,9 +59,13 @@ class Project:
                 return "[exit code 1] FAILED test_increment: expected 1, got 0"
             return "2 passed"
 
+        def read_file(args: dict[str, Any]) -> str:
+            return self.files.get(str(args.get("path")), "Error: no such file")
+
         schema = {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}}
         return [
             NativeTool(name="file_write", description="write a file", parameters=schema, func=write_file),
+            NativeTool(name="file_read", description="read a file", parameters=schema, func=read_file, parallel_safe=True),
             NativeTool(name="terminal", description="run the tests", parameters={"type": "object", "properties": {}}, func=run_tests),
         ]
 
@@ -76,6 +80,11 @@ def _tools(call_id: str, *calls: tuple[str, dict[str, Any]]) -> ModelTurn:
 
 def _done(call_id: str, summary: str) -> ModelTurn:
     return _tools(call_id, ("complete_task", {"summary": summary}))
+
+
+def _check(call_id: str, path: str, ok: bool, summary: str) -> list[ModelTurn]:
+    """A checker that opens the file itself, then reports."""
+    return [_tools(call_id, ("file_read", {"path": path})), _tools(f"{call_id}r", ("report_check", {"ok": ok, "summary": summary}))]
 
 
 class Reviewer:
@@ -147,6 +156,8 @@ def test_group_runs_well_past_eight_turns_with_corrections_and_finishes_verified
             _tools("e3", ("terminal", {})), ModelTurn(content="Still failing."),
             # t6: passes.
             _tools("e4", ("terminal", {})), _done("e5", "Ran the tests: 2 passed."),
+            # Echo didn't write the file, so it is the one who looks at it before the group says done.
+            *_check("e6", "counter.py", True, "inc returns n + 1."),
             ModelTurn(content="Done: counter.py is written and both tests pass. Want anything else?"),
         ]),
         # Jarvis (research only) weighs in on the plan; it has no terminal, so it gets no build tasks.
@@ -174,7 +185,7 @@ def test_group_runs_well_past_eight_turns_with_corrections_and_finishes_verified
 
     speakers = [m["agent_id"] for m in out["messages"]]
     assert len(speakers) >= 11, speakers  # well past the old 8-message cap
-    assert out["outcome"] == {"status": "done", "summary": "counter.py written; tests pass."}
+    assert out["outcome"] == {"status": "done", "summary": "counter.py written; tests pass. Checked by Echo: read counter.py."}
     assert project.files["counter.py"] == fixed and project.test_runs == 3
     assert out["response"].endswith("Want anything else?")  # Echo's wrap-up
     # Decisions became owned tasks on a board everyone saw.
@@ -201,6 +212,7 @@ def test_agents_that_only_agree_are_made_to_do_the_work(monkeypatch):
             ModelTurn(content="Let's have Glados write counter.py."),
             # Decide: no assign_tasks, just agreement.
             ModelTurn(content="We all agree the plan is good."),
+            *_check("e1", "counter.py", True, "inc is there and returns n + 1."),
             ModelTurn(content="counter.py is written. Need anything else?"),
         ]),
         "scout": ScriptedClient([ModelTurn(content="Agreed.")]),
@@ -308,3 +320,223 @@ def test_progress_means_work_not_new_tasks():
 def test_action_words():
     assert needs_action("write hello.py and run it") and needs_action("Fix the failing test")
     assert not needs_action("which option is better?") and not needs_action("explain the tradeoffs")
+
+
+# ── one owner per task, and a second agent looks before "done" ──────────
+GOOD = "def inc(n):\n    return n + 1\n"
+BAD = "def inc(n):\n    return n\n"
+
+
+def _plan(*tasks: tuple[str, str]) -> list[ModelTurn]:
+    return [ModelTurn(content="Let's do it."),
+            _tools("p", ("assign_tasks", {"tasks": [{"owner": owner, "task": task} for owner, task in tasks]})),
+            ModelTurn(content="Glados has it.")]
+
+
+def _write(call_id: str, body: str) -> list[ModelTurn]:
+    return [_tools(call_id, ("file_write", {"path": "counter.py", "content": body})), _done(f"{call_id}d", "Wrote counter.py; it works.")]
+
+
+def test_the_checker_opens_the_file_itself_and_what_it_finds_goes_back_to_the_owner(monkeypatch):
+    """The maker says it works and the completion check believes it. The second agent reads the file."""
+    project = Project()
+    wrap_up = ModelTurn(content="counter.py is done.")
+    scripts = {
+        "echo": ScriptedClient([
+            *_plan(("Glados", "write counter.py")),
+            # Says fine without opening anything: refused, in the same turn.
+            _tools("c0", ("report_check", {"ok": True, "summary": "Glados said it works."})),
+            *_check("c1", "counter.py", False, "inc returns n, not n + 1"),
+            *_check("c2", "counter.py", True, "inc returns n + 1 now."),
+            wrap_up,
+        ]),
+        "scout": ScriptedClient([ModelTurn(content="Fine.")]),
+        "forge": ScriptedClient([ModelTurn(content="OK."), *_write("f1", BAD), *_write("f2", GOOD)]),
+    }
+    session, events = _session(monkeypatch, scripts, Reviewer([{"done": True, "summary": "counter.py written."}] * 2), project)
+    out = session.run("@Echo write counter.py with an inc function")
+
+    assert project.files["counter.py"] == GOOD
+    assert out["outcome"] == {"status": "done", "summary": "counter.py written. Checked by Echo: read counter.py."}
+    refused = [m["content"] for m in scripts["echo"].calls[4] if m.get("role") == "tool"][-1]
+    assert "haven't opened the work" in refused and "counter.py" in refused
+    # It could look, not change; and it was shown what changed, not told it works.
+    tools = _tool_names(scripts["echo"].tools[3])
+    assert {"file_read", "report_check"} <= tools and not tools & {"file_write", "terminal", "assign_tasks"}
+    assert "Glados made these changes" in str(scripts["echo"].calls[3][-1]["content"])
+    fix = session.job.subtasks[-1]
+    assert (fix.owner, fix.assigned_by) == ("Glados", "Echo") and "inc returns n, not n + 1" in fix.task
+    assert any(e["type"] == "job_continue" and "Echo checked the work" in e["reason"] for e in events)
+
+
+def _tool_names(tools: list[dict[str, Any]]) -> set[str]:
+    return {t["function"]["name"] for t in tools}
+
+
+def test_nothing_changed_means_no_check(monkeypatch):
+    """Looking something up costs no extra turn, and the closing line doesn't mention a check."""
+    project = Project()
+    project.files["counter.py"] = GOOD
+    scripts = {
+        "echo": ScriptedClient([*_plan(("Glados", "read counter.py and run its tests")), ModelTurn(content="It's fine.")]),
+        "scout": ScriptedClient([ModelTurn(content="Fine.")]),
+        "forge": ScriptedClient([ModelTurn(content="OK."), _tools("f1", ("file_read", {"path": "counter.py"}), ("terminal", {})),
+                                 _done("f2", "The tests pass.")]),
+    }
+    session, _ = _session(monkeypatch, scripts, Reviewer([{"done": True, "summary": "The tests pass."}]), project)
+    out = session.run("@Echo does counter.py pass its tests?")
+    assert out["outcome"]["summary"] == "The tests pass." and len(out["messages"]) == 6
+
+
+def test_a_group_where_nobody_else_can_open_files_says_it_was_not_checked(monkeypatch):
+    scripts = {
+        "forge": ScriptedClient([*_plan(("Glados", "write counter.py")), *_write("f1", GOOD), ModelTurn(content="Done.")]),
+        "scout": ScriptedClient([ModelTurn(content="Fine.")]),   # Jarvis only searches the web
+    }
+    session, _ = _session(monkeypatch, scripts, Reviewer([{"done": True, "summary": "counter.py written."}]), Project())
+    session.room = session.room.model_copy(update={"agent_ids": ["forge", "scout"]})
+    out = session.run("@Glados write counter.py")
+    assert out["outcome"]["summary"] == ("counter.py written. Not checked by a second agent: "
+                                         "nobody else in the group can open files.")
+
+
+@pytest.mark.parametrize("command, changes", [
+    ("pytest -q", False), ("cat a.py | head -5", False), ("git status 2>/dev/null", False), ("npm run build > /dev/null 2>&1", False),
+    ("sed -i s/a/b/ a.py && pytest -q", True), ("echo hi > a.txt", True), ("python make_page.py", True), ("npm install", True),
+])
+def test_which_commands_count_as_a_change(command, changes):
+    from agent.lean.group_check import changed
+
+    row = {"kind": "tool", "name": "terminal", "status": "done", "outcome": "ok", "args": {"command": command}}
+    assert changed(row) is changes and not changed({**row, "status": "failed"})
+
+
+def test_a_task_has_one_owner(monkeypatch):
+    task = "write counter.py"
+    scripts = {
+        "echo": ScriptedClient([*_plan(("Glados", task), ("Echo", "Write  counter.py")),
+                                *_check("c1", "counter.py", True, "It's right."), ModelTurn(content="Done.")]),
+        "scout": ScriptedClient([ModelTurn(content="Fine.")]),
+        "forge": ScriptedClient([ModelTurn(content="OK."), *_write("f1", GOOD)]),
+    }
+    session, _ = _session(monkeypatch, scripts, Reviewer([{"done": True, "summary": "Written."}]), Project())
+    session.run("@Echo write counter.py")
+    assert [(s.owner, s.task) for s in session.job.subtasks] == [("Glados", task)]
+    assert "t1 is Glados's, not also Echo's" in str(scripts["echo"].calls[2])
+
+
+# ── when it stops ───────────────────────────────────────────────────────
+def test_new_words_and_the_same_look_again_are_two_empty_rounds(monkeypatch):
+    """A question the group can't settle: every round has new words and a task "done", and nothing new was found."""
+    project = Project()
+    project.files["counter.py"] = GOOD
+    look = [turn for n in range(8) for turn in (
+        _tools(f"f{n}", ("file_read", {"path": "counter.py"})), _done(f"d{n}", f"Thought number {n}: {'abcdefgh'[n] * 9}."))]
+    scripts = {
+        "echo": ScriptedClient(_plan(("Glados", "find out why users say it is slow"))),
+        "scout": ScriptedClient([ModelTurn(content="Fine.")]),
+        "forge": ScriptedClient([ModelTurn(content="OK."), *look]),
+    }
+    reviewer = Reviewer([{"done": False, "reason": "the cause isn't known", "next": "Glados", "instruction": f"look again, {n}"}
+                         for n in range(8)])
+    session, _ = _session(monkeypatch, scripts, reviewer, project)
+    out = session.run("@Echo why do users say the counter is slow?")
+
+    assert out["outcome"]["status"] == "stopped" and len(reviewer.prompts) == 3  # one round of work, then two empty ones
+    assert out["outcome"]["reason"] == ("2 rounds in a row made no progress: no task moved and no tool did anything new. "
+                                        "Still missing: the cause isn't known")
+
+
+def _paid(monkeypatch, *ids: str) -> None:
+    """Members on a paid model, simulated: the client stays the scripted one."""
+    from dataclasses import replace
+
+    real = lean_runtime.LeanSession._endpoint_for
+    monkeypatch.setattr(lean_runtime.LeanSession, "_endpoint_for", lambda self, persona: (
+        replace(real(self, persona), provider="anthropic", local=False) if persona.id in ids else real(self, persona)))
+
+
+def _long_job(rounds: int) -> tuple[dict[str, Any], Reviewer]:
+    scripts = {
+        "echo": ScriptedClient([*_plan(("Glados", "write part 1")), *_check("c", "counter.py", True, "All there."),
+                                ModelTurn(content="All parts are written.")]),
+        "scout": ScriptedClient([ModelTurn(content="Fine.")]),
+        "forge": ScriptedClient([ModelTurn(content="OK."), *[t for n in range(rounds) for t in _write(f"f{n}", GOOD + f"# {n}\n")]]),
+    }
+    more = {"done": False, "reason": "more parts are needed", "next": "Glados", "instruction": "write the next part"}
+    return scripts, Reviewer([more] * (rounds - 1) + [{"done": True, "summary": "All parts written."}])
+
+
+def test_groups_from_before_start_at_15_and_a_choice_stays(tmp_path):
+    """Every room used to be saved with 30, chosen or not. 15 and 60 were choices, and so is a 30 from now on."""
+    from agent.lean.rooms import RoomStore
+
+    path = tmp_path / "rooms.json"
+    rows = [{"id": f"r{n}", "name": "Team", "agent_ids": ["echo", "forge"], "thread_id": f"t{n}", "max_messages": n} for n in (8, 15, 30, 60)]
+    path.write_text(json.dumps({"version": 1, "rooms": rows}))
+    store = RoomStore(path)
+    assert {r.id: r.max_messages for r in store.list()} == {"r8": 8, "r15": 15, "r30": 15, "r60": 60}
+    assert store.update("r30", max_messages=30).max_messages == 30
+    assert RoomStore(path).get("r30").max_messages == 30
+    assert store.update("r8", max_messages=8).max_messages == 15
+
+
+def test_local_members_have_no_turn_limit(monkeypatch):
+    scripts, reviewer = _long_job(40)
+    session, _ = _session(monkeypatch, scripts, reviewer, Project(), cap=15)
+    out = session.run("@Echo write the whole thing")
+    assert out["outcome"]["summary"] == "All parts written. Checked by Echo: read counter.py." and len(out["messages"]) > 40
+
+
+def test_paid_members_stop_exactly_at_their_limit_and_local_turns_do_not_count(monkeypatch):
+    scripts, reviewer = _long_job(40)
+    _paid(monkeypatch, "forge")
+    session, _ = _session(monkeypatch, scripts, reviewer, Project(), cap=15)
+    out = session.run("@Echo write the whole thing")
+    assert out["outcome"]["status"] == "stopped"
+    assert out["outcome"]["reason"] == (
+        "this group's paid-model limit is used up (15 turns per message). You can change it under Members at the top of the "
+        "chat. Continue goes on with the open tasks. Still open: write the next part")
+    assert sum(m["agent_id"] == "forge" for m in out["messages"]) == 15 and len(out["messages"]) == 18
+
+
+@pytest.mark.parametrize("cap, line", [
+    (16, "Checked by Echo: read counter.py."),
+    (15, "Not checked by a second agent: the turn limit for paid members was used up.")])
+def test_a_paid_check_counts_toward_the_limit(monkeypatch, cap, line):
+    """13 turns of work, a view and the decision; the look at the work is the 16th paid turn. The local member makes the
+    short checks after each round and writes the closing message, so neither costs anything."""
+    scripts, reviewer = _long_job(12)
+    scripts["scout"].turns.append(ModelTurn(content="All parts are written."))
+    _paid(monkeypatch, "echo", "forge")
+    session, _ = _session(monkeypatch, scripts, reviewer, Project(), cap=cap)
+    asked = []
+    monkeypatch.setattr(lean_runtime.LeanSession, "_review_client", lambda self, persona: asked.append(persona.id) or reviewer)
+    out = session.run("@Echo write the whole thing")
+    assert out["outcome"]["summary"] == f"All parts written. {line}"
+    assert sum(m["agent_id"] != "scout" for m in out["messages"]) == cap and out["messages"][-1]["agent_id"] == "scout"
+    assert set(asked) == {"scout"}
+
+
+def test_with_only_paid_members_every_paid_call_counts_and_continue_keeps_the_open_task(monkeypatch):
+    """3 views and the decision, then a turn and a short check per round: 16 is used up after round 6. "Continue", as the
+    button sends it, goes straight on with the same goal and task: no new discussion, no new plan."""
+    scripts, reviewer = _long_job(8)
+    _paid(monkeypatch, "echo", "scout", "forge")
+    project = Project()
+    session, _ = _session(monkeypatch, scripts, reviewer, project, cap=16)
+    out = session.run("@Echo write the whole thing")
+    assert out["outcome"]["status"] == "stopped" and "paid-model limit" in out["outcome"]["reason"]
+    assert len(out["messages"]) + len(reviewer.prompts) == 16
+    left = session.job.open_subtasks()
+    assert [(t.owner, t.task) for t in left] == [("Glados", "write the next part")]
+
+    again, _ = _session(monkeypatch, scripts, reviewer, project, cap=16)
+    again.session_id, again.room = session.session_id, session.room
+    before = len(scripts["forge"].calls)
+    done = again.run("@Glados continue where you left off.")
+    assert done["messages"][0]["agent_id"] == "forge" and again.job.goal == "@Echo write the whole thing"
+    first = str(scripts["forge"].calls[before][-1]["content"])
+    assert f"your task ({left[0].id}): write the next part" in first and "@Echo write the whole thing" in first
+    assert done["outcome"] == {"status": "done", "summary": "All parts written. Checked by Echo: read counter.py."}
+    assert not scripts["forge"].turns and not reviewer.verdicts  # the work done before was not done again

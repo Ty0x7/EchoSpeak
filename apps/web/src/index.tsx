@@ -2041,6 +2041,7 @@ export const Dashboard: React.FC<{
         <RoomDialog
           room={roomDialog.room}
           agents={agents}
+          defaultProvider={providerInfo?.provider}
           onClose={() => setRoomDialog({ open: false, room: null })}
           onSave={async (payload) => {
             if (roomDialog.room) {

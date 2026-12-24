@@ -348,6 +348,17 @@ class Evidence:
     label: str
     ok: bool
     output: str = ""
+    changed: bool = False   # it changed something (agent/lean/group_check.py)
+    subject: str = ""       # the changed file's name, when known
+    check: bool = False     # made by the agent checking the work, so not progress on it
+
+    @property
+    def signature(self) -> tuple[str, str, str]:
+        """The same call with the same result reads the same, whatever time it took."""
+        return self.tool, self.label, _SECONDS.sub("", self.output)
+
+
+_SECONDS = re.compile(r"\b\d+(?:\.\d+)?\s?m?s\b")
 
 
 @dataclass
@@ -361,6 +372,8 @@ class Subtask:
     # Tool calls the owner made while working on it: all of them, and the ones that worked.
     attempts: int = 0
     actions: int = 0
+    # Added because the goal wasn't met yet, not part of the plan: only what its tools did counts as progress.
+    follow_up: bool = False
 
 
 # Hard ceiling on rounds for one message, even while work keeps progressing.
@@ -376,6 +389,12 @@ class Job:
     max_stalls: int = 2
     # The owner's own chat: no round or turn ceiling. It ends when done, repeating, or no longer getting anything done.
     open_ended: bool = False
+    # Work together: only a finished task or a tool that did something new is progress, never new words.
+    work_only: bool = False
+    checked_by: str = ""        # who looked at the changes, what they opened, and how many changes that covered
+    checked_how: str = ""
+    checked_changes: int = 0
+    unchecked_why: str = ""     # why nobody could
     acted: bool = True          # the last round had a tool succeed or a task finished (not only new words)
     subtasks: list[Subtask] = field(default_factory=list)
     claim: Optional[dict[str, str]] = None  # {"by": name, "summary": ...} from complete_task
@@ -390,9 +409,10 @@ class Job:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     # ── recording ───────────────────────────────────────────────────────
-    def open_subtask(self, *, owner: str, task: str, assigned_by: str) -> Subtask:
+    def open_subtask(self, *, owner: str, task: str, assigned_by: str, follow_up: bool = False) -> Subtask:
         with self._lock:
-            item = Subtask(id=f"t{len(self.subtasks) + 1}", owner=owner, task=task.strip()[:600], assigned_by=assigned_by)
+            item = Subtask(id=f"t{len(self.subtasks) + 1}", owner=owner, task=task.strip()[:600], assigned_by=assigned_by,
+                           follow_up=follow_up)
             self.subtasks.append(item)
             return item
 
@@ -401,13 +421,66 @@ class Job:
             item.status = "done" if done else "failed"
             item.summary = summary.strip()[:800]
 
-    def record_tool(self, agent: str, tool: str, label: str, ok: bool, output: str = "") -> None:
+    def record_tool(self, agent: str, tool: str, label: str, ok: bool, output: str = "", *, changed: bool = False,
+                    subject: str = "", check: bool = False) -> None:
         """A tool call made on this job. Read by the completion check and the progress detector."""
         with self._lock:
-            self.evidence.append(Evidence(agent, tool, str(label or tool)[:200], bool(ok), " ".join(str(output or "").split())[:240]))
+            self.evidence.append(Evidence(agent, tool, str(label or tool)[:200], bool(ok), " ".join(str(output or "").split())[:240],
+                                          changed=changed, subject=subject, check=check))
 
     def successful_actions(self) -> int:
         return sum(1 for item in self.evidence if item.ok)
+
+    # ── the second look (agent/lean/group_check.py) ─────────────────────
+    def changes(self) -> list[Evidence]:
+        return [item for item in self.evidence if item.changed]
+
+    def check_due(self) -> bool:
+        """Something changed that nobody but its maker has looked at yet."""
+        return len(self.changes()) > self.checked_changes
+
+    def changers(self) -> list[str]:
+        """Who changed something, the last one last."""
+        return list(dict.fromkeys(item.agent for item in reversed(self.changes())))[::-1]
+
+    def change_log(self, limit: int = 20) -> str:
+        """What changed, without what its maker said about it."""
+        lines = list(dict.fromkeys(f"- {item.agent}: {item.label}"
+                                   + (f" ({item.output[:120]})" if item.tool == "create_artifact" else "") for item in self.changes()))
+        return "\n".join(lines[-limit:])
+
+    def check_line(self) -> str:
+        """Who checked the work, for the closing message ('' when nothing changed)."""
+        if not self.changes():
+            return ""
+        if self.check_due():
+            return f"Not checked by a second agent: {self.unchecked_why or 'the check did not finish'}."
+        return (f"Checked by {self.checked_by}" + (", who also made part of it" if self.checked_by in self.changers() else "")
+                + (f": {self.checked_how}." if self.checked_how else "."))
+
+    # ── carrying on after a stop ───────────────────────────────────────
+    def saved(self) -> dict[str, Any]:
+        """The board and what changed, for the message that says "continue"."""
+        return {
+            "goal": self.goal[:4000],
+            "tasks": [{"owner": s.owner, "task": s.task, "assigned_by": s.assigned_by, "status": s.status, "summary": s.summary,
+                       "actions": s.actions, "follow_up": s.follow_up} for s in self.subtasks[-60:]],
+            # What nobody has looked at yet still has to be checked after "continue".
+            "unchecked": [{"agent": e.agent, "tool": e.tool, "label": e.label, "output": e.output, "subject": e.subject}
+                          for e in self.changes()[self.checked_changes:][-40:]],
+        }
+
+    def restore(self, saved: dict[str, Any]) -> None:
+        with self._lock:
+            self.goal = str(saved.get("goal") or self.goal)
+            for row in saved.get("tasks") or []:
+                self.subtasks.append(Subtask(
+                    id=f"t{len(self.subtasks) + 1}", owner=str(row.get("owner") or ""), task=str(row.get("task") or ""),
+                    assigned_by=str(row.get("assigned_by") or ""), status=str(row.get("status") or "open"),
+                    summary=str(row.get("summary") or ""), actions=int(row.get("actions") or 0), follow_up=bool(row.get("follow_up"))))
+            for row in saved.get("unchecked") or []:
+                self.evidence.append(Evidence(str(row.get("agent") or ""), str(row.get("tool") or ""), str(row.get("label") or ""), True,
+                                              str(row.get("output") or ""), changed=True, subject=str(row.get("subject") or "")))
 
     def claim_complete(self, by: str, summary: str) -> None:
         with self._lock:
@@ -438,15 +511,25 @@ class Job:
         changes) it is a new successful tool call or a task newly finished: talk
         alone is not progress, which is what turns a group into a discussion loop.
         For a question, a new answer that doesn't repeat an earlier one also counts;
-        the repeat detector and the round limit bound that.
+        the repeat detector and the round limit bound that. In a work-together group (``work_only``) it doesn't:
+        there the same look with the same result, and closing a follow-up task, count for nothing either.
         """
         with self._lock:
+            done = [item for item in self.subtasks if item.status == "done"]
             # New tasks are not progress: a checker that keeps adding them would never stall.
-            mark = (
-                sum(1 for item in self.evidence if item.ok),
-                sum(1 for item in self.subtasks if item.status == "done"),
-                0 if needs_action(self.goal) else len(self.texts) - self.repeats,
-            )
+            if self.work_only:
+                worked = [item for item in self.evidence if item.ok and not item.check]
+                mark = (
+                    sum(1 for item in worked if item.changed) + len({item.signature for item in worked if not item.changed}),
+                    sum(1 for item in done if not item.follow_up),
+                    0,
+                )
+            else:
+                mark = (
+                    sum(1 for item in self.evidence if item.ok),
+                    len(done),
+                    0 if needs_action(self.goal) else len(self.texts) - self.repeats,
+                )
             moved = mark != self._progress_mark
             self.acted = mark[:2] != self._progress_mark[:2]
             self._progress_mark = mark
@@ -456,11 +539,13 @@ class Job:
 
     def backstop(self) -> str:
         """A reason to stop now, or ''."""
-        if self.repeats >= 2:
+        if self.repeats >= 2 and not (self.work_only and self.acted):  # "Wrote the page." again, with a new page, is work
             return "the agents started repeating themselves"
         if self.token_budget and self.tokens >= self.token_budget:
             return (f"it used its token budget ({self.tokens:,} new tokens of {self.token_budget:,}). "
                     "Press Continue to keep going from where it stopped")
+        if self.max_stalls and self.stalls >= self.max_stalls and self.work_only:
+            return f"{self.stalls} rounds in a row made no progress: no task moved and no tool did anything new"
         if self.max_stalls and self.stalls >= self.max_stalls:
             return f"{self.stalls} rounds in a row made no progress (no tool succeeded and no task was finished)"
         if self.open_ended:

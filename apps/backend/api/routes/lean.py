@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from agent.lean.approvals import get_approval_broker
 from agent.lean.personas import get_persona_store
-from agent.lean.rooms import get_room_store
+from agent.lean.rooms import DEFAULT_TURNS, get_room_store
 from agent.lean.settings import approval_mode, context_tokens, lean_runtime_enabled, max_iterations
 from agent.lean.toolbox import DEFAULT_TOOLSETS, TOOLSET_ALIASES, TOOLSETS
 
@@ -162,7 +162,7 @@ class RoomPayload(BaseModel):
     agent_ids: list[str] = Field(default_factory=list)
     kind: str = "group"
     mode: str = "reply"
-    max_messages: int = 30
+    max_messages: int = DEFAULT_TURNS
 
 
 class RoomUpdatePayload(BaseModel):

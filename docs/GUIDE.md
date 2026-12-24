@@ -132,8 +132,11 @@ use its own model (**Settings › Agents**), so a small local model can chat whi
 - Agents hand work to each other. Mention one with `@Jarvis`; mention several, or `@all`, to
   hear from each.
 - **New group chat** creates a room with chosen agents. Turn on **Work together** to have them
-  plan, split the work into tasks, do it, and keep going until a check confirms it's done
-  (15, 30 or 60 turns).
+  plan, split the work into tasks, do it, and keep going until a check confirms it's done.
+  Every task has one owner. When something was changed, another agent opens it before the group
+  says done, and the closing line names who. Local models have no turn limit; the group stops
+  after two rounds in which nothing moved, and says why. When a member uses a paid model you
+  choose how many turns paid members get per message: 15 to start with, or 30 or 60.
 
 ### Learning from experience
 
