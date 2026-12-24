@@ -37,7 +37,7 @@ import re, glob
 for name in re.findall(r"<lora:([^:>]+):", prompt):
     file = os.path.join(args["--lora-model-dir"], name + ".safetensors")
     assert os.path.getsize(file) > 0
-    if "IGNORED" not in prompt: print("diffusion: (2 / 2) LoRA tensors have been applied, lora_file_path = " + file + " --- lora.hpp")
+    if "IGNORED" not in prompt: print("diffusion: (2 / 2) LoRA tensors have been applied, lora_file_path = " + os.path.realpath(file) + " --- lora.hpp")
 open({log!r} + ".prompt", "w").write(prompt)
 if "SLOW" in prompt:
     child = subprocess.Popen(["sleep", "60"])

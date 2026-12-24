@@ -272,7 +272,7 @@ def prepare(ids: list[str], folder: Path) -> str:
 def not_applied(ids: list[str], log: str) -> str:
     """The name of a LoRA the engine didn't use, or "". A picture without it would look as if it worked."""
     for row in _rows_for(ids):
-        used = re.findall(rf"\((\d+) / \d+\) LoRA tensors have been applied, [^\n\r]*/{re.escape(row['id'])}\.safetensors", log)
+        used = re.findall(rf"\((\d+) / \d+\) LoRA tensors have been applied, lora_file_path = {re.escape(str(Path(row['path']).resolve()))} ", log)   # it names the file, not our link
         if not any(int(count) for count in used):
             return row["name"]
     return ""

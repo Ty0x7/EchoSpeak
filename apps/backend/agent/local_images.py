@@ -570,9 +570,9 @@ def _run_engine(args: list[str], folder: Path, log: Path, steps: int, cancel: th
                                    stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
     _PROCESSES.add(process)
     try:
-        until = time.monotonic() + TIME_LIMIT
+        until, step = time.monotonic() + TIME_LIMIT, 0
         while process.poll() is None:
-            if cancel.wait(0.2):
+            if cancel.wait(0.2 if step < steps else 0.03):   # the last step: be there before it starts closing
                 raise InterruptedError(STOPPED)
             if "images saved" in _tail(log):
                 break   # done: ended here, because it sometimes crashes in the graphics driver while closing by itself

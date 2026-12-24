@@ -108,3 +108,11 @@ def test_a_request_naming_mcp_lists_the_connection_tools():
     box.focus({"web_search"})
     for unrelated in ("summarise this article about integrating sales teams", "what's the weather", "connect the dots"):
         assert box.list_connection_tools(unrelated) == [], unrelated
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_picture_tool_is_listed_when_pictures_on_this_pc_are_on(monkeypatch, on):
+    """Behind find_tools it cost a slow step, and a permission question for a picture the person had just asked for."""
+    monkeypatch.setattr("agent.local_images.enabled", lambda: on)
+    sent, base = _sent(monkeypatch, "Make me a small robot watering plants")
+    assert ("create_media" in sent) is on and sent <= base | {"create_media"}

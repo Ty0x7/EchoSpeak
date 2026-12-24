@@ -40,6 +40,15 @@ def _loopback(url: str) -> bool:
     return host in {"localhost", "127.0.0.1", "::1"} or host.startswith("127.")
 
 
+def _server(url: str) -> str:
+    """Which server an address means. "localhost" and "127.0.0.1" are the same one: taking them for two made a chat
+    model unload itself before every step."""
+    parts = urllib.parse.urlsplit(url)
+    if not _loopback(url):
+        return parts.netloc.lower()
+    return f"this-pc:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+
+
 def _ollama_url() -> str:
     host = os.environ.get("OLLAMA_HOST", "").strip() or "127.0.0.1:11434"
     return host if "://" in host else f"http://{host}"
@@ -61,7 +70,7 @@ def _peers() -> list[str]:
     except Exception:
         declared = []
     for url in declared:
-        if _loopback(url) and url not in peers:
+        if _loopback(url) and _server(url) not in map(_server, peers):
             peers.append(url)
     return peers
 
@@ -83,10 +92,10 @@ def _forget(prefix: str) -> None:
 
 def _unload_router_peers(base: str, throttle: bool = True) -> list[str]:
     """Ask llama-server routers on loopback to unload their loaded models (not the server being called)."""
-    own = urllib.parse.urlsplit(base).netloc
+    own = _server(base)
     unloaded = []
     for peer in _peers():
-        if urllib.parse.urlsplit(peer).netloc == own or (throttle and _throttled("peer:" + peer)):
+        if _server(peer) == own or (throttle and _throttled("peer:" + peer)):
             continue
         try:
             with urllib.request.urlopen(peer + "/models", timeout=0.5) as reply:
@@ -124,7 +133,7 @@ def before_call(endpoint: Any) -> list[str]:
     # free the other ones. Not throttled, so a following call to Ollama still checks every router.
     unloaded = _unload_router_peers(base.removesuffix("/v1").rstrip("/"), throttle=False)
     ollama = _ollama_url()
-    if not _loopback(ollama) or urllib.parse.urlsplit(ollama).netloc == urllib.parse.urlsplit(base).netloc:
+    if not _loopback(ollama) or _server(ollama) == _server(base):
         return unloaded
     if _throttled("ollama:" + ollama):
         return unloaded
@@ -156,7 +165,7 @@ def _resident(states: tuple[str, ...] = ("loaded", "loading")) -> list[tuple[str
         try:
             from config import config
             own = str(getattr(config.local, "base_url", "") or "").rstrip("/").removesuffix("/v1").rstrip("/")
-            if own and _loopback(own) and own not in peers:
+            if own and _loopback(own) and _server(own) not in map(_server, peers):
                 peers.append(own)
         except Exception:
             pass
