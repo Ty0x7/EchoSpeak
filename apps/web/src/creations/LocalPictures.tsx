@@ -61,7 +61,7 @@ function Loras({ pictures, send }: { pictures: PicturesStatus; send(path: string
     {pictures.loras.map(lora => <Row key={lora.id} label={lora.name} help={<>{lora.missing ? "The file is gone. Put it back or remove this one." : mb(lora.size_bytes)}
       <br /><label>Trigger words <input className="st-input" key={lora.trigger} defaultValue={lora.trigger} placeholder="Words its maker says to use" maxLength={200} aria-label={`Trigger words for ${lora.name}`} onBlur={e => { if (e.target.value.trim() !== lora.trigger) change(lora, { trigger: e.target.value }); }} /></label></>}>
       <div className="creation-actions" style={{ marginTop: 0, alignItems: "center" }}>
-        <label>Strength <input type="range" key={lora.strength} min={0.1} max={2} step={0.1} defaultValue={lora.strength} aria-label={`Strength of ${lora.name}`}
+        <label className="st-row-help">Strength <input type="range" key={lora.strength} min={0.1} max={2} step={0.1} defaultValue={lora.strength} aria-label={`Strength of ${lora.name}`}
           onPointerUp={e => change(lora, { strength: Number(e.currentTarget.value) })} onKeyUp={e => change(lora, { strength: Number(e.currentTarget.value) })} /> {lora.strength}</label>
         <Toggle label={`Use ${lora.name}`} checked={lora.on} onChange={value => change(lora, { on: value })} />
         <button className="es-btn es-btn-sm" onClick={() => void send("/loras", { action: "remove", name: lora.id })}>Remove</button>
