@@ -38,7 +38,7 @@ SIZE = 1024
 ROOT = Path(DATA_DIR) / "models" / "pictures"
 TIME_LIMIT = 600            # seconds for one picture
 CARD_WAIT = 20              # seconds for the freed graphics memory to show up
-FREE_CARD_MB = 5000         # free graphics memory to start with: an estimate, not measured yet
+FREE_CARD_MB = 5000         # free graphics memory to start with: an estimate, for models not measured yet
 MIN_CARD_MB = 7000          # an "8 GB" card reports a little less
 SPARE_BYTES = 2_000_000_000  # disk space left over after a download
 
@@ -71,6 +71,7 @@ class Model:
                                  # with it; "page" and "policy": the maker's own; "copy": who made the file we fetch
     tested: bool = False         # made pictures with these files and this engine release
     suggest: bool = True         # may be used without being chosen; False: only ever the person's own choice
+    card_mb: int = FREE_CARD_MB  # free graphics memory it needs to start
 
 
 ENGINE_RELEASE = "master-1292-3375dd8"
@@ -122,9 +123,10 @@ RECOMMENDED = "z-image-turbo"
 MODELS = {m.id: m for m in (
     Model("z-image-turbo", "Z-Image-Turbo", "Alibaba's Tongyi lab",
           {"--diffusion-model": "z-image-turbo", "--llm": "qwen3-4b", "--vae": "flux1-vae"},
-          ("--cfg-scale", "1.0"), 8, "Should fit an 8 GB card.",
+          ("--cfg-scale", "1.0", "--offload-to-cpu", "--diffusion-fa"), 8, "Should fit an 8 GB card.",
           {"name": "Apache 2.0", "url": "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
-           "summary": "Free, also for business use."}),
+           "summary": "Free, also for business use."},
+          tested=True, card_mb=3800),   # measured on an 8 GB card: 3.6 GB at 1024 x 1024, with the waiting parts in normal memory
     Model("flux-3-image-klein", "FLUX.3 Image Klein", "Black Forest Labs",
           {"--diffusion-model": "flux3-klein", "--llm": "qwen3-vl-4b", "--vae": "flux2-vae"},
           ("--cfg-scale", "1.0", "--sampling-method", "euler"), 16, "Should fit an 8 GB card.",
@@ -494,11 +496,11 @@ def _engine_env(folder: Path) -> dict[str, str]:
     return {**{key: env[key] for key in _ENGINE_ENV if env.get(key)}, "LD_LIBRARY_PATH": str(folder)}
 
 
-def _wait_for_card(cancel: threading.Event) -> None:
+def _wait_for_card(cancel: threading.Event, needed_mb: int = FREE_CARD_MB) -> None:
     from agent.generation_setup import gpus
 
     until = time.monotonic() + CARD_WAIT
-    while max((gpu["free_vram_mb"] for gpu in gpus()), default=0) < FREE_CARD_MB:
+    while max((gpu["free_vram_mb"] for gpu in gpus()), default=0) < needed_mb:
         if time.monotonic() > until:
             raise RuntimeError(CARD_IN_USE)
         if cancel.wait(0.5):
@@ -588,7 +590,7 @@ def _make(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Ca
 
     say("Making your picture. I'm putting my chat model aside for a moment, so I can't answer until it's done", 0.05)
     gpu_handoff.free_card(cancel=cancel)
-    _wait_for_card(cancel)
+    _wait_for_card(cancel, model.card_mb)
     work = ROOT / "work"
     shutil.rmtree(work, ignore_errors=True)   # what a crash left; the gate means no other picture is running
     work.mkdir(parents=True)

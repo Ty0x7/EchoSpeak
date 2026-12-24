@@ -295,7 +295,7 @@ def test_a_full_card_is_said_plainly_and_never_becomes_a_paid_picture(pc):
     pc.free = 900   # another program holds the card
     result = pc.ask()
     assert not result.ok and "Close the game or video app" in result.output and not pc.runs.exists()
-    pc.free = 6500
+    pc.free = 3900   # another program on the card, but still room for the recommended model
     result = pc.ask("OOM", turn="oom")
     assert not result.ok and "graphics memory" in result.output
     assert {job.provider_id for job in pc.jobs.list()} == {"echo-local"}
