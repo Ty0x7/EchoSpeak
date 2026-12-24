@@ -1,0 +1,9 @@
+html, body, #root { height:100%; margin:0; }
+.demo { display:flex; flex-direction:column; height:100%; background:var(--es-bg); color:var(--es-text); font-family:var(--es-font); }
+.demo nav { position:relative; z-index:10001; display:flex; align-items:center; gap:10px; padding:8px 14px; border-bottom:1px solid var(--es-line); background:var(--es-surface-2); font-size:12px; }
+.demo nav select { min-width:0; padding:4px 8px; border:1px solid var(--es-border); border-radius:7px; background:var(--es-surface-1); color:var(--es-text); }
+.demo .demo-app { flex:1; min-height:0; }
+.demo .setup-backdrop { top:44px; padding:12px; }
+.demo .setup-panel { max-height:100%; }
+.demo-chat { width:min(700px, calc(100% - 32px)); margin:16vh auto 0; }
+.demo-chat textarea { box-sizing:border-box; width:100%; padding:14px 16px; border:1px solid var(--es-border); border-radius:16px; background:var(--es-surface-1); color:var(--es-text); font:14px/1.5 var(--es-font); resize:none; }

@@ -13,12 +13,14 @@ name Windows describe the Windows app.
 
 1. Build the package for your system (AppImage, DEB or RPM) and install it, following
    the [Linux guide](../apps/desktop/LINUX.md).
-2. Open EchoSpeak. The first screen walks you through picking a model.
-   Echo greets you before setup. Optional tools can wait. Choose an installed local
-   runtime or cloud provider; setup can download and load a supported starter model
-   through Ollama or LM Studio after you choose **Download and load**. On the last
-   step, **Check my model** sends a small response request. **Start chatting** opens
-   your first chat only after setup finishes; it does not send a greeting for you.
+2. Open EchoSpeak. Setup looks at your PC (graphics card, memory, disk space, and the
+   models already there) and suggests one model that fits. It says the size and licence,
+   and downloads nothing until you click. Local models run in Ollama or LM Studio, which
+   you install yourself. **Other ways** has the other models on your PC and your own cloud
+   key, which costs money. Then you choose what Echo may do and what may leave your PC;
+   the safe choices are already set. Extras can wait. **Start chatting** opens your first
+   chat once the model has answered a short test.
+   You can close setup half-way and go on later, or open it again in **Settings › General**.
 3. Linux builds do not update themselves. The Linux guide has the steps to
    [update](../apps/desktop/LINUX.md#update) and to
    [go back to an earlier version](../apps/desktop/LINUX.md#go-back-to-an-earlier-version).
@@ -95,7 +97,7 @@ use its own model (**Settings › Agents**), so a small local model can chat whi
   request to the selected chat provider; manually renamed chats keep your name.
   Live-only models keep the cleaned-up fallback title.
 - **Appearance:** New profiles start in the dark theme. Saved Light, Dark or Match system choices remain in use. Change appearance in
-  **Settings › General › Appearance** (or on the last setup step); every window switches together.
+  **Settings › General › Appearance** (or on setup's Extras page); every window switches together.
 - **Think** and effort controls follow the selected model and adapter. Unsupported
   thinking controls are disabled. Models that always think cannot turn thinking off.
 

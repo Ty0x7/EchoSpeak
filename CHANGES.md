@@ -6,6 +6,8 @@
 
 **"EchoSpeak restarted during this run" is shown once.** A chat that had already been answered could show it again after every start, below the answer.
 
+**The first start is three short steps.** Setup looks at your PC, suggests one model that fits, with its size and licence, and downloads nothing until you click. A model you already have, or your own cloud key, is one click away. Next you see what Echo may do and what may leave your PC, with the safe choices set, and extras that can wait. The first chat offers three example jobs. Setup goes on where you left it, a download can be stopped and continued, and it no longer opens for someone who already has settings. In LM Studio the model now opens with your chosen context length instead of 4,096 tokens.
+
 **Desktop: a winter look on a new chat.** From 1 December to 6 January it snows behind the message box, with a lit Christmas tree, a snowman and a hat for the 8-bit Echo. Hide at the bottom turns it off, and stays off. It stops while you can't see it, and stands still with reduced motion.
 
 **Older chats with an agent or a group stay in the list.** Some older ones were saved without an entry in the list of conversations, so the new left bar and the Agents page could not show them. They get their entry back; nothing in the chats changes.

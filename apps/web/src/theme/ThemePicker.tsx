@@ -5,7 +5,7 @@ import { useTheme, type ThemeChoice } from "./theme";
 const OPTIONS: { value: ThemeChoice; label: string; hint: string }[] = [
   { value: "light", label: "Light", hint: "White and glowing blue" },
   { value: "dark", label: "Dark", hint: "Quiet dark" },
-  { value: "system", label: "Match system", hint: "Follows Windows" },
+  { value: "system", label: "Match system", hint: "Follows your PC" },
 ];
 
 function Preview({ tone }: { tone: ThemeChoice }) {
