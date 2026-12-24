@@ -555,6 +555,7 @@ def delete_thread(thread_id: str):
         get_query_journal().clear(thread_id)
         ResearchNotebook().clear(thread_id)
         store.coordination.delete_session_approvals(thread_id)
+        store.coordination.delete_board("chat:" + thread_id)
         session_data.delete_files(thread_id)
         get_agent_memory().delete_session(thread_id)
         terminal.clear_session_processes(thread_id)

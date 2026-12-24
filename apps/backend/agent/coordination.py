@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 VERSION = 1
-BUCKETS = ("works", "attempts", "actions", "approvals", "deliveries", "proposals", "responsibilities", "notes")
+BUCKETS = ("works", "attempts", "actions", "approvals", "deliveries", "proposals", "responsibilities", "notes", "posts")
 TERMINAL = {"completed", "failed", "cancelled"}
 WAITING = {"waiting_input", "waiting_approval", "waiting_dependency", "retry_wait", "blocked", "unknown", "interrupted", "paused"}
 STATES = TERMINAL | WAITING | {"ready", "running", "verifying"}
@@ -127,7 +127,8 @@ def _resource(tool: str, work: dict) -> str:
 HOLD_FREE_TOOLS = frozenset({"task_list", "set_objective", "ask_user",
                              # Artifacts live in EchoSpeak's data folder (agent/lean/artifacts.py), never the project:
                              # a held run's patch or report should still reach the owner's side panel.
-                             "create_artifact", "update_artifact"})
+                             "create_artifact", "update_artifact",
+                             "board"})  # posts live in this file (agent/lean/board.py)
 # Every hold refusal contains this, so the run (agent/lean/loop.py) can tell a hold from the agent's own failure.
 HOLD_MARK = " is held: "
 
@@ -409,6 +410,8 @@ class Coordinator:
                 row.setdefault("agent_id", row.pop("owner", "echo"))
                 if row.get("status") == "canceled":
                     row["status"] = "cancelled"
+        # Added 23 December 2026 (agent/lean/board.py). A file from before has no posts; that is not damage.
+        raw.setdefault("posts", {})
         if raw.get("version") != VERSION or any(not isinstance(raw.get(key), dict) for key in BUCKETS):
             self.store._fail_corrupt_state(self.path, ValueError("Unsupported coordination schema"), kind="schema")
         for row in raw["works"].values():
@@ -745,7 +748,7 @@ class Coordinator:
         return self._tx(change)
 
     def previous_effect(self, context, tool, args):
-        if tool in {"delegate_to_agent", "spawn_workers", "complete_task", "assign_tasks", "agent_notes", "work_status", "propose_agent_change"}:
+        if tool in {"delegate_to_agent", "spawn_workers", "complete_task", "assign_tasks", "agent_notes", "work_status", "propose_agent_change", "board"}:
             return None
         return next((r for r in self.view("actions", principal=context.principal)
                      if r["work_id"] == context.work_id and r["attempt_id"] != context.attempt_id
@@ -1094,6 +1097,17 @@ class Coordinator:
             return data["notes"].get(key, {}).get("text", "")
         return self._tx(change)
 
+    def delete_board(self, board: str) -> int:
+        """The posts of a deleted project ("project:<id>") or group chat ("chat:<id>")."""
+        def change(data):
+            gone = [key for key, row in data["posts"].items() if row.get("board") == board]
+            for key in gone:
+                del data["posts"][key]
+            return len(gone)
+        if not any(row.get("board") == board for row in self.view("posts")):
+            return 0
+        return self._tx(change)
+
     def prune(self, *, keep_days: float = 30, now: Optional[float] = None) -> int:
         """Drop finished history older than the retention window (review R10); returns works removed.
 
@@ -1114,6 +1128,9 @@ class Coordinator:
             old -= {a["work_id"] for a in data["approvals"].values() if a["status"] == "pending"}
             return old
 
+        def old_post(row) -> bool:
+            return row.get("status") == "closed" and float(row.get("closed_at") or 0) < cutoff
+
         def settled(row) -> bool:
             # A delivery without a work (reminders, notices) ages out on its own once its outcome is settled.
             return (not row.get("work_id") and row["status"] not in {"queued", "sending", "unknown"}
@@ -1123,7 +1140,8 @@ class Coordinator:
             if not self.path.exists():
                 return 0
             data = self._read()
-            if not candidates(data) and not any(settled(r) for r in data["deliveries"].values()):
+            if not candidates(data) and not any(settled(r) for r in data["deliveries"].values()) \
+                    and not any(old_post(r) for r in data["posts"].values()):
                 return 0  # nothing to drop: don't rewrite the document
 
         def change(data):
@@ -1133,6 +1151,7 @@ class Coordinator:
             for bucket in ("attempts", "actions", "approvals", "deliveries"):
                 data[bucket] = {k: v for k, v in data[bucket].items() if v.get("work_id") not in gone}
             data["deliveries"] = {k: v for k, v in data["deliveries"].items() if not settled(v)}
+            data["posts"] = {k: v for k, v in data["posts"].items() if not old_post(v)}
             return len(gone)
         return self._tx(change)
 

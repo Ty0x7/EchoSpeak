@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { ArtifactPanel, type OpenArtifact } from "./ArtifactPanel";
 import { ResearchPanel } from "./ResearchPanel";
 import { ActivityView, type ActivityContext, type ActivityItem } from "./Activity";
+import { BoardView, type BoardControl } from "./Board";
 import { ResultsPanel } from "../workbench/Results";
 import { ObservationView } from "./ObservationCard";
 import type { ObservationRef } from "./types";
@@ -35,7 +36,7 @@ export function clampPanelWidth(width: number, room: number): number {
   return Math.round(Math.min(max, Math.max(RIGHT_PANEL_MIN, width)));
 }
 
-export type RightTab = "artifact" | "activity" | "research" | "results" | "screen";
+export type RightTab = "artifact" | "activity" | "research" | "results" | "screen" | "board";
 
 /**
  * One right sidebar for artifacts, research and activity. Its views share
@@ -51,6 +52,8 @@ export function RightPanel({
   activity,
   activityContext,
   replyId = "",
+  board,
+  boardPeople = [],
   onEditArtifact,
   onOpenArtifact = () => {},
   width,
@@ -72,6 +75,10 @@ export function RightPanel({
   activityContext: ActivityContext;
   /** Newest finished reply, for "Where the time went". */
   replyId?: string;
+  /** The board of this chat's project or group; absent where the Board tab isn't shown. */
+  board?: BoardControl;
+  /** Who a post can be for. */
+  boardPeople?: { id: string; name: string }[];
   onEditArtifact?(id: string, version: number, passage?: string): void;
   /** Open a result from the Results list. */
   onOpenArtifact?(id: string): void;
@@ -90,7 +97,7 @@ export function RightPanel({
   const [visitedArtifactId, setVisitedArtifactId] = useState("");
   const panelId = useId();
   const startRef = useRef({ x: 0, width });
-  const active: RightTab = resourceOnly && artifact ? "artifact" : (tab === "artifact" && !artifact) || (tab === "screen" && !observation) ? (workbench ? "results" : "activity") : tab;
+  const active: RightTab = resourceOnly && artifact ? "artifact" : (tab === "artifact" && !artifact) || (tab === "screen" && !observation) || (tab === "board" && !board) ? (workbench && tab !== "board" ? "results" : "activity") : tab;
   const running = activity.filter((a) => a.status === "running").length;
   useEffect(() => {
     if (active === "artifact" && artifact) setVisitedArtifactId(artifact.id);
@@ -201,7 +208,10 @@ export function RightPanel({
         </div>
         <div className="rp-tab-panel" role="tabpanel" id={`${panelId}-activity`} {...(workbench ? { "aria-label": "Activity" } : { "aria-labelledby": `${panelId}-activity-tab` })} hidden={active !== "activity"}>
           <ActivityView key={sessionId} items={activity} active={active === "activity"} apiBase={apiBase} sessionId={sessionId} replyId={replyId} context={activityContext} />
-        </div></>}
+        </div>
+        {board ? <div className="rp-tab-panel" role="tabpanel" aria-label="Board" hidden={active !== "board"}>
+          <BoardView key={sessionId} control={board} people={boardPeople} />
+        </div> : null}</>}
         </>}
       </div>
     </aside>

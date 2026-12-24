@@ -29,6 +29,7 @@
 .wb-tool-head { display:flex; align-items:center; justify-content:space-between; flex:0 0 auto; padding:7px 10px 7px 16px; border-bottom:1px solid var(--es-border); color:var(--es-text); font:600 13px var(--es-font); }
 .wb-tool-head>strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
 .rp-tabs .wb-new-surface { flex:0 0 28px; }
+.wb-new.is-waiting { background:var(--es-warn); }
 .wb-new { width:7px; height:7px; flex:0 0 7px; border-radius:50%; background:var(--es-accent, currentColor); }
 .rp:has(.wb-tabs) > .rp-body { overflow:hidden; background:var(--es-bg); }
 .wb-tools { display:flex; flex-direction:column; width:100%; max-width:360px; box-sizing:border-box; margin:0 auto; padding:8px; gap:2px; overflow:auto; }

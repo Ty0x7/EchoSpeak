@@ -1402,6 +1402,9 @@ def _describe_call(name: str, args: dict[str, Any]) -> str:
         return f"Finding pictures of “{pick('query')}”"
     if name in {"create_artifact", "update_artifact"}:
         return f"{'Creating' if name == 'create_artifact' else 'Updating'} {pick('title', 'artifact_id') or 'artifact'}"
+    if name == "board":
+        verb = {"post": "Posting on the board", "read": "Reading a board post", "answer": "Answering a board post", "close": "Closing a board post"}
+        return f"{verb.get(pick('action'), 'Looking at the board')}: {pick('title', 'id')}".rstrip(": ")
     if name == "safe_web_fetch":
         from agent.lean.steps import short_url
 

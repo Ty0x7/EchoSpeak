@@ -8,7 +8,7 @@ import { STATUS_LABEL, type OverviewRow } from "./sessionOverview";
 import type { LeanPersona, LeanRoom } from "../lean/types";
 
 /** Waiting for the owner: these come first, whatever their age. */
-export const needsYou = (status?: string): boolean => status === "needs_answer" || status === "needs_approval";
+export const needsYou = (status?: string): boolean => status === "needs_answer" || status === "needs_approval" || status === "needs_board";
 
 const DAY = 86_400_000;
 const startOfDay = (ms: number) => { const day = new Date(ms); day.setHours(0, 0, 0, 0); return day.getTime(); };

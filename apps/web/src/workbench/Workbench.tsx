@@ -174,16 +174,18 @@ const TOOLS: { kind: ToolKind; hint: string }[] = [
   { kind: "pull_requests", hint: "Yours and this branch's" },
 ];
 /** What the + offers: the owner's own tools. */
-export function ToolMenu({ onPick }: { onPick?(): void }) {
+export function ToolMenu({ onPick, board = false }: { onPick?(): void; board?: boolean }) {
   const open = useWorkbench(state => state.open);
   return <div className="wb-tools"><strong>{onPick ? "Open next to this chat" : "Open a tool"}</strong>{TOOLS.map(({ kind, hint }) => <button key={kind} type="button" onClick={() => {
     if (kind === "terminal") useWorkbench.setState({ bottomOpen: false });
     open(kind); onPick?.();
-  }}><WorkbenchIcon kind={kind} /><span><b>{surfaceTitle[kind]}</b><small>{hint}</small></span></button>)}</div>;
+  }}><WorkbenchIcon kind={kind} /><span><b>{surfaceTitle[kind]}</b><small>{hint}</small></span></button>)}
+    {board ? <button type="button" onClick={() => { open("board"); onPick?.(); }}><WorkbenchIcon kind="board" /><span><b>Board</b><small>Notes agents leave for each other. Off</small></span></button> : null}</div>;
 }
 
-/** One row: the fixed tabs, then the tools the owner opened, then the +. ``homes`` are the fixed tabs this page can show. */
-export function WorkbenchTabs({ homes, running = 0 }: { homes: readonly HomeTab[]; running?: number }) {
+/** One row: the fixed tabs, then the tools the owner opened, then the +. ``homes`` are the fixed tabs this page can show;
+ *  ``board`` is how many posts are open and whether one waits for the owner, or "off" to offer it under the +. */
+export function WorkbenchTabs({ homes, running = 0, board = null }: { homes: readonly HomeTab[]; running?: number; board?: { open: number; waits: boolean } | "off" | null }) {
   const store = useWorkbench();
   const [menu, setMenu] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -206,6 +208,7 @@ export function WorkbenchTabs({ homes, running = 0 }: { homes: readonly HomeTab[
         {surfaceTitle[kind]}
         {kind === "activity" && running ? <span className="rp-live" role="img" aria-label={`${running} running`} /> : null}
         {kind === "results" && store.unseen && current !== "results" ? <span className="wb-new" role="img" aria-label="Something new" /> : null}
+        {kind === "board" && board && board !== "off" && board.open ? board.waits ? <span className="wb-new is-waiting" role="img" aria-label="A post waits for you" /> : <small className="wb-count">{board.open}</small> : null}
       </button>)}
       {store.tabs.length ? <div ref={toolsRef} className="wb-tool-tabs" role="presentation">{store.tabs.map(tab => <button key={tab.id} type="button" role="tab" className="wb-tool-tab" aria-selected={store.active === tab.id} aria-label={tab.title}
         title={tab.title} tabIndex={focusable === tab.id ? 0 : -1} onClick={() => store.select(tab.id)}><WorkbenchIcon kind={tab.kind} /></button>)}</div> : null}
@@ -213,7 +216,7 @@ export function WorkbenchTabs({ homes, running = 0 }: { homes: readonly HomeTab[
     <button ref={anchor} type="button" className="rp-close wb-new-surface" aria-label="Open a tool" title="Open a tool" aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(value => !value)}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden><path d="M12 5v14M5 12h14" /></svg>
     </button>
-    {menu ? <WorkspacePopover anchor={anchor} label="Open a tool" width={280} onClose={() => setMenu(false)}><ToolMenu onPick={() => setMenu(false)} /></WorkspacePopover> : null}
+    {menu ? <WorkspacePopover anchor={anchor} label="Open a tool" width={280} onClose={() => setMenu(false)}><ToolMenu onPick={() => setMenu(false)} board={board === "off"} /></WorkspacePopover> : null}
   </div>;
 }
 

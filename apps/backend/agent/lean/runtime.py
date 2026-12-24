@@ -23,6 +23,7 @@ from agent.lean.job import (ASSIGN_TASKS_DESCRIPTION, COMPLETE_TASK_DESCRIPTION,
 from agent.lean.loop import LeanTurn, TurnResult, _friendly_error
 from agent.lean.personas import CHAT_AGENT_ID, CODE_AGENT_ID, AgentPersona, chat_persona, code_persona, get_persona_store
 from agent.lean import chat_mode
+from agent.lean import board as board_mod
 from agent.lean import cloud_spend, group_check, stop
 from agent.lean import chat_run as chat_run_mod
 from agent.lean import session_logs
@@ -52,6 +53,7 @@ MAX_DISCUSS_TURNS = 3
 MAX_RESPONDERS = 4
 # Bookkeeping tools: calling them is not evidence that work got done.
 _BOOKKEEPING_TOOLS = {"complete_task", "assign_tasks", "delegate_to_agent", "project_workspace", "save_project_image", "save_project_report", "set_objective", "report_check"}  # Preserve historical report-write classification too.
+_BOOKKEEPING_TOOLS.add("board")  # a post about the work isn't the work
 # "On this PC", "on my computer": the user picked where a terminal command runs.
 _ON_THIS_PC = re.compile(r"(?i)\b(?:on|in)\s+(?:this|my)\s+(?:pc|computer|machine|laptop|desktop\s+pc)\b|\bon\s+the\s+host\b")
 # Sources with a live UI that can show an approval card.
@@ -1771,6 +1773,8 @@ class LeanSession:
         # What changes between turns (the time, the git status) rides on this request, not in the system prompt,
         # so the system prompt, the tools and the history stay byte-identical and the model server reuses them.
         turn.request_note = request_note("" if self.model_first else repo_note, context=recalled)
+        if board_mod.NAME in toolbox.names and (posts := self._board(persona)) and (note := board_mod.start_note(posts, persona)):
+            turn.request_note = (turn.request_note + "\n\n" if turn.request_note else "") + note
         self._memory_request_note = turn.request_note
         # The exact records shown to the model, as the verified visibility predicate returned them (agent/memory.py
         # runtime_memory_projection): a correction may only replace one of these (#239).
@@ -2013,6 +2017,13 @@ class LeanSession:
             logger.exception("Lean assistant message persistence failed")
 
     # ── native tools ────────────────────────────────────────────────────
+    def _board(self, persona: AgentPersona) -> Any:
+        """This conversation's board for that agent (agent/lean/board.py), or None: off, or nowhere to post."""
+        if not settings.agent_board() or not (key := board_mod.key_for(self, persona)):
+            return None
+        from agent.state import get_state_store
+        return board_mod.Board(get_state_store().coordination, key, principal=self.principal_id)
+
     def _native_tools(
         self,
         persona: AgentPersona,
@@ -2029,6 +2040,9 @@ class LeanSession:
             # Agent work, notes and proposals belong to persistent agents, not to Chat or Code.
             from agent.coordination_service import tools as coordination_tools
             tools.extend(coordination_tools(persona, self))
+        if posts := self._board(persona):
+            names = [m.name for m in (self._members() if posts.key.startswith("chat:") else self.personas.list())]
+            tools.append(board_mod.tool(self, persona, posts, names))
         from agent.research_notebook import research_tools
         tools.extend(research_tools(self.session_id))
         from agent.generation_service import generation_tools
