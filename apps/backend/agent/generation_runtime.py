@@ -37,6 +37,7 @@ class GenerationSettings(BaseModel):
     seed: Optional[int] = Field(default=None, ge=0)
     quality: Literal["draft", "standard", "high"] = "standard"
     negative_prompt: str = Field(default="", max_length=2000)
+    loras: list[str] = Field(default_factory=list, max_length=3)   # linked LoRAs (agent/picture_loras.py), local pictures only
 
 
 class GenerationProviderStatus(BaseModel):

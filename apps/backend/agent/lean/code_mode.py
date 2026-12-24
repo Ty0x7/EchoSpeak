@@ -59,7 +59,7 @@ Understand the request → inspect the project → plan when it's not trivial �
 # (a screenshot of an error). Not live-data cards, shopping, media generation, reminders or desktop control.
 CODE_TOOLSETS = ["core", "web", "terminal", "vision", "memory", "skills"]
 _NOT_IN_CODE = {
-    "set_reminder", "list_reminders", "cancel_reminder", "create_media", "creation_status", "create_artifact",
+    "set_reminder", "list_reminders", "cancel_reminder", "create_media", "creation_status", "picture_loras", "create_artifact",
     "update_artifact", "save_project_image", "spawn_workers", "computer_action",
     "product_search", "video_search", "image_search", "stock_history", "weather_live", "sports_live",
 }
@@ -73,7 +73,7 @@ CODE_FOCUS = BUILDER_FOCUS | {"web_search", "safe_web_fetch", "memory_search", "
 # and "when do the Oilers play next?" was answered without sports_live, by eight web calls, with no
 # evidence ledger and no citation review (conversation audit, 16 November 2026).
 CONVERSATION_TOOLS = frozenset({
-    "set_reminder", "list_reminders", "cancel_reminder", "create_media", "creation_status", "create_artifact",
+    "set_reminder", "list_reminders", "cancel_reminder", "create_media", "creation_status", "picture_loras", "create_artifact",
     "update_artifact", "product_search", "video_search", "image_search", "stock_history", "weather_live", "sports_live",
 })
 # Still not offered beside a project: research workers, the desktop and the screen, and the real browser.

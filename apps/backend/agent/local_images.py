@@ -39,10 +39,13 @@ ROOT = Path(DATA_DIR) / "models" / "pictures"
 TIME_LIMIT = 600            # seconds for one picture
 CARD_WAIT = 20              # seconds for the freed graphics memory to show up
 FREE_CARD_MB = 5000         # free graphics memory to start with: an estimate, for models not measured yet
+BESIDE_RAM_MB = 6000        # free normal memory to make a picture while a chat model stays loaded (measured: 4.6 GB used)
+LEAST_RAM_MB = 3500         # less than this, with the chat model gone, and the whole PC would crawl
 MIN_CARD_MB = 7000          # an "8 GB" card reports a little less
 SPARE_BYTES = 2_000_000_000  # disk space left over after a download
 
 STOPPED = "Stopped. No picture was saved."
+MEMORY_IN_USE = "There isn't enough free memory on this PC. Close a few programs, then try again."
 CARD_IN_USE = ("There isn't enough free graphics memory. Close the game or video app that's using it, then try again.")
 
 
@@ -72,6 +75,7 @@ class Model:
     tested: bool = False         # made pictures with these files and this engine release
     suggest: bool = True         # may be used without being chosen; False: only ever the person's own choice
     card_mb: int = FREE_CARD_MB  # free graphics memory it needs to start
+    budget: bool = False         # the engine may be told how much of the card to use (--max-vram, measured)
 
 
 ENGINE_RELEASE = "master-1292-3375dd8"
@@ -123,10 +127,10 @@ RECOMMENDED = "z-image-turbo"
 MODELS = {m.id: m for m in (
     Model("z-image-turbo", "Z-Image-Turbo", "Alibaba's Tongyi lab",
           {"--diffusion-model": "z-image-turbo", "--llm": "qwen3-4b", "--vae": "flux1-vae"},
-          ("--cfg-scale", "1.0", "--offload-to-cpu", "--diffusion-fa"), 8, "Should fit an 8 GB card.",
+          ("--cfg-scale", "1.0", "--offload-to-cpu", "--attn-type", "off,diffusion=flash"), 8, "Should fit an 8 GB card.",
           {"name": "Apache 2.0", "url": "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
            "summary": "Free, also for business use."},
-          tested=True, card_mb=3800),   # measured on an 8 GB card: 3.6 GB at 1024 x 1024, with the waiting parts in normal memory
+          tested=True, card_mb=2200, budget=True),   # measured at 1024 x 1024: 1.9 GB is enough, 4.4 GB is 4 s faster
     Model("flux-3-image-klein", "FLUX.3 Image Klein", "Black Forest Labs",
           {"--diffusion-model": "flux3-klein", "--llm": "qwen3-vl-4b", "--vae": "flux2-vae"},
           ("--cfg-scale", "1.0", "--sampling-method", "euler"), 16, "Should fit an 8 GB card.",
@@ -258,8 +262,11 @@ def _install_state() -> dict[str, Any]:
 
 def status() -> dict[str, Any]:
     """Everything a screen needs to offer local pictures (``GET /creations/pictures``). Reads only; starts nothing."""
+    from agent import picture_loras
+
     reason = unsupported()
     return {
+        "loras": picture_loras.rows(), "found_loras": picture_loras.find() if enabled() else [],
         "enabled": enabled(), "preview": True, "supported": not reason, "reason": reason,
         "current": current_model(), "free_bytes": _free_bytes(), "install": _install_state(),
         "models": [{
@@ -496,11 +503,36 @@ def _engine_env(folder: Path) -> dict[str, str]:
     return {**{key: env[key] for key in _ENGINE_ENV if env.get(key)}, "LD_LIBRARY_PATH": str(folder)}
 
 
-def _wait_for_card(cancel: threading.Event, needed_mb: int = FREE_CARD_MB) -> None:
-    from agent.generation_setup import gpus
+class _Full(RuntimeError):
+    """The engine ran out of memory."""
 
+
+def _free_card_mb() -> int:
+    from agent.generation_setup import gpus
+    return max((gpu["free_vram_mb"] for gpu in gpus()), default=0)
+
+
+def _free_ram_mb() -> int:
+    import psutil
+    return int(psutil.virtual_memory().available / 1024**2)
+
+
+def _fits_beside(model: Model, extra_mb: int = 0) -> bool:
+    """Whether the picture fits next to whatever is loaded now, so the chat model can stay where it is."""
+    return _free_card_mb() >= model.card_mb + extra_mb and _free_ram_mb() >= BESIDE_RAM_MB + extra_mb
+
+
+def _budget(model: Model) -> list[str]:
+    """How much of the card the engine may use: what is free, less what it takes on top of its budget and a reserve.
+    It was as fast with 1.5 GB as with 4, so more than 4 is not worth taking from other programs."""
+    if not model.budget:
+        return []
+    return ["--max-vram", f"{min(4.0, max(1.5, (_free_card_mb() - 600) / 1024)):.1f}"]
+
+
+def _wait_for_card(cancel: threading.Event, needed_mb: int = FREE_CARD_MB) -> None:
     until = time.monotonic() + CARD_WAIT
-    while max((gpu["free_vram_mb"] for gpu in gpus()), default=0) < needed_mb:
+    while _free_card_mb() < needed_mb:
         if time.monotonic() > until:
             raise RuntimeError(CARD_IN_USE)
         if cancel.wait(0.5):
@@ -532,16 +564,18 @@ def _stop_engines() -> None:
 
 
 def _run_engine(args: list[str], folder: Path, log: Path, steps: int, cancel: threading.Event,
-                say: Callable[[str, float], None]) -> None:
+                say: Callable[[str, float], None], picture: Path) -> None:
     with log.open("wb") as output:
         process = subprocess.Popen(args, cwd=log.parent, env=_engine_env(folder), stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
     _PROCESSES.add(process)
     try:
-        until = time.monotonic() + TIME_LIMIT
+        until, step = time.monotonic() + TIME_LIMIT, 0
         while process.poll() is None:
-            if cancel.wait(0.2):
+            if cancel.wait(0.2 if step < steps else 0.03):   # the last step: be there before it starts closing
                 raise InterruptedError(STOPPED)
+            if "images saved" in _tail(log):
+                break   # done: ended here, because it sometimes crashes in the graphics driver while closing by itself
             if time.monotonic() > until:
                 raise RuntimeError(f"The picture took longer than {TIME_LIMIT // 60} minutes, so I stopped it.")
             if log.stat().st_size > 16_000_000:
@@ -553,8 +587,10 @@ def _run_engine(args: list[str], folder: Path, log: Path, steps: int, cancel: th
     finally:
         _kill(process)
     if process.returncode:
-        if re.search(r"(?i)out ?of ?(?:device|host)? ?memory|failed to allocate|allocation failed", _tail(log, 200_000)):
-            raise RuntimeError(CARD_IN_USE)
+        if picture.is_file() and "images saved" in _tail(log):
+            return   # ended by us, or crashed while closing: the picture was already written
+        if re.search(r"(?i)out ?of ?(?:device|host)? ?memory|failed to allocate|allocation failed|memory precheck", _tail(log, 200_000)):
+            raise _Full(CARD_IN_USE)
         raise RuntimeError("The picture maker stopped with an error. Try again.")
 
 
@@ -586,11 +622,29 @@ def generate(job: Any, cancel: threading.Event, say: Callable[[str, float], None
 
 
 def _make(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Callable[[str, float], None]) -> bytes:
+    from agent import picture_loras
     from agent.lean import gpu_handoff
 
-    say("Making your picture. I'm putting my chat model aside for a moment, so I can't answer until it's done", 0.05)
+    say("Making your picture", 0.05)
+    loaded = gpu_handoff.chat_models_loaded()
+    loras = picture_loras.prepare_size(job.settings.loras)
+    if loaded and _fits_beside(model, loras):
+        try:
+            return _picture(job, model, engine, cancel, say)
+        except _Full:   # the room was gone after all: take the longer way once
+            pass
+    if loaded:
+        say("Making your picture. My chat model makes room for it and comes back right after", 0.05)
     gpu_handoff.free_card(cancel=cancel)
-    _wait_for_card(cancel, model.card_mb)
+    _wait_for_card(cancel, model.card_mb + loras)
+    if _free_ram_mb() < LEAST_RAM_MB:
+        raise RuntimeError(MEMORY_IN_USE)
+    return _picture(job, model, engine, cancel, say)
+
+
+def _picture(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Callable[[str, float], None]) -> bytes:
+    from agent import picture_loras
+
     work = ROOT / "work"
     shutil.rmtree(work, ignore_errors=True)   # what a crash left; the gate means no other picture is running
     work.mkdir(parents=True)
@@ -598,16 +652,21 @@ def _make(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Ca
         prompt, picture = work / "prompt.txt", work / "picture.png"
         # In a file, not on the command line, where every program on the PC could read it. "<lora:…>" is an
         # instruction to the engine to load a file, not part of a description.
-        prompt.write_text(re.sub(r"<\s*lora\s*:[^>]*>?", " ", job.prompt, flags=re.IGNORECASE), encoding="utf-8")
+        text = picture_loras.with_triggers(job.prompt, job.settings.loras)
+        tags = picture_loras.prepare(job.settings.loras, work / "loras")
+        prompt.write_text(re.sub(r"<\s*lora\s*:[^>]*>?", " ", text, flags=re.IGNORECASE) + tags, encoding="utf-8")
         args = [str(engine)]
         for option, key in model.files.items():
             args += [option, str(_path(FILES[key]))]
-        args += ["--steps", str(model.steps), *model.options, "-W", str(SIZE), "-H", str(SIZE),
+        args += ["--steps", str(model.steps), *model.options, *_budget(model),
+                 *(["--lora-model-dir", str(work / "loras")] if tags else []), "-W", str(SIZE), "-H", str(SIZE),
                  "--seed", str((job.settings.seed or 0) % 2**31), "--prompt-file", str(prompt),
                  "--disable-image-metadata", "-o", str(picture)]
-        _run_engine(args, engine.parent, work / "engine.log", model.steps, cancel, say)
+        _run_engine(args, engine.parent, work / "engine.log", model.steps, cancel, say, picture)
         if not picture.is_file():
             raise RuntimeError("The picture maker finished without a picture. Try again.")
+        if unused := picture_loras.not_applied(job.settings.loras, _tail(work / "engine.log", 2_000_000)):
+            raise RuntimeError(f"The LoRA {unused} doesn't work with this picture model, so I made nothing. Turn it off or remove it.")
         return picture.read_bytes()
     finally:
         shutil.rmtree(work, ignore_errors=True)

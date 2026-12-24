@@ -440,7 +440,15 @@ research or evaluation only. Both ask you to confirm that you read the licence. 
 downloads a smaller copy made by Unsloth, and shows the maker's own page and usage policy. Models that share a file download it
 once, and removing one keeps what another needs. Changing an existing picture isn't possible on this PC yet.
 
-While Echo makes a picture its local chat model leaves the graphics card, so it can't answer until the picture is done.
+Echo first looks at the free memory. When the picture fits beside the chat model (about 2.2 GB free on the graphics card and
+6 GB of normal memory), the chat model stays loaded. When it doesn't, the chat model leaves the graphics card and is loaded
+again for its next words. Either way Echo can't answer with a local model until the picture is done.
+
+**LoRAs** are small add-ons that teach Z-Image-Turbo a style. Download one made for Z-Image as a `.safetensors` file, then
+tell Echo "I downloaded a LoRA" or add it under **Creations › Creation settings › LoRAs**. Echo links to the file where it
+is, fills in its trigger words when the file names them, and uses it in new pictures while it is on. Up to three work
+together. Echo refuses a file made for another model, and tells you when a LoRA had no effect. It checks a LoRA's name and
+trigger words, but it can't see what it was trained on, so only use ones you trust.
 **Stop** ends the picture and frees the card. The result appears in the chat and in Creations; the terminal shows where
 the file is saved. The first download is offered in the app, not in the terminal. If you chose Google or ComfyUI for
 images, that stays your choice, and a local picture that fails never turns into a paid one.

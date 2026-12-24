@@ -1578,6 +1578,13 @@ class LeanSession:
             # keeps the tool listed.
             toolbox.deferred.discard("memory_save")
             toolbox.schema_version += 1
+        if "create_media" in toolbox.deferred:
+            from agent import local_images
+            if local_images.enabled():
+                # "Make me a picture" went through find_tools first: a slow step more, and since that result can hold
+                # other servers' words, a permission question for a picture the person had just asked for.
+                toolbox.deferred.discard("create_media")
+                toolbox.schema_version += 1
         if "spawn_workers" in toolbox.native:
             # Workers get a subset of exactly this toolbox: never more than their lead.
             toolbox.native["spawn_workers"].bind(toolbox)  # type: ignore[attr-defined]

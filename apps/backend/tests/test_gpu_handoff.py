@@ -180,3 +180,11 @@ def test_direct_client_holds_gpu_until_its_stream_ends(monkeypatch):
         client.close()
     assert called == ["handoff", "stream"]
     assert LOCAL_GATE.active == 0
+
+
+def test_the_same_server_under_another_name_never_unloads_itself(fake_ollama, fake_router):
+    """Saved settings said localhost and the list of peers 127.0.0.1: every step unloaded the model it was about to use."""
+    state, port = fake_router
+    for _ in range(2):
+        gpu_handoff.before_call(Endpoint(f"http://localhost:{port}/v1", "", "Ternary-Bonsai-2.5-27B", "localai", True))
+    assert state["unloads"] == 0

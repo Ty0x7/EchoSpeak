@@ -150,6 +150,32 @@ def pictures_remove(request: PictureModel):
     return local_images.status()
 
 
+class PictureLora(BaseModel):
+    action: str = Field(pattern="^(add|change|remove)$")
+    path: str = Field(default="", max_length=4096)
+    name: str = Field(default="", max_length=120)
+    trigger: str | None = Field(default=None, max_length=200)
+    strength: float | None = None
+    on: bool | None = None
+
+
+@router.post("/pictures/loras")
+def pictures_loras(request: PictureLora):
+    """Link a LoRA file that is on this PC, change it, or forget it. The file itself is never changed or deleted."""
+    from agent import local_images, picture_loras
+    try:
+        if request.action == "add":
+            picture_loras.add(request.path, name=request.name, trigger=request.trigger or "",
+                              strength=1.0 if request.strength is None else request.strength)
+        elif request.action == "change":
+            picture_loras.change(request.name, on=request.on, strength=request.strength, trigger=request.trigger)
+        else:
+            picture_loras.remove(request.name)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return local_images.status()
+
+
 @router.post("/pictures/cancel")
 def pictures_cancel():
     from agent import local_images

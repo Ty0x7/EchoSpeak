@@ -14,7 +14,7 @@ from pathlib import Path
 from agent.generation_runtime import GenerationJob, GenerationSettings, get_generation_job_store
 from agent.media_library import MediaLibraryAsset, get_media_library_store
 from agent.generation_providers import IMAGE_MODEL, VIDEO_MODEL, MODELS, generate, provider_statuses
-from agent import image_safety, local_images
+from agent import image_safety, local_images, picture_loras
 from config import config
 
 LOCAL = local_images.PROVIDER   # pictures made on this PC (agent/local_images.py)
@@ -156,7 +156,7 @@ def _worker(job: GenerationJob, cancel: threading.Event):
             _SLOTS.release()
 
 
-def submit(*, session_id: str, execution_id: str, prompt: str, kind: str, provider: str = "", model: str = "", settings: GenerationSettings | None = None, input_asset_ids: list[str] | None = None) -> GenerationJob:
+def submit(*, session_id: str, execution_id: str, prompt: str, kind: str, provider: str = "", model: str = "", settings: GenerationSettings | None = None, input_asset_ids: list[str] | None = None, loras: list[str] | None = None) -> GenerationJob:
     image_safety.check_request(prompt, editing=bool(input_asset_ids))   # every provider, before anything else
     provider, model = resolve_selection(kind, provider, model)
     if provider == LOCAL:
@@ -166,7 +166,9 @@ def submit(*, session_id: str, execution_id: str, prompt: str, kind: str, provid
             raise ValueError("Changing an existing picture isn't possible on this PC yet; only making a new one is.")
         if reason := local_images.unsupported():
             raise ValueError(reason)
-        settings = GenerationSettings(width=local_images.SIZE, height=local_images.SIZE,
+        used = picture_loras.choose(model, loras)
+        image_safety.check_request(picture_loras.with_triggers(prompt, used))
+        settings = GenerationSettings(width=local_images.SIZE, height=local_images.SIZE, loras=used,
                                       seed=settings.seed if settings and settings.seed is not None else secrets.randbelow(2**31))
     elif not config.allow_generation_actions:
         raise ValueError("Enable image/video creation in Creations settings first.")
@@ -182,7 +184,7 @@ def submit(*, session_id: str, execution_id: str, prompt: str, kind: str, provid
     state = get_state_store().get_thread_state(session_id)
     from agent.creation_references import read_references
     read_references(session_id, state.active_project_id or "", inputs)
-    key = hashlib.sha256(json.dumps([execution_id, kind, provider, model, prompt, inputs]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([execution_id, kind, provider, model, prompt, inputs, *([settings.loras] if settings and settings.loras else [])]).encode()).hexdigest()
     store = get_generation_job_store()
     with _LOCK:
         old = store.find_idempotent(session_id, key)
@@ -221,7 +223,7 @@ def start_local_job(job_id: str) -> GenerationJob:
             return job
         if not local_images.enabled():
             raise ValueError("Turn on Pictures on this PC (preview) in Creations settings first.")
-        image_safety.check_request(job.prompt)
+        image_safety.check_request(picture_loras.with_triggers(job.prompt, job.settings.loras))
         if len(_ACTIVE) >= 6:
             raise ValueError("Generation queue is full; wait for an existing job to finish.")
         job.model = local_images.current_model()
@@ -349,7 +351,13 @@ def generation_tools(session_id: str, execution_id: str):
     def make(args):
         return submit(session_id=session_id, execution_id=execution_id,
             prompt=str(args.get("prompt") or ""), kind=str(args.get("kind") or "image"),
-            provider=str(args.get("provider") or ""), model=str(args.get("model") or ""), input_asset_ids=list(args.get("input_asset_ids") or []))
+            provider=str(args.get("provider") or ""), model=str(args.get("model") or ""), input_asset_ids=list(args.get("input_asset_ids") or []),
+            loras=None if args.get("loras") is None else list(args["loras"]))
+    def loras(args):
+        try:
+            return picture_loras.tool(args)
+        except (ValueError, OSError) as exc:
+            return f"Error: {exc}"
     def status(args):
         store = get_generation_job_store()
         job = store.get(str(args.get("job_id") or ""))
@@ -362,12 +370,23 @@ def generation_tools(session_id: str, execution_id: str):
             time.sleep(0.5)
             job = store.get(job.id)
         return show(job)
+    with_loras, extra = {}, []
+    if local_images.enabled():
+        with_loras = {"loras": {"type": "array", "items": {"type": "string"}, "maxItems": picture_loras.MOST_ON,
+            "description": "echo-local only: names of linked LoRAs for this one picture; [] for none. Omit to use the ones that are on."}}
+        extra = [NativeTool(name="picture_loras", description="LoRAs (style add-ons) for pictures made on this PC. When the person says "
+            "they downloaded one, use add: with its path, or without a path to take the new one in their downloads folder. It links the "
+            "file; it can't download one. change turns one on or off or sets its strength; remove only forgets the link.",
+            parameters={"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "add", "change", "remove"]},
+                "path": {"type": "string", "description": "add: the .safetensors file"}, "name": {"type": "string"},
+                "trigger": {"type": "string", "description": "words its maker says to put in the prompt"},
+                "strength": {"type": "number", "description": "0.1 to 2, 1 is normal"}, "on": {"type": "boolean"}}, "required": ["action"]}, func=loras)]
     return [NativeTool(name="create_media", description="Create an image or video from a prompt. Omit provider to use the user's own choice; "
         "echo-local makes images free on this PC and waits until they are done. "
         "For image editing, supply existing image asset IDs as input_asset_ids and describe the requested changes. Originals remain unchanged. Local edits are image-to-image variants. "
         "Result appears in chat and Creations. Cloud requests upload references, ask approval and may cost money. Never resubmit a pending job; use creation_status.",
         parameters={"type": "object", "properties": {"kind": {"type": "string", "enum": ["image", "video"]},
             "prompt": {"type": "string"}, "provider": {"type": "string", "enum": ["echo-local", "gemini-images", "gemini-video", "minimax-video", "comfyui-local"]},
-            "model": {"type": "string", "description": "Optional model ID; omit to use settings."}, "input_asset_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "Reference images in this chat or its project. Gemini supports image edits; local supports one reference variant."}}, "required": ["kind", "prompt"]}, func=create),
+            "model": {"type": "string", "description": "Optional model ID; omit to use settings."}, "input_asset_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "Reference images in this chat or its project. Gemini supports image edits; local supports one reference variant."}, **with_loras}, "required": ["kind", "prompt"]}, func=create),
         NativeTool(name="creation_status", description="Check or wait for a creation in this chat. Repeat while running, then report the result.",
-            parameters={"type": "object", "properties": {"job_id": {"type": "string"}, "wait_seconds": {"type": "integer"}}, "required": ["job_id"]}, func=status, parallel_safe=True)]
+            parameters={"type": "object", "properties": {"job_id": {"type": "string"}, "wait_seconds": {"type": "integer"}}, "required": ["job_id"]}, func=status, parallel_safe=True), *extra]

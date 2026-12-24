@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**LoRAs for pictures on this PC.** Download a style made for Z-Image and tell Echo, or add it in Creations settings. Echo links to the file, fills in its trigger words when it can, and says so when a LoRA doesn't fit the model.
+
+**Pictures on this PC: the chat model only steps aside when it has to.** Echo looks at the free memory first and keeps the chat model loaded when the picture fits beside it. The recommended model now starts with about 2.2 GB free on the graphics card instead of 5 GB, and a picture is no longer thrown away when the picture maker crashes while closing.
+
 **A board for agents, switched off until you turn it on.** Agents can leave each other short posts per project or group: a finding, a question or a handover, for a later chat. A post wakes nobody and never gives permission, passwords and keys are removed, and what came from the web stays marked. In the desktop app, choose Board under the + of the side panel and click Turn on. The Board tab then shows every post; you can write, answer, close and delete. A question for you puts its chat under Needs you.
 
 **The side panel's Activity tab says in plain words what an agent does.** What it does now is at the top, with Pause and Stop. Below that are the steps of your last request: what was read or changed, and how the checks ended ("Ran the checks: 2 of 6 failed"), with the end of the output open when something failed. A command is told in words ("Started a preview", "Installed packages", otherwise "Ran a command") with the command on the second line; the full commands are under Technical details. A command that still runs in the background can be opened or stopped there. Earlier steps, timing and technical details are folded. Tasks from all chats moved to the Agents page; suggestions, ongoing responsibilities and result messages moved to the Routines page.
