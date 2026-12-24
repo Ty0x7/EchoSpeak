@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Group, Row, Toggle } from "../settings/controls";
 import type { SettingsMap } from "../settings/useSettings";
-import { creationRequest, gb, type PicturesStatus } from "./api";
+import { creationRequest, gb, type PictureLora, type PicturesStatus } from "./api";
 
 /** Pictures made on this PC (preview, off by default): the models, what each one needs, and downloads. */
 export function LocalPictures({ s, save, apiBase }: { s: SettingsMap; save(patch: SettingsMap): Promise<void>; apiBase: string }) {
@@ -39,7 +39,39 @@ export function LocalPictures({ s, save, apiBase }: { s: SettingsMap; save(patch
         </div>
       </Row>;
     })}
+    {on && pictures?.supported && <Loras pictures={pictures} send={send} />}
     {running && install && <><progress max={install.total || 1} value={install.downloaded} aria-label="Picture maker download" /><p role="status">Downloading the picture maker: {gb(install.downloaded)} of {gb(install.total)} GB</p></>}
     {(error || (!running && install?.error)) && <p role="alert">{error || install?.error}</p>}
   </Group>;
+}
+
+const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+
+/** Style add-ons the person downloaded: link one, switch it on, set how strong it is. The files stay where they are. */
+function Loras({ pictures, send }: { pictures: PicturesStatus; send(path: string, body?: unknown): Promise<void> }) {
+  const [path, setPath] = useState("");
+  const change = (lora: PictureLora, patch: Partial<Pick<PictureLora, "on" | "strength" | "trigger">>) => void send("/loras", { action: "change", name: lora.id, ...patch });
+  return <>
+    <Row label="LoRAs" help={<>Small add-ons that teach Z-Image a style. Download one yourself, then add it here or tell Echo "I downloaded a LoRA". Up to 3 work together. Echo can't see what a LoRA was trained on, so only use ones you trust.</>}>
+      <button className="es-btn es-btn-sm" onClick={() => void send("")}>Look in Downloads</button>
+    </Row>
+    {pictures.found_loras.map(found => <Row key={found.path} label={found.name} help={`In Downloads, ${mb(found.size_bytes)}. Not added yet.`}>
+      <button className="es-btn es-btn-sm es-btn-primary" onClick={() => void send("/loras", { action: "add", path: found.path })}>Add</button>
+    </Row>)}
+    {pictures.loras.map(lora => <Row key={lora.id} label={lora.name} help={<>{lora.missing ? "The file is gone. Put it back or remove this one." : mb(lora.size_bytes)}
+      <br /><label>Trigger words <input className="st-input" key={lora.trigger} defaultValue={lora.trigger} placeholder="Words its maker says to use" maxLength={200} aria-label={`Trigger words for ${lora.name}`} onBlur={e => { if (e.target.value.trim() !== lora.trigger) change(lora, { trigger: e.target.value }); }} /></label></>}>
+      <div className="creation-actions" style={{ marginTop: 0, alignItems: "center" }}>
+        <label>Strength <input type="range" key={lora.strength} min={0.1} max={2} step={0.1} defaultValue={lora.strength} aria-label={`Strength of ${lora.name}`}
+          onPointerUp={e => change(lora, { strength: Number(e.currentTarget.value) })} onKeyUp={e => change(lora, { strength: Number(e.currentTarget.value) })} /> {lora.strength}</label>
+        <Toggle label={`Use ${lora.name}`} checked={lora.on} onChange={value => change(lora, { on: value })} />
+        <button className="es-btn es-btn-sm" onClick={() => void send("/loras", { action: "remove", name: lora.id })}>Remove</button>
+      </div>
+    </Row>)}
+    <Row label="Add from another folder">
+      <div className="creation-actions" style={{ marginTop: 0 }}>
+        <input className="st-input" value={path} onChange={e => setPath(e.target.value)} placeholder="Path to a .safetensors file" aria-label="Path to a LoRA file" />
+        <button className="es-btn es-btn-sm" disabled={!path.trim()} onClick={() => void send("/loras", { action: "add", path }).then(() => setPath(""))}>Add</button>
+      </div>
+    </Row>
+  </>;
 }

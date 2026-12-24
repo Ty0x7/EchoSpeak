@@ -262,8 +262,11 @@ def _install_state() -> dict[str, Any]:
 
 def status() -> dict[str, Any]:
     """Everything a screen needs to offer local pictures (``GET /creations/pictures``). Reads only; starts nothing."""
+    from agent import picture_loras
+
     reason = unsupported()
     return {
+        "loras": picture_loras.rows(), "found_loras": picture_loras.find() if enabled() else [],
         "enabled": enabled(), "preview": True, "supported": not reason, "reason": reason,
         "current": current_model(), "free_bytes": _free_bytes(), "install": _install_state(),
         "models": [{
@@ -514,9 +517,9 @@ def _free_ram_mb() -> int:
     return int(psutil.virtual_memory().available / 1024**2)
 
 
-def _fits_beside(model: Model) -> bool:
+def _fits_beside(model: Model, extra_mb: int = 0) -> bool:
     """Whether the picture fits next to whatever is loaded now, so the chat model can stay where it is."""
-    return _free_card_mb() >= model.card_mb and _free_ram_mb() >= BESIDE_RAM_MB
+    return _free_card_mb() >= model.card_mb + extra_mb and _free_ram_mb() >= BESIDE_RAM_MB + extra_mb
 
 
 def _budget(model: Model) -> list[str]:
@@ -619,11 +622,13 @@ def generate(job: Any, cancel: threading.Event, say: Callable[[str, float], None
 
 
 def _make(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Callable[[str, float], None]) -> bytes:
+    from agent import picture_loras
     from agent.lean import gpu_handoff
 
     say("Making your picture", 0.05)
     loaded = gpu_handoff.chat_models_loaded()
-    if loaded and _fits_beside(model):
+    loras = picture_loras.prepare_size(job.settings.loras)
+    if loaded and _fits_beside(model, loras):
         try:
             return _picture(job, model, engine, cancel, say)
         except _Full:   # the room was gone after all: take the longer way once
@@ -631,13 +636,15 @@ def _make(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Ca
     if loaded:
         say("Making your picture. My chat model makes room for it and comes back right after", 0.05)
     gpu_handoff.free_card(cancel=cancel)
-    _wait_for_card(cancel, model.card_mb)
+    _wait_for_card(cancel, model.card_mb + loras)
     if _free_ram_mb() < LEAST_RAM_MB:
         raise RuntimeError(MEMORY_IN_USE)
     return _picture(job, model, engine, cancel, say)
 
 
 def _picture(job: Any, model: Model, engine: Path, cancel: threading.Event, say: Callable[[str, float], None]) -> bytes:
+    from agent import picture_loras
+
     work = ROOT / "work"
     shutil.rmtree(work, ignore_errors=True)   # what a crash left; the gate means no other picture is running
     work.mkdir(parents=True)
@@ -645,16 +652,21 @@ def _picture(job: Any, model: Model, engine: Path, cancel: threading.Event, say:
         prompt, picture = work / "prompt.txt", work / "picture.png"
         # In a file, not on the command line, where every program on the PC could read it. "<lora:…>" is an
         # instruction to the engine to load a file, not part of a description.
-        prompt.write_text(re.sub(r"<\s*lora\s*:[^>]*>?", " ", job.prompt, flags=re.IGNORECASE), encoding="utf-8")
+        text = picture_loras.with_triggers(job.prompt, job.settings.loras)
+        tags = picture_loras.prepare(job.settings.loras, work / "loras")
+        prompt.write_text(re.sub(r"<\s*lora\s*:[^>]*>?", " ", text, flags=re.IGNORECASE) + tags, encoding="utf-8")
         args = [str(engine)]
         for option, key in model.files.items():
             args += [option, str(_path(FILES[key]))]
-        args += ["--steps", str(model.steps), *model.options, *_budget(model), "-W", str(SIZE), "-H", str(SIZE),
+        args += ["--steps", str(model.steps), *model.options, *_budget(model),
+                 *(["--lora-model-dir", str(work / "loras")] if tags else []), "-W", str(SIZE), "-H", str(SIZE),
                  "--seed", str((job.settings.seed or 0) % 2**31), "--prompt-file", str(prompt),
                  "--disable-image-metadata", "-o", str(picture)]
         _run_engine(args, engine.parent, work / "engine.log", model.steps, cancel, say, picture)
         if not picture.is_file():
             raise RuntimeError("The picture maker finished without a picture. Try again.")
+        if unused := picture_loras.not_applied(job.settings.loras, _tail(work / "engine.log", 2_000_000)):
+            raise RuntimeError(f"The LoRA {unused} doesn't work with this picture model, so I made nothing. Turn it off or remove it.")
         return picture.read_bytes()
     finally:
         shutil.rmtree(work, ignore_errors=True)

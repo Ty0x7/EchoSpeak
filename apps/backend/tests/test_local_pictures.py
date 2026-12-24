@@ -33,6 +33,12 @@ prompt = open(args["--prompt-file"]).read()
 with open({log!r}, "a") as log: log.write("run " + args.get("--max-vram", "-") + "\\n")
 print("loading 40/40 - 1.0GB/s", flush=True)
 print("  |====>   | 3/" + args["--steps"] + " - 1.20s/it", flush=True)
+import re, glob
+for name in re.findall(r"<lora:([^:>]+):", prompt):
+    file = os.path.join(args["--lora-model-dir"], name + ".safetensors")
+    assert os.path.getsize(file) > 0
+    if "IGNORED" not in prompt: print("diffusion: (2 / 2) LoRA tensors have been applied, lora_file_path = " + file + " --- lora.hpp")
+open({log!r} + ".prompt", "w").write(prompt)
 if "SLOW" in prompt:
     child = subprocess.Popen(["sleep", "60"])
     open({pids!r}, "w").write(str(os.getpid()) + " " + str(child.pid))

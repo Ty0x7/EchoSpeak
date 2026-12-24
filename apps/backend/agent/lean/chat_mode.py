@@ -33,7 +33,7 @@ ALLOWED = frozenset({
     # What Claude Code and Codex sessions on this computer actually did (read-only)
     "agent_sessions",
     # Images the user shares; generated media
-    "read_image", "vision_qa", "create_media", "creation_status",
+    "read_image", "vision_qa", "create_media", "creation_status", "picture_loras",
     # Answers worth keeping
     "create_artifact", "update_artifact",
     # Everyday operations; this computer's specs (read-only)
