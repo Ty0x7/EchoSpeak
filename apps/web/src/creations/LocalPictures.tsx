@@ -17,7 +17,7 @@ export function LocalPictures({ s, save, apiBase }: { s: SettingsMap; save(patch
   const running = Boolean(pictures?.install.running);
   useEffect(() => { if (!running) return; const timer = setInterval(() => void send(""), 1500); return () => clearInterval(timer); }, [running, send]);
   const install = pictures?.install;
-  return <Group title="Pictures on this PC (preview)" description="Echo makes the picture itself. Free, and nothing is uploaded. While it works, the chat model steps aside. Requests are checked, but finished pictures aren't checked yet, so this is off until you turn it on. Nothing is downloaded until you press Download.">
+  return <Group title="Pictures on this PC (preview)" description="Echo makes the picture itself. Free, and nothing is uploaded. When there isn't room for both, the chat model steps aside and comes back after. Requests are checked, but finished pictures aren't checked yet, so this is off until you turn it on. Nothing is downloaded until you press Download.">
     <Row label="Make pictures on this PC"><Toggle label="Make pictures on this PC" checked={on} onChange={value => void save({ local_pictures_enabled: value })} /></Row>
     {on && pictures && !pictures.supported && <p role="status">{pictures.reason}</p>}
     {on && pictures?.supported && install && pictures.models.map(m => {

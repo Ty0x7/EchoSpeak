@@ -149,7 +149,7 @@ class CardBusy(RuntimeError):
     """A chat model is still on the graphics card."""
 
 
-def _resident() -> list[tuple[str, str, str]]:
+def _resident(states: tuple[str, ...] = ("loaded", "loading")) -> list[tuple[str, str, str]]:
     """Every chat model loaded now on a runtime EchoSpeak knows on this machine: (kind, address, model)."""
     peers = _peers()
     if os.environ.get("LOCAL_GPU_PEERS") is None:   # an explicit list is the whole list
@@ -167,11 +167,11 @@ def _resident() -> list[tuple[str, str, str]]:
                 rows = json.load(reply).get("data") or []
             found += [("router", peer, str(row.get("id"))) for row in rows
                       if isinstance(row, dict) and isinstance(row.get("status"), dict)
-                      and row["status"].get("value") in {"loaded", "loading"}]
+                      and row["status"].get("value") in states]
         except (OSError, ValueError, AttributeError):
             continue   # not running, or not a router
     ollama = _ollama_url().rstrip("/")
-    if _loopback(ollama):
+    if "loaded" in states and _loopback(ollama):   # Ollama lists only what is loaded
         try:
             with urllib.request.urlopen(ollama + "/api/ps", timeout=2) as reply:
                 rows = json.load(reply).get("models") or []
@@ -179,6 +179,11 @@ def _resident() -> list[tuple[str, str, str]]:
         except (OSError, ValueError, AttributeError):
             pass
     return found
+
+
+def chat_models_loaded() -> bool:
+    """Whether a chat model is on a runtime EchoSpeak knows, and none of them is still loading (its size isn't known)."""
+    return enabled() and bool(_resident()) and not _resident(("loading",))
 
 
 def free_card(*, cancel: Optional[threading.Event] = None, timeout: float = 30.0) -> list[str]:

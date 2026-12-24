@@ -30,16 +30,18 @@ import os, sys, time, subprocess
 if "--version" in sys.argv: print("stand-in"); sys.exit(0)
 args = dict(zip(sys.argv[1:], sys.argv[2:]))
 prompt = open(args["--prompt-file"]).read()
-with open({log!r}, "a") as log: log.write("run\\n")
+with open({log!r}, "a") as log: log.write("run " + args.get("--max-vram", "-") + "\\n")
 print("loading 40/40 - 1.0GB/s", flush=True)
 print("  |====>   | 3/" + args["--steps"] + " - 1.20s/it", flush=True)
 if "SLOW" in prompt:
     child = subprocess.Popen(["sleep", "60"])
     open({pids!r}, "w").write(str(os.getpid()) + " " + str(child.pid))
     time.sleep(60)
-if "OOM" in prompt: print("ErrorOutOfDeviceMemory: failed to allocate"); sys.exit(1)
+if "OOM" in prompt or ("TIGHT" in prompt and open({log!r}).read().count("run") == 1): print("device memory precheck on Vulkan0: need 1654 MB"); sys.exit(1)
 from PIL import Image
 Image.new("RGB", (32, 32), "orange").save(args["-o"])
+print("[I] 1/1 images saved")
+if "CLOSING" in prompt: sys.exit(139)
 '''
 
 
@@ -63,7 +65,7 @@ def until(check, seconds=15.0):
 def pc(monkeypatch, tmp_path):
     """An 8 GB Linux PC with a chat model on the card, and the picture files on a server that can be told to stall."""
     seen = SimpleNamespace(gets=[], unloads=[], loaded=True, stall=False, runs=tmp_path / "runs", pids=tmp_path / "pids",
-                           free=6500)
+                           free=6500, beside=900, ram=9000)   # MB free: with the chat model gone, beside it, normal memory
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("sd-cli", ENGINE.format(python=sys.executable, log=str(seen.runs), pids=str(seen.pids)))
@@ -119,7 +121,8 @@ def pc(monkeypatch, tmp_path):
     monkeypatch.setattr(pictures, "_STATE", dict(pictures._IDLE))
     monkeypatch.setattr(pictures.platform, "system", lambda: "Linux")
     monkeypatch.setattr(pictures.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr("agent.generation_setup.gpus", lambda: [{"id": "0", "vram_mb": 8192, "free_vram_mb": seen.free}])
+    monkeypatch.setattr("agent.generation_setup.gpus", lambda: [{"id": "0", "vram_mb": 8192, "free_vram_mb": min(seen.free, seen.beside) if seen.loaded else seen.free}])
+    monkeypatch.setattr(pictures, "_free_ram_mb", lambda: seen.ram)
     monkeypatch.setenv("LOCAL_GPU_HANDOFF", "1")
     monkeypatch.setenv("LOCAL_GPU_PEERS", base)
     monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:9")   # nothing listens there
@@ -299,6 +302,33 @@ def test_a_full_card_is_said_plainly_and_never_becomes_a_paid_picture(pc):
     result = pc.ask("OOM", turn="oom")
     assert not result.ok and "graphics memory" in result.output
     assert {job.provider_id for job in pc.jobs.list()} == {"echo-local"}
+
+
+def test_the_chat_model_only_leaves_when_the_picture_does_not_fit_beside_it(pc):
+    install()
+    pc.beside = 2600
+    assert pc.ask().ok and pc.unloads == [] and pc.runs.read_text() == "run 2.0\n"   # room for both: nothing is unloaded
+
+    pc.ram = 5000   # room on the card, but not in normal memory
+    assert pc.ask(turn="ram").ok and pc.unloads == ["chat-model"]
+    pc.ram, pc.loaded, pc.unloads[:] = 2000, True, []
+    result = pc.ask(turn="no ram")
+    assert not result.ok and "free memory" in result.output
+
+    pc.ram, pc.loaded, pc.beside, pc.unloads[:] = 9000, True, 900, []
+    assert pc.ask(turn="card").ok and pc.unloads == ["chat-model"]
+
+
+def test_room_that_was_gone_after_all_gets_one_second_try(pc):
+    install()
+    pc.beside = 2600
+    assert pc.ask("TIGHT").ok and pc.unloads == ["chat-model"] and pc.runs.read_text() == "run 2.0\nrun 4.0\n"
+
+
+def test_a_crash_while_closing_does_not_lose_the_picture(pc):
+    install()
+    result = pc.ask("CLOSING")
+    assert result.ok and json.loads(result.output)["status"] == "completed"
 
 
 def test_a_chat_model_that_stays_on_the_card_is_an_error_not_a_crash(pc, monkeypatch):
