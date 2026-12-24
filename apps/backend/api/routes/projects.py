@@ -199,6 +199,7 @@ async def delete_project(project_id: str):
         if str(st.active_project_id or "") == str(project_id)
     ]
     detached_sessions = store.detach_project(project_id)
+    store.coordination.delete_board("project:" + str(project_id))
     for tid in affected:
         try:
             agent = get_existing_agent(tid) or get_agent(tid)

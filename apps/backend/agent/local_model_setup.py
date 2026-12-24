@@ -9,11 +9,23 @@ from urllib.parse import urlsplit
 import httpx
 from config import config
 
-PRESETS = {
-    "ollama": [{"id": "qwen2.5:3b", "label": "Qwen 2.5 · 3B", "detail": "Smaller download; start here on a modest PC."},
-               {"id": "qwen2.5:7b", "label": "Qwen 2.5 · 7B", "detail": "More capable; needs more free memory."}],
-    "lmstudio": [{"id": "ibm/granite-4-micro", "label": "Granite 4 Micro", "detail": "Compact chat/tool model from LM Studio's catalog."}],
-}
+# One model per size of PC, best first (sizes and licences read from ollama.com and huggingface.co, December 2026).
+# card_gb: the graphics card it needs; ram_alone_gb: the memory that will do without one; ram_gb: always needed.
+# A "16 GB" PC reports a little less, so the numbers sit just under the size on the box.
+STARTERS = [
+    {"label": "Qwen 3.5 9B", "size_gb": 6.6, "licence": "Apache 2.0", "card_gb": 7.5, "ram_gb": 11, "ram_alone_gb": 999,
+     "about": "Good at everyday questions, web research and working with files.",
+     "ollama": "qwen3.5:9b", "lmstudio": "qwen/qwen3.5-9b"},
+    {"label": "Qwen 3.5 4B", "size_gb": 3.4, "licence": "Apache 2.0", "card_gb": 3.5, "ram_gb": 7, "ram_alone_gb": 14,
+     "about": "Good at everyday questions and short jobs. Long jobs can go wrong.",
+     "ollama": "qwen3.5:4b", "lmstudio": "qwen/qwen3.5-4b"},
+    {"label": "Qwen 3.5 2B", "size_gb": 2.7, "licence": "Apache 2.0", "card_gb": 0, "ram_gb": 7, "ram_alone_gb": 7,
+     "about": "Small enough for this PC. Fine for simple questions, not for long jobs.",
+     "ollama": "qwen3.5:2b", "lmstudio": "qwen/qwen3.5-2b"},
+]
+PRESETS = {provider: [m[provider] for m in STARTERS] for provider in ("ollama", "lmstudio")}
+FIRST_ANSWER_SECONDS = 180.0    # a first answer includes reading the model from disk, which is slow on an older PC
+
 
 
 def test_response(provider: str, model: str = "", base_url: str = ""):
@@ -26,9 +38,9 @@ def test_response(provider: str, model: str = "", base_url: str = ""):
     if not endpoint.model or endpoint.model == "default":
         return {"ok": False, "check": "generation", "model": endpoint.model, "error_code": "configuration", "message": "Select and load a local model first."}
     client = ChatClient(endpoint)
-    client._http.timeout = httpx.Timeout(45, connect=5)
+    client._http.timeout = httpx.Timeout(FIRST_ANSWER_SECONDS, connect=5)
     cancel = threading.Event()
-    timer = threading.Timer(45, cancel.set)
+    timer = threading.Timer(FIRST_ANSWER_SECONDS, cancel.set)
     timer.start()
     try:
         result = client.stream_turn([{"role": "user", "content": "Reply with just OK."}], max_tokens=256, cancel=cancel)
@@ -57,19 +69,50 @@ def runtime_connection(provider: str):
     return base, ({"Authorization": "Bearer " + key} if key else {})
 
 
-def catalog():
-    rows = []
-    for provider, presets in PRESETS.items():
+def reachable(provider: str) -> bool:
+    """Is this program answering on this PC? LM Studio needs its v1 API, which downloads use."""
+    try:
         base, headers = runtime_connection(provider)
-        try:
-            with httpx.Client(timeout=2, trust_env=False, follow_redirects=False) as c:
-                r = c.get(base + ("/api/tags" if provider == "ollama" else "/api/v1/models"), headers=headers)
-                r.raise_for_status()
-            ready, detail = True, "Runtime is reachable. Downloads begin only when you choose Download and load."
-        except Exception:
-            ready, detail = False, "Start this runtime's local server first. LM Studio requires its native v1 API for downloads."
-        rows.append({"provider": provider, "base_url": base, "ready": ready, "detail": detail, "presets": presets})
-    return {"items": rows, "detail": "Memory use depends on context and hardware. The final setup response check confirms your selected model can answer."}
+        with httpx.Client(timeout=1.5, trust_env=False, follow_redirects=False) as c:
+            return c.get(base + ("/api/tags" if provider == "ollama" else "/api/v1/models"), headers=headers).is_success
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+def current_job():
+    """The newest download, so setup that was closed half-way shows it again."""
+    with _LOCK:
+        return dict(next(reversed(_JOBS.values()))) if _JOBS else None
+
+
+def cancel(job_id: str):
+    """Stop a download. The program keeps what it has, so starting again continues there."""
+    with _LOCK:
+        if job_id not in _JOBS:
+            raise ValueError("That download is no longer running.")
+        if _JOBS[job_id]["status"] == "downloading":
+            _JOBS[job_id]["status"] = "stopping"
+        return dict(_JOBS[job_id])
+
+
+class _Stopped(Exception):
+    pass
+
+
+def _plain(exc: Exception, program: str) -> str:
+    """What went wrong with a download and what to do next, in plain words."""
+    from agent.lean.policy import redact_secrets
+    text = redact_secrets(str(exc))[:300]
+    low = text.lower()
+    if any(x in low for x in ("no such host", "lookup ", "dial tcp", "network is unreachable", "tls handshake", "no route")):
+        return "No internet connection. Check it, then try again. The download continues where it stopped."
+    if "no space" in low or "not enough space" in low:
+        return "The disk is full. Free some space, then try again."
+    if "newer version" in low or "requires a newer" in low:
+        return f"{program} is too old for this model. Update {program}, then try again."
+    if isinstance(exc, httpx.TransportError):
+        return f"{program} stopped answering. Open {program}, then try again. The download continues where it stopped."
+    return f"The download stopped. Try again, and it continues where it was. {program} said: {text}"
 
 
 def get_job(job_id: str):
@@ -80,17 +123,19 @@ def get_job(job_id: str):
 
 
 def start(provider: str, model: str):
-    if model not in {p["id"] for p in PRESETS.get(provider, [])}:
+    if model not in PRESETS.get(provider, []):
         raise ValueError("Choose one of the supported setup models.")
+    from agent.privacy import require
+    require("downloads")
     base, headers = runtime_connection(provider)
     with _LOCK:
         for job in _JOBS.values():
-            if job["status"] in {"downloading", "loading"}:
+            if job["status"] in {"downloading", "stopping", "loading"}:
                 if job["provider"] == provider and job["model"] == model:
                     return dict(job)
                 raise ValueError("Wait for the current model download to finish.")
         job = {"id": uuid.uuid4().hex, "provider": provider, "model": model, "base_url": base,
-               "status": "downloading", "progress": 0.0, "detail": "Requesting download from your runtime…"}
+               "status": "downloading", "progress": 0.0, "detail": "Starting the download…"}
         _JOBS[job["id"]] = job
         # Bound the in-memory owner UI history.
         for old in list(_JOBS)[:-20]:
@@ -100,8 +145,12 @@ def start(provider: str, model: str):
 
 
 def _download(job, headers):
+    program = "Ollama" if job["provider"] == "ollama" else "LM Studio"
+
     def update(**fields):
         with _LOCK:
+            if job["status"] == "stopping":
+                raise _Stopped
             job.update(fields)
     try:
         base, model = job["base_url"], job["model"]
@@ -110,7 +159,7 @@ def _download(job, headers):
                 import json
                 with c.stream("POST", base + "/api/pull", json={"model": model, "stream": True}) as response:
                     response.raise_for_status()
-                    success = False
+                    success, biggest = False, 0
                     for line in response.iter_lines():
                         if not line:
                             continue
@@ -118,15 +167,15 @@ def _download(job, headers):
                         if event.get("error"):
                             raise ValueError(str(event["error"]))
                         total = event.get("total") or 0
-                        update(detail=str(event.get("status", "Downloading…")), progress=min(1, event.get("completed", 0) / total) if total else 0)
+                        # Ollama counts each part from zero again; the bar follows the biggest part, the model itself.
+                        if total >= biggest:
+                            biggest = total
+                            update(detail="Downloading…", progress=min(1, event.get("completed", 0) / total) if total else 0)
+                        else:
+                            update(detail="Downloading…")
                         success = event.get("status") == "success"
                     if not success:
                         raise ValueError("Ollama ended the download before reporting success.")
-                update(status="loading", detail="Loading your model…")
-                response = c.post(base + "/api/generate", json={"model": model, "prompt": "", "stream": False, "keep_alive": "10m"})
-                response.raise_for_status()
-                if response.json().get("error"):
-                    raise ValueError(str(response.json()["error"]))
             else:
                 response = c.post(base + "/api/v1/models/download", json={"model": model})
                 response.raise_for_status()
@@ -142,14 +191,17 @@ def _download(job, headers):
                     response = c.get(base + "/api/v1/models/download/status/" + data["job_id"])
                     response.raise_for_status()
                     data = response.json()
-                update(status="loading", detail="Loading your model…")
-                response = c.post(base + "/api/v1/models/load", json={"model": model, "context_length": 4096})
+                update(status="loading", detail="Opening the model…")
+                response = c.post(base + "/api/v1/models/load", json={"model": model, "context_length": int(config.local.context_length or 32768)})
                 response.raise_for_status()
                 data = response.json()
                 if data.get("status") != "loaded":
                     raise ValueError("LM Studio did not confirm that the model loaded.")
                 update(model=str(data.get("instance_id") or model))
-        update(status="completed", progress=1.0, detail="Downloaded and loaded. Select Use this model, then finish setup's response check.")
+        update(status="completed", progress=1.0, detail="Downloaded.")
+    except _Stopped:
+        with _LOCK:
+            job.update(status="stopped", detail="Stopped. Start again, and it continues where it was.")
     except Exception as exc:
-        from agent.lean.policy import redact_secrets
-        update(status="failed", detail=redact_secrets(str(exc))[:500])
+        with _LOCK:
+            job.update(status="failed", detail=_plain(exc, program))

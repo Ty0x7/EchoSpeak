@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from agent.lean.approvals import get_approval_broker
 from agent.lean.personas import get_persona_store
-from agent.lean.rooms import get_room_store
+from agent.lean.rooms import DEFAULT_TURNS, get_room_store
 from agent.lean.settings import approval_mode, context_tokens, lean_runtime_enabled, max_iterations
 from agent.lean.toolbox import DEFAULT_TOOLSETS, TOOLSET_ALIASES, TOOLSETS
 
@@ -62,6 +62,64 @@ def native_work_decision(work_id: str, request: WorkDecision):
         return coord.transition(work_id, request.action, revision=request.revision, reconciliation=request.reconciliation)
     except (ValueError, KeyError, PermissionError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
+
+
+class BoardAction(BaseModel):
+    session_id: str
+    action: str  # post | answer | close | delete
+    id: str = ""
+    kind: str = "finding"
+    title: str = ""
+    text: str = ""
+    to: str = ""
+
+
+@router.get("/board")
+def agent_board(session_id: str) -> dict[str, Any]:
+    """The board of this chat's project or group, as the owner sees it. ``place`` is empty where there can't be one."""
+    from agent.coordination_service import coordinator
+    from agent.lean import board, settings
+
+    key, place = board.place(session_id)
+    on = settings.agent_board()
+    rows = board.Board(coordinator(), key).posts(closed=True) if key and on else []
+    return {"on": on, "place": place, "shared": key.startswith("project:"),
+            "posts": [{**{k: row[k] for k in ("number", "kind", "title", "text", "links", "to", "author", "author_id", "outside",
+                                              "status", "created_at")},
+                       "yours": row["author_id"] == board.OWNER_ID,
+                       "id": f"b{row['number']}", "opened": len(row["opened_by"]), "waits": board.waits_for_owner(row),
+                       "answers": [{**{k: a[k] for k in ("author", "author_id", "text", "outside", "at")}, "yours": a["author_id"] == board.OWNER_ID}
+                                   for a in row["answers"]]}
+                      for row in rows]}
+
+
+@router.post("/board")
+def change_agent_board(request: BoardAction) -> dict[str, Any]:
+    """The owner writes, answers, closes or deletes. It wakes no agent."""
+    import uuid
+
+    from agent.coordination_service import coordinator
+    from agent.lean import board, settings
+
+    key, _ = board.place(request.session_id)
+    if not key or not settings.agent_board():
+        raise HTTPException(409, detail="There is no board here, or it is switched off")
+    own, me = board.Board(coordinator(), key), {"author": "the owner", "author_id": board.OWNER_ID, "request_id": uuid.uuid4().hex}
+    try:
+        if request.action == "post":
+            own.post(**me, session_id=request.session_id, kind=request.kind, title=request.title, text=request.text, to=request.to)
+        elif request.action == "answer":
+            own.answer(request.id, text=request.text, **me)
+        elif request.action == "close":
+            own.close(request.id, by="the owner", by_id=board.OWNER_ID)
+        elif request.action == "delete":
+            own.delete(request.id)
+        else:
+            raise board.Refused("action is one of: post, answer, close, delete")
+    except board.Refused as no:
+        text = str(no)
+        raise HTTPException(409, detail=text[:1].upper() + text[1:] + ".") from no
+    return agent_board(request.session_id)
 
 
 @router.post("/agent-proposals/{proposal_id}")
@@ -162,7 +220,7 @@ class RoomPayload(BaseModel):
     agent_ids: list[str] = Field(default_factory=list)
     kind: str = "group"
     mode: str = "reply"
-    max_messages: int = 30
+    max_messages: int = DEFAULT_TURNS
 
 
 class RoomUpdatePayload(BaseModel):

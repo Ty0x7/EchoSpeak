@@ -159,9 +159,14 @@ def overview(*, limit: int = 100, include_archived: bool = False) -> list[dict[s
     manager = get_thread_manager()
     _list_older_rooms(store, rooms, manager)
     projects, names, latest, waiting = _projects(), _agent_names(), _last_turns(store), _waiting()
+    from agent.lean.board import questions_by_chat
+
+    asked = questions_by_chat()
     rows = []
     for thread in manager.list_threads(include_archived=include_archived, source=None, limit=limit):
         rows.append(describe(thread, room=rooms.get(thread.thread_id), state=store.get_thread_state(thread.thread_id),
                              projects=projects, names=names, last=latest.get(thread.thread_id),
                              waiting=waiting.get(thread.thread_id, [])))
+        # Its own field, not a status: the terminal shows statuses too, and has no board to answer on.
+        rows[-1]["board_question"] = _one_line(asked.get(thread.thread_id, ""), 160)
     return rows

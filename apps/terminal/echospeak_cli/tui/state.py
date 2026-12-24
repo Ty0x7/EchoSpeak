@@ -696,9 +696,11 @@ class Run:
         full = B.ToolLine(status, label, summary, float(evt.get("duration_ms") or 0),
                           [x for x in output.splitlines() if x.strip()][:400], 0)
         self.transcript.append(full)  # the pager shows everything
-        if self.verbose:
-            return [full]
-        return [line]
+        shown: list[B.Block] = [full if self.verbose else line]
+        if ok and meta.get("saved_file"):   # a picture made on this PC: where it is, since a terminal can't show it
+            shown.append(B.Note("·", f"Saved to {sanitize(str(meta['saved_file']))}", "dim", 2))
+            self.transcript.append(shown[-1])
+        return shown
 
     def _preview(self, name: str, ok: bool, output: str) -> tuple[list[str], int]:
         lines = [x.rstrip() for x in output.splitlines() if x.strip()]

@@ -41,6 +41,11 @@ def contains_credential(text: str) -> bool:
     return any(match.lastgroup != "status" for match in _SECRET_VALUE.finditer(str(text or "").strip()))
 
 
+def redact(text: str) -> str:
+    """The text with every credential it holds replaced, for something that is kept and shown to others."""
+    return _SECRET_VALUE.sub(lambda m: m.group() if m.lastgroup == "status" else "[removed: looks like a password or key]", str(text or ""))
+
+
 def contains_credential_attribute(value: object) -> bool:
     """Inspect values and credential labels in structured memory fields."""
     if isinstance(value, dict):

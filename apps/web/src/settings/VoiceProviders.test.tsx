@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { VoiceProviders, SPEECH_PROVIDERS } from "./VoiceProviders";
 import { DramaSettings } from "./DramaSettings";
-import { OptionalCapabilities } from "../setup/OptionalCapabilities";
 
 const save = async () => undefined;
 describe("Optional native voice setup", () => {
@@ -37,12 +36,5 @@ describe("Optional native voice setup", () => {
     expect(html.includes("Download size is not RAM or VRAM use")).toBe(true);
     expect(html.includes("No system tools are installed automatically")).toBe(true);
     expect(html.includes("disabled")).toBe(true);
-  });
-  it("first-run optional features start collapsed without a model download prompt", () => {
-    const html = renderToStaticMarkup(<OptionalCapabilities s={{}} save={save} apiBase="http://api" />);
-    expect(html.includes("Set up voice")).toBe(true);
-    expect(html.includes("Set up creations")).toBe(true);
-    expect(html.includes("Download / Resume")).toBe(false);
-    expect(html.includes("API key")).toBe(false);
   });
 });

@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Optional
 
 OPENAI_COMPATIBLE = {"localai", "vllm", "lmstudio"}
 THROTTLE_SECONDS = 20.0
@@ -143,6 +143,75 @@ def before_call(endpoint: Any) -> list[str]:
         except (OSError, ValueError):
             continue
     return unloaded
+
+
+class CardBusy(RuntimeError):
+    """A chat model is still on the graphics card."""
+
+
+def _resident() -> list[tuple[str, str, str]]:
+    """Every chat model loaded now on a runtime EchoSpeak knows on this machine: (kind, address, model)."""
+    peers = _peers()
+    if os.environ.get("LOCAL_GPU_PEERS") is None:   # an explicit list is the whole list
+        try:
+            from config import config
+            own = str(getattr(config.local, "base_url", "") or "").rstrip("/").removesuffix("/v1").rstrip("/")
+            if own and _loopback(own) and own not in peers:
+                peers.append(own)
+        except Exception:
+            pass
+    found = []
+    for peer in peers:
+        try:
+            with urllib.request.urlopen(peer + "/models", timeout=2) as reply:
+                rows = json.load(reply).get("data") or []
+            found += [("router", peer, str(row.get("id"))) for row in rows
+                      if isinstance(row, dict) and isinstance(row.get("status"), dict)
+                      and row["status"].get("value") in {"loaded", "loading"}]
+        except (OSError, ValueError, AttributeError):
+            continue   # not running, or not a router
+    ollama = _ollama_url().rstrip("/")
+    if _loopback(ollama):
+        try:
+            with urllib.request.urlopen(ollama + "/api/ps", timeout=2) as reply:
+                rows = json.load(reply).get("models") or []
+            found += [("ollama", ollama, str(row.get("name") or row.get("model") or "")) for row in rows]
+        except (OSError, ValueError, AttributeError):
+            pass
+    return found
+
+
+def free_card(*, cancel: Optional[threading.Event] = None, timeout: float = 30.0) -> list[str]:
+    """Unload every known local chat runtime, and return only once each one reports nothing loaded.
+
+    For work on the card that isn't a chat model (agent/local_images.py). The caller holds the local inference gate
+    until its own work is off the card, so no EchoSpeak call loads a model meanwhile; the next call reloads it.
+    Raises ``CardBusy`` when a model stays. A runtime that can't be asked (LM Studio, a llama-server that isn't a
+    router) isn't seen here: the caller checks the free memory itself.
+    """
+    if not enabled():
+        return []
+    asked: list[tuple[str, str, str]] = []
+    until = time.monotonic() + timeout
+    while left := _resident():
+        for item in left:
+            if item in asked:
+                continue
+            kind, base, model = item
+            path, body = (("/models/unload", {"model": model}) if kind == "router"
+                          else ("/api/generate", {"model": model, "keep_alive": 0}))
+            request = urllib.request.Request(base + path, method="POST", data=json.dumps(body).encode(),
+                                             headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=15):
+                    asked.append(item)
+            except (OSError, ValueError):
+                pass   # asked again on the next round, until the time is up
+        if time.monotonic() > until:
+            raise CardBusy("My chat model didn't leave the graphics card. Try again in a moment.")
+        if cancel.wait(0.3) if cancel is not None else time.sleep(0.3):
+            raise InterruptedError("Stopped")
+    return [model for _, _, model in asked]
 
 
 def resident_model(endpoint: Any) -> str:

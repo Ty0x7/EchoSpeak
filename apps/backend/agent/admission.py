@@ -30,6 +30,10 @@ class Admission:
         self.waiters = []
         self.local = threading.local()
 
+    def held_here(self) -> bool:
+        """This thread is inside the gate: waiting here for another thread's turn in it would never end."""
+        return bool(getattr(self.local, "inside", False))
+
     @contextmanager
     def enter(self, *, cancel=None, rank=None, wait=True):
         if getattr(self.local, "inside", False):

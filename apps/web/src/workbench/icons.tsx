@@ -14,6 +14,7 @@ export function WorkbenchIcon({ kind }: { kind: string }) {
     screen: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></>,
     device: <><rect x="5" y="2" width="14" height="20" rx="2" /><path d="M10 18h4" /></>,
     research: <><path d="M4 5h7v15H4zm7 0h9v15h-9M7 9h1m7 0h2m-2 4h2" /></>,
+    board: <><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 9h8M8 13h5" /></>,
     activity: <path d="M2 12h5l3-8 4 16 3-8h5" />,
   };
   return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{paths[kind] || paths.file}</svg>;

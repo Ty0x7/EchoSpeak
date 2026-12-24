@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
-/** The three tabs that are always there. */
-export const HOME_TABS = ["activity", "research", "results"] as const;
+/** The tabs of a chat. The first three are always there; "board" only where there is one (widgets/Board.tsx). */
+export const HOME_TABS = ["activity", "research", "results", "board"] as const;
 export type HomeTab = typeof HOME_TABS[number];
 /** Behind the +: the owner's own tools. "usage" opens from the left bar, "file" from Files. */
 export type ToolKind = "browser" | "terminal" | "files" | "diff" | "pull_requests" | "usage" | "file";
@@ -12,7 +12,7 @@ export type Surface = { id: string; kind: SurfaceKind; title: string; path?: str
 export type WorkbenchContext = { project_id: string; external_session_id: string };
 /** The open conversation, for Workspace details: its id and how much of the model's context it uses. */
 export type ConversationMeter = { session_id: string; used: number; window: number; model: string };
-export const surfaceTitle: Record<SurfaceKind, string> = { files: "Files", file: "File", diff: "Changes", terminal: "Terminal", browser: "Browser", pull_requests: "Pull requests", usage: "Usage & limits", research: "Sources", activity: "Activity", results: "Results", artifact: "Result", screen: "Picture of your screen" };
+export const surfaceTitle: Record<SurfaceKind, string> = { files: "Files", file: "File", diff: "Changes", terminal: "Terminal", browser: "Browser", pull_requests: "Pull requests", usage: "Usage & limits", research: "Sources", activity: "Activity", results: "Results", board: "Board", artifact: "Result", screen: "Picture of your screen" };
 export const isHome = (id: string): id is HomeTab => (HOME_TABS as readonly string[]).includes(id);
 /** Shown by the app itself, not by a tool tab. */
 export const isNative = (id: string) => isHome(id) || id === "artifact" || id === "screen";

@@ -13,12 +13,14 @@ name Windows describe the Windows app.
 
 1. Build the package for your system (AppImage, DEB or RPM) and install it, following
    the [Linux guide](../apps/desktop/LINUX.md).
-2. Open EchoSpeak. The first screen walks you through picking a model.
-   Echo greets you before setup. Optional tools can wait. Choose an installed local
-   runtime or cloud provider; setup can download and load a supported starter model
-   through Ollama or LM Studio after you choose **Download and load**. On the last
-   step, **Check my model** sends a small response request. **Start chatting** opens
-   your first chat only after setup finishes; it does not send a greeting for you.
+2. Open EchoSpeak. Setup looks at your PC (graphics card, memory, disk space, and the
+   models already there) and suggests one model that fits. It says the size and licence,
+   and downloads nothing until you click. Local models run in Ollama or LM Studio, which
+   you install yourself. **Other ways** has the other models on your PC and your own cloud
+   key, which costs money. Then you choose what Echo may do and what may leave your PC;
+   the safe choices are already set. Extras can wait. **Start chatting** opens your first
+   chat once the model has answered a short test.
+   You can close setup half-way and go on later, or open it again in **Settings › General**.
 3. Linux builds do not update themselves. The Linux guide has the steps to
    [update](../apps/desktop/LINUX.md#update) and to
    [go back to an earlier version](../apps/desktop/LINUX.md#go-back-to-an-earlier-version).
@@ -95,7 +97,7 @@ use its own model (**Settings › Agents**), so a small local model can chat whi
   request to the selected chat provider; manually renamed chats keep your name.
   Live-only models keep the cleaned-up fallback title.
 - **Appearance:** New profiles start in the dark theme. Saved Light, Dark or Match system choices remain in use. Change appearance in
-  **Settings › General › Appearance** (or on the last setup step); every window switches together.
+  **Settings › General › Appearance** (or on setup's Extras page); every window switches together.
 - **Think** and effort controls follow the selected model and adapter. Unsupported
   thinking controls are disabled. Models that always think cannot turn thinking off.
 
@@ -130,8 +132,20 @@ use its own model (**Settings › Agents**), so a small local model can chat whi
 - Agents hand work to each other. Mention one with `@Jarvis`; mention several, or `@all`, to
   hear from each.
 - **New group chat** creates a room with chosen agents. Turn on **Work together** to have them
-  plan, split the work into tasks, do it, and keep going until a check confirms it's done
-  (15, 30 or 60 turns).
+  plan, split the work into tasks, do it, and keep going until a check confirms it's done.
+  Every task has one owner. When something was changed, another agent opens it before the group
+  says done, and the closing line names who. Local models have no turn limit; the group stops
+  after two rounds in which nothing moved, and says why. When a member uses a paid model you
+  choose how many turns paid members get per message: 15 to start with, or 30 or 60.
+
+### The board
+
+- Agents can leave short notes for each other in a project or a group chat: a finding, a question or a handover. It is off
+  at first. Open the side panel in such a chat, choose **Board** under the **+** and click **Turn on**.
+- The **Board** tab lists every note. Click one to read, answer, close or delete it, or click **Write** for your own.
+- A question for you puts its chat under **Needs you** in the left bar.
+- A note starts no agent; agents see it when they next work there. It never counts as your permission.
+- Closed notes go after 30 days. The board is only in the desktop app, not in the terminal.
 
 ### Learning from experience
 
@@ -410,6 +424,35 @@ bounded resumption without replaying completed tool actions. Generated tools sti
 go through EchoSpeak's normal permissions and approvals. Native mic currently supports
 direct chats. Use dictation or a standard chat model for the transcription path, including
 local Whisper when configured.
+
+### Pictures made on this PC (preview, off by default)
+
+Echo can make pictures itself, without a cloud service or another app. It needs Linux and an NVIDIA card with 8 GB of
+memory. Turn it on in **Creations › Creation settings › Pictures on this PC (preview)**, then ask Echo for a picture.
+The first time, a card in the chat shows the size of the download and your free disk space, and asks before it fetches
+anything. **Stop** keeps what was fetched, and **Continue** goes on from there. Offline mode and the Downloads switch in
+Settings › Privacy also stop it. Every file is checked against a fixed fingerprint.
+
+Echo offers Z-Image-Turbo, which is free for any use. Creation settings lists three more models you can download, choose
+and remove: FLUX.3 Image Klein, Qwen-Image-2.1-Turbo and FLUX.2 klein 4B. Each shows its size, whether it should fit an
+8 GB card, and its licence. FLUX.3 is free for personal use and has conditions for a business. Qwen-Image-2.1-Turbo is for
+research or evaluation only. Both ask you to confirm that you read the licence. For FLUX.3, Echo
+downloads a smaller copy made by Unsloth, and shows the maker's own page and usage policy. Models that share a file download it
+once, and removing one keeps what another needs. Changing an existing picture isn't possible on this PC yet.
+
+While Echo makes a picture its local chat model leaves the graphics card, so it can't answer until the picture is done.
+**Stop** ends the picture and frees the card. The result appears in the chat and in Creations; the terminal shows where
+the file is saved. The first download is offered in the app, not in the terminal. If you chose Google or ComfyUI for
+images, that stays your choice, and a local picture that fails never turns into a paid one.
+
+**What Echo refuses, with every provider:** sexual content with anyone who is or looks under 18, sexual or undressed
+pictures of real people, edits that undress someone, and all other sexual or nude content. It also refuses a realistic
+picture of a named real person, and offers a made-up person or a clearly drawn style instead. No setting turns this off.
+This is a check of the words in the request. It misses things, such as names it doesn't know, and sometimes refuses a
+harmless request. The finished
+picture isn't checked yet; that is why this is a preview and off by default. A page or file Echo has read can't order a
+picture without your approval. Every saved picture has a mark inside the file that says it was made by AI; other
+programs can remove it. Videos are not marked yet.
 
 In **Creations › generation settings**, select the NVIDIA GPU for managed Windows
 setup. Setup checks the driver/runtime combination, available disk space and CUDA

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { creationRequest, type CreationAsset, type CreationJob } from "./api";
+import { creationRequest, gb, type CreationAsset, type CreationJob, type PicturesStatus } from "./api";
 import "./creations.css";
 
 export function CreationPreview({ asset, apiBase }: { asset: CreationAsset; apiBase: string }) {
@@ -35,12 +35,13 @@ export function CreationCard({ id, apiBase }: { id: string; apiBase: string }) {
         const data = await creationRequest(apiBase, `/creations/jobs/${encodeURIComponent(id)}`);
         if (disposed) return;
         setJob(data.job); setAssets(data.assets); setError("");
-        if (["queued", "running"].includes(data.job.status)) timer = window.setTimeout(refresh, 3000);
+        if (["queued", "running"].includes(data.job.status)) timer = window.setTimeout(refresh, data.job.provider_id === "echo-local" ? 1000 : 3000);
       } catch (e) { if (!disposed) { setError(e instanceof Error ? e.message : String(e)); timer = window.setTimeout(refresh, 10000); } }
     };
     void refresh();
     return () => { disposed = true; clearTimeout(timer); };
   }, [apiBase, id, revision]);
+  if (job?.provider_id === "echo-local") return <LocalPicture job={job} assets={assets} error={error} apiBase={apiBase} onChange={() => setRevision(v => v + 1)} />;
   return <article className="creation-card">
     <strong>Creation · {job?.status || "Loading"}</strong>
     {job && <p>{job.prompt}</p>}
@@ -49,5 +50,50 @@ export function CreationCard({ id, apiBase }: { id: string; apiBase: string }) {
     {assets.map(asset => <CreationPreview key={asset.id} asset={asset} apiBase={apiBase} />)}
     {job && ["queued", "running"].includes(job.status) && <button className="es-btn es-btn-sm" onClick={() => void creationRequest(apiBase, `/creations/jobs/${encodeURIComponent(id)}/cancel`, "POST").then(data => setError(data.detail)).catch(e => setError(e.message))}>Stop waiting</button>}
     <small>Saved in Creations when complete. Cloud jobs may continue and incur charges after stopping.</small>
+  </article>;
+}
+
+/** A picture made on this PC: the one question before the first download, then progress, Stop and the result. */
+function LocalPicture({ job, assets, error, apiBase, onChange }: { job: CreationJob; assets: CreationAsset[]; error: string; apiBase: string; onChange(): void }) {
+  const [pictures, setPictures] = useState<PicturesStatus | null>(null);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [later, setLater] = useState(false);
+  const asking = job.error_code === "needs_download";
+  const working = ["queued", "running"].includes(job.status);
+  useEffect(() => {
+    if (!asking) return;
+    let disposed = false;
+    creationRequest(apiBase, "/creations/pictures").then(data => { if (!disposed) setPictures(data); }).catch(e => { if (!disposed) setProblem(e.message); });
+    return () => { disposed = true; };
+  }, [apiBase, asking]);
+  const send = async (action: "start" | "cancel") => {
+    setBusy(true); setProblem("");
+    try { await creationRequest(apiBase, `/creations/jobs/${encodeURIComponent(job.id)}/${action}`, "POST"); onChange(); }
+    catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  const model = pictures?.models.find(m => m.id === pictures.current);
+  return <article className="creation-card">
+    {asking ? <>
+      <strong>I can make that on this PC. I need to download a picture maker first.</strong>
+      {model && pictures && <p>{model.label}, by {model.maker}. {model.license.summary}{"\n"}Download: <b>{gb(model.download_bytes)} GB</b>. You have {gb(pictures.free_bytes)} GB free.{"\n"}It comes from GitHub and Hugging Face, and I check every file.{"\n"}Your pictures stay on this PC.</p>}
+      {later ? <p role="status">Not now. Ask me again when you want it.</p> : <div className="creation-actions">
+        <button className="es-btn es-btn-sm es-btn-primary" disabled={busy || !model} onClick={() => void send("start")}>Download and make my picture</button>
+        <button className="es-btn es-btn-sm" onClick={() => setLater(true)}>Not now</button>
+      </div>}
+    </> : <>
+      <strong>{job.status === "completed" ? "Your picture" : working ? "Making your picture" : "No picture"}</strong>
+      <p>{job.prompt}</p>
+      {working && <>
+        <p role="status">{job.detail || "Starting"}</p>
+        <div className="creation-actions"><button className="es-btn es-btn-sm" disabled={busy || job.cancellation_requested} onClick={() => void send("cancel")}>{job.cancellation_requested ? "Stopping…" : "Stop"}</button></div>
+      </>}
+      {job.error && <p role="alert">{job.error}</p>}
+      {["failed", "cancelled"].includes(job.status) && job.error_code !== "refused" && <div className="creation-actions"><button className="es-btn es-btn-sm" disabled={busy} onClick={() => void send("start")}>{job.error_code === "download_stopped" ? "Continue" : "Try again"}</button></div>}
+      {assets.map(asset => <CreationPreview key={asset.id} asset={asset} apiBase={apiBase} />)}
+    </>}
+    {(problem || error) && <p role="alert">{problem || error}</p>}
+    {job.status === "completed" && <small>Made by AI on this PC. Saved in Creations.</small>}
   </article>;
 }

@@ -1249,6 +1249,8 @@ class Config:
         self.lean_max_iterations = int(os.getenv("LEAN_MAX_ITERATIONS", "60") or 60)
         # Paid cloud models: the most tokens one request may use (0 = no limit; agent/lean/cloud_spend.py).
         self.lean_cloud_task_tokens = int(os.getenv("LEAN_CLOUD_TASK_TOKENS", "0") or 0)
+        # The agents' board (agent/lean/board.py): off until measured to save work.
+        self.lean_agent_board = os.getenv("LEAN_AGENT_BOARD", "false").strip().lower() in {"1", "true", "yes", "on"}
         # Research swarm (agent/lean/swarm.py): off until measured to help with your models.
         self.lean_research_swarm = os.getenv("LEAN_RESEARCH_SWARM", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.lean_swarm_token_budget = int(os.getenv("LEAN_SWARM_TOKEN_BUDGET", "120000") or 120000)
@@ -1311,6 +1313,10 @@ class Config:
         # gate is enabled. Provider credentials never imply permission.
         self.allow_voice_actions = os.getenv("ALLOW_VOICE_ACTIONS", "false").lower() == "true"
         self.allow_generation_actions = os.getenv("ALLOW_GENERATION_ACTIONS", "false").lower() == "true"
+        # Pictures made on this PC (agent/local_images.py). A preview, off by default: finished pictures aren't
+        # checked yet, so it must not be switched on for everyone (agent/image_safety.py).
+        self.local_pictures_enabled = os.getenv("LOCAL_PICTURES_ENABLED", "false").lower() == "true"
+        self.local_pictures_model = os.getenv("LOCAL_PICTURES_MODEL", "").strip()  # "": an installed one
         self.voice_local_provider = os.getenv("VOICE_LOCAL_PROVIDER", "windows-sapi").strip() or "windows-sapi"
         self.voice_local_stt_provider = os.getenv("VOICE_LOCAL_STT_PROVIDER", "windows-sapi").strip() or "windows-sapi"
         # Windows SAPI exists only on Windows; elsewhere read-aloud defaults to Kokoro on the CPU.
@@ -1373,7 +1379,7 @@ class Config:
         self.voice_stt_language = os.getenv("VOICE_STT_LANGUAGE", "").strip()
         self.voice_max_audio_bytes = max(262_144, int(os.getenv("VOICE_MAX_AUDIO_BYTES", "16777216") or 16_777_216))
         self.generation_cloud_provider = os.getenv("GENERATION_CLOUD_PROVIDER", "").strip()
-        self.generation_image_provider = os.getenv("GENERATION_IMAGE_PROVIDER", "gemini-images")
+        self.generation_image_provider = os.getenv("GENERATION_IMAGE_PROVIDER", "")  # "": not chosen (generation_service.default_image_provider)
         self.generation_video_provider = os.getenv("GENERATION_VIDEO_PROVIDER", "gemini-video")
         self.generation_image_model = os.getenv("GENERATION_IMAGE_MODEL", "")
         self.generation_video_model = os.getenv("GENERATION_VIDEO_MODEL", "")
@@ -1913,6 +1919,7 @@ class Config:
             "lean_approval_mode",
             "lean_max_iterations",
             "lean_cloud_task_tokens",
+            "lean_agent_board",
             "lean_research_swarm",
             "lean_swarm_token_budget",
             "lean_swarm_local_parallel",
@@ -1940,6 +1947,8 @@ class Config:
             "claude_code_executable",
             "allow_voice_actions",
             "allow_generation_actions",
+            "local_pictures_enabled",
+            "local_pictures_model",
             "voice_local_provider",
             "voice_local_stt_provider",
             "voice_local_tts_provider",

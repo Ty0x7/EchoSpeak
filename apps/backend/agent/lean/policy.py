@@ -389,11 +389,16 @@ def evaluate(
             reason = (f"this command uses {', '.join(sorted(set(secret_paths)))[:120]}, a secrets file, and could copy or "
                       "send its values")
             return Decision("ask" if interactive else "deny", reason, "secret_file")
-    if name == "create_media" and args.get("provider") != "comfyui-local":
+    if name == "create_media" and args.get("provider") not in {"comfyui-local", "echo-local"}:
         reason = "this sends your prompt to a cloud generation provider and may charge your API account"
         if args.get("input_asset_ids"):
             reason += "; the selected reference images will also be uploaded for editing"
         return Decision("ask" if interactive else "deny", reason, "generation_cost")
+    if name == "create_media" and tainted_by:
+        # Free and on this PC, but a page or file must not be able to order a picture the person never asked for.
+        reason = (f"this turn read outside content ({', '.join(sorted(set(tainted_by)))}), and that content could be "
+                  "asking for this picture instead of you")
+        return Decision("ask" if interactive else "deny", reason, "rule_of_two")
     if tainted_by and is_external_action(name, entry, args):
         if name in SCREEN_CONTROL and screen_only(tainted_by):
             reason = ("it uses your mouse and keyboard based on what is on screen, and text on screen could try to "

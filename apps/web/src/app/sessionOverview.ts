@@ -24,7 +24,9 @@ export type OverviewRow = {
   room_name?: string;
   project_id: string;
   project: { id: string; name: string; root?: string; trusted?: boolean } | null;
-  status: "idle" | "running" | "needs_answer" | "needs_approval" | "failed" | string;
+  /** "needs_board" is this app's own: a post on the board waits for the owner (withBoard). */
+  status: "idle" | "running" | "needs_answer" | "needs_approval" | "needs_board" | "failed" | string;
+  board_question?: string;
   last_request?: string;
   preview?: string;
   model?: string;
@@ -41,8 +43,13 @@ export const STATUS_LABEL: Record<string, string> = {
   running: "Running",
   needs_answer: "Needs your answer",
   needs_approval: "Needs approval",
+  needs_board: "Question on the board",
   failed: "Last run failed",
 };
+
+/** A post that waits for the owner counts as waiting, unless the chat itself already does or is still working. */
+export const withBoard = (row: OverviewRow): OverviewRow =>
+  row.board_question && !["needs_answer", "needs_approval", "running"].includes(row.status) ? { ...row, status: "needs_board" } : row;
 
 /** The filters that would show something different: no "This project" without one. */
 export function scopes(projectId: string): Scope[] {
@@ -96,7 +103,7 @@ export async function loadOverview(apiBase: string, fetcher: Fetcher, limit = 20
   if (response.status === 404 || response.status === 405) return null;
   if (!response.ok) throw new Error(`Conversations failed (${response.status})`);
   const data = await response.json();
-  return Array.isArray(data?.items) ? (data.items as OverviewRow[]) : [];
+  return Array.isArray(data?.items) ? (data.items as OverviewRow[]).map(withBoard) : [];
 }
 
 /** One assistant unless the owner chose the legacy layout; an older backend means the legacy layout. */
