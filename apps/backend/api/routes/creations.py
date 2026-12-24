@@ -92,6 +92,71 @@ def content(asset_id: str, download: bool = False):
                         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
+@router.post("/jobs/{job_id}/start")
+def start_local(job_id: str):
+    """The person's yes on a local picture's card: download the picture maker if needed, then make the picture."""
+    from agent.generation_service import start_local_job
+    try:
+        return start_local_job(job_id).model_dump(mode="json")
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/pictures")
+def pictures():
+    """Local pictures: whether this PC can make them, what is installed, and how a download is going."""
+    from agent import local_images
+    return local_images.status()
+
+
+class PictureInstall(BaseModel):
+    model: str = Field(default="z-image-turbo", max_length=80)
+    accept_license: bool = False   # needed where the model's license.confirm isn't empty
+
+
+class PictureModel(BaseModel):
+    model: str = Field(max_length=80)
+
+
+@router.post("/pictures/install")
+def pictures_install(request: PictureInstall):
+    """Start or continue a download. Call it only for the person's own press of a button that showed the size."""
+    from agent import local_images
+    try:
+        local_images.start_install(request.model, accept_license=request.accept_license)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return local_images.status()
+
+
+@router.post("/pictures/choose")
+def pictures_choose(request: PictureModel):
+    from agent import local_images
+    try:
+        local_images.choose(request.model)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return local_images.status()
+
+
+@router.post("/pictures/remove")
+def pictures_remove(request: PictureModel):
+    """Delete a downloaded model. Files another installed model needs stay."""
+    from agent import local_images
+    try:
+        local_images.remove(request.model)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return local_images.status()
+
+
+@router.post("/pictures/cancel")
+def pictures_cancel():
+    from agent import local_images
+    local_images.cancel_install()
+    return local_images.status()
+
+
 @router.get("/local/setup")
 def local_status():
     from agent.generation_setup import status

@@ -1311,6 +1311,10 @@ class Config:
         # gate is enabled. Provider credentials never imply permission.
         self.allow_voice_actions = os.getenv("ALLOW_VOICE_ACTIONS", "false").lower() == "true"
         self.allow_generation_actions = os.getenv("ALLOW_GENERATION_ACTIONS", "false").lower() == "true"
+        # Pictures made on this PC (agent/local_images.py). A preview, off by default: finished pictures aren't
+        # checked yet, so it must not be switched on for everyone (agent/image_safety.py).
+        self.local_pictures_enabled = os.getenv("LOCAL_PICTURES_ENABLED", "false").lower() == "true"
+        self.local_pictures_model = os.getenv("LOCAL_PICTURES_MODEL", "").strip()  # "": an installed one
         self.voice_local_provider = os.getenv("VOICE_LOCAL_PROVIDER", "windows-sapi").strip() or "windows-sapi"
         self.voice_local_stt_provider = os.getenv("VOICE_LOCAL_STT_PROVIDER", "windows-sapi").strip() or "windows-sapi"
         # Windows SAPI exists only on Windows; elsewhere read-aloud defaults to Kokoro on the CPU.
@@ -1373,7 +1377,7 @@ class Config:
         self.voice_stt_language = os.getenv("VOICE_STT_LANGUAGE", "").strip()
         self.voice_max_audio_bytes = max(262_144, int(os.getenv("VOICE_MAX_AUDIO_BYTES", "16777216") or 16_777_216))
         self.generation_cloud_provider = os.getenv("GENERATION_CLOUD_PROVIDER", "").strip()
-        self.generation_image_provider = os.getenv("GENERATION_IMAGE_PROVIDER", "gemini-images")
+        self.generation_image_provider = os.getenv("GENERATION_IMAGE_PROVIDER", "")  # "": not chosen (generation_service.default_image_provider)
         self.generation_video_provider = os.getenv("GENERATION_VIDEO_PROVIDER", "gemini-video")
         self.generation_image_model = os.getenv("GENERATION_IMAGE_MODEL", "")
         self.generation_video_model = os.getenv("GENERATION_VIDEO_MODEL", "")
@@ -1940,6 +1944,8 @@ class Config:
             "claude_code_executable",
             "allow_voice_actions",
             "allow_generation_actions",
+            "local_pictures_enabled",
+            "local_pictures_model",
             "voice_local_provider",
             "voice_local_stt_provider",
             "voice_local_tts_provider",

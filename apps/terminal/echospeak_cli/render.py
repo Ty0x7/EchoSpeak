@@ -250,6 +250,8 @@ class Renderer:
             if not ok and evt.get("output"):
                 bits.append(one_line(evt["output"], 160))
             dur = _duration(evt.get("duration_ms"))
+            if ok and (evt.get("meta") or {}).get("saved_file"):   # a picture made on this PC
+                bits.append(f"saved to {one_line(evt['meta']['saved_file'], 400)}")
             row = ("  ✓ " if ok else "  ✗ ") + " · ".join(bits) + (f" ({dur})" if dur else "")
             return self._line(self.s.dim(row) if ok and outcome == "ok" else self.s.yellow(row))
         if kind in {"approval_request", "approval_pending"}:

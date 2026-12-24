@@ -78,6 +78,8 @@ class GenerationJob(BaseModel):
     cancellation_requested: bool = False
     error_code: str = ""
     error: str = ""
+    # What a job on this PC is doing right now, for its card ("Making your picture: step 5 of 8").
+    detail: str = ""
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
 
@@ -179,7 +181,9 @@ class GenerationJobStore:
             if job.status in {"queued", "running"}:
                 job.status = "failed"
                 job.error_code = "process_interrupted"
-                job.error = "EchoSpeak stopped while this job was pending. A submitted provider job may still finish and incur charges. Check the provider before approving another generation."
+                job.detail = ""
+                job.error = "EchoSpeak closed before this picture was finished." if job.provider_id == "echo-local" else \
+                    "EchoSpeak stopped while this job was pending. A submitted provider job may still finish and incur charges. Check the provider before approving another generation."
                 self.save(job)
                 recovered += 1
         return recovered
